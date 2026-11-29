@@ -7,6 +7,7 @@ pub mod curve;
 pub mod data_array;
 pub mod enums;
 pub mod lawn_mower;
+pub mod projectile;
 pub mod rect;
 pub mod rng;
 
