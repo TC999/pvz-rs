@@ -1,0 +1,11 @@
+[package]
+name = "pvz-asset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pvz-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+image.workspace = true

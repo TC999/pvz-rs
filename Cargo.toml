@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pvz-core",
+    "crates/pvz-asset",
+    "crates/pvz-reanim",
+    "crates/pvz-render",
+    "crates/pvz-audio",
+    "crates/pvz-ui",
+    "crates/pvz-app",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+
+[workspace.dependencies]
+# math
+glam = "0.30"
+# image
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# error handling / logging
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+# windowing / graphics (M0: app only)
+winit = "0.30"
+wgpu = "30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+# internal
+pvz-core = { path = "crates/pvz-core" }
+pvz-asset = { path = "crates/pvz-asset" }
+pvz-reanim = { path = "crates/pvz-reanim" }
+pvz-render = { path = "crates/pvz-render" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
