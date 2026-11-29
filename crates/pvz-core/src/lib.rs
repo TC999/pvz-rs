@@ -1,5 +1,6 @@
 //! PvZ-Portable Rust rewrite — `pvz-core`
 
+pub mod coin;
 pub mod constants;
 pub mod curve;
 pub mod data_array;
