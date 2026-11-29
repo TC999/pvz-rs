@@ -1,14 +1,14 @@
 # AGENTS.md — PvZ-Portable Rust 重写 · AI 代理工作指南
 
 > 本文件面向在本仓库工作的 AI 编码代理（Claude Code、Codex、DSH 等）与人类协作者。
-> 目标：把 C++ 版 PvZ-Portable（`src/` 下约 11 万行自有代码）重写为 Rust，**平台仅支持 Windows 与 Linux**。
+> 目标：把 C++ 版 PvZ-Portable（`cpp/src/` 下约 11 万行自有代码）重写为 Rust，**平台仅支持 Windows 与 Linux**。
 
 ---
 
 ## 1. 项目背景速览
 
-- 本仓库当前是 **C++20 的 PvZ GOTY 复刻**（CMake + vcpkg），Rust 重写代码**不与 C++ 混编**，另建独立 Cargo workspace（建议 `G:\Game_src\pvz-rs\`，除非用户另有指定）。
-- C++ 代码是唯一的行为规格来源：**没有设计文档，`src/Lawn/*.cpp` 就是规格**。翻译时逐函数对照，不确定语义必须读 C++ 源码，禁止凭 PvZ 常识臆造。
+- 本仓库当前是 **C++20 的 PvZ GOTY 复刻**（CMake + vcpkg），Rust 重写代码**不与 C++ 混编**，另建独立 Cargo workspace（本仓库）。
+- C++ 代码是唯一的行为规格来源：**没有设计文档，`cpp/src/Lawn/*.cpp` 就是规格**。翻译时逐函数对照，不确定语义必须读 C++ 源码，禁止凭 PvZ 常识臆造。
 - 不含任何游戏资产；运行时从用户自备的 `main.pak` + `properties/` 加载。
 - 许可：C++ 部分为 LGPL-3.0（部分文件含 PopCap 框架派生代码，标记 `LicenseRef-PopCap`）。Rust 重写是**干净室重写**：参考行为、不复制约 25 行以上的连续代码；新代码许可证由用户决定，默认建议 LGPL-3.0 保持一致。每个 .rs 文件保留 SPDX 头。
 
@@ -60,22 +60,22 @@ pvz-rs/
 
 | C++ | Rust 去处 | 备注 |
 |---|---|---|
-| `src/ConstEnums.h`（67 个 enum） | `pvz-core/src/enums.rs` | 全部转 `#[derive(Clone, Copy, ...)]` + 显式判别值 + `TryFrom`；存档里以 i32 序列化的枚举必须保留数值 |
-| `src/GameConstants.h` | `pvz-core/src/constants.rs` | `constexpr int` → `pub const i32`，值逐个核对 |
-| `src/Lawn/Board.*` | `pvz-core/src/board/` | 9500 行，按 Update/Draw/输入/波次拆多文件 |
-| `src/Lawn/Zombie.cpp`（10700 行） | `pvz-core/src/zombie/` | 按行为簇拆：移动/攻击/特殊类型/状态机 |
-| `src/Lawn/Plant.cpp`、`Projectile.cpp`、`Coin.cpp`、`LawnMower.cpp`、`GridItem.cpp`、`SeedPacket.cpp` | `pvz-core/src/` 对应模块 | |
-| `src/Lawn/Challenge.cpp`（5300 行） | `pvz-core/src/challenge/` | |
-| `src/Lawn/ZenGarden.cpp`、`CutScene.cpp` | `pvz-core/src/` | |
-| `src/Lawn/System/SaveGame.cpp` | `pvz-core/src/save/` | 见 §5 兼容契约 |
-| `src/PvzpLib/*` | `pvz-reanim/` | Reanimator 是数据驱动骨骼动画 |
-| `src/SexyAppFramework/graphics/*` | `pvz-render/`（GPU 化） | SWTri 的 48 个软件光栅函数**不要翻译**，GPU blend state 等价替代 |
-| `src/SexyAppFramework/widget/*` | `pvz-ui/`（重写） | 见 §6 |
-| `src/SexyAppFramework/misc/*` | 分散：MTRand→core、XMLParser→asset、RegEmu→app 的设置存储 | |
-| `src/SexyAppFramework/paklib/*` | `pvz-asset/src/pak.rs` | 仅 600 行，直接翻译 |
-| `src/SexyAppFramework/sound/SDL-Mixer-X` | **不翻译**，kira + 解码 crate 替代 | |
-| `scripts/pvzp-v4-converter.py` | 字段规格书 | 其枚举表/CHUNK_TYPES 直接作为 Rust 结构体定义依据 |
-| `tools/` | 不翻译 | 构建期工具 |
+| `cpp/src/ConstEnums.h`（67 个 enum） | `pvz-core/src/enums.rs` | 全部转 `#[derive(Clone, Copy, ...)]` + 显式判别值 + `TryFrom`；存档里以 i32 序列化的枚举必须保留数值 |
+| `cpp/src/GameConstants.h` | `pvz-core/src/constants.rs` | `constexpr int` → `pub const i32`，值逐个核对 |
+| `cpp/src/Lawn/Board.*` | `pvz-core/src/board/` | 9500 行，按 Update/Draw/输入/波次拆多文件 |
+| `cpp/src/Lawn/Zombie.cpp`（10700 行） | `pvz-core/src/zombie/` | 按行为簇拆：移动/攻击/特殊类型/状态机 |
+| `cpp/src/Lawn/Plant.cpp`、`Projectile.cpp`、`Coin.cpp`、`LawnMower.cpp`、`GridItem.cpp`、`SeedPacket.cpp` | `pvz-core/src/` 对应模块 | |
+| `cpp/src/Lawn/Challenge.cpp`（5300 行） | `pvz-core/src/challenge/` | |
+| `cpp/src/Lawn/ZenGarden.cpp`、`CutScene.cpp` | `pvz-core/src/` | |
+| `cpp/src/Lawn/System/SaveGame.cpp` | `pvz-core/src/save/` | 见 §5 兼容契约 |
+| `cpp/src/PvzpLib/*` | `pvz-reanim/` | Reanimator 是数据驱动骨骼动画 |
+| `cpp/src/SexyAppFramework/graphics/*` | `pvz-render/`（GPU 化） | SWTri 的 48 个软件光栅函数**不要翻译**，GPU blend state 等价替代 |
+| `cpp/src/SexyAppFramework/widget/*` | `pvz-ui/`（重写） | 见 §6 |
+| `cpp/src/SexyAppFramework/misc/*` | 分散：MTRand→core、XMLParser→asset、RegEmu→app 的设置存储 | |
+| `cpp/src/SexyAppFramework/paklib/*` | `pvz-asset/src/pak.rs` | 仅 600 行，直接翻译 |
+| `cpp/src/SexyAppFramework/sound/SDL-Mixer-X` | **不翻译**，kira + 解码 crate 替代 | |
+| `cpp/scripts/pvzp-v4-converter.py` | 字段规格书 | 其枚举表/CHUNK_TYPES 直接作为 Rust 结构体定义依据 |
+| `cpp/tools/` | 不翻译 | 构建期工具 |
 
 ## 5. 不可破坏的兼容契约（最高优先级）
 

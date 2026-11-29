@@ -3,3 +3,6 @@ Cargo.lock.orig
 *.pak
 main.pak
 properties
+
+# Original Source Code
+cpp
