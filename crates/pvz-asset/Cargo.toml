@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+quick-xml.workspace = true
 
 [dev-dependencies]
 image.workspace = true

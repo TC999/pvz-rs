@@ -1,44 +1,30 @@
-//! PvZ-Portable Rust rewrite — application entry (M0: winit + wgpu smoke test).
+//! PvZ-Portable Rust rewrite — application entry.
 //!
-//! M0 goal: open a window, load an image from the user's main.pak (or a loose
-//! PNG given on the command line) and display it centered on a dark background.
+//! M1: loads reanim/SunFlower.reanim from main.pak, plays its idle animation
+//! and renders the frame draw-commands (one textured quad per visible track)
+//! with wgpu.
 
 use anyhow::{Context, Result};
 use pvz_asset::PakInterface;
+use pvz_reanim::{ReanimLoopType, Reanimation};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
-/// Runtime state created once the window exists.
-/// The `Window` itself is owned by the `Surface` (`create_surface(window)`).
-struct AppWindow {
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    bind_group: wgpu::BindGroup,
-    vertex_buf: wgpu::Buffer,
-}
+/// Canvas size the reanimation is centered in (C++ board units).
+const CANVAS_W: f32 = 800.0;
+const CANVAS_H: f32 = 600.0;
 
-/// Fullscreen-triangle-style quad with UVs, positioned by image aspect in the shader.
+/// CPU-side vertex with position and UV.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
     pos: [f32; 2],
     uv: [f32; 2],
 }
-
-const QUAD: [Vertex; 6] = [
-    Vertex { pos: [-1.0, -1.0], uv: [0.0, 1.0] },
-    Vertex { pos: [ 1.0, -1.0], uv: [1.0, 1.0] },
-    Vertex { pos: [ 1.0,  1.0], uv: [1.0, 0.0] },
-    Vertex { pos: [-1.0, -1.0], uv: [0.0, 1.0] },
-    Vertex { pos: [ 1.0,  1.0], uv: [1.0, 0.0] },
-    Vertex { pos: [-1.0,  1.0], uv: [0.0, 0.0] },
-];
 
 const SHADER: &str = r#"
 struct VsOut {
@@ -57,61 +43,37 @@ fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f) -> VsOut {
 @group(0) @binding(0) var samp: sampler;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 
-// Preserve aspect ratio: fit the 800x600-ish image inside the window.
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     return textureSample(tex, samp, in.uv);
 }
 "#;
 
-struct App {
-    image_rgba: Option<(Vec<u8>, (u32, u32))>,
-    window_state: Option<AppWindow>,
+/// One decoded texture plus its CPU-side size for pivot math.
+struct GpuImage {
+    bind_group: wgpu::BindGroup,
+    size: (f32, f32),
 }
 
-impl App {
-    fn new(pak_path: Option<PathBuf>, loose_png: Option<PathBuf>) -> Result<Self> {
-        // Resource discovery order (mirrors the C++ loader): explicit -pak arg
-        // -> main.pak next to the executable -> loose -img file -> checkerboard.
-        let image_rgba = match (pak_path, loose_png) {
-            (_, Some(png)) => Some(load_png_file(&png)?),
-            (Some(pak), None) => {
-                let mut pi = PakInterface::new();
-                pi.add_pak_file(&pak)
-                    .with_context(|| format!("loading pak {}", pak.display()))?;
-                // Try a few well-known images inside main.pak, then fall back to
-                // the first image entry the pak happens to contain.
-                let mut candidates: Vec<String> = vec![
-                    "images/reanim/zombie_charred.png".to_string(),
-                    "images/interface/boot_screen.png".to_string(),
-                    "images/background1.jpg".to_string(),
-                    "images/seedbank.png".to_string(),
-                ];
-                candidates.extend(
-                    pi.records()
-                        .map(|(k, _)| k.clone())
-                        .filter(|k| k.ends_with(".PNG") || k.ends_with(".JPG"))
-                        .take(16),
-                );
-                let mut found = None;
-                for c in &candidates {
-                    tracing::info!(candidate = %c, "probing pak entry");
-                    if let Some(bytes) = pi.read(c) {
-                        if let Some(img) = decode_image(&bytes) {
-                            found = Some(img);
-                            break;
-                        }
-                    }
-                }
-                found
-            }
-            (None, None) => None,
-        };
-        Ok(Self {
-            image_rgba,
-            window_state: None,
-        })
-    }
+/// Runtime GPU state created once the window exists.
+struct AppWindow {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+    vertex_buf: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+}
+
+struct App {
+    reanim: Option<Reanimation>,
+    /// pak-backed image cache: IMAGE_REANIM_* id -> decoded RGBA
+    images: HashMap<String, (Vec<u8>, (u32, u32))>,
+    window_state: Option<AppWindow>,
+    /// gpu image cache
+    gpu_images: HashMap<String, GpuImage>,
+    frame_counter: u64,
 }
 
 fn decode_image(bytes: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
@@ -121,23 +83,57 @@ fn decode_image(bytes: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
     Some((rgba.into_raw(), (w, h)))
 }
 
-fn load_png_file(path: &PathBuf) -> Result<(Vec<u8>, (u32, u32))> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    decode_image(&bytes).context("decoding image file")
+/// IMAGE_REANIM_FOO -> reanim/foo.png (ref: gDefLoadResPaths IMAGE_REANIM_ + reanim/)
+fn image_id_to_path(id: &str) -> Option<String> {
+    let stem = id.strip_prefix("IMAGE_REANIM_")?;
+    Some(format!("reanim/{}.png", stem.to_ascii_lowercase()))
 }
 
-fn load_default_image() -> (Vec<u8>, (u32, u32)) {
-    // No game data available: synthesize a checkerboard so the window still shows something.
-    let (w, h) = (256u32, 192u32);
-    let mut data = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let checker = ((x / 16) + (y / 16)) % 2 == 0;
-            let (r, g, b) = if checker { (60, 120, 60) } else { (30, 60, 30) };
-            data.extend_from_slice(&[r, g, b, 255]);
+impl App {
+    fn new(pak_path: Option<PathBuf>) -> Result<Self> {
+        let mut images = HashMap::new();
+        let mut reanim = None;
+        if let Some(pak) = &pak_path {
+            let mut pi = PakInterface::new();
+            pi.add_pak_file(pak)
+                .with_context(|| format!("loading pak {}", pak.display()))?;
+            if let Some(bytes) = pi.read("reanim/SunFlower.reanim") {
+                let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes)
+                    .context("parsing SunFlower.reanim")?;
+                let mut r = Reanimation::new(def);
+                r.play_reanim("anim_idle", ReanimLoopType::Loop, 0, 12.0);
+                reanim = Some(r);
+            }
+            // pre-decode every reanim image the sunflower references
+            if let Some(r) = &reanim {
+                let mut ids: Vec<String> = r
+                    .definition
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+                    .collect();
+                ids.sort();
+                ids.dedup();
+                for id in ids {
+                    if let Some(path) = image_id_to_path(&id) {
+                        if let Some(bytes) = pi.read(&path) {
+                            if let Some(img) = decode_image(&bytes) {
+                                images.insert(id, img);
+                            }
+                        }
+                    }
+                }
+            }
         }
+        Ok(Self {
+            reanim,
+            images,
+            window_state: None,
+            gpu_images: HashMap::new(),
+            frame_counter: 0,
+        })
     }
-    (data, (w, h))
+
 }
 
 impl ApplicationHandler for App {
@@ -146,18 +142,13 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("PvZ Portable (Rust) - M0")
-            .with_inner_size(winit::dpi::LogicalSize::new(800.0f64, 600.0f64));
-        let window = event_loop
-            .create_window(attrs)
-            .expect("create window");
+            .with_title("PvZ Portable (Rust) - M1")
+            .with_inner_size(winit::dpi::LogicalSize::new(CANVAS_W as f64, CANVAS_H as f64));
+        let window = event_loop.create_window(attrs).expect("create window");
 
         let size = window.inner_size();
-        let (w, h) = (size.width, size.height);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let surface = instance
-            .create_surface(window)
-            .expect("create surface");
+        let surface = instance.create_surface(window).expect("create surface");
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -181,55 +172,14 @@ impl ApplicationHandler for App {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
-            width: w.max(1),
-            height: h.max(1),
+            width: size.width.max(1),
+            height: size.height.max(1),
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
-
-        let (img_data, (iw, ih)) = self
-            .image_rgba
-            .take()
-            .unwrap_or_else(load_default_image);
-        let tex_size = wgpu::Extent3d {
-            width: iw,
-            height: ih,
-            depth_or_array_layers: 1,
-        };
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("pak-image"),
-            size: tex_size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &img_data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * iw),
-                rows_per_image: Some(ih),
-            },
-            tex_size,
-        );
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Nearest, // pixel-art crispness
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pvz-shader"),
@@ -301,27 +251,18 @@ impl ApplicationHandler for App {
             multiview_mask: None,
             cache: None,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bind-group"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        });
         let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("quad-vertices"),
-            size: (std::mem::size_of::<Vertex>() * QUAD.len()) as u64,
+            size: (std::mem::size_of::<Vertex>() * 6) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(&QUAD));
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pvz-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         self.window_state = Some(AppWindow {
             surface,
@@ -329,8 +270,8 @@ impl ApplicationHandler for App {
             queue,
             config,
             pipeline,
-            bind_group,
             vertex_buf,
+            sampler,
         });
     }
 
@@ -346,6 +287,15 @@ impl ApplicationHandler for App {
                 state.surface.configure(&state.device, &state.config);
             }
             WindowEvent::RedrawRequested => {
+                self.frame_counter += 1;
+                // advance the animation (~60 fps vs 10 ms logic tick: update on
+                // every 6th redraw approximates 10 Hz — good enough for a demo)
+                if let Some(r) = &mut self.reanim {
+                    if self.frame_counter % 6 == 0 {
+                        r.update();
+                    }
+                }
+
                 let frame = match state.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f) => f,
                     wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -354,9 +304,7 @@ impl ApplicationHandler for App {
                         return;
                     }
                 };
-                let view = frame
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let mut enc = state
                     .device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -364,7 +312,7 @@ impl ApplicationHandler for App {
                     });
                 {
                     let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("clear+quad"),
+                        label: Some("clear+reanim"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &view,
                             depth_slice: None,
@@ -384,10 +332,136 @@ impl ApplicationHandler for App {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    rpass.set_pipeline(&state.pipeline);
-                    rpass.set_bind_group(0, &state.bind_group, &[]);
-                    rpass.set_vertex_buffer(0, state.vertex_buf.slice(..));
-                    rpass.draw(0..6, 0..1);
+
+                    let Some(reanim) = &self.reanim else {
+                        return;
+                    };
+                    let cmds = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+                    // pre-upload any textures first (separate borrows)
+                    for cmd in &cmds {
+                        if let Some(id) = &cmd.image {
+                            if !self.gpu_images.contains_key(id) && self.images.contains_key(id) {
+                                let (data, size) = self.images.get(id).unwrap().clone();
+                                let (iw, ih) = size;
+                                let tex = state.device.create_texture(&wgpu::TextureDescriptor {
+                                    label: Some(id),
+                                    size: wgpu::Extent3d {
+                                        width: iw,
+                                        height: ih,
+                                        depth_or_array_layers: 1,
+                                    },
+                                    mip_level_count: 1,
+                                    sample_count: 1,
+                                    dimension: wgpu::TextureDimension::D2,
+                                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                                    view_formats: &[],
+                                });
+                                state.queue.write_texture(
+                                    wgpu::TexelCopyTextureInfo {
+                                        texture: &tex,
+                                        mip_level: 0,
+                                        origin: wgpu::Origin3d::ZERO,
+                                        aspect: wgpu::TextureAspect::All,
+                                    },
+                                    &data,
+                                    wgpu::TexelCopyBufferLayout {
+                                        offset: 0,
+                                        bytes_per_row: Some(4 * iw),
+                                        rows_per_image: Some(ih),
+                                    },
+                                    wgpu::Extent3d {
+                                        width: iw,
+                                        height: ih,
+                                        depth_or_array_layers: 1,
+                                    },
+                                );
+                                let tex_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                                let bind_group = state.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                    label: Some(id),
+                                    layout: &state.pipeline.get_bind_group_layout(0),
+                                    entries: &[
+                                        wgpu::BindGroupEntry {
+                                            binding: 0,
+                                            resource: wgpu::BindingResource::Sampler(&state.sampler),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 1,
+                                            resource: wgpu::BindingResource::TextureView(&tex_view),
+                                        },
+                                    ],
+                                });
+                                self.gpu_images.insert(
+                                    id.clone(),
+                                    GpuImage { bind_group, size: (iw as f32, ih as f32) },
+                                );
+                            }
+                        }
+                    }
+                    let canvas_scale_x = state.config.width as f32 / CANVAS_W;
+                    let canvas_scale_y = state.config.height as f32 / CANVAS_H;
+                    let origin_x = state.config.width as f32 * 0.5;
+                    let origin_y = state.config.height as f32 * 0.72; // sunflower sits low on the lawn
+
+                    for cmd in &cmds {
+                        let Some(image_id) = &cmd.image else {
+                            continue;
+                        };
+                        // upload+bind the texture (cached)
+                        let gpu = {
+                            // work around the two-borrow: cache lookup through a
+                            // scoped prepare that only touches state
+                            if !self.gpu_images.contains_key(image_id) {
+                                continue; // texture for this frame not decoded yet
+                            }
+                            self.gpu_images.get(image_id).unwrap()
+                        };
+                        let (w, h) = gpu.size;
+                        // pivot: center-bottom of the image in board units (1:1 px)
+                        let half_w = w * 0.5;
+                        // corners in board space: track matrix maps (±half_w, ±h) around pivot
+                        let m = &cmd.matrix;
+                        let corners = [
+                            (-half_w, 0.0),
+                            (half_w, 0.0),
+                            (half_w, -h),
+                            (-half_w, -h),
+                        ];
+                        let mut screen = [(0.0f32, 0.0f32); 4];
+                        for (k, (x, y)) in corners.iter().enumerate() {
+                            let (bx, by) = m.apply(*x, *y);
+                            // board -> canvas: origin + scale
+                            screen[k] = (
+                                origin_x + bx * canvas_scale_x,
+                                origin_y + by * canvas_scale_y,
+                            );
+                        }
+                        let uv = [
+                            [0.0, 1.0],
+                            [1.0, 1.0],
+                            [1.0, 0.0],
+                            [0.0, 0.0],
+                        ];
+                        // two triangles: 0,1,2  0,2,3
+                        let idx = [0usize, 1, 2, 0, 2, 3];
+                        let verts: Vec<Vertex> = idx
+                            .iter()
+                            .map(|&k| Vertex {
+                                pos: [
+                                    screen[k].0 / state.config.width as f32 * 2.0 - 1.0,
+                                    1.0 - screen[k].1 / state.config.height as f32 * 2.0,
+                                ],
+                                uv: uv[k],
+                            })
+                            .collect();
+                        state
+                            .queue
+                            .write_buffer(&state.vertex_buf, 0, bytemuck::cast_slice(&verts));
+                        rpass.set_pipeline(&state.pipeline);
+                        rpass.set_bind_group(0, &gpu.bind_group, &[]);
+                        rpass.set_vertex_buffer(0, state.vertex_buf.slice(..));
+                        rpass.draw(0..6, 0..1);
+                    }
                 }
                 state.queue.submit([enc.finish()]);
                 state.queue.present(frame);
@@ -397,44 +471,36 @@ impl ApplicationHandler for App {
     }
 }
 
-fn parse_args() -> Option<(Option<PathBuf>, Option<PathBuf>)> {
+fn parse_args() -> Option<PathBuf> {
     let mut args = std::env::args().skip(1);
     let mut pak = None;
-    let mut png = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-pak" => pak = args.next().map(PathBuf::from),
-            "-img" => png = args.next().map(PathBuf::from),
             other => {
-                // Bare path ending in .pak is treated as a pak file.
                 if other.to_ascii_lowercase().ends_with(".pak") {
                     pak = Some(PathBuf::from(other));
                 }
             }
         }
     }
-    Some((pak, png))
+    pak
 }
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
-    let (mut pak, png) = parse_args().unwrap_or((None, None));
-    if pak.is_none() {
-        // Default: main.pak next to the executable (C++ resource convention).
-        if let Ok(exe) = std::env::current_exe() {
-            let cand = exe.parent().unwrap().join("main.pak");
-            if cand.is_file() {
-                pak = Some(cand);
-            }
-        }
-    }
+    let pak = parse_args().or_else(|| {
+        // default: main.pak in the current directory (repo layout)
+        let cand = PathBuf::from("main.pak");
+        cand.is_file().then_some(cand)
+    });
     if let Some(p) = &pak {
         tracing::info!(pak = %p.display(), "using pak");
     } else {
-        tracing::info!("no main.pak found; showing synthetic checkerboard");
+        tracing::info!("no main.pak found; window will stay on the clear color");
     }
 
-    let mut app = App::new(pak, png)?;
+    let mut app = App::new(pak)?;
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     Ok(())

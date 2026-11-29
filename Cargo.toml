@@ -19,6 +19,8 @@ license = "LGPL-3.0-or-later"
 [workspace.dependencies]
 # math（M1 reanim 接入时启用）
 # glam = "0.30"
+# xml（reanim/properties/resources 定义解析；流式 reader）
+quick-xml = "0.38"
 # image
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # error handling / logging
@@ -35,7 +37,7 @@ bytemuck = { version = "1", features = ["derive"] }
 # pvz-core = { path = "crates/pvz-core" }
 pvz-asset = { path = "crates/pvz-asset" }
 # reanim / render 在 M1 起被引用时再登记 workspace 依赖
-# pvz-reanim = { path = "crates/pvz-reanim" }
+pvz-reanim = { path = "crates/pvz-reanim" }
 # pvz-render = { path = "crates/pvz-render" }
 
 [profile.dev]
