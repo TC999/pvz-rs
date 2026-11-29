@@ -9,5 +9,3 @@ pvz-debug = []
 do-fix-bugs = []
 
 [dependencies]
-thiserror.workspace = true
-tracing.workspace = true

@@ -5,8 +5,3 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-pvz-core.workspace = true
-pvz-asset.workspace = true
-glam.workspace = true
-thiserror.workspace = true
-tracing.workspace = true

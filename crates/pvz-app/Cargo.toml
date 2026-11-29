@@ -9,9 +9,7 @@ name = "pvz-portable"
 path = "src/main.rs"
 
 [dependencies]
-pvz-core.workspace = true
 pvz-asset.workspace = true
-pvz-render.workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true
 tracing.workspace = true
@@ -20,4 +18,3 @@ winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 image.workspace = true
-dirs = "6"

@@ -4,7 +4,7 @@
 //! PNG given on the command line) and display it centered on a dark background.
 
 use anyhow::{Context, Result};
-use pvz_asset::pak::PakInterface;
+use pvz_asset::PakInterface;
 use std::path::PathBuf;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -12,8 +12,8 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
 /// Runtime state created once the window exists.
+/// The `Window` itself is owned by the `Surface` (`create_surface(window)`).
 struct AppWindow {
-    window: Window,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -21,7 +21,6 @@ struct AppWindow {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     vertex_buf: wgpu::Buffer,
-    img_size: (f32, f32),
 }
 
 /// Fullscreen-triangle-style quad with UVs, positioned by image aspect in the shader.
@@ -66,31 +65,37 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 "#;
 
 struct App {
-    pak: Option<PakInterface>,
     image_rgba: Option<(Vec<u8>, (u32, u32))>,
     window_state: Option<AppWindow>,
 }
 
 impl App {
     fn new(pak_path: Option<PathBuf>, loose_png: Option<PathBuf>) -> Result<Self> {
-        // Resource discovery order (mirrors the C++ loader): explicit -resdir
-        // style arg -> main.pak next to the executable -> loose files.
-        let (pak, image_rgba) = match (pak_path, loose_png) {
-            (_, Some(png)) => (None, Some(load_png_file(&png)?)),
-            (Some(pak), _) => {
+        // Resource discovery order (mirrors the C++ loader): explicit -pak arg
+        // -> main.pak next to the executable -> loose -img file -> checkerboard.
+        let image_rgba = match (pak_path, loose_png) {
+            (_, Some(png)) => Some(load_png_file(&png)?),
+            (Some(pak), None) => {
                 let mut pi = PakInterface::new();
                 pi.add_pak_file(&pak)
                     .with_context(|| format!("loading pak {}", pak.display()))?;
-                // Try a few well-known images inside main.pak.
-                let candidates = [
-                    "images/reanim/zombie_charred.png",
-                    "images/interface/boot_screen.png",
-                    "images/background1.jpg",
-                    "images/seedbank.png",
+                // Try a few well-known images inside main.pak, then fall back to
+                // the first image entry the pak happens to contain.
+                let mut candidates: Vec<String> = vec![
+                    "images/reanim/zombie_charred.png".to_string(),
+                    "images/interface/boot_screen.png".to_string(),
+                    "images/background1.jpg".to_string(),
+                    "images/seedbank.png".to_string(),
                 ];
+                candidates.extend(
+                    pi.records()
+                        .map(|(k, _)| k.clone())
+                        .filter(|k| k.ends_with(".PNG") || k.ends_with(".JPG"))
+                        .take(16),
+                );
                 let mut found = None;
-                for c in candidates {
-                    tracing::info!(candidate = c, "probing pak entry");
+                for c in &candidates {
+                    tracing::info!(candidate = %c, "probing pak entry");
                     if let Some(bytes) = pi.read(c) {
                         if let Some(img) = decode_image(&bytes) {
                             found = Some(img);
@@ -98,12 +103,11 @@ impl App {
                         }
                     }
                 }
-                (Some(pi), found)
+                found
             }
-            (None, None) => (None, None),
+            (None, None) => None,
         };
         Ok(Self {
-            pak,
             image_rgba,
             window_state: None,
         })
@@ -148,21 +152,24 @@ impl ApplicationHandler for App {
             .create_window(attrs)
             .expect("create window");
 
-        let (w, h) = window.inner_size();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let size = window.inner_size();
+        let (w, h) = (size.width, size.height);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
-            .create_surface(&window)
+            .create_surface(window)
             .expect("create surface");
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))
         .expect("no suitable GPU adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("pvz-device"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
         }))
@@ -173,7 +180,8 @@ impl ApplicationHandler for App {
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            width: w.width.max(1),
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: w.max(1),
             height: h.max(1),
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode: caps.alpha_modes[0],
@@ -250,8 +258,8 @@ impl ApplicationHandler for App {
         });
         let pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline-layout"),
-            bind_group_layouts: &[&bgl],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("pvz-pipeline"),
@@ -260,7 +268,7 @@ impl ApplicationHandler for App {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
@@ -275,7 +283,7 @@ impl ApplicationHandler for App {
                             format: wgpu::VertexFormat::Float32x2,
                         },
                     ],
-                }],
+                })],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -290,7 +298,7 @@ impl ApplicationHandler for App {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -316,7 +324,6 @@ impl ApplicationHandler for App {
         queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(&QUAD));
 
         self.window_state = Some(AppWindow {
-            window,
             surface,
             device,
             queue,
@@ -324,7 +331,6 @@ impl ApplicationHandler for App {
             pipeline,
             bind_group,
             vertex_buf,
-            img_size: (iw as f32, ih as f32),
         });
     }
 
@@ -341,8 +347,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let frame = match state.surface.get_current_texture() {
-                    Ok(f) => f,
-                    Err(_) => {
+                    wgpu::CurrentSurfaceTexture::Success(f) => f,
+                    wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                    _ => {
                         state.surface.configure(&state.device, &state.config);
                         return;
                     }
@@ -360,6 +367,7 @@ impl ApplicationHandler for App {
                         label: Some("clear+quad"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &view,
+                            depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -374,6 +382,7 @@ impl ApplicationHandler for App {
                         depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
                     rpass.set_pipeline(&state.pipeline);
                     rpass.set_bind_group(0, &state.bind_group, &[]);
@@ -381,7 +390,7 @@ impl ApplicationHandler for App {
                     rpass.draw(0..6, 0..1);
                 }
                 state.queue.submit([enc.finish()]);
-                frame.present();
+                state.queue.present(frame);
             }
             _ => {}
         }
@@ -409,7 +418,7 @@ fn parse_args() -> Option<(Option<PathBuf>, Option<PathBuf>)> {
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
-    let (pak, png) = parse_args().unwrap_or((None, None));
+    let (mut pak, png) = parse_args().unwrap_or((None, None));
     if pak.is_none() {
         // Default: main.pak next to the executable (C++ resource convention).
         if let Ok(exe) = std::env::current_exe() {
@@ -425,8 +434,8 @@ fn main() -> Result<()> {
         tracing::info!("no main.pak found; showing synthetic checkerboard");
     }
 
-    let app = App::new(pak, png)?;
+    let mut app = App::new(pak, png)?;
     let event_loop = EventLoop::new()?;
-    event_loop.run_app(app)?;
+    event_loop.run_app(&mut app)?;
     Ok(())
 }

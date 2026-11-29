@@ -51,6 +51,7 @@ pub struct PakRecord {
 
 /// Decrypted in-memory image of one .pak file.
 /// // ref: class PakCollection (non-LOW_MEMORY variant: whole file in RAM)
+#[derive(Debug)]
 pub struct PakCollection {
     /// Whole pak file, XOR-decoded.
     pub(super) data: Vec<u8>,
@@ -208,8 +209,8 @@ impl PakInterface {
     /// // ref: PakInterface::AddPakFile
     pub fn add_pak_file(&mut self, path: impl AsRef<Path>) -> Result<(), PakError> {
         let path = path.as_ref();
-        let collection = PakCollection::load(path)?;
-        self.add_pak_bytes(collection, &path.to_string_lossy())
+        let raw = std::fs::read(path)?;
+        self.add_pak_bytes(raw, &path.to_string_lossy())
     }
 
     /// Register a pak from an in-memory encrypted buffer, keyed by a display

@@ -6,6 +6,3 @@ license.workspace = true
 
 # M2 里程碑接入 kira；骨架阶段保持空依赖
 [dependencies]
-pvz-core.workspace = true
-thiserror.workspace = true
-tracing.workspace = true
