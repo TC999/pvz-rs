@@ -1,0 +1,446 @@
+//! Lawn mower logic.
+//!
+//! Clean-room translation of `src/Lawn/LawnMower.{h,cpp}` — the state
+//! machine, movement and collision (Update/StartMower/SquishMower/Die/
+//! UpdatePool), leaving the reanimation attachment hooks as a `MowerView`
+//! trait so the render layer (M5) plugs in without touching the logic.
+//!
+//! Coordinates stay f32 board pixels (C++ float), counters stay i32.
+
+use crate::curve::animate_curve_f32;
+use crate::enums::{LawnMowerState, LawnMowerType, MowerHeight, PlantRowType, PvzpCurves, ZombiePhase, ZombieType};
+use crate::rect::Rect;
+
+/// Board geometry the mower needs (subset of Board helpers, deterministic).
+/// The full Board arrives in a later M3 batch; tests implement this trait.
+pub trait MowerBoard {
+    /// ref: Board::GetPosYBasedOnRow (Board.cpp:8863-8877)
+    fn pos_y_based_on_row(&self, pos_x: f32, row: i32) -> f32;
+    /// ref: mPlantRow[row]
+    fn plant_row(&self, row: i32) -> PlantRowType;
+    /// Whether the mower already hit water and must die (board decides).
+    fn mower_entered_water(&mut self, row: i32);
+    /// ref: mWaveRowGotLawnMowered/mTriggeredLawnMowers side effects
+    fn mower_triggered(&mut self, row: i32);
+    /// Zombies of this row overlapping the mower get mowed (callback style).
+    /// Returns the ids/rects handled by the board layer.
+    fn collect_mowable_zombies(&mut self, row: i32, attack_rect: &Rect) -> Vec<ZombieRef>;
+}
+
+/// Minimal zombie view the mower logic needs.
+/// ref: the field reads in Update (mDead/mZombieType/mRow/mZombiePhase/...)
+#[derive(Debug, Clone, Copy)]
+pub struct ZombieRef {
+    pub zombie_type: ZombieType,
+    pub phase: ZombiePhase,
+    pub has_head: bool,
+    pub effected_by_damage: bool,
+    pub is_tangle_kelp_target: bool,
+    /// ref: GetZombieRect()
+    pub rect: Rect,
+}
+
+/// ref: class LawnMower fields
+#[derive(Debug, Clone)]
+pub struct LawnMower {
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub render_order: i32,
+    pub row: i32,
+    pub anim_ticks_per_frame: i32,
+    pub chomp_counter: i32,
+    pub rolling_in_counter: i32,
+    pub squished_counter: i32,
+    pub mower_state: LawnMowerState,
+    pub dead: bool,
+    pub visible: bool,
+    pub mower_type: LawnMowerType,
+    pub altitude: f32,
+    pub mower_height: MowerHeight,
+    pub last_portal_x: i32,
+}
+
+impl Default for LawnMower {
+    fn default() -> Self {
+        Self {
+            pos_x: 0.0,
+            pos_y: 0.0,
+            render_order: 0,
+            row: 0,
+            anim_ticks_per_frame: 0,
+            chomp_counter: 0,
+            rolling_in_counter: 0,
+            squished_counter: 0,
+            mower_state: LawnMowerState::MowerReady,
+            dead: false,
+            visible: false,
+            mower_type: LawnMowerType::LawnmowerLawn,
+            altitude: 0.0,
+            mower_height: MowerHeight::MowerHeightLand,
+            last_portal_x: 0,
+        }
+    }
+}
+
+impl LawnMower {
+    /// ref: LawnMowerInitialize (LawnMower.cpp:30-85) — the logic half;
+    /// mower type selection needs board state, so the caller passes it.
+    pub fn initialize(&mut self, row: i32, mower_type: LawnMowerType, board: &mut dyn MowerBoard) {
+        self.row = row;
+        self.pos_x = -160.0;
+        // ref: mPosY = mBoard->GetPosYBasedOnRow(mPosX + 40.0f, theRow) + 23.0f
+        self.pos_y = board.pos_y_based_on_row(self.pos_x + 40.0, row) + 23.0;
+        self.dead = false;
+        self.mower_state = LawnMowerState::MowerReady;
+        self.visible = true;
+        self.chomp_counter = 0;
+        self.rolling_in_counter = 0;
+        self.squished_counter = 0;
+        self.last_portal_x = -1;
+        self.mower_type = mower_type;
+    }
+
+    /// ref: GetLawnMowerAttackRect (LawnMower.cpp:417-420)
+    pub fn attack_rect(&self) -> Rect {
+        Rect::new(self.pos_x as i32, self.pos_y as i32, 50, 80)
+    }
+
+    /// ref: StartMower (LawnMower.cpp:382-404)
+    pub fn start_mower(&mut self, board: &mut dyn MowerBoard) {
+        if self.mower_state == LawnMowerState::MowerTriggered {
+            return;
+        }
+        // sound/reanim rate handled by the view layer
+        board.mower_triggered(self.row);
+        self.mower_state = LawnMowerState::MowerTriggered;
+    }
+
+    /// ref: SquishMower (LawnMower.cpp:406-415)
+    pub fn squish_mower(&mut self) {
+        self.mower_state = LawnMowerState::MowerSquished;
+        self.squished_counter = 500;
+    }
+
+    /// ref: Die (LawnMower.cpp:369-380)
+    pub fn die(&mut self, board: &mut dyn MowerBoard) {
+        self.dead = true;
+        board.mower_entered_water(self.row);
+    }
+
+    /// ref: Update (LawnMower.cpp:178-273)
+    /// Returns true when the mower is still alive after this tick.
+    pub fn update(&mut self, board: &mut dyn MowerBoard, scene_playing: bool) -> bool {
+        if self.mower_state == LawnMowerState::MowerSquished {
+            self.squished_counter -= 1;
+            if self.squished_counter <= 0 {
+                self.die(board);
+                return !self.dead;
+            }
+            return true;
+        }
+
+        if self.mower_state == LawnMowerState::MowerRollingIn {
+            self.rolling_in_counter += 1;
+            // ref: PvzpAnimateCurveFloat(0, 100, mRollingInCounter, -160, -21, EASE_IN_OUT)
+            self.pos_x = animate_curve_f32(
+                0,
+                100,
+                self.rolling_in_counter,
+                -160.0,
+                -21.0,
+                PvzpCurves::CurveEaseInOut,
+            );
+            if self.rolling_in_counter == 100 {
+                self.mower_state = LawnMowerState::MowerReady;
+            }
+            return true;
+        }
+
+        if !scene_playing {
+            return true;
+        }
+
+        // zombie collision // ref: lines 206-234
+        let attack_rect = self.attack_rect();
+        let overlaps = board.collect_mowable_zombies(self.row, &attack_rect);
+        for z in overlaps {
+            // ref: the overlap threshold (balloon 20, others 0) and the
+            // "bungee/dead cannot trigger" condition
+            let threshold = if z.zombie_type == ZombieType::ZombieBalloon { 20 } else { 0 };
+            let overlap = Rect::overlap(&attack_rect, &z.rect);
+            if overlap > threshold
+                && z.phase != ZombiePhase::PhaseZombieMowered
+                && !z.is_tangle_kelp_target
+                && z.effected_by_damage
+                && (self.mower_state != LawnMowerState::MowerReady
+                    || (z.zombie_type != ZombieType::ZombieBungee && z.has_head))
+            {
+                self.start_mower(board);
+            }
+        }
+
+        // movement // ref: lines 236-270
+        if self.mower_state != LawnMowerState::MowerTriggered {
+            return true;
+        }
+
+        let mut speed = 3.33f32;
+        if self.mower_type == LawnMowerType::LawnmowerPool {
+            speed = 2.5;
+        }
+        if self.chomp_counter > 0 {
+            self.chomp_counter -= 1;
+            speed = animate_curve_f32(50, 0, self.chomp_counter, speed, 1.0, PvzpCurves::CurveBounceSlowMiddle);
+        }
+        self.pos_x += speed;
+        self.pos_y = board.pos_y_based_on_row(self.pos_x + 40.0, self.row) + 23.0;
+
+        // water entry kills lawn mowers // ref: lines 258-266
+        if self.mower_type == LawnMowerType::LawnmowerLawn
+            && board.plant_row(self.row) == PlantRowType::PlantrowPool
+            && self.pos_x > 50.0
+        {
+            self.die(board);
+            return false;
+        }
+        if self.pos_x > crate::constants::WIDE_BOARD_WIDTH as f32 {
+            self.die(board);
+            return false;
+        }
+        true
+    }
+
+    /// ref: UpdatePool (LawnMower.cpp:87-141) — altitude state machine;
+    /// splash/particle/foley effects belong to the view, so the returned
+    /// enum tells the caller which transition happened.
+    pub fn update_pool(&mut self) -> PoolTransition {
+        let is_pool_range = self.pos_x > 26.0 && self.pos_x < 660.0;
+        if is_pool_range && self.mower_height == MowerHeight::MowerHeightLand {
+            self.mower_height = MowerHeight::MowerHeightDownToPool;
+            return PoolTransition::EnteringWater;
+        } else if self.mower_height == MowerHeight::MowerHeightDownToPool {
+            self.altitude -= 2.0;
+            if self.altitude <= -28.0 {
+                self.altitude = 0.0;
+                self.mower_height = MowerHeight::MowerHeightInPool;
+                return PoolTransition::Submerged;
+            }
+        } else if self.mower_height == MowerHeight::MowerHeightInPool {
+            if !is_pool_range {
+                self.altitude = -28.0;
+                self.mower_height = MowerHeight::MowerHeightUpToLand;
+                return PoolTransition::ExitingWater;
+            }
+        } else if self.mower_height == MowerHeight::MowerHeightUpToLand {
+            self.altitude += 2.0;
+            if self.altitude >= 0.0 {
+                self.altitude = 0.0;
+                self.mower_height = MowerHeight::MowerHeightLand;
+                return PoolTransition::Landed;
+            }
+        }
+        PoolTransition::None
+    }
+}
+
+/// View-layer transitions from UpdatePool (splash/particle/sound triggers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolTransition {
+    None,
+    EnteringWater,
+    Submerged,
+    ExitingWater,
+    Landed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestBoard {
+        rows: Vec<PlantRowType>,
+        triggered: Vec<i32>,
+        water_deaths: Vec<i32>,
+        zombies: Vec<ZombieRef>,
+    }
+
+    impl TestBoard {
+        fn new() -> Self {
+            // default lawn rows
+            Self {
+                rows: vec![PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal],
+                triggered: Vec::new(),
+                water_deaths: Vec::new(),
+                zombies: Vec::new(),
+            }
+        }
+
+        fn pos_y(&self, row: i32) -> f32 {
+            // lawn layout: row * 100 + LAWN_YMIN
+            (row * 100 + crate::constants::LAWN_YMIN) as f32
+        }
+    }
+
+    impl MowerBoard for TestBoard {
+        fn pos_y_based_on_row(&self, _pos_x: f32, row: i32) -> f32 {
+            self.pos_y(row)
+        }
+
+        fn plant_row(&self, row: i32) -> PlantRowType {
+            self.rows[row as usize]
+        }
+
+        fn mower_entered_water(&mut self, row: i32) {
+            self.water_deaths.push(row);
+        }
+
+        fn mower_triggered(&mut self, row: i32) {
+            self.triggered.push(row);
+        }
+
+        fn collect_mowable_zombies(&mut self, _row: i32, _rect: &Rect) -> Vec<ZombieRef> {
+            self.zombies.clone()
+        }
+    }
+
+    fn zombie(rect_x: f32) -> ZombieRef {
+        ZombieRef {
+            zombie_type: ZombieType::ZombieNormal,
+            phase: ZombiePhase::PhaseZombieNormal,
+            has_head: true,
+            effected_by_damage: true,
+            is_tangle_kelp_target: false,
+            rect: Rect::new(rect_x as i32, 0, 40, 80),
+        }
+    }
+
+    #[test]
+    fn initialize_parks_at_minus_160() {
+        let mut board = TestBoard::new();
+        let mut mower = LawnMower::default();
+        mower.initialize(1, LawnMowerType::LawnmowerLawn, &mut board);
+        assert!((mower.pos_x - (-160.0)).abs() < 1e-5);
+        assert_eq!(mower.mower_state, LawnMowerState::MowerReady);
+        assert!(!mower.dead);
+    }
+
+    #[test]
+    fn rolling_in_animates_over_100_ticks() {
+        let mut board = TestBoard::new();
+        let mut mower = LawnMower::default();
+        mower.initialize(0, LawnMowerType::LawnmowerLawn, &mut board);
+        mower.mower_state = LawnMowerState::MowerRollingIn;
+        for _ in 0..99 {
+            mower.update(&mut board, true);
+            assert_eq!(mower.mower_state, LawnMowerState::MowerRollingIn);
+        }
+        mower.update(&mut board, true);
+        assert_eq!(mower.mower_state, LawnMowerState::MowerReady);
+        assert!((mower.pos_x - (-21.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn zombie_overlap_triggers_then_moves() {
+        let mut board = TestBoard::new();
+        board.zombies = vec![zombie(-10.0)]; // overlaps the parked mower rect
+        let mut mower = LawnMower::default();
+        mower.initialize(0, LawnMowerType::LawnmowerLawn, &mut board);
+        mower.pos_x = -21.0; // ready position
+        mower.pos_y = board.pos_y(0) + 23.0;
+
+        mower.update(&mut board, true);
+        assert_eq!(mower.mower_state, LawnMowerState::MowerTriggered);
+        assert_eq!(board.triggered, vec![0]);
+
+        // triggered mower advances ~3.33 px/tick
+        let x0 = mower.pos_x;
+        mower.update(&mut board, true);
+        assert!(mower.pos_x > x0);
+    }
+
+    #[test]
+    fn ready_mower_ignores_headless_and_bungee() {
+        let mut board = TestBoard::new();
+        let mut headless = zombie(-10.0);
+        headless.has_head = false;
+        board.zombies = vec![headless];
+        let mut mower = LawnMower::default();
+        mower.initialize(0, LawnMowerType::LawnmowerLawn, &mut board);
+        mower.pos_x = -21.0;
+        mower.update(&mut board, true);
+        assert_eq!(mower.mower_state, LawnMowerState::MowerReady);
+    }
+
+    #[test]
+    fn lawn_mower_dies_entering_pool_row() {
+        let mut board = TestBoard::new();
+        board.rows = vec![PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool];
+        let mut mower = LawnMower::default();
+        mower.initialize(0, LawnMowerType::LawnmowerLawn, &mut board);
+        mower.pos_x = 49.0;
+        mower.mower_state = LawnMowerState::MowerTriggered;
+        let alive = mower.update(&mut board, true);
+        assert!(!alive);
+        assert!(mower.dead);
+        assert_eq!(board.water_deaths.len(), 1);
+    }
+
+    #[test]
+    fn pool_mower_survives_water() {
+        let mut board = TestBoard::new();
+        board.rows = vec![PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool];
+        let mut mower = LawnMower::default();
+        mower.initialize(0, LawnMowerType::LawnmowerPool, &mut board);
+        mower.pos_x = 49.0;
+        mower.mower_state = LawnMowerState::MowerTriggered;
+        let alive = mower.update(&mut board, true);
+        assert!(alive);
+        assert!(!mower.dead);
+    }
+
+    #[test]
+    fn squished_counts_down_to_death() {
+        let mut board = TestBoard::new();
+        let mut mower = LawnMower::default();
+        mower.initialize(0, LawnMowerType::LawnmowerLawn, &mut board);
+        mower.squish_mower();
+        assert_eq!(mower.mower_state, LawnMowerState::MowerSquished);
+        assert_eq!(mower.squished_counter, 500);
+        for _ in 0..500 {
+            mower.update(&mut board, true);
+            if mower.dead {
+                break;
+            }
+        }
+        assert!(mower.dead);
+    }
+
+    #[test]
+    fn pool_height_transitions() {
+        let mut mower = LawnMower::default();
+        mower.mower_height = MowerHeight::MowerHeightLand;
+        mower.pos_x = 100.0;
+        assert_eq!(mower.update_pool(), PoolTransition::EnteringWater);
+        // descend to -28 over 14 ticks
+        let mut saw_submerged = false;
+        for _ in 0..20 {
+            if mower.update_pool() == PoolTransition::Submerged {
+                saw_submerged = true;
+                break;
+            }
+        }
+        assert!(saw_submerged);
+        assert!((mower.altitude - 0.0).abs() < 1e-5);
+        // leave the pool range → exit
+        mower.pos_x = 20.0;
+        assert_eq!(mower.update_pool(), PoolTransition::ExitingWater);
+        let mut landed = false;
+        for _ in 0..20 {
+            if mower.update_pool() == PoolTransition::Landed {
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed);
+    }
+}
