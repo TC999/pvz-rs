@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# M2 里程碑接入 kira；骨架阶段保持空依赖
+# M2：headless 音频决策层（foley 映射 + Music 状态机）。
+# kira 实时输出在 pvz-app 接入声音设备时加入（M5 前）。
 [dependencies]
