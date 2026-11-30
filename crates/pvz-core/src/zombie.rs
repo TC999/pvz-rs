@@ -1,0 +1,739 @@
+//! Zombie damage pipeline (layered health: flying → shield → helm → body).
+//!
+//! Clean-room translation of the damage half of `src/Lawn/Zombie.cpp`:
+//! `TakeDamage` (7970-7997), `TakeShieldDamage` (7600-7664),
+//! `TakeHelmDamage` (7717-7801), `TakeFlyingDamage` (7803-7819),
+//! `TakeBodyDamage` (7821-7968), `EffectedByDamage` (8081-8174),
+//! `IsDeadOrDying` (9617-9624), `CanBeChilled`/`CanBeFrozen` (8032-8079),
+//! damage-index helpers (5797-5857). View overrides (image swaps,
+//! particles, sounds) surface as events; health logic is exact.
+
+use crate::constants::WIDE_BOARD_WIDTH;
+use crate::enums::{
+    DamageFlags as CppDamageFlag, DamageRangeFlags, HelmType, ShieldType, ZombiePhase, ZombieType,
+    ZombieHeight,
+};
+use crate::rect::Rect;
+
+/// ref: enum DamageFlags bit helpers (u32 like the C++ uint)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ZombieDamageFlags(pub u32);
+
+impl ZombieDamageFlags {
+    pub fn has(&self, flag: CppDamageFlag) -> bool {
+        self.0 & (1 << flag as u32) != 0
+    }
+
+    pub fn set(&mut self, flag: CppDamageFlag) {
+        self.0 |= 1 << flag as u32;
+    }
+}
+
+/// ref: enum DamageRangeFlags bit helpers
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DamageRangeBits(pub u32);
+
+impl DamageRangeBits {
+    pub fn has(&self, flag: DamageRangeFlags) -> bool {
+        self.0 & (1 << flag as u32) != 0
+    }
+
+    pub fn with(mut self, flag: DamageRangeFlags) -> Self {
+        self.0 |= 1 << flag as u32;
+        self
+    }
+}
+
+/// Events the damage pipeline emits for the view/sound layers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZombieDamageEvent {
+    ShieldHitSound,
+    /// helm dropped (traffic cone/pail/football/digger/bobsled crash)
+    HelmDropped(HelmType),
+    /// shield gone (door/newspaper/ladder)
+    ShieldDropped(ShieldType),
+    /// flyer landed (balloon popped)
+    FlyerLanded,
+    /// body health hit 0 → death anim + loot
+    Died,
+    /// boss threshold explosion // ref: BOSS_FLASH_HEALTH_FRACTION
+    BossThresholdExplosion,
+}
+
+/// ref: class Zombie — the health/phase subset the damage pipeline uses
+#[derive(Debug, Clone)]
+pub struct Zombie {
+    pub zombie_type: ZombieType,
+    pub zombie_phase: ZombiePhase,
+    pub zombie_height: ZombieHeight,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub vel_x: f32,
+    pub row: i32,
+    pub altitude: f32,
+    pub dead: bool,
+    pub has_head: bool,
+    pub has_arm: bool,
+    pub has_object: bool,
+    pub in_pool: bool,
+    pub on_high_ground: bool,
+    pub is_eating: bool,
+    pub mind_controlled: bool,
+    pub body_health: i32,
+    pub body_max_health: i32,
+    pub helm_type: HelmType,
+    pub helm_health: i32,
+    pub helm_max_health: i32,
+    pub shield_type: ShieldType,
+    pub shield_health: i32,
+    pub shield_max_health: i32,
+    pub flying_health: i32,
+    pub flying_max_health: i32,
+    pub just_got_shot_counter: i32,
+    pub shield_just_got_shot_counter: i32,
+    pub shield_recoil_counter: i32,
+    pub chilled_counter: i32,
+    pub buttered_counter: i32,
+    pub target_col: i32,
+    /// width/height for GetZombieRect
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Zombie {
+    /// ref: IsDeadOrDying (9617-9624)
+    pub fn is_dead_or_dying(&self) -> bool {
+        self.dead
+            || self.zombie_phase == ZombiePhase::PhaseZombieDying
+            || self.zombie_phase == ZombiePhase::PhaseZombieBurned
+            || self.zombie_phase == ZombiePhase::PhaseZombieMowered
+    }
+
+    /// ref: IsFlying — balloon in the damage-pipeline context
+    pub fn is_flying(&self) -> bool {
+        self.zombie_type == ZombieType::ZombieBalloon
+    }
+
+    /// ref: GetZombieRect — the plain body rect used in damage scans
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.pos_x as i32, self.pos_y as i32, self.width, self.height)
+    }
+
+    /// ref: GetHelmDamageIndex (5797-5810)
+    pub fn helm_damage_index(&self) -> i32 {
+        if self.helm_health < self.helm_max_health / 3 {
+            return 2;
+        }
+        if self.helm_health < self.helm_max_health * 2 / 3 {
+            return 1;
+        }
+        0
+    }
+
+    /// ref: GetBodyDamageIndex (5812-5842) — boss uses 1/2 and 4/5 thresholds
+    pub fn body_damage_index(&self) -> i32 {
+        if self.zombie_type == ZombieType::ZombieBoss {
+            if self.body_health < self.body_max_health / 2 {
+                return 2;
+            }
+            if self.body_health < self.body_max_health * 4 / 5 {
+                return 1;
+            }
+            return 0;
+        }
+        if self.body_health < self.body_max_health / 3 {
+            return 2;
+        }
+        if self.body_health < self.body_max_health * 2 / 3 {
+            return 1;
+        }
+        0
+    }
+
+    /// ref: GetShieldDamageIndex (5844-5857)
+    pub fn shield_damage_index(&self) -> i32 {
+        if self.shield_health < self.shield_max_health / 3 {
+            return 2;
+        }
+        if self.shield_health < self.shield_max_health * 2 / 3 {
+            return 1;
+        }
+        0
+    }
+
+    /// ref: EffectedByDamage (8081-8174)
+    pub fn effected_by_damage(&self, range_flags: DamageRangeBits) -> bool {
+        if !range_flags.has(DamageRangeFlags::DamagesDying) && self.is_dead_or_dying() {
+            return false;
+        }
+
+        // ref: 8088-8098 — mind-controlled zombies take only mind-control damage
+        if range_flags.has(DamageRangeFlags::DamagesOnlyMindcontrolled) {
+            if !self.mind_controlled {
+                return false;
+            }
+        } else if self.mind_controlled {
+            return false;
+        }
+
+        // bungee only hittable at the bottom // ref: 8100-8103
+        if self.zombie_type == ZombieType::ZombieBungee
+            && self.zombie_phase != ZombiePhase::PhaseBungeeAtBottom
+            && self.zombie_phase != ZombiePhase::PhaseBungeeGrabbing
+        {
+            return false;
+        }
+
+        // airdrop protection // ref: 8105-8108
+        if self.zombie_height == ZombieHeight::HeightGettingBungeeDropped {
+            return false;
+        }
+
+        // boss head windows // ref: 8110-8128 (the anim-time halves are view
+        // state; the phase gate is the logic-visible rule)
+        if self.zombie_type == ZombieType::ZombieBoss
+            && self.zombie_phase != ZombiePhase::PhaseBossHeadIdleBeforeSpit
+            && self.zombie_phase != ZombiePhase::PhaseBossHeadIdleAfterSpit
+            && self.zombie_phase != ZombiePhase::PhaseBossHeadSpit
+        {
+            return false;
+        }
+
+        // bobsled: while the sled exists only the lead zombie is hittable
+        // ref: 8130-8133 (has_object == sled present for the team members)
+        if self.zombie_type == ZombieType::ZombieBobsled && self.has_object {
+            return false;
+        }
+
+        // off-ground phases need DAMAGES_OFF_GROUND // ref: 8135-8149
+        if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhasePolevaulterInVault
+                | ZombiePhase::PhaseImpGettingThrown
+                | ZombiePhase::PhaseDiggerRising
+                | ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe
+                | ZombiePhase::PhaseDiggerRiseWithoutAxe
+                | ZombiePhase::PhaseDolphinIntoPool
+                | ZombiePhase::PhaseDolphinInJump
+                | ZombiePhase::PhaseSnorkelIntoPool
+                | ZombiePhase::PhaseBalloonPopping
+                | ZombiePhase::PhaseRisingFromGrave
+                | ZombiePhase::PhaseBobsledCrashing
+                | ZombiePhase::PhaseDancerRising
+        ) {
+            return range_flags.has(DamageRangeFlags::DamagesOffGround);
+        }
+
+        // off-board except bobsled // ref: 8151-8154
+        if self.zombie_type != ZombieType::ZombieBobsled && self.rect().x > WIDE_BOARD_WIDTH {
+            return false;
+        }
+
+        let submerged = self.zombie_type == ZombieType::ZombieSnorkel
+            && self.in_pool
+            && !self.is_eating;
+        if range_flags.has(DamageRangeFlags::DamagesSubmerged) && submerged {
+            return true;
+        }
+
+        let underground = self.zombie_phase == ZombiePhase::PhaseDiggerTunneling;
+        if range_flags.has(DamageRangeFlags::DamagesUnderground) && underground {
+            return true;
+        }
+
+        if range_flags.has(DamageRangeFlags::DamagesFlying) && self.is_flying() {
+            return true;
+        }
+
+        range_flags.has(DamageRangeFlags::DamagesGround)
+            && !self.is_flying()
+            && !submerged
+            && !underground
+    }
+
+    /// ref: CanBeChilled (8032-8056)
+    pub fn can_be_chilled(&self) -> bool {
+        if self.zombie_type == ZombieType::ZombieZamboni || self.is_bobsled_team_with_sled() {
+            return false;
+        }
+        if self.is_dead_or_dying() {
+            return false;
+        }
+        if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhaseDiggerTunneling
+                | ZombiePhase::PhaseDiggerRising
+                | ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe
+                | ZombiePhase::PhaseDiggerRiseWithoutAxe
+                | ZombiePhase::PhaseRisingFromGrave
+                | ZombiePhase::PhaseDancerRising
+        ) {
+            return false;
+        }
+        if self.mind_controlled {
+            return false;
+        }
+        self.zombie_type != ZombieType::ZombieBoss
+            || matches!(
+                self.zombie_phase,
+                ZombiePhase::PhaseBossHeadIdleBeforeSpit
+                    | ZombiePhase::PhaseBossHeadIdleAfterSpit
+                    | ZombiePhase::PhaseBossHeadSpit
+            )
+    }
+
+    /// ref: CanBeFrozen (8058-8079)
+    pub fn can_be_frozen(&self) -> bool {
+        if !self.can_be_chilled() {
+            return false;
+        }
+        if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhasePolevaulterInVault
+                | ZombiePhase::PhaseDolphinIntoPool
+                | ZombiePhase::PhaseDolphinInJump
+                | ZombiePhase::PhaseSnorkelIntoPool
+                | ZombiePhase::PhaseImpGettingThrown
+                | ZombiePhase::PhaseImpLanding
+                | ZombiePhase::PhaseBobsledCrashing
+                | ZombiePhase::PhaseJackInTheBoxPopping
+                | ZombiePhase::PhaseSquashRising
+                | ZombiePhase::PhaseSquashFalling
+                | ZombiePhase::PhaseSquashDoneFalling
+        ) || self.is_flying()
+            || self.is_bouncing_pogo()
+        {
+            return false;
+        }
+        self.zombie_type != ZombieType::ZombieBungee
+            || self.zombie_phase == ZombiePhase::PhaseBungeeAtBottom
+    }
+
+    /// ref: IsBouncingPogo (Zombie.cpp:1425-1428) — an inclusive phase-range
+    /// check (PHASE_POGO_BOUNCING..=PHASE_POGO_FORWARD_BOUNCE_7)
+    pub fn is_bouncing_pogo(&self) -> bool {
+        let phase = self.zombie_phase as i32;
+        (ZombiePhase::PhasePogoBouncing as i32..=ZombiePhase::PhasePogoForwardBounce7 as i32)
+            .contains(&phase)
+    }
+
+    /// ref: IsBobsledTeamWithSled — the team member still carrying the sled
+    pub fn is_bobsled_team_with_sled(&self) -> bool {
+        self.zombie_type == ZombieType::ZombieBobsled && self.has_object
+    }
+
+    /// ref: TakeDamage (Zombie.cpp:7970-7997) — the layered pipeline:
+    /// flying → shield → helm → body.
+    pub fn take_damage(&mut self, damage: i32, flags: ZombieDamageFlags) -> Vec<ZombieDamageEvent> {
+        let mut events = Vec::new();
+        // jack-in-the-box popping zombies are immune; so are dead/dying ones
+        if self.zombie_phase == ZombiePhase::PhaseJackInTheBoxPopping || self.is_dead_or_dying() {
+            return events;
+        }
+
+        let mut remaining = damage;
+
+        // balloon flyers take damage on the balloon first
+        if self.is_flying() {
+            remaining = self.take_flying_damage(remaining, flags, &mut events);
+        }
+        if remaining > 0 && self.shield_type != ShieldType::ShieldtypeNone && !flags.has(CppDamageFlag::DamageBypassesShield) {
+            remaining = self.take_shield_damage(remaining, flags, &mut events);
+            // ref: 7984-7987 — HITS_SHIELD_AND_BODY also applies the full
+            // damage to the body again
+            if flags.has(CppDamageFlag::DamageHitsShieldAndBody) {
+                remaining = damage;
+            }
+        }
+        if remaining > 0 && self.helm_type != HelmType::HelmtypeNone {
+            remaining = self.take_helm_damage(remaining, flags, &mut events);
+        }
+        if remaining > 0 {
+            self.take_body_damage(remaining, flags, &mut events);
+        }
+        events
+    }
+
+    /// ref: TakeShieldDamage (7600-7664)
+    fn take_shield_damage(
+        &mut self,
+        damage: i32,
+        flags: ZombieDamageFlags,
+        events: &mut Vec<ZombieDamageEvent>,
+    ) -> i32 {
+        if !flags.has(CppDamageFlag::DamageDoesntCauseFlash) {
+            self.shield_just_got_shot_counter = 25;
+            self.just_got_shot_counter = self.just_got_shot_counter.max(0);
+        }
+
+        if !flags.has(CppDamageFlag::DamageDoesntCauseFlash)
+            && !flags.has(CppDamageFlag::DamageHitsShieldAndBody)
+        {
+            self.shield_recoil_counter = 12;
+            if self.shield_type == ShieldType::ShieldtypeDoor
+                || self.shield_type == ShieldType::ShieldtypeLadder
+            {
+                events.push(ZombieDamageEvent::ShieldHitSound);
+            }
+        }
+
+        let actual = self.shield_health.min(damage);
+        let remaining = damage - actual;
+        self.shield_health -= actual;
+        if self.shield_health == 0 {
+            // ref: DropShield — image overrides are view effects
+            let dropped = self.shield_type;
+            self.shield_type = ShieldType::ShieldtypeNone;
+            events.push(ZombieDamageEvent::ShieldDropped(dropped));
+            return remaining;
+        }
+        remaining
+    }
+
+    /// ref: TakeHelmDamage (7717-7801)
+    fn take_helm_damage(
+        &mut self,
+        damage: i32,
+        flags: ZombieDamageFlags,
+        events: &mut Vec<ZombieDamageEvent>,
+    ) -> i32 {
+        if !flags.has(CppDamageFlag::DamageDoesntCauseFlash) {
+            self.just_got_shot_counter = 25;
+        }
+
+        let actual = self.helm_health.min(damage);
+        let remaining = damage - actual;
+        self.helm_health -= actual;
+        // freeze flag chills // ref: 7728-7731
+        if flags.has(CppDamageFlag::DamageFreeze) {
+            self.apply_chill(false);
+        }
+        if self.helm_health == 0 {
+            let dropped = self.helm_type;
+            // ref: DropHelm (7666-7715) — bobsled crash for HELMTYPE_BOBSLED
+            self.helm_type = HelmType::HelmtypeNone;
+            events.push(ZombieDamageEvent::HelmDropped(dropped));
+            return remaining;
+        }
+        remaining
+    }
+
+    /// ref: TakeFlyingDamage (7803-7819)
+    fn take_flying_damage(
+        &mut self,
+        damage: i32,
+        flags: ZombieDamageFlags,
+        events: &mut Vec<ZombieDamageEvent>,
+    ) -> i32 {
+        if !flags.has(CppDamageFlag::DamageDoesntCauseFlash) {
+            self.just_got_shot_counter = 25;
+        }
+        let actual = self.flying_health.min(damage);
+        let remaining = damage - actual;
+        self.flying_health -= actual;
+        if self.flying_health == 0 {
+            // ref: LandFlyer — the balloon pops and the zombie lands
+            self.zombie_phase = ZombiePhase::PhaseBalloonPopping;
+            self.zombie_type = ZombieType::ZombieNormal;
+            events.push(ZombieDamageEvent::FlyerLanded);
+        }
+        remaining
+    }
+
+    /// ref: TakeBodyDamage (7821-7968)
+    fn take_body_damage(
+        &mut self,
+        damage: i32,
+        flags: ZombieDamageFlags,
+        events: &mut Vec<ZombieDamageEvent>,
+    ) {
+        if !flags.has(CppDamageFlag::DamageDoesntCauseFlash) {
+            self.just_got_shot_counter = 25;
+        }
+        if flags.has(CppDamageFlag::DamageFreeze) {
+            self.apply_chill(false);
+        }
+
+        let health_origin = self.body_health;
+        self.body_health -= damage;
+
+        // boss never dies from body damage — clamps to 1 // ref: 7952-7955
+        if self.zombie_type == ZombieType::ZombieBoss {
+            // ref: 7945-7950 — the threshold explosion
+            let threshold = self.body_max_health / BOSS_FLASH_HEALTH_FRACTION;
+            if health_origin >= threshold && self.body_health < threshold {
+                events.push(ZombieDamageEvent::BossThresholdExplosion);
+            }
+            if self.body_health <= 0 {
+                self.body_health = 1;
+            }
+            return;
+        }
+
+        if self.body_health <= 0 {
+            self.body_health = 0;
+            // ref: PlayDeathAnim + DropLoot — view/board side effects
+            events.push(ZombieDamageEvent::Died);
+        }
+    }
+
+    /// ref: ApplyChill — chilled counter set (exact durations live in Update)
+    fn apply_chill(&mut self, from_ice: bool) {
+        if self.can_be_chilled() {
+            self.chilled_counter = self.chilled_counter.max(if from_ice { 1000 } else { 200 });
+        }
+    }
+}
+
+/// ref: BOSS_FLASH_HEALTH_FRACTION — the explosion threshold divisor
+const BOSS_FLASH_HEALTH_FRACTION: i32 = 2;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain_zombie() -> Zombie {
+        Zombie {
+            zombie_type: ZombieType::ZombieNormal,
+            zombie_phase: ZombiePhase::PhaseZombieNormal,
+            zombie_height: ZombieHeight::HeightZombieNormal,
+            pos_x: 400.0,
+            pos_y: 80.0,
+            vel_x: 0.0,
+            row: 0,
+            altitude: 0.0,
+            dead: false,
+            has_head: true,
+            has_arm: true,
+            has_object: false,
+            in_pool: false,
+            on_high_ground: false,
+            is_eating: false,
+            mind_controlled: false,
+            body_health: 200,
+            body_max_health: 200,
+            helm_type: HelmType::HelmtypeNone,
+            helm_health: 0,
+            helm_max_health: 0,
+            shield_type: ShieldType::ShieldtypeNone,
+            shield_health: 0,
+            shield_max_health: 0,
+            flying_health: 0,
+            flying_max_health: 0,
+            just_got_shot_counter: 0,
+            shield_just_got_shot_counter: 0,
+            shield_recoil_counter: 0,
+            chilled_counter: 0,
+            buttered_counter: 0,
+            target_col: -1,
+            width: 40,
+            height: 80,
+        }
+    }
+
+    #[test]
+    fn damage_layers_in_order_flying_shield_helm_body() {
+        // balloon zombie with door shield and pail helm
+        let mut z = plain_zombie();
+        z.zombie_type = ZombieType::ZombieBalloon;
+        z.flying_health = 50;
+        z.flying_max_health = 50;
+        z.shield_type = ShieldType::ShieldtypeDoor;
+        z.shield_health = 1100;
+        z.shield_max_health = 1100;
+        z.helm_type = HelmType::HelmtypePail;
+        z.helm_health = 1100;
+        z.helm_max_health = 1100;
+
+        let events = z.take_damage(30, ZombieDamageFlags::default());
+        // flying took all 30: nothing else damaged yet
+        assert_eq!(z.flying_health, 20);
+        assert_eq!(z.shield_health, 1100);
+        assert_eq!(z.body_health, 200);
+        assert!(!events.contains(&ZombieDamageEvent::FlyerLanded));
+
+        // more damage pops the balloon then moves down the layers
+        let events = z.take_damage(40, ZombieDamageFlags::default());
+        assert!(events.contains(&ZombieDamageEvent::FlyerLanded));
+        // balloon had 20 → absorbed, remaining 20 → shield
+        assert_eq!(z.shield_health, 1080);
+        assert_eq!(z.body_health, 200);
+    }
+
+    #[test]
+    fn bypass_shield_skips_to_helm() {
+        let mut z = plain_zombie();
+        z.shield_type = ShieldType::ShieldtypeDoor;
+        z.shield_health = 1100;
+        z.shield_max_health = 1100;
+        z.helm_type = HelmType::HelmtypeTrafficCone;
+        z.helm_health = 100;
+        z.helm_max_health = 100;
+
+        let mut flags = ZombieDamageFlags::default();
+        flags.set(CppDamageFlag::DamageBypassesShield);
+        let _ = z.take_damage(40, flags);
+        assert_eq!(z.shield_health, 1100);
+        assert_eq!(z.helm_health, 60);
+    }
+
+    #[test]
+    fn hits_shield_and_body_applies_twice() {
+        // ref: 7984-7987 — melon splash: full damage to shield AND body
+        let mut z = plain_zombie();
+        z.shield_type = ShieldType::ShieldtypeDoor;
+        z.shield_health = 1100;
+        z.shield_max_health = 1100;
+
+        let mut flags = ZombieDamageFlags::default();
+        flags.set(CppDamageFlag::DamageHitsShieldAndBody);
+        let _ = z.take_damage(80, flags);
+        assert_eq!(z.shield_health, 1020);
+        assert_eq!(z.body_health, 120);
+    }
+
+    #[test]
+    fn helm_drop_gates_damage() {
+        let mut z = plain_zombie();
+        z.helm_type = HelmType::HelmtypeTrafficCone;
+        z.helm_health = 30;
+        z.helm_max_health = 30;
+        let events = z.take_damage(30, ZombieDamageFlags::default());
+        assert_eq!(z.helm_type, HelmType::HelmtypeNone);
+        assert!(events.contains(&ZombieDamageEvent::HelmDropped(HelmType::HelmtypeTrafficCone)));
+        assert_eq!(z.body_health, 200);
+
+        // next hit reaches the body
+        let _ = z.take_damage(10, ZombieDamageFlags::default());
+        assert_eq!(z.body_health, 190);
+    }
+
+    #[test]
+    fn body_death_emits_died_event() {
+        let mut z = plain_zombie();
+        let events = z.take_damage(200, ZombieDamageFlags::default());
+        assert!(events.contains(&ZombieDamageEvent::Died));
+        assert_eq!(z.body_health, 0);
+    }
+
+    #[test]
+    fn dead_zombies_immune() {
+        let mut z = plain_zombie();
+        z.dead = true;
+        let events = z.take_damage(200, ZombieDamageFlags::default());
+        assert!(events.is_empty());
+        assert_eq!(z.body_health, 200);
+    }
+
+    #[test]
+    fn boss_body_health_clamps_at_one() {
+        let mut z = plain_zombie();
+        z.zombie_type = ZombieType::ZombieBoss;
+        z.body_health = 40000;
+        z.body_max_health = 40000;
+        let events = z.take_damage(40000, ZombieDamageFlags::default());
+        assert_eq!(z.body_health, 1);
+        assert!(!events.contains(&ZombieDamageEvent::Died));
+    }
+
+    #[test]
+    fn effected_by_damage_ground_defaults() {
+        let mut z = plain_zombie();
+        let flags = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
+        assert!(z.effected_by_damage(flags));
+        // dead: not hittable without DAMAGES_DYING
+        z.dead = true;
+        assert!(!z.effected_by_damage(flags));
+        assert!(z.effected_by_damage(flags.with(DamageRangeFlags::DamagesDying)));
+    }
+
+    #[test]
+    fn snorkel_submerged_only_hittable_with_flag() {
+        let mut z = plain_zombie();
+        z.zombie_type = ZombieType::ZombieSnorkel;
+        z.in_pool = true;
+        let ground = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
+        assert!(!z.effected_by_damage(ground));
+        assert!(z.effected_by_damage(ground.with(DamageRangeFlags::DamagesSubmerged)));
+        // an eating snorkel surfaces → hittable by ground damage
+        z.is_eating = true;
+        assert!(z.effected_by_damage(ground));
+    }
+
+    #[test]
+    fn digger_tunneling_needs_underground_flag() {
+        let mut z = plain_zombie();
+        z.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
+        let ground = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
+        assert!(!z.effected_by_damage(ground));
+        assert!(z.effected_by_damage(ground.with(DamageRangeFlags::DamagesUnderground)));
+    }
+
+    #[test]
+    fn balloon_flying_needs_flying_flag() {
+        let mut z = plain_zombie();
+        z.zombie_type = ZombieType::ZombieBalloon;
+        let ground = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
+        assert!(!z.effected_by_damage(ground));
+        assert!(z.effected_by_damage(ground.with(DamageRangeFlags::DamagesFlying)));
+    }
+
+    #[test]
+    fn pole_vaulting_needs_off_ground_flag() {
+        let mut z = plain_zombie();
+        z.zombie_type = ZombieType::ZombiePolevaulter;
+        z.zombie_phase = ZombiePhase::PhasePolevaulterInVault;
+        let ground = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
+        assert!(!z.effected_by_damage(ground));
+        assert!(z.effected_by_damage(ground.with(DamageRangeFlags::DamagesOffGround)));
+    }
+
+    #[test]
+    fn mind_controlled_excluded_from_normal_damage() {
+        let mut z = plain_zombie();
+        z.mind_controlled = true;
+        let ground = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
+        assert!(!z.effected_by_damage(ground));
+    }
+
+    #[test]
+    fn bungee_only_hittable_at_bottom() {
+        let mut z = plain_zombie();
+        z.zombie_type = ZombieType::ZombieBungee;
+        z.zombie_phase = ZombiePhase::PhaseBungeeDiving;
+        let ground = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
+        assert!(!z.effected_by_damage(ground));
+        z.zombie_phase = ZombiePhase::PhaseBungeeAtBottom;
+        assert!(z.effected_by_damage(ground));
+    }
+
+    #[test]
+    fn freeze_and_chill_gates() {
+        let z = plain_zombie();
+        assert!(z.can_be_chilled());
+        assert!(z.can_be_frozen());
+        // bobsled team with sled can't be chilled
+        let mut sled = plain_zombie();
+        sled.zombie_type = ZombieType::ZombieBobsled;
+        sled.has_object = true;
+        assert!(!sled.can_be_chilled());
+        // pogo bouncing can't be frozen
+        let mut pogo = plain_zombie();
+        pogo.zombie_type = ZombieType::ZombiePogo;
+        pogo.zombie_phase = ZombiePhase::PhasePogoBouncing;
+        assert!(!pogo.can_be_frozen());
+        assert!(pogo.is_bouncing_pogo());
+    }
+
+    #[test]
+    fn damage_indexes_progress() {
+        let mut z = plain_zombie();
+        z.helm_health = 1100;
+        z.helm_max_health = 1100;
+        assert_eq!(z.helm_damage_index(), 0);
+        z.helm_health = 400; // < 2/3
+        assert_eq!(z.helm_damage_index(), 1);
+        z.helm_health = 300; // < 1/3
+        assert_eq!(z.helm_damage_index(), 2);
+    }
+}

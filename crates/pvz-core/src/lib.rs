@@ -12,5 +12,6 @@ pub mod plant_table;
 pub mod projectile;
 pub mod rect;
 pub mod rng;
+pub mod zombie;
 
 // ref: 整个 src/Lawn 游戏逻辑层将在此 crate 落地（M3）
