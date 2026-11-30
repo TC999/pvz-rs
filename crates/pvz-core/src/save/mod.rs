@@ -8,6 +8,7 @@
 pub mod board_base;
 pub mod board_save;
 pub mod datasync;
+pub mod entity;
 pub mod player;
 pub mod profile;
 pub mod v4;

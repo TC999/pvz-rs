@@ -4382,11 +4382,15 @@ enum_value!(
     DrawVariation,
     GardenType,
     GridSquareType,
+    HelmType,
     PlantRowType,
     PottedPlantAge,
     PottedPlantNeed,
     SeedType,
+    ShieldType,
     TutorialState,
+    ZombieHeight,
+    ZombiePhase,
     ZombieType,
 );
 

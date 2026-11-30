@@ -114,7 +114,10 @@ impl<T> DataArray<T> {
     /// ref: DataArrayAlloc (lines 161-180)
     pub fn alloc(&mut self, value: T) -> Result<DataArrayId, DataArrayError> {
         if self.size >= self.max_size {
-            return Err(DataArrayError::Full { name: self.name, max_size: self.max_size });
+            return Err(DataArrayError::Full {
+                name: self.name,
+                max_size: self.max_size,
+            });
         }
 
         let mut next = self.max_used_count;
@@ -221,16 +224,86 @@ impl<T> DataArray<T> {
         let max = self.max_used_count;
         (0..max)
             .map(|i| (i, self.items[i as usize].as_ref()))
-            .filter_map(move |(i, v)| {
-                v.map(|t| (DataArrayId(self.ids[i as usize]), t))
-            })
+            .filter_map(move |(i, v)| v.map(|t| (DataArrayId(self.ids[i as usize]), t)))
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (DataArrayId, &mut T)> {
         let max = self.max_used_count;
-        self.items.iter_mut().take(max as usize).enumerate().filter_map(|(i, slot)| {
-            slot.as_mut().map(|t| (DataArrayId(self.ids[i]), t))
-        })
+        self.items
+            .iter_mut()
+            .take(max as usize)
+            .enumerate()
+            .filter_map(|(i, slot)| slot.as_mut().map(|t| (DataArrayId(self.ids[i]), t)))
+    }
+    // --- raw state access, for the save-game layer (SaveGame.cpp:1363-1402) ---
+    //
+    // The C++ serializes mFreeListHead, mMaxUsedCount, mSize, mNextKey and
+    // mMaxSize verbatim, then walks slots 0..mMaxUsedCount reading the RAW
+    // mItemIds[i] (a free slots entry there is the free-list link, not a
+    // generation-tagged id). Reconstructing that state needs more than the
+    // handle-oriented API above, so these accessors exist.
+
+    /// ref: mMaxSize - must match the value in the file exactly.
+    pub fn max_size(&self) -> u32 {
+        self.max_size
+    }
+
+    /// ref: mSize - the live-object count.
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// ref: mNextKey - the next generation to hand out.
+    pub fn next_key(&self) -> u32 {
+        self.next_key
+    }
+
+    /// ref: mFreeListHead - slot index of the free-list head (or max_used_count).
+    pub fn free_list_head(&self) -> u32 {
+        self.free_list_head
+    }
+
+    /// Raw mItemIds[i], including free-list links for dead slots.
+    pub fn raw_id_at(&self, index: u32) -> Option<u32> {
+        self.ids.get(index as usize).copied()
+    }
+
+    /// Replace the raw id word at a slot (used while rebuilding from a save).
+    pub fn set_raw_id_at(&mut self, index: u32, id: u32) {
+        if let Some(slot) = self.ids.get_mut(index as usize) {
+            *slot = id;
+        }
+    }
+
+    /// Place an item into a slot and give it a raw id, without touching the
+    /// free list or counters - the save loader restores those separately.
+    pub fn set_slot(&mut self, index: u32, id: u32, value: T) {
+        if let Some(slot) = self.items.get_mut(index as usize) {
+            *slot = Some(value);
+        }
+        self.set_raw_id_at(index, id);
+    }
+
+    /// Overwrite the raw bookkeeping fields after a save load.
+    pub fn restore_raw_state(
+        &mut self,
+        free_list_head: u32,
+        max_used_count: u32,
+        size: u32,
+        next_key: u32,
+    ) {
+        self.free_list_head = free_list_head;
+        self.max_used_count = max_used_count;
+        self.size = size;
+        self.next_key = next_key;
+    }
+
+    /// Reset every slot to empty and ids to 0 (before rebuilding from a save).
+    pub fn clear_slots(&mut self) {
+        for slot in self.items.iter_mut() {
+            *slot = None;
+        }
+        self.ids.iter_mut().for_each(|id| *id = 0);
     }
 }
 #[cfg(test)]
