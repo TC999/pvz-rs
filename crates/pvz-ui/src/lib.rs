@@ -5,6 +5,7 @@
 //! any platform API, so the screens stay testable without a window.
 
 pub mod event;
+pub mod title;
 pub mod widget;
 pub mod widgets;
 

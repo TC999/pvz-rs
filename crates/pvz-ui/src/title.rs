@@ -1,0 +1,405 @@
+//! The title screen: logo fades, the loading bar, and the start button.
+//!
+//! Rewrite of `src/Lawn/Widget/TitleScreen.{h,cpp}`. The C++ class mixes four
+//! concerns; this port keeps them separable so they can be tested headlessly:
+//!
+//! - `TitleState` / timing (the logo sequence),
+//! - `LoadingBar` (the springy progress physics at TitleScreen.cpp:340-384),
+//! - `TitleLayout` (where the button and bar sit, at each animation step),
+//! - `TitleAction` (what pressing start means, returned to the caller instead
+//!   of reaching into `LawnApp`).
+//!
+//! Loading progress is **passed in** rather than read from a loading thread, so
+//! the whole state machine is deterministic. The C++ reads
+//! `mApp->GetLoadingThreadProgress()`; the caller does that and forwards it.
+
+use crate::event::{MouseButton, Outcome, UiEvent};
+use crate::widget::{Canvas, Widget};
+use pvz_core::curve::animate_curve_f32_time;
+use pvz_core::enums::PvzpCurves;
+use pvz_core::rect::Rect;
+
+/// ref: enum TitleState (TitleScreen.h:33-39)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleState {
+    WaitingForFirstDraw,
+    PopcapLogo,
+    PartnerLogo,
+    Screen,
+}
+
+/// ref: the constants in the TitleScreen constructor (TitleScreen.cpp:41-45)
+pub const TOTAL_BAR_WIDTH: f32 = 314.0;
+pub const INITIAL_BAR_VELOCITY: f32 = 0.2;
+/// ref: the bar tracks at y=650 at first, then settles at 529/534
+pub const BAR_REST_Y: i32 = 529;
+pub const BAR_APPROACH_Y: i32 = 534;
+pub const BAR_START_Y: i32 = 650;
+/// ref: the sprout trigger fractions (TitleScreen.cpp:445-451)
+pub const BAR_TRIGGER_POINTS: [f32; 5] = [0.11, 0.32, 0.54, 0.72, 0.91];
+
+/// What the screen wants the application to do after an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleAction {
+    /// nothing this frame
+    None,
+    /// ref: ButtonDepress(TitleScreen_Start) -> mApp->LoadingCompleted()
+    Start,
+    /// a load-bar sprout reached its trigger and should spawn
+    Sprout { index: usize },
+}
+
+/// The springy progress bar. // ref: TitleScreen.cpp:340-384
+#[derive(Debug, Clone)]
+pub struct LoadingBar {
+    pub width: f32,
+    pub total_width: f32,
+    pub velocity: f32,
+    pub start_progress: f32,
+    pub prev_loading_percent: f32,
+}
+
+impl Default for LoadingBar {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            total_width: TOTAL_BAR_WIDTH,
+            velocity: INITIAL_BAR_VELOCITY,
+            start_progress: 0.0,
+            prev_loading_percent: 0.0,
+        }
+    }
+}
+
+impl LoadingBar {
+    /// Refine the velocity target once, from the first real progress sample.
+    /// // ref: the `mNeedToInit` block (TitleScreen.cpp:295-318)
+    pub fn calibrate(&mut self, progress: f32, title_age: i32) {
+        let estimated_total = if progress > 0.000_001 {
+            title_age as f32 / progress
+        } else {
+            3000.0
+        };
+        let load_time = (estimated_total * (1.0 - progress)).clamp(100.0, 3000.0);
+        self.velocity = self.total_width / load_time;
+        self.start_progress = progress.min(0.9);
+    }
+
+    /// Advance one frame. `loading_complete` is the C++ `mLoadingThreadComplete`.
+    ///
+    /// Returns the sprout triggers crossed this frame.
+    pub fn update(&mut self, progress: f32, loading_complete: bool) -> Vec<usize> {
+        let prev_width = self.width;
+        self.width += self.velocity;
+        if !loading_complete {
+            if self.width > self.total_width * 0.99 {
+                self.width = self.total_width * 0.99;
+            }
+        } else if self.width > self.total_width {
+            self.width = self.total_width;
+        }
+
+        let loading_percent = if (1.0 - self.start_progress).abs() < f32::EPSILON {
+            1.0
+        } else {
+            (progress - self.start_progress) / (1.0 - self.start_progress)
+        };
+
+        if loading_percent > self.prev_loading_percent + 0.01 || loading_complete {
+            let bar_width = animate_curve_f32_time(
+                0.0,
+                1.0,
+                loading_percent,
+                0.0,
+                self.total_width,
+                PvzpCurves::CurveEaseIn,
+            );
+            let diff = bar_width - self.width;
+            let mut acceleration = animate_curve_f32_time(
+                0.0,
+                1.0,
+                loading_percent,
+                0.0001,
+                0.00001,
+                PvzpCurves::CurveLinear,
+            );
+            if loading_complete {
+                acceleration = 0.0001;
+            }
+            self.velocity += diff * diff.abs() * acceleration;
+
+            let min_velocity = animate_curve_f32_time(
+                0.0,
+                1.0,
+                loading_percent,
+                0.2,
+                0.01,
+                PvzpCurves::CurveLinear,
+            );
+            let max_velocity = 2.0;
+            self.velocity = self.velocity.clamp(min_velocity, max_velocity);
+            self.prev_loading_percent = loading_percent;
+        }
+
+        // sprout triggers crossed between prev_width and width
+        BAR_TRIGGER_POINTS
+            .iter()
+            .enumerate()
+            .filter(|(_, fraction)| {
+                let point = self.total_width * **fraction;
+                prev_width < point && self.width >= point
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The bar is full, so the label switches to "click to start".
+    pub fn is_full(&self) -> bool {
+        self.width >= self.total_width
+    }
+}
+
+/// Where the start button sits during the drop-in animation.
+/// // ref: TitleScreen.cpp:322-331
+pub fn start_button_y(state_counter: i32) -> i32 {
+    if state_counter > 10 {
+        animate_curve_f32_time(
+            60.0,
+            10.0,
+            state_counter as f32,
+            BAR_START_Y as f32,
+            BAR_APPROACH_Y as f32,
+            PvzpCurves::CurveEaseIn,
+        ) as i32
+    } else {
+        animate_curve_f32_time(
+            10.0,
+            0.0,
+            state_counter as f32,
+            BAR_APPROACH_Y as f32,
+            BAR_REST_Y as f32,
+            PvzpCurves::CurveBounce,
+        ) as i32
+    }
+}
+
+/// Where the PvZ logo sits as it drops in. // ref: TitleScreen.cpp:165-173
+pub fn logo_y(state_counter: i32) -> i32 {
+    if state_counter > 60 {
+        animate_curve_f32_time(
+            100.0,
+            60.0,
+            state_counter as f32,
+            -150.0,
+            10.0,
+            PvzpCurves::CurveEaseIn,
+        ) as i32
+    } else {
+        animate_curve_f32_time(
+            60.0,
+            50.0,
+            state_counter as f32,
+            10.0,
+            15.0,
+            PvzpCurves::CurveBounce,
+        ) as i32
+    }
+}
+
+/// The whole title screen state machine.
+#[derive(Debug, Clone)]
+pub struct TitleScreen {
+    pub bounds: Rect,
+    pub title_state: TitleState,
+    pub state_counter: i32,
+    pub state_duration: i32,
+    pub title_age: i32,
+    pub bar: LoadingBar,
+    /// ref: mDisplayPartnerLogo — from settings, default false
+    pub display_partner_logo: bool,
+    /// ref: mDrawnYet — the timers do not start before the first paint
+    pub drawn_yet: bool,
+    /// ref: mNeedToInit — the one-shot calibration flag
+    pub need_to_init: bool,
+    /// ref: mLoaderScreenIsLoaded
+    pub loader_screen_loaded: bool,
+    /// ref: mLoadingThreadComplete
+    pub loading_complete: bool,
+    /// ref: mStartButton, as a rect plus its label
+    pub button: Rect,
+    pub button_label: String,
+    pub button_visible: bool,
+    pub button_enabled: bool,
+}
+
+impl TitleScreen {
+    /// ref: TitleScreen::TitleScreen (TitleScreen.cpp:39-67)
+    pub fn new(bounds: Rect, display_partner_logo: bool) -> Self {
+        Self {
+            bounds,
+            title_state: TitleState::WaitingForFirstDraw,
+            state_counter: 0,
+            state_duration: 0,
+            title_age: 0,
+            bar: LoadingBar::default(),
+            display_partner_logo,
+            drawn_yet: false,
+            need_to_init: true,
+            loader_screen_loaded: false,
+            loading_complete: false,
+            button: Rect::new((bounds.width - 314) / 2, BAR_START_Y, 314, 50),
+            button_label: "[LOADING]".to_string(),
+            button_visible: false,
+            button_enabled: false,
+        }
+    }
+
+    /// Called by the renderer the first time the screen is painted.
+    /// // ref: mDrawnYet in Draw (TitleScreen.cpp:94-98)
+    pub fn mark_drawn(&mut self) {
+        self.drawn_yet = true;
+    }
+
+    /// Advance one frame. `progress` is the caller's loading progress in 0..=1.
+    /// // ref: TitleScreen::Update (TitleScreen.cpp:212-493)
+    pub fn update(&mut self, progress: f32) -> Vec<TitleAction> {
+        let mut actions = Vec::new();
+
+        if !self.drawn_yet {
+            return actions;
+        }
+
+        // ref: the first-draw transition kicks off loading and the logo
+        if self.title_state == TitleState::WaitingForFirstDraw {
+            self.title_state = TitleState::PopcapLogo;
+            self.state_duration = if self.display_partner_logo { 150 } else { 200 };
+            self.state_counter = self.state_duration;
+        }
+
+        self.title_age += 1;
+        if self.state_counter > 0 {
+            self.state_counter -= 1;
+        }
+
+        if self.title_state == TitleState::PopcapLogo {
+            if self.state_counter == 0 {
+                self.title_state = if self.display_partner_logo {
+                    TitleState::PartnerLogo
+                } else {
+                    TitleState::Screen
+                };
+                self.state_duration = if self.display_partner_logo { 200 } else { 100 };
+                self.state_counter = self.state_duration;
+            }
+            return actions;
+        }
+
+        if self.title_state == TitleState::PartnerLogo {
+            if self.state_counter == 0 {
+                self.title_state = TitleState::Screen;
+                self.state_duration = 100;
+                self.state_counter = 100;
+            }
+            return actions;
+        }
+
+        if !self.loader_screen_loaded {
+            return actions;
+        }
+
+        if self.need_to_init {
+            self.need_to_init = false;
+            self.bar.calibrate(progress, self.title_age);
+            self.button.y = BAR_START_Y;
+            self.button_visible = true;
+        }
+
+        self.button.y = start_button_y(self.state_counter);
+
+        if self.state_counter > 0 {
+            return actions;
+        }
+
+        for index in self.bar.update(progress, self.loading_complete) {
+            actions.push(TitleAction::Sprout { index });
+        }
+
+        if self.loading_complete && self.bar.is_full() {
+            self.button_label = "[CLICK_TO_START]".to_string();
+            self.button_enabled = true;
+        }
+
+        actions
+    }
+
+    /// The caller reports that the loading thread finished.
+    /// // ref: TitleScreen.cpp:386-443
+    pub fn finish_loading(&mut self) {
+        self.loading_complete = true;
+        self.button_enabled = true;
+        self.button_visible = true;
+    }
+
+    /// Pressing anywhere once loading is done starts the game.
+    /// // ref: TitleScreen::MouseDown (TitleScreen.cpp:531-537)
+    pub fn click(&mut self) -> TitleAction {
+        if self.loading_complete {
+            TitleAction::Start
+        } else {
+            TitleAction::None
+        }
+    }
+
+    /// Draw the screen: logo backdrop and the loading bar track.
+    pub fn draw(&self, canvas: &mut dyn Canvas, origin: (i32, i32)) {
+        let full = Rect::new(origin.0, origin.1, self.bounds.width, self.bounds.height);
+        // the logo stages paint only a black backdrop
+        if self.title_state != TitleState::Screen || !self.loader_screen_loaded {
+            canvas.fill_rect(full, 0xFF_00_00_00);
+            return;
+        }
+        canvas.fill_rect(full, 0xFF_30_60_30);
+        // the bar track, filled to the current width
+        let track = Rect::new(origin.0 + self.button.x, origin.1 + 630, 314, 18);
+        canvas.fill_rect(track, 0xFF_50_40_20);
+        let filled = Rect::new(track.x, track.y, self.bar.width as i32, track.height);
+        if self.bar.width > 0.0 {
+            canvas.fill_rect(filled, 0xFF_40_A0_40);
+        }
+        if self.button_visible {
+            let label_x = origin.0 + self.button.x + 8;
+            let label_y = origin.1 + self.button.y;
+            canvas.draw_text(&self.button_label, label_x, label_y, 0xFF_DA_B8_21);
+        }
+    }
+}
+
+impl Widget for TitleScreen {
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    fn set_bounds(&mut self, rect: Rect) {
+        self.bounds = rect;
+    }
+
+    fn draw(&self, canvas: &mut dyn Canvas, origin: (i32, i32)) {
+        TitleScreen::draw(self, canvas, origin);
+    }
+
+    fn on_event(&mut self, event: &UiEvent) -> Outcome {
+        match event {
+            UiEvent::MouseDown {
+                button: MouseButton::Left,
+                ..
+            } => {
+                if self.click() == TitleAction::Start {
+                    Outcome::Consumed
+                } else {
+                    Outcome::Ignored
+                }
+            }
+            _ => Outcome::Ignored,
+        }
+    }
+}
