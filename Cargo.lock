@@ -1465,6 +1465,9 @@ version = "0.1.0"
 [[package]]
 name = "pvz-ui"
 version = "0.1.0"
+dependencies = [
+ "pvz-core",
+]
 
 [[package]]
 name = "pxfm"
