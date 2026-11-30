@@ -1,0 +1,200 @@
+//! The `Widget` trait and its container.
+//!
+//! Behaviour preserved from `Sexy::Widget` / `Sexy::WidgetContainer`:
+//! - each widget owns a rect **relative to its parent**,
+//! - hit testing walks children front-to-back (last added is frontmost,
+//!   matching `AddWidget` appending to the end of the C++ list),
+//! - an event is offered front-to-back until one widget returns `Consumed`,
+//! - update and draw run back-to-front so a parent paints under its children.
+//!
+//! Deliberately dropped from the C++ model: parent/manager back-pointers,
+//! `mUpdateIterator` mutation guards, dirty-rectangle coalescing, and the
+//! tab-order linked list. None of them change what the player sees, and all of
+//! them invite the aliasing bugs the rewrite exists to avoid.
+
+use pvz_core::rect::Rect;
+
+use crate::event::{Outcome, UiEvent};
+
+/// Draw target handed to widgets. The renderer supplies the real one; tests
+/// can pass a recording implementation.
+pub trait Canvas {
+    /// Fill `rect` (already in absolute coordinates) with `color` (0xAARRGGBB).
+    fn fill_rect(&mut self, rect: Rect, color: u32);
+    /// Draw `text` with its baseline starting at (`x`, `y`).
+    fn draw_text(&mut self, text: &str, x: i32, y: i32, color: u32);
+    /// Measure `text` in pixels for the canvas' current font.
+    fn text_width(&self, text: &str) -> i32;
+}
+
+/// A node in the widget tree.
+///
+/// Every hook has a default that does nothing, so a concrete widget overrides
+/// only what it needs — the same ergonomics the C++ gets from empty virtuals.
+pub trait Widget {
+    /// Rect relative to the parent. // ref: Widget::mX/mY/mWidth/mHeight
+    fn bounds(&self) -> Rect;
+    fn set_bounds(&mut self, rect: Rect);
+
+    /// `false` hides the widget and removes it from hit testing.
+    fn visible(&self) -> bool {
+        true
+    }
+
+    /// `true` blocks events from reaching widgets behind this one even when
+    /// the point misses it (modal dialogs).
+    fn is_modal(&self) -> bool {
+        false
+    }
+
+    /// Draw this widget (no children). `origin` is this widget's absolute
+    /// top-left, so children can be offset from it.
+    fn draw(&self, _canvas: &mut dyn Canvas, _origin: (i32, i32)) {}
+
+    /// Handle an event whose position is already relative to this widget.
+    fn on_event(&mut self, _event: &UiEvent) -> Outcome {
+        Outcome::Ignored
+    }
+
+    /// Advance one frame.
+    fn update(&mut self) {}
+
+    /// Children, in back-to-front order.
+    fn children_mut(&mut self) -> Option<&mut Vec<Box<dyn Widget>>> {
+        None
+    }
+
+    fn children(&self) -> Option<&Vec<Box<dyn Widget>>> {
+        None
+    }
+}
+
+fn offset_point(event: &UiEvent, dx: i32, dy: i32) -> UiEvent {
+    match event {
+        UiEvent::MouseMove { x, y } => UiEvent::MouseMove {
+            x: x - dx,
+            y: y - dy,
+        },
+        UiEvent::MouseDown {
+            x,
+            y,
+            button,
+            clicks,
+        } => UiEvent::MouseDown {
+            x: x - dx,
+            y: y - dy,
+            button: *button,
+            clicks: *clicks,
+        },
+        UiEvent::MouseUp {
+            x,
+            y,
+            button,
+            clicks,
+        } => UiEvent::MouseUp {
+            x: x - dx,
+            y: y - dy,
+            button: *button,
+            clicks: *clicks,
+        },
+        UiEvent::MouseDrag { x, y } => UiEvent::MouseDrag {
+            x: x - dx,
+            y: y - dy,
+        },
+        other => other.clone(),
+    }
+}
+
+/// `true` when `(x, y)` lies inside `rect` (half-open, like the C++ `Contains`).
+pub fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
+    x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
+}
+
+/// Offer `event` (absolute coordinates) to the tree rooted at `widget`.
+///
+/// Children are tried front-to-back before the widget itself, which is what
+/// makes a button on top of a panel receive the click.
+/// // ref: WidgetContainer::GetWidgetAtHelper + WidgetManager dispatch
+///
+/// `event` is in **absolute screen coordinates**. This function converts to
+/// each widget's own space as it descends, so callers always pass absolute
+/// positions — the same thing the C++ `WidgetManager` does before walking the
+/// tree it owns.
+pub fn dispatch(root: &mut dyn Widget, event: &UiEvent) -> Outcome {
+    // The root's own rect is in screen space, so its origin is its position —
+    // the same convention the C++ uses for a top-level WidgetContainer.
+    let bounds = root.bounds();
+    dispatch_in(root, event, (bounds.x, bounds.y))
+}
+
+/// `origin` is the absolute position of `widget`'s top-left corner.
+fn dispatch_in(widget: &mut dyn Widget, event: &UiEvent, origin: (i32, i32)) -> Outcome {
+    if !widget.visible() {
+        return Outcome::Ignored;
+    }
+    let bounds = widget.bounds();
+    // `origin` already includes this widget's own offset, so subtracting it
+    // yields coordinates in this widget's frame. Children are positioned in
+    // that same frame, which is what the hit test below relies on.
+    // offset_point subtracts (dx, dy), so pass the origin itself
+    let local = offset_point(event, origin.0, origin.1);
+
+    // children first, front to back; a child is hit when the point is inside
+    // its rect, expressed in this widget's frame
+    if let Some(children) = widget.children_mut() {
+        for child in children.iter_mut().rev() {
+            if !child.visible() {
+                continue;
+            }
+            let child_bounds = child.bounds();
+            let hit = match local.position() {
+                Some((x, y)) => rect_contains(child_bounds, x, y),
+                // keyboard / wheel travel to every child in turn
+                None => true,
+            };
+            if !hit && !child.is_modal() {
+                continue;
+            }
+            let child_origin = (origin.0 + child_bounds.x, origin.1 + child_bounds.y);
+            if dispatch_in(child.as_mut(), event, child_origin) == Outcome::Consumed {
+                return Outcome::Consumed;
+            }
+        }
+    }
+
+    let inside = match local.position() {
+        Some((x, y)) => rect_contains(Rect::new(0, 0, bounds.width, bounds.height), x, y),
+        // a positioned event that misses this widget, or a key event with no
+        // position: only offer it to widgets that own the point
+        None => true,
+    };
+    if inside {
+        return widget.on_event(&local);
+    }
+    Outcome::Ignored
+}
+
+/// Update the tree depth-first, parents first.
+pub fn update_tree(widget: &mut dyn Widget) {
+    widget.update();
+    if let Some(children) = widget.children_mut() {
+        for child in children.iter_mut() {
+            update_tree(child.as_mut());
+        }
+    }
+}
+
+/// Draw the tree depth-first, parents before children (children paint on top).
+pub fn draw_tree(widget: &dyn Widget, canvas: &mut dyn Canvas, parent_origin: (i32, i32)) {
+    if !widget.visible() {
+        return;
+    }
+    let bounds = widget.bounds();
+    let origin = (parent_origin.0 + bounds.x, parent_origin.1 + bounds.y);
+    widget.draw(canvas, origin);
+    if let Some(children) = widget.children() {
+        for child in children.iter() {
+            draw_tree(child.as_ref(), canvas, origin);
+        }
+    }
+}
