@@ -11,6 +11,7 @@ pub mod datasync;
 pub mod entity;
 pub mod player;
 pub mod profile;
+pub mod tails;
 pub mod v4;
 
 use crate::enums::GameMode;
