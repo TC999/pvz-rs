@@ -175,32 +175,35 @@ fn hand_built_record_loads_like_the_cpp_writer() {
     // one potted plant
     let mut count = 1i32;
     sync.sync_i32(&mut count).unwrap();
-    let plant_fields: [i32; 11] = [
-        1,   // SEED_SUNFLOWER
-        0,   // GARDEN_MAIN
-        120, // x
-        340, // y
-        1,   // FACING_LEFT
-        0,   // (padding slot of the i64 below — written as its low half)
-        13,  // VARIATION_ZEN_GARDEN
-        3,   // PLANTAGE_FULL
-        2,   // timesFed
-        5,   // feedingsPerGrow
-        2,   // PLANTNEED_FERTILIZER
-    ];
-    for (i, value) in plant_fields.iter().enumerate() {
-        let mut value = *value;
-        if i == 5 {
-            // mLastWateredTime is an i64 written as two u32 halves; the high
-            // half is 0 so the low half carries the whole value
-            let mut low = 0x0102_0304u32;
-            let mut high = 0u32;
-            sync.sync_u32(&mut low).unwrap();
-            sync.sync_u32(&mut high).unwrap();
-        } else {
-            sync.sync_i32(&mut value).unwrap();
-        }
-    }
+    // ref: PlayerInfo.cpp:129 — a raw sizeof(PottedPlant) dump, 88 bytes:
+    // seed, garden, x, y, facing, PADDING1, watered(i64), draw, age, fed,
+    // perGrow, need, PADDING2, fulfilled, fertilized, chocolate, future.
+    let mut seed = 1i32; // SEED_SUNFLOWER
+    sync.sync_i32(&mut seed).unwrap();
+    let mut garden = 0i32; // GARDEN_MAIN
+    sync.sync_i32(&mut garden).unwrap();
+    let mut x = 120i32;
+    sync.sync_i32(&mut x).unwrap();
+    let mut y = 340i32;
+    sync.sync_i32(&mut y).unwrap();
+    let mut facing = 1i32; // FACING_LEFT
+    sync.sync_i32(&mut facing).unwrap();
+    let mut padding1 = 0u32; // +0x14 alignment word
+    sync.sync_u32(&mut padding1).unwrap();
+    let mut watered = 0x0102_0304i64;
+    sync.sync_i64(&mut watered).unwrap();
+    let mut draw = 13i32; // VARIATION_ZEN_GARDEN
+    sync.sync_i32(&mut draw).unwrap();
+    let mut age = 3i32; // PLANTAGE_FULL
+    sync.sync_i32(&mut age).unwrap();
+    let mut fed = 2i32;
+    sync.sync_i32(&mut fed).unwrap();
+    let mut per_grow = 5i32;
+    sync.sync_i32(&mut per_grow).unwrap();
+    let mut need = 2i32; // PLANTNEED_FERTILIZER
+    sync.sync_i32(&mut need).unwrap();
+    let mut padding2 = 0u32; // +0x34 alignment word
+    sync.sync_u32(&mut padding2).unwrap();
     // the four trailing i64s (need-fulfilled / fertilized / chocolate / future)
     for value in [11i64, 22, 33, 44] {
         let mut value = value;

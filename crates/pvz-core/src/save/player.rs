@@ -89,8 +89,18 @@ impl EnumValue for FacingDirection {
 }
 
 /// One zen-garden pot. Field order here **is** the file order.
-/// ref: class PottedPlant (PlayerInfo.h:36-66) + SyncPottedPlantPortable
-/// (SaveGame.cpp:606-623) + POTTED_PLANT_SCHEMA (pvzp-v4-converter.py:617).
+///
+/// **Two different layouts serialize this struct**, and they are not the same:
+/// - `user*.dat` uses `SyncBytes(&mPottedPlant[i], sizeof(PottedPlant))`
+///   (PlayerInfo.cpp:129) — a raw memory dump, so the two explicit alignment
+///   fields `mPadding1` (+0x14) and `mPadding2` (+0x34) ARE written and the
+///   record is 88 bytes. Verified against the original game's save:
+///   a 32-pot profile is 3702 bytes = 886 + 32 * 88.
+/// - the Coin's `mPottedPlantSpec` field uses `SyncPottedPlantPortable`
+///   (SaveGame.cpp:606-623), a compact 15-field walk totalling 80 bytes.
+/// `sync` below is the **user-file** (88-byte) form.
+///
+/// ref: class PottedPlant (PlayerInfo.h:36-66).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PottedPlant {
     pub seed_type: SeedType,
@@ -136,13 +146,15 @@ impl Default for PottedPlant {
     }
 }
 
-/// ref: PlayerInfo.h:25-62 `mPadding1`/`mPadding2` are alignment-only and
-/// never serialized; the record below is exactly the 15 stored fields.
 impl PottedPlant {
-    /// 15 stored fields: 11 x u32-sized (44) + 1 i64 between them (8) +
-    /// 4 x i64 tail (32) = 80 bytes. The C++ `sizeof` is 88 only because of
-    /// the two explicit alignment paddings, which are never written.
-    pub const SERIALIZED_SIZE: usize = 4 + 4 + 4 + 4 + 4 + 8 + 4 + 4 + 4 + 4 + 4 + 8 + 8 + 8 + 8;
+    /// ref: `sizeof(PottedPlant)` (PlayerInfo.h:36-66) — the user-file record
+    /// size, including the two alignment fields at +0x14 and +0x34.
+    pub const SERIALIZED_SIZE: usize = 88;
+
+    /// ref: SyncPottedPlantPortable (SaveGame.cpp:606-623) — the *compact*
+    /// 15-field layout used by the Coin's `mPottedPlantSpec`, which omits the
+    /// two padding words. Not used for `user*.dat`.
+    pub const PORTABLE_FIELD_SIZE: usize = 80;
 
     /// ref: PottedPlant::InitializePottedPlant (PlayerInfo.cpp:314-329).
     /// The C++ `memset(this, 0, sizeof(PottedPlant))` zeroes the padding too;
@@ -169,8 +181,65 @@ impl PottedPlant {
         self.last_chocolate_time = 0;
     }
 
-    /// ref: SyncPottedPlantPortable (SaveGame.cpp:606-623)
+    /// ref: PlayerInfo.cpp:125-131 — `SyncBytes(&mPottedPlant[i],
+    /// sizeof(PottedPlant))`, a raw memory dump of the whole struct.
+    ///
+    /// The C++ `PottedPlant` is:
+    /// ```text
+    ///   +0x00 SeedType        mSeedType            (i32)
+    ///   +0x04 GardenType      mWhichZenGarden      (i32)
+    ///   +0x08 int32_t         mX
+    ///   +0x0C int32_t         mY
+    ///   +0x10 FacingDirection mFacing              (i32)
+    ///   +0x14 uint32_t        mPadding1            <- written, always 0
+    ///   +0x18 int64_t         mLastWateredTime
+    ///   +0x20 DrawVariation   mDrawVariation       (i32)
+    ///   +0x24 PottedPlantAge  mPlantAge            (i32)
+    ///   +0x28 int32_t         mTimesFed
+    ///   +0x2C int32_t         mFeedingsPerGrow
+    ///   +0x30 PottedPlantNeed mPlantNeed           (i32)
+    ///   +0x34 uint32_t        mPadding2            <- written, always 0
+    ///   +0x38 int64_t         mLastNeedFulfilledTime
+    ///   +0x40 int64_t         mLastFertilizedTime
+    ///   +0x48 int64_t         mLastChocolateTime
+    ///   +0x50 int64_t         mFutureAttribute[1]
+    ///   = 0x58 = 88 bytes
+    /// ```
+    /// The two padding words are part of the on-disk record; `InitializePottedPlant`
+    /// memsets the whole struct, so they are always zero in practice, but they
+    /// still occupy their bytes and must be read and written.
     pub fn sync(&mut self, sync: &mut DataSync<'_>) -> Result<(), DataError> {
+        sync_enum32(sync, &mut self.seed_type, "PottedPlant.mSeedType")?;
+        sync_enum32(
+            sync,
+            &mut self.which_zen_garden,
+            "PottedPlant.mWhichZenGarden",
+        )?;
+        sync.sync_i32(&mut self.x)?;
+        sync.sync_i32(&mut self.y)?;
+        sync_enum32(sync, &mut self.facing, "PottedPlant.mFacing")?;
+        // ref: +0x14 mPadding1 — alignment filler, always written as 0
+        let mut padding1 = 0u32;
+        sync.sync_u32(&mut padding1)?;
+        sync.sync_i64(&mut self.last_watered_time)?;
+        sync_enum32(sync, &mut self.draw_variation, "PottedPlant.mDrawVariation")?;
+        sync_enum32(sync, &mut self.plant_age, "PottedPlant.mPlantAge")?;
+        sync.sync_i32(&mut self.times_fed)?;
+        sync.sync_i32(&mut self.feedings_per_grow)?;
+        sync_enum32(sync, &mut self.plant_need, "PottedPlant.mPlantNeed")?;
+        // ref: +0x34 mPadding2 — alignment filler, always written as 0
+        let mut padding2 = 0u32;
+        sync.sync_u32(&mut padding2)?;
+        sync.sync_i64(&mut self.last_need_fulfilled_time)?;
+        sync.sync_i64(&mut self.last_fertilized_time)?;
+        sync.sync_i64(&mut self.last_chocolate_time)?;
+        sync.sync_i64(&mut self.future_attribute)?;
+        Ok(())
+    }
+
+    /// ref: SyncPottedPlantPortable (SaveGame.cpp:606-623) — the compact
+    /// 15-field layout (no padding) used inside a Coin's `mPottedPlantSpec`.
+    pub fn sync_portable(&mut self, sync: &mut DataSync<'_>) -> Result<(), DataError> {
         sync_enum32(sync, &mut self.seed_type, "PottedPlant.mSeedType")?;
         sync_enum32(
             sync,
@@ -682,14 +751,31 @@ mod tests {
     }
 
     #[test]
-    fn potted_plant_record_is_80_bytes() {
+    fn potted_plant_record_is_88_bytes() {
+        // ref: PlayerInfo.cpp:129 writes sizeof(PottedPlant), which includes
+        // the two alignment words. Confirmed against the original game's save:
+        // a 32-pot profile is 3702 bytes = 886 + 32 * 88.
         let mut info = PlayerInfo::new();
         info.potted_plants.push(PottedPlant::default());
         let with_one = info.save_details().len();
         info.potted_plants.clear();
         let without = info.save_details().len();
         assert_eq!(with_one - without, PottedPlant::SERIALIZED_SIZE);
-        assert_eq!(PottedPlant::SERIALIZED_SIZE, 80);
+        assert_eq!(PottedPlant::SERIALIZED_SIZE, 88);
+        // the compact Coin variant is the 15-field form without padding
+        assert_eq!(PottedPlant::PORTABLE_FIELD_SIZE, 80);
+    }
+
+    #[test]
+    fn potted_plant_padding_words_are_written_and_zero() {
+        // the +0x14 and +0x34 alignment words occupy real bytes in the record
+        let mut info = PlayerInfo::new();
+        info.potted_plants.push(PottedPlant::default());
+        let bytes = info.save_details();
+        // the plant record starts right after mNumPottedPlants at offset 816+4
+        let plant = &bytes[820..820 + PottedPlant::SERIALIZED_SIZE];
+        assert_eq!(&plant[20..24], &0u32.to_le_bytes(), "+0x14 mPadding1");
+        assert_eq!(&plant[52..56], &0u32.to_le_bytes(), "+0x34 mPadding2");
     }
 
     #[test]
