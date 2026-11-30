@@ -198,7 +198,7 @@ fn every_board_field_survives_a_full_file_round_trip() {
                 base.row_picking_array[0].weight = 0.5;
             }
             BoardFieldId::ZombiesInWave => {
-                base.zombies_in_wave[0][0] = pvz_core::enums::ZombieType::ZombieFlag
+                base.zombies_in_wave[0][0] = pvz_core::enums::ZombieType::ZombieFlag as u32
             }
             BoardFieldId::ZombieAllowed => base.zombie_allowed[0] = true,
             BoardFieldId::SunCountdown => base.sun_countdown = seed,

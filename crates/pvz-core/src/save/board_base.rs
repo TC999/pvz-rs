@@ -25,7 +25,7 @@ use crate::board::{
 };
 use crate::enums::{
     AdviceType, BackgroundType, BoardResult, DebugTextMode, GridSquareType, PlantRowType,
-    TutorialState, ZombieType,
+    TutorialState,
 };
 use crate::save::datasync::{DataError, DataSync};
 use crate::save::player::sync_enum32;
@@ -328,7 +328,12 @@ pub struct BoardBase {
     pub ice_particle_id: [u32; MAX_GRID_SIZE_Y],
     pub row_picking_array: [SmoothArray; MAX_GRID_SIZE_Y],
     /// ref: mZombiesInWave[MAX_ZOMBIE_WAVES][MAX_ZOMBIES_IN_WAVE]
-    pub zombies_in_wave: [[ZombieType; MAX_ZOMBIES_IN_WAVE]; MAX_ZOMBIE_WAVES],
+    ///
+    /// Stored as the **raw u32 words**, not `ZombieType`, because the C++ field
+    /// is a plain enum array that some real saves have written non-enum data
+    /// into (game1_19.v4 holds six pointer-looking words at wave 11). Decoding
+    /// strictly would make those saves unloadable and un-resaveable.
+    pub zombies_in_wave: [[u32; MAX_ZOMBIES_IN_WAVE]; MAX_ZOMBIE_WAVES],
     pub zombie_allowed: [bool; MAX_ZOMBIE_ALLOWED],
     pub sun_countdown: i32,
     pub num_suns_fallen: i32,
@@ -443,7 +448,10 @@ impl Default for BoardBase {
             ice_timer: [0; MAX_GRID_SIZE_Y],
             ice_particle_id: [0; MAX_GRID_SIZE_Y],
             row_picking_array: [SmoothArray::default(); MAX_GRID_SIZE_Y],
-            zombies_in_wave: [[ZombieType::ZombieInvalid; MAX_ZOMBIES_IN_WAVE]; MAX_ZOMBIE_WAVES],
+            // ref: the C++ zero-initializes the array, and ZOMBIE_NORMAL is 0,
+            // so an untouched slot reads back as 0 — not the -1 ZOMBIE_INVALID
+            // sentinel. Getting this wrong changes 20000 bytes of every save.
+            zombies_in_wave: [[0; MAX_ZOMBIES_IN_WAVE]; MAX_ZOMBIE_WAVES],
             zombie_allowed: [false; MAX_ZOMBIE_ALLOWED],
             sun_countdown: 0,
             num_suns_fallen: 0,
@@ -669,7 +677,7 @@ impl BoardBase {
             ZombiesInWave => {
                 for wave in self.zombies_in_wave.iter_mut() {
                     for value in wave.iter_mut() {
-                        sync_enum32(sync, value, "mZombiesInWave")?;
+                        sync.sync_u32(value)?;
                     }
                 }
                 Ok(())
@@ -849,7 +857,7 @@ mod tests {
             last_picked: 1.5,
             second_last_picked: -2.0,
         };
-        base.zombies_in_wave[7][9] = ZombieType::ZombieGargantuar;
+        base.zombies_in_wave[7][9] = crate::enums::ZombieType::ZombieGargantuar as u32;
         base.zombie_allowed[42] = true;
         base.background = BackgroundType::Background4Fog;
         base.main_counter = 0xFFFF_FFFF;
