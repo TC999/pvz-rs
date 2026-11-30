@@ -5,6 +5,8 @@
 //! Path helpers mirror `GetAppDataPath(...)` call sites but stay free of any
 //! filesystem access — `pvz-core` must run headless (AGENTS.md §3).
 
+pub mod board_base;
+pub mod board_save;
 pub mod datasync;
 pub mod player;
 pub mod profile;

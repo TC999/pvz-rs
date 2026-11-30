@@ -5,8 +5,8 @@
 //! - SaveFileHeaderV4 (12-byte magic "PVZP_SAVE4" NUL-padded + version +
 //!   payload size + CRC32) and LawnSaveGame assembly (2793-2829),
 //! - AppendChunk (113-118) and WriteChunkV4 (2014-2039): chunk =
-//!   u32 type + u32 size + data; data = u32 version + u32 layout(1) +
-//!   u32 inner_len + inner,
+//!   u32 type + u32 size + data; data = u32 version + exactly one TLV
+//!   entry (u32 field_id = 1, u32 field_size, payload),
 //! - ReadChunkV4 TLV field walk (2041-2080, field id 1 = body),
 //! - WriteTLVBlob / ReadTLVBlob length-prefixing.
 //!
@@ -51,6 +51,34 @@ pub enum ChunkType {
 }
 
 impl ChunkType {
+    /// Every chunk type, in id order — the write order of `LawnSaveGame`
+    /// (SaveGame.cpp:2796-2815).
+    pub const ALL: [ChunkType; 20] = {
+        use ChunkType::*;
+        [
+            BoardBase,
+            Zombies,
+            Plants,
+            Projectiles,
+            Coins,
+            Mowers,
+            GridItems,
+            ParticleEmitters,
+            ParticleParticles,
+            ParticleSystems,
+            Reanimations,
+            Trails,
+            Attachments,
+            Cursor,
+            CursorPreview,
+            Advice,
+            SeedBank,
+            SeedPackets,
+            Challenge,
+            Music,
+        ]
+    };
+
     pub fn from_u32(v: u32) -> Option<Self> {
         use ChunkType::*;
         Some(match v {
@@ -269,8 +297,9 @@ pub fn write_save(chunks: &[Chunk]) -> Vec<u8> {
     let mut payload = Vec::new();
     for chunk in chunks {
         payload.extend_from_slice(&chunk.chunk_type.to_le_bytes());
-        // ref: WriteChunkV4 — body = version u32, then TLV entries
-        // (id, size, data); the C++ writes exactly one (id=1, fieldData)
+        // ref: WriteChunkV4 (2014-2039) — body = SAVE4_CHUNK_VERSION, then
+        // exactly one TLV entry (id = 1, size, payload); ReadChunkV4 walks it
+        // with the same TLV loop it uses for every nested stream
         let mut body = Vec::new();
         body.extend_from_slice(&chunk.version.to_le_bytes());
         for (id, data) in &chunk.fields {

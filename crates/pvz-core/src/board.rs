@@ -12,6 +12,7 @@
 use crate::constants::{BOARD_HEIGHT, BOARD_WIDTH, HIGH_GROUND_HEIGHT, LAWN_XMIN, LAWN_YMIN};
 use crate::enums::{BackgroundType, GameMode, GridSquareType, PlantRowType, RenderLayer};
 use crate::rect::Rect;
+use crate::save::board_base::BoardBase;
 
 /// ref: MAX_GRID_SIZE_X (Board.h:42)
 pub const MAX_GRID_SIZE_X: usize = 9;
@@ -73,13 +74,15 @@ impl StageFlags {
 
 /// Board skeleton — the entity arrays plus grid state.
 /// Per-entity Update loops assemble as the entity batches finish.
+///
+/// The persisted state lives in `base` (`crate::save::board_base`), which is
+/// the single source of truth for the fields `gBoardBaseFields` writes;
+/// `stage`/`game_mode` are runtime derivatives kept alongside.
 pub struct Board {
     pub stage: StageFlags,
     pub game_mode: GameMode,
-    /// ref: mPlantRow[6] — row terrain types
-    pub plant_rows: [PlantRowType; MAX_GRID_SIZE_Y],
-    /// ref: mGridSquareType[9][6]
-    pub grid_square_types: [[GridSquareType; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X],
+    /// ref: the `gBoardBaseFields` half of `Board` (SaveGame.cpp:1488-1750)
+    pub base: BoardBase,
     /// entity arrays (ids are the save-visible handles)
     pub zombie_ids: Vec<u32>,
 }
@@ -88,14 +91,24 @@ impl Board {
     /// ref: Board::BoardInitialize — the array capacity contract lives in the
     /// C++ constructor; capacities follow the C++ DataArrayInitialize calls.
     pub fn new(background: BackgroundType, game_mode: GameMode) -> Self {
+        let mut base = BoardBase::new();
+        base.background = background;
         Self {
             stage: StageFlags::from_background(background),
             game_mode,
-            plant_rows: [PlantRowType::PlantrowNormal; MAX_GRID_SIZE_Y],
-            grid_square_types: [[GridSquareType::GridsquareGrass; MAX_GRID_SIZE_Y];
-                MAX_GRID_SIZE_X],
+            base,
             zombie_ids: Vec::new(),
         }
+    }
+
+    /// ref: mGridSquareType[9][6] (Board.h:148)
+    pub fn grid_square_types(&self) -> &[[GridSquareType; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X] {
+        &self.base.grid_square_type
+    }
+
+    /// ref: mGridSquareType mutation
+    pub fn set_grid_square_type(&mut self, grid_x: usize, grid_y: usize, value: GridSquareType) {
+        self.base.grid_square_type[grid_x][grid_y] = value;
     }
 
     /// ref: Board::MakeRenderOrder (Board.cpp:448-451)
@@ -157,7 +170,7 @@ impl Board {
 
         // ref: 8916-8919 — high-ground squares raise the baseline
         if grid_x != -1
-            && self.grid_square_types[grid_x as usize][grid_y as usize]
+            && self.base.grid_square_type[grid_x as usize][grid_y as usize]
                 == GridSquareType::GridsquareHighGround
         {
             return y - HIGH_GROUND_HEIGHT;
@@ -185,12 +198,12 @@ impl Board {
 
     /// ref: mPlantRow[row] read
     pub fn plant_row(&self, row: i32) -> PlantRowType {
-        self.plant_rows[row as usize]
+        self.base.plant_row[row as usize]
     }
 
     /// ref: SetPlantRow — used at board init per background
     pub fn set_plant_row(&mut self, row: i32, row_type: PlantRowType) {
-        self.plant_rows[row as usize] = row_type;
+        self.base.plant_row[row as usize] = row_type;
     }
 }
 
@@ -217,7 +230,10 @@ mod tests {
         assert!(!lawn_board().stage.has_pool);
         assert!(!lawn_board().stage.has_roof);
 
-        let night = Board::new(BackgroundType::Background2Night, GameMode::GamemodeAdventure);
+        let night = Board::new(
+            BackgroundType::Background2Night,
+            GameMode::GamemodeAdventure,
+        );
         assert!(night.stage.is_night);
         assert!(!night.stage.has_pool);
 
@@ -300,18 +316,18 @@ mod tests {
     fn high_ground_raises_baseline() {
         let mut b = lawn_board();
         // lawn row 1 baseline: 1*100 + 80 = 180
-        b.grid_square_types[2][1] = GridSquareType::GridsquareGrass;
+        b.set_grid_square_type(2, 1, GridSquareType::GridsquareGrass);
         let normal = b.grid_to_pixel_y(2, 1);
         assert_eq!(normal, 180);
         // high ground raises the visual baseline by 30 (smaller y)
-        b.grid_square_types[2][1] = GridSquareType::GridsquareHighGround;
+        b.set_grid_square_type(2, 1, GridSquareType::GridsquareHighGround);
         assert_eq!(b.grid_to_pixel_y(2, 1), normal - HIGH_GROUND_HEIGHT);
     }
 
     #[test]
     fn plant_rows_default_and_set() {
         let mut b = lawn_board();
-        for row in b.plant_rows.iter() {
+        for row in b.base.plant_row.iter() {
             assert_eq!(*row, PlantRowType::PlantrowNormal);
         }
         b.set_plant_row(2, PlantRowType::PlantrowPool);

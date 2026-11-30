@@ -240,7 +240,6 @@ pub enum AlmanacPage {
 }
 
 impl AlmanacPage {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [AlmanacPage; 3] = [
         AlmanacPage::AlmanacPageIndex,
@@ -274,7 +273,6 @@ pub enum AwardType {
 }
 
 impl AwardType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [AwardType; 5] = [
         AwardType::AwardForlevel,
@@ -317,7 +315,6 @@ pub enum BackgroundType {
 }
 
 impl BackgroundType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [BackgroundType; 10] = [
         BackgroundType::Background1Day,
@@ -367,7 +364,6 @@ pub enum BoardResult {
 }
 
 impl BoardResult {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [BoardResult; 7] = [
         BoardResult::BoardresultNone,
@@ -409,7 +405,6 @@ pub enum BossPart {
 }
 
 impl BossPart {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [BossPart; 5] = [
         BossPart::BossPartBackLeg,
@@ -447,7 +442,6 @@ pub enum ChallengePage {
 }
 
 impl ChallengePage {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ChallengePage; 5] = [
         ChallengePage::ChallengePageSurvival,
@@ -495,7 +489,6 @@ pub enum ChallengeState {
 }
 
 impl ChallengeState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ChallengeState; 15] = [
         ChallengeState::StatechallengeNormal,
@@ -553,7 +546,6 @@ pub enum ChosenSeedState {
 }
 
 impl ChosenSeedState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ChosenSeedState; 5] = [
         ChosenSeedState::SeedFlyingToBank,
@@ -593,7 +585,6 @@ pub enum CoinMotion {
 }
 
 impl CoinMotion {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [CoinMotion; 7] = [
         CoinMotion::CoinMotionFromSky,
@@ -658,7 +649,6 @@ pub enum CoinType {
 }
 
 impl CoinType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [CoinType; 28] = [
         CoinType::CoinNone,
@@ -744,7 +734,6 @@ pub enum CrazyDaveState {
 }
 
 impl CrazyDaveState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [CrazyDaveState; 7] = [
         CrazyDaveState::CrazyDaveOff,
@@ -799,7 +788,6 @@ pub enum CursorType {
 }
 
 impl CursorType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [CursorType; 18] = [
         CursorType::CursorTypeNormal,
@@ -864,7 +852,6 @@ pub enum DamageFlags {
 }
 
 impl DamageFlags {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [DamageFlags; 6] = [
         DamageFlags::DamageBypassesShield,
@@ -907,7 +894,6 @@ pub enum DamageRangeFlags {
 }
 
 impl DamageRangeFlags {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [DamageRangeFlags; 8] = [
         DamageRangeFlags::DamagesGround,
@@ -1135,7 +1121,6 @@ pub enum DebugTextMode {
 }
 
 impl DebugTextMode {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [DebugTextMode; 5] = [
         DebugTextMode::DebugTextNone,
@@ -1174,7 +1159,6 @@ pub enum DrawStringJustification {
 }
 
 impl DrawStringJustification {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [DrawStringJustification; 6] = [
         DrawStringJustification::DsAlignLeft,
@@ -1227,7 +1211,6 @@ pub enum DrawVariation {
 }
 
 impl DrawVariation {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [DrawVariation; 18] = [
         DrawVariation::VariationNormal,
@@ -1291,7 +1274,6 @@ pub enum EffectType {
 }
 
 impl EffectType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [EffectType; 5] = [
         EffectType::EffectParticle,
@@ -1329,7 +1311,6 @@ pub enum EmitterType {
 }
 
 impl EmitterType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [EmitterType; 5] = [
         EmitterType::EmitterCircle,
@@ -1628,7 +1609,6 @@ pub enum GameObjectType {
 }
 
 impl GameObjectType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [GameObjectType; 22] = [
         GameObjectType::ObjectTypeNone,
@@ -1703,7 +1683,6 @@ pub enum GameScenes {
 }
 
 impl GameScenes {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [GameScenes; 8] = [
         GameScenes::SceneLoading,
@@ -1746,7 +1725,6 @@ pub enum GardenType {
 }
 
 impl GardenType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [GardenType; 4] = [
         GardenType::GardenMain,
@@ -1790,7 +1768,6 @@ pub enum GridItemType {
 }
 
 impl GridItemType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [GridItemType; 13] = [
         GridItemType::GriditemNone,
@@ -1869,7 +1846,6 @@ pub enum GridItemState {
 }
 
 impl GridItemState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [GridItemState; 30] = [
         GridItemState::GriditemStateNormal,
@@ -1957,7 +1933,6 @@ pub enum GridSquareType {
 }
 
 impl GridSquareType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [GridSquareType; 5] = [
         GridSquareType::GridsquareNone,
@@ -2000,7 +1975,6 @@ pub enum HelmType {
 }
 
 impl HelmType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [HelmType; 10] = [
         HelmType::HelmtypeNone,
@@ -2047,7 +2021,6 @@ pub enum LawnMowerState {
 }
 
 impl LawnMowerState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [LawnMowerState; 4] = [
         LawnMowerState::MowerRollingIn,
@@ -2134,7 +2107,6 @@ pub enum MessageStyle {
 }
 
 impl MessageStyle {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [MessageStyle; 19] = [
         MessageStyle::MessageStyleOff,
@@ -2199,7 +2171,6 @@ pub enum MowerHeight {
 }
 
 impl MowerHeight {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [MowerHeight; 4] = [
         MowerHeight::MowerHeightLand,
@@ -2238,7 +2209,6 @@ pub enum NotRecommend {
 }
 
 impl NotRecommend {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [NotRecommend; 8] = [
         NotRecommend::NotRecommendedNocturnal,
@@ -2633,7 +2603,6 @@ pub enum PlantPriority {
 }
 
 impl PlantPriority {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [PlantPriority; 10] = [
         PlantPriority::TopplantEatingOrder,
@@ -2690,7 +2659,6 @@ pub enum PlantingReason {
 }
 
 impl PlantingReason {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [PlantingReason; 14] = [
         PlantingReason::PlantingOk,
@@ -2745,7 +2713,6 @@ pub enum PlantRowType {
 }
 
 impl PlantRowType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [PlantRowType; 4] = [
         PlantRowType::PlantrowDirt,
@@ -2780,7 +2747,6 @@ pub enum PottedPlantAge {
 }
 
 impl PottedPlantAge {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [PottedPlantAge; 4] = [
         PottedPlantAge::PlantageSprout,
@@ -2816,7 +2782,6 @@ pub enum PottedPlantNeed {
 }
 
 impl PottedPlantNeed {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [PottedPlantNeed; 5] = [
         PottedPlantNeed::PlantneedNone,
@@ -2859,7 +2824,6 @@ pub enum ProjectileMotion {
 }
 
 impl ProjectileMotion {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ProjectileMotion; 10] = [
         ProjectileMotion::MotionStraight,
@@ -2986,7 +2950,6 @@ pub enum RenderLayer {
 }
 
 impl RenderLayer {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [RenderLayer; 17] = [
         RenderLayer::RenderLayerRowOffset,
@@ -3068,7 +3031,6 @@ pub enum RenderObjectType {
 }
 
 impl RenderObjectType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [RenderObjectType; 25] = [
         RenderObjectType::RenderItemCoin,
@@ -3145,7 +3107,6 @@ pub enum ScaryPotType {
 }
 
 impl ScaryPotType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ScaryPotType; 4] = [
         ScaryPotType::ScarypotNone,
@@ -3178,7 +3139,6 @@ pub enum SeedChooserState {
 }
 
 impl SeedChooserState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [SeedChooserState; 2] = [
         SeedChooserState::ChooseNormal,
@@ -3461,7 +3421,6 @@ pub enum ShieldType {
 }
 
 impl ShieldType {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ShieldType; 4] = [
         ShieldType::ShieldtypeNone,
@@ -3524,7 +3483,6 @@ pub enum StoreItem {
 }
 
 impl StoreItem {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [StoreItem; 32] = [
         StoreItem::StoreItemPlantGatlingpea,
@@ -3662,7 +3620,6 @@ pub enum PvzpCurves {
 }
 
 impl PvzpCurves {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [PvzpCurves; 14] = [
         PvzpCurves::CurveConstant,
@@ -3715,12 +3672,8 @@ pub enum TrialType {
 }
 
 impl TrialType {
-
     /// All real variants (NUM_ sentinels excluded).
-    pub const ALL: [TrialType; 2] = [
-        TrialType::TrialtypeNone,
-        TrialType::TrialtypeStagelocked,
-    ];
+    pub const ALL: [TrialType; 2] = [TrialType::TrialtypeNone, TrialType::TrialtypeStagelocked];
 }
 
 impl TryFrom<i32> for TrialType {
@@ -3773,7 +3726,6 @@ pub enum TutorialState {
 }
 
 impl TutorialState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [TutorialState; 31] = [
         TutorialState::TutorialOff,
@@ -3861,7 +3813,6 @@ pub enum UnlockingState {
 }
 
 impl UnlockingState {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [UnlockingState; 3] = [
         UnlockingState::UnlockOff,
@@ -3901,7 +3852,6 @@ pub enum ZombieHeight {
 }
 
 impl ZombieHeight {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ZombieHeight; 11] = [
         ZombieHeight::HeightZombieNormal,
@@ -4042,7 +3992,6 @@ pub enum ZombiePhase {
 }
 
 impl ZombiePhase {
-
     /// All real variants (NUM_ sentinels excluded).
     pub const ALL: [ZombiePhase; 96] = [
         ZombiePhase::PhaseZombieNormal,
@@ -4390,11 +4339,8 @@ pub enum AttachmentID {
 }
 
 impl AttachmentID {
-
     /// All real variants (NUM_ sentinels excluded).
-    pub const ALL: [AttachmentID; 1] = [
-        AttachmentID::AttachmentidNull,
-    ];
+    pub const ALL: [AttachmentID; 1] = [AttachmentID::AttachmentidNull];
 }
 
 impl TryFrom<i32> for AttachmentID {
@@ -4429,16 +4375,19 @@ macro_rules! enum_value {
 }
 
 enum_value!(
+    AdviceType,
     BackgroundType,
+    BoardResult,
     DebugTextMode,
     DrawVariation,
     GardenType,
     GridSquareType,
+    PlantRowType,
     PottedPlantAge,
     PottedPlantNeed,
-    PlantRowType,
     SeedType,
     TutorialState,
+    ZombieType,
 );
 
 #[cfg(test)]
