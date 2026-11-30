@@ -1,0 +1,392 @@
+//! Zombie movement, speed modifiers and eating.
+//!
+//! Clean-room translation of `src/Lawn/Zombie.cpp` movement cores:
+//! `UpdateZombieWalking` (4104-4217), `UpdateZombiePosition` (4251-4282),
+//! `ZombieNotWalking` (3954-4021), `IsWalkingBackwards` (5074-5102),
+//! `IsMovingAtChilledSpeed` (6589+; the dancer leader/follower sync needs
+//! the Board's zombie registry and lands with the Board batch),
+//! `IsImmobilizied` (6584-6587), `StartEating`/`StopEating` (6715-6798),
+//! `CHILLED_SPEED_FACTOR` (Zombie.cpp:70).
+
+use crate::enums::{ZombieHeight, ZombiePhase, ZombieType};
+use crate::zombie::Zombie;
+
+/// ref: CHILLED_SPEED_FACTOR (Zombie.cpp:70)
+pub const CHILLED_SPEED_FACTOR: f32 = 0.4;
+
+impl Zombie {
+    /// ref: IsImmobilizied (6584-6587) — ice-trapped or buttered
+    pub fn is_immobilized(&self) -> bool {
+        self.ice_trap_counter > 0 || self.buttered_counter > 0
+    }
+
+    /// ref: IsMovingAtChilledSpeed (6589-6624). The dancer leader/follower
+    /// sync needs the Board registry; the per-zombie half is exact here.
+    pub fn is_moving_at_chilled_speed(&self) -> bool {
+        self.chilled_counter > 0
+    }
+
+    /// ref: ZombieNotWalking (3954-4021) — eating, immobilized, or in any of
+    /// the action phases
+    pub fn zombie_not_walking(&self) -> bool {
+        if self.is_eating || self.is_immobilized() {
+            return true;
+        }
+
+        if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhaseJackInTheBoxPopping
+                | ZombiePhase::PhaseNewspaperMaddening
+                | ZombiePhase::PhaseGargantuarThrowing
+                | ZombiePhase::PhaseGargantuarSmashing
+                | ZombiePhase::PhaseCatapultLaunching
+                | ZombiePhase::PhaseCatapultReloading
+                | ZombiePhase::PhaseDiggerRising
+                | ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe
+                | ZombiePhase::PhaseDiggerRiseWithoutAxe
+                | ZombiePhase::PhaseDiggerStunned
+                | ZombiePhase::PhaseDancerSnappingFingers
+                | ZombiePhase::PhaseDancerSnappingFingersWithLight
+                | ZombiePhase::PhaseDancerSnappingFingersHold
+                | ZombiePhase::PhaseDancerRising
+                | ZombiePhase::PhaseImpGettingThrown
+                | ZombiePhase::PhaseImpLanding
+                | ZombiePhase::PhaseLadderPlacing
+                | ZombiePhase::PhaseDancerRaiseLeft1
+                | ZombiePhase::PhaseDancerWalkToRaise
+                | ZombiePhase::PhaseDancerRaiseLeft2
+        ) {
+            return true;
+        }
+
+        if matches!(
+            self.zombie_height,
+            ZombieHeight::HeightInToChimney
+                | ZombieHeight::HeightGettingBungeeDropped
+                | ZombieHeight::HeightZombiquarium
+        ) {
+            return true;
+        }
+
+        if self.zombie_type == ZombieType::ZombieBungee
+            || self.zombie_type == ZombieType::ZombieBoss
+        {
+            return true;
+        }
+
+        false
+    }
+
+    /// ref: IsWalkingBackwards (5074-5102)
+    pub fn is_walking_backwards(&self) -> bool {
+        if self.mind_controlled {
+            return true;
+        }
+        if self.zombie_height == ZombieHeight::HeightZombiquarium {
+            // the zombiquarium swim direction encodes forward/backward
+            if !(1.5707964..=4.712389).contains(&self.vel_z) {
+                return true;
+            }
+        }
+        if self.zombie_type == ZombieType::ZombieDigger {
+            if matches!(
+                self.zombie_phase,
+                ZombiePhase::PhaseDiggerRising
+                    | ZombiePhase::PhaseDiggerStunned
+                    | ZombiePhase::PhaseDiggerWalking
+            ) {
+                return true;
+            }
+            if matches!(
+                self.zombie_phase,
+                ZombiePhase::PhaseZombieDying
+                    | ZombiePhase::PhaseZombieBurned
+                    | ZombiePhase::PhaseZombieMowered
+            ) {
+                return self.has_object;
+            }
+            return false;
+        }
+        // yeti walks backwards after dropping its object
+        self.zombie_type == ZombieType::ZombieYeti && !self.has_object
+    }
+
+    /// ref: UpdateZombieWalking (4104-4217). The reanimation track-velocity
+    /// path needs the view; the logic layer uses `vel_x` directly (the
+    /// Board's zombie registry wires track velocity in M5). Returns the new
+    /// pos_x so the caller can observe it.
+    pub fn update_zombie_walking(&mut self) -> f32 {
+        if self.zombie_not_walking() {
+            return self.pos_x;
+        }
+
+        // ref: 4113-4138 — phases exempt from the chill factor vs. those
+        // that apply it
+        let speed = if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhaseBalloonFlying
+                | ZombiePhase::PhaseDolphinRiding
+                | ZombiePhase::PhaseSnorkelWalkingInPool
+        ) || self.zombie_type == ZombieType::ZombieCatapult
+        {
+            let s = self.vel_x;
+            if self.is_moving_at_chilled_speed() {
+                s * CHILLED_SPEED_FACTOR
+            } else {
+                s
+            }
+        } else if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhaseDiggerTunneling
+                | ZombiePhase::PhaseDolphinInJump
+                | ZombiePhase::PhasePolevaulterInVault
+                | ZombiePhase::PhaseSnorkelIntoPool
+        ) || self.zombie_type == ZombieType::ZombieZamboni
+            || self.is_bobsled_team_with_sled()
+        {
+            self.vel_x
+        } else {
+            let s = self.vel_x;
+            if self.is_moving_at_chilled_speed() {
+                s * CHILLED_SPEED_FACTOR
+            } else {
+                s
+            }
+        };
+
+        // ref: 4140-4147 — backwards walkers advance instead of retreat
+        if self.is_walking_backwards() || self.zombie_phase == ZombiePhase::PhaseDancerDancingIn {
+            self.pos_x += speed;
+        } else {
+            self.pos_x -= speed;
+        }
+        self.pos_x
+    }
+
+    /// ref: UpdateZombiePosition (4251-4282) — vertical settle toward the row
+    /// baseline and the blow-away drift. Returns Some(false) when the zombie
+    /// blew off the board (DieWithLoot).
+    pub fn update_zombie_position(&mut self, pos_y_based_on_row: f32) -> Option<bool> {
+        // ref: 4253-4255 — bungee/boss/grave-riser/zombiquarium skip position
+        if self.zombie_type == ZombieType::ZombieBungee
+            || self.zombie_type == ZombieType::ZombieBoss
+            || self.zombie_phase == ZombiePhase::PhaseRisingFromGrave
+            || self.zombie_height == ZombieHeight::HeightZombiquarium
+        {
+            return Some(true);
+        }
+
+        self.update_zombie_walking();
+
+        // ref: 4260-4268 — blover blow-away drift
+        if self.blowing_away {
+            self.pos_x += 10.0;
+            if self.pos_x as i32 > 850 {
+                return Some(false); // DieWithLoot
+            }
+        }
+
+        // ref: 4270-4281 — settle vertically toward the row baseline
+        if self.zombie_height == ZombieHeight::HeightZombieNormal {
+            let desired_y = pos_y_based_on_row;
+            if self.pos_y < desired_y {
+                self.pos_y += (desired_y - self.pos_y).min(1.0);
+            } else if self.pos_y > desired_y {
+                self.pos_y -= (self.pos_y - desired_y).min(1.0);
+            }
+        }
+        Some(true)
+    }
+
+    /// ref: StartEating (6715-6745) — the flag flip is the logic core; the
+    /// reanimation/door-arms swap is a view effect.
+    pub fn start_eating(&mut self) {
+        if self.is_eating {
+            return;
+        }
+        self.is_eating = true;
+    }
+
+    /// ref: StopEating (6793-6798)
+    pub fn stop_eating(&mut self) {
+        if !self.is_eating {
+            return;
+        }
+        self.is_eating = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enums::{HelmType, ShieldType};
+
+    fn walker() -> Zombie {
+        Zombie {
+            zombie_type: ZombieType::ZombieNormal,
+            zombie_phase: ZombiePhase::PhaseZombieNormal,
+            zombie_height: ZombieHeight::HeightZombieNormal,
+            pos_x: 400.0,
+            pos_y: 80.0,
+            vel_x: 4.7,
+            vel_z: 0.0,
+            row: 0,
+            altitude: 0.0,
+            dead: false,
+            has_head: true,
+            has_arm: true,
+            has_object: false,
+            in_pool: false,
+            on_high_ground: false,
+            is_eating: false,
+            mind_controlled: false,
+            body_health: 200,
+            body_max_health: 200,
+            helm_type: HelmType::HelmtypeNone,
+            helm_health: 0,
+            helm_max_health: 0,
+            shield_type: ShieldType::ShieldtypeNone,
+            shield_health: 0,
+            shield_max_health: 0,
+            flying_health: 0,
+            flying_max_health: 0,
+            just_got_shot_counter: 0,
+            shield_just_got_shot_counter: 0,
+            shield_recoil_counter: 0,
+            chilled_counter: 0,
+            buttered_counter: 0,
+            ice_trap_counter: 0,
+            blowing_away: false,
+            target_col: -1,
+            width: 40,
+            height: 80,
+        }
+    }
+
+    #[test]
+    fn walking_zombie_advances_leftward() {
+        let mut z = walker();
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        assert!((z.pos_x - (x0 - 4.7)).abs() < 1e-4, "normal walk is -vel_x");
+    }
+
+    #[test]
+    fn chilled_zombie_walks_at_40_percent() {
+        let mut z = walker();
+        z.chilled_counter = 500;
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        let expected = x0 - 4.7 * CHILLED_SPEED_FACTOR;
+        assert!((z.pos_x - expected).abs() < 1e-4);
+    }
+
+    #[test]
+    fn eating_zombie_does_not_move() {
+        let mut z = walker();
+        z.start_eating();
+        assert!(z.zombie_not_walking());
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        assert_eq!(z.pos_x, x0);
+        z.stop_eating();
+        assert!(!z.zombie_not_walking());
+    }
+
+    #[test]
+    fn buttered_zombie_immobilized() {
+        let mut z = walker();
+        z.buttered_counter = 300;
+        assert!(z.is_immobilized());
+        assert!(z.zombie_not_walking());
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        assert_eq!(z.pos_x, x0);
+    }
+
+    #[test]
+    fn mind_controlled_walks_rightward() {
+        let mut z = walker();
+        z.mind_controlled = true;
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        assert!((z.pos_x - (x0 + 4.7)).abs() < 1e-4, "mind control walks +x");
+    }
+
+    #[test]
+    fn digger_underground_walks_rightward() {
+        let mut z = walker();
+        z.zombie_type = ZombieType::ZombieDigger;
+        z.zombie_phase = ZombiePhase::PhaseDiggerWalking;
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        assert!(z.pos_x > x0, "diggers walk toward the right (backwards)");
+    }
+
+    #[test]
+    fn yeti_without_object_walks_backwards() {
+        let mut z = walker();
+        z.zombie_type = ZombieType::ZombieYeti;
+        z.has_object = true;
+        assert!(!z.is_walking_backwards());
+        z.has_object = false;
+        assert!(z.is_walking_backwards());
+    }
+
+    #[test]
+    fn tunneling_zombie_keeps_full_speed_chilled() {
+        // digger tunneling is exempt from the chill factor; TUNNELING is not
+        // in IsWalkingBackwards, so it still walks leftward
+        let mut z = walker();
+        z.zombie_type = ZombieType::ZombieDigger;
+        z.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
+        z.chilled_counter = 500;
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        assert!(
+            (z.pos_x - (x0 - 4.7)).abs() < 1e-4,
+            "full vel_x (no chill), leftward"
+        );
+    }
+
+    #[test]
+    fn bungee_never_walks() {
+        let mut z = walker();
+        z.zombie_type = ZombieType::ZombieBungee;
+        assert!(z.zombie_not_walking());
+        let x0 = z.pos_x;
+        z.update_zombie_walking();
+        assert_eq!(z.pos_x, x0);
+    }
+
+    #[test]
+    fn position_settles_toward_row_baseline() {
+        let mut z = walker();
+        z.pos_y = 100.0;
+        z.update_zombie_position(80.0);
+        assert!((z.pos_y - 99.0).abs() < 1e-4, "settles 1 px per tick");
+        z.update_zombie_position(80.0);
+        assert!((z.pos_y - 98.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn blowing_away_drifts_right_and_dies_at_edge() {
+        let mut z = walker();
+        z.blowing_away = true;
+        z.pos_x = 860.0;
+        let alive = z.update_zombie_position(80.0);
+        assert_eq!(alive, Some(false), "blown past 850 → DieWithLoot");
+        // walking first (-4.7), then the +10 drift
+        assert!((z.pos_x - 865.3).abs() < 1e-3);
+    }
+
+    #[test]
+    fn bungee_skips_position_update() {
+        let mut z = walker();
+        z.zombie_type = ZombieType::ZombieBungee;
+        z.pos_y = 500.0;
+        let alive = z.update_zombie_position(80.0);
+        assert_eq!(alive, Some(true));
+        assert!((z.pos_y - 500.0).abs() < 1e-4, "bungee ignores settle");
+    }
+}
