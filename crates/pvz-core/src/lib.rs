@@ -13,6 +13,7 @@ pub mod plant_table;
 pub mod projectile;
 pub mod rect;
 pub mod replay;
+pub mod save;
 pub mod rng;
 pub mod zombie;
 pub mod zombie_move;
