@@ -9,6 +9,7 @@
 //!   u32 inner_len + inner,
 //! - ReadChunkV4 TLV field walk (2041-2080, field id 1 = body),
 //! - WriteTLVBlob / ReadTLVBlob length-prefixing.
+//!
 //! All integers are little-endian. Chunk types 1-20 mirror SAVE4_CHUNK_*
 //! (verified against scripts/pvzp-v4-converter.py CHUNK_TYPES).
 
@@ -161,7 +162,11 @@ pub fn crc32(data: &[u8]) -> u32 {
         for (i, entry) in t.iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *entry = c;
         }
@@ -205,7 +210,10 @@ pub fn parse_save(data: &[u8]) -> Result<SaveFile, SaveError> {
         return Err(SaveError::CrcMismatch);
     }
 
-    let mut reader = Reader { data: payload, pos: 0 };
+    let mut reader = Reader {
+        data: payload,
+        pos: 0,
+    };
     let mut chunks = Vec::new();
     while reader.remaining() >= 8 {
         let chunk_type = reader.u32()?;
@@ -382,7 +390,7 @@ impl<'a> FieldReader<'a> {
     }
 
     pub fn f32(&mut self) -> Option<f32> {
-        self.u32().map(|v| f32::from_bits(v))
+        self.u32().map(f32::from_bits)
     }
 
     pub fn boolean(&mut self) -> Option<bool> {
@@ -398,8 +406,6 @@ impl<'a> FieldReader<'a> {
 mod tests {
     use super::*;
 
-
-
     #[test]
     fn dump2() {
         let mut body = Vec::new();
@@ -409,7 +415,12 @@ mod tests {
         println!("full bytes: {:02X?}", bytes);
         let parsed = parse_save(&bytes).unwrap();
         for c in &parsed.chunks {
-            println!("chunk type={} version={} fields={}", c.chunk_type, c.version, c.fields.len());
+            println!(
+                "chunk type={} version={} fields={}",
+                c.chunk_type,
+                c.version,
+                c.fields.len()
+            );
             for (id, d) in &c.fields {
                 println!("  field {} : {:02X?}", id, d);
             }
@@ -420,7 +431,10 @@ mod tests {
     fn crc32_matches_known_vectors() {
         assert_eq!(crc32(b""), 0x0000_0000);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(crc32(b"The quick brown fox jumps over the lazy dog"), 0x414F_A339);
+        assert_eq!(
+            crc32(b"The quick brown fox jumps over the lazy dog"),
+            0x414F_A339
+        );
     }
 
     #[test]
@@ -441,14 +455,16 @@ mod tests {
         assert_eq!(rd.u32().unwrap(), 0xDEAD_BEEF);
     }
 
-
     #[test]
     fn roundtrip_all_20_chunks_in_order() {
         let mut chunks = Vec::new();
         for i in 1..=20u32 {
             let mut body = Vec::new();
             write_u32_field(&mut body, 1, i * 1000);
-            chunks.push(make_chunk(ChunkType::from_u32(i).unwrap(), &write_tlv_blob(&body)));
+            chunks.push(make_chunk(
+                ChunkType::from_u32(i).unwrap(),
+                &write_tlv_blob(&body),
+            ));
         }
         let bytes = write_save(&chunks);
         let parsed = parse_save(&bytes).unwrap();
@@ -490,10 +506,7 @@ mod tests {
         assert_eq!(entries.len(), 6);
         assert_eq!(entries[0], (1, 0xFFFF_FFFFu32.to_le_bytes().to_vec()));
         assert_eq!(entries[1], (2, (-123456i32).to_le_bytes().to_vec()));
-        assert_eq!(
-            entries[2],
-            (3, 3.75f32.to_bits().to_le_bytes().to_vec())
-        );
+        assert_eq!(entries[2], (3, 3.75f32.to_bits().to_le_bytes().to_vec()));
         assert_eq!(entries[3], (4, vec![1]));
         assert_eq!(entries[4], (5, vec![0]));
         assert_eq!(entries[5], (6, b"PVZP".to_vec()));

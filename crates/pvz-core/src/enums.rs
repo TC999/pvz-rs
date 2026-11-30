@@ -4408,6 +4408,39 @@ impl TryFrom<i32> for AttachmentID {
     }
 }
 
+/// Give the save-game layer a uniform way to carry an enum through a
+/// `SyncEnum32` field (SaveGame.cpp:548-556) without a per-enum adapter.
+/// Only the enums that actually appear in a serialized record are listed;
+/// adding one is a one-line change.
+macro_rules! enum_value {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl crate::save::player::EnumValue for $ty {
+                fn to_i32(self) -> i32 {
+                    self as i32
+                }
+
+                fn from_i32(value: i32) -> Result<Self, i32> {
+                    <$ty>::try_from(value)
+                }
+            }
+        )*
+    };
+}
+
+enum_value!(
+    BackgroundType,
+    DebugTextMode,
+    DrawVariation,
+    GardenType,
+    GridSquareType,
+    PottedPlantAge,
+    PottedPlantNeed,
+    PlantRowType,
+    SeedType,
+    TutorialState,
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
