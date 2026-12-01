@@ -490,3 +490,37 @@ fn non_scrolling_set_matches_the_cpp() {
     let b3 = board(GameMode::GamemodeChallengeWallnutBowling, BackgroundType::Background5Roof);
     assert!(is_non_scrolling_cutscene(&b3));
 }
+
+
+#[test]
+fn chooser_opens_with_dave_offset() {
+    // level 13 first-time with the slot pitch: dave 1501 -> dave_time 2500 ->
+    // the chooser opens at 4250 + 2500 = 6750. (Level 25 is Little Trouble,
+    // which has no chooser at all -- Board.cpp:1613's conveyor list.)
+    let mut b = pvz_core::board::Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    b.base.level = 13;
+    let f = IntroFacts {
+        board: &b,
+        finished_adventure: false,
+        level: 13,
+        survival_stage: 0,
+        is_restart: false,
+        // ref: 764 -- the slot pitch needs CanGetPacketUpgrade
+        packet_upgrade_ready: true,
+        second_packet_upgrade_ready: false,
+        tree_food_owned: true,
+    };
+    let d = compute_durations(&f);
+    assert_eq!(d.crazy_dave_dialog_start, 1501);
+    assert_eq!(d.crazy_dave_time, 2500);
+    let mut scene = Cutscene::new(d);
+    scene.board_update_counter = 10;
+    let mut events = Vec::new();
+    for _ in 0..2000 {
+        scene.update(&b, false, false, false, &mut events);
+        if scene.seed_choosing {
+            return;
+        }
+    }
+    panic!("chooser never opened; time={}", scene.cutscene_time);
+}

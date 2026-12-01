@@ -4,12 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "pvz_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "pvz-portable"
 path = "src/main.rs"
 
 [dependencies]
 pvz-asset.workspace = true
+pvz-core = { path = "../pvz-core" }
+pvz-ui = { path = "../pvz-ui" }
 pvz-reanim.workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true

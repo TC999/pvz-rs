@@ -1,0 +1,6 @@
+//! PvZ-Portable Rust rewrite -- application assembly.
+//!
+//! The scene machine lives here (pub for the integration tests); the wgpu
+//! shell stays in main.rs.
+
+pub mod scene;

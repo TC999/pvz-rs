@@ -4,6 +4,11 @@
 //! and renders the frame draw-commands (one textured quad per visible track)
 //! with wgpu.
 
+// the scene machine lives in the lib (tested headlessly); the render wiring
+// batch imports it from here
+#[allow(unused_imports)]
+use pvz_app::scene;
+
 use anyhow::{Context, Result};
 use pvz_asset::PakInterface;
 use pvz_reanim::{ReanimLoopType, Reanimation};
