@@ -6,6 +6,7 @@ pub mod coin;
 pub mod grid_item;
 pub mod constants;
 pub mod curve;
+pub mod demo;
 pub mod cutscene;
 pub mod data_array;
 pub mod enums;
