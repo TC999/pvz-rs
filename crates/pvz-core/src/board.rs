@@ -9,8 +9,8 @@
 //! The per-entity Update loops (waves, mowers, sun) assemble here as the
 //! entity batches finish.
 
-use crate::constants::{BOARD_HEIGHT, BOARD_WIDTH, HIGH_GROUND_HEIGHT, LAWN_XMIN, LAWN_YMIN};
-use crate::enums::{BackgroundType, GameMode, GridSquareType, PlantRowType, RenderLayer};
+use crate::constants::{BOARD_HEIGHT, BOARD_WIDTH, HIGH_GROUND_HEIGHT, LAWN_XMIN, LAWN_YMIN, LEVELS_PER_AREA};
+use crate::enums::{BackgroundType, GameMode, GridSquareType, NotRecommend, PlantRowType, RenderLayer, SeedType};
 use crate::rect::Rect;
 use crate::save::board_base::BoardBase;
 
@@ -205,6 +205,307 @@ impl Board {
     pub fn set_plant_row(&mut self, row: i32, row_type: PlantRowType) {
         self.base.plant_row[row as usize] = row_type;
     }
+
+    /// ref: mLevel read — the board's copy, set at InitLevel
+    pub fn level(&self) -> i32 {
+        self.base.level
+    }
+
+    /// ref: mZombieAllowed[ZOMBIE_BUNGEE] style reads
+    pub fn zombie_allowed(&self, zombie_type: crate::enums::ZombieType) -> bool {
+        self.base.zombie_allowed[zombie_type as usize]
+    }
+
+    /// ref: mZombiesInWave[wave][index] read
+    pub fn zombie_in_wave(&self, wave: i32, index: i32) -> u32 {
+        self.base.zombies_in_wave[wave as usize][index as usize]
+    }
+
+    // =====================================================================
+    // LawnApp-level level/mode predicates the chooser consults. The C++
+    // puts them on LawnApp and reads mBoard->mLevel; here the board owns
+    // the level so the predicates live beside it. Adventure levels mirror
+    // LawnApp.cpp:2076-2155.
+    // =====================================================================
+
+    /// ref: LawnApp::IsAdventureMode (LawnApp.cpp:1975-1978)
+    pub fn is_adventure_mode(&self) -> bool {
+        self.game_mode == GameMode::GamemodeAdventure
+    }
+
+    /// ref: LawnApp::IsSurvivalMode (LawnApp.cpp:1980-1983)
+    pub fn is_survival_mode(&self) -> bool {
+        (GameMode::GamemodeSurvivalNormalStage1 as i32..=GameMode::GamemodeSurvivalEndlessStage5 as i32)
+            .contains(&(self.game_mode as i32))
+    }
+
+    /// ref: LawnApp::IsScaryPotterLevel (LawnApp.cpp:2108-2114)
+    pub fn is_scary_potter_level(&self) -> bool {
+        (GameMode::GamemodeScaryPotter1 as i32..=GameMode::GamemodeScaryPotterEndless as i32)
+            .contains(&(self.game_mode as i32))
+            || (self.is_adventure_mode() && self.level() == 35)
+    }
+
+    /// ref: LawnApp::IsIZombieLevel (LawnApp.cpp:2053-2069)
+    pub fn is_izombie_level(&self) -> bool {
+        (GameMode::GamemodePuzzleIZombie1 as i32..=GameMode::GamemodePuzzleIZombieEndless as i32)
+            .contains(&(self.game_mode as i32))
+    }
+
+    /// ref: LawnApp::IsWhackAZombieLevel (LawnApp.cpp:2092-2101)
+    pub fn is_whack_a_zombie_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeWhackAZombie
+            || (self.is_adventure_mode() && self.level() == 15)
+    }
+
+    /// ref: LawnApp::IsSlotMachineLevel (LawnApp.cpp:2087-2090)
+    pub fn is_slot_machine_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeSlotMachine
+    }
+
+    /// ref: LawnApp::IsWallnutBowlingLevel (LawnApp.cpp:2076-2085)
+    pub fn is_wallnut_bowling_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeWallnutBowling
+            || self.game_mode == GameMode::GamemodeChallengeWallnutBowling2
+            || (self.is_adventure_mode() && self.level() == 5)
+    }
+
+    /// ref: LawnApp::IsLittleTroubleLevel (LawnApp.cpp:2103-2106)
+    pub fn is_little_trouble_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeLittleTrouble
+            || (self.is_adventure_mode() && self.level() == 25)
+    }
+
+    /// ref: LawnApp::IsSquirrelLevel (LawnApp.cpp:2048-2051)
+    pub fn is_squirrel_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeSquirrel
+    }
+
+    /// ref: LawnApp::IsShovelLevel (LawnApp.cpp:2071-2074)
+    pub fn is_shovel_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeShovel
+    }
+
+    /// ref: LawnApp::IsStormyNightLevel (LawnApp.cpp:2116-2125)
+    pub fn is_stormy_night_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeStormyNight
+            || (self.is_adventure_mode() && self.level() == 40)
+    }
+
+    /// ref: LawnApp::IsBungeeBlitzLevel (LawnApp.cpp:2127-2136)
+    pub fn is_bungee_blitz_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeBungeeBlitz
+            || (self.is_adventure_mode() && self.level() == 45)
+    }
+
+    /// ref: LawnApp::IsMiniBossLevel (LawnApp.cpp:2138-2144)
+    pub fn is_mini_boss_level(&self) -> bool {
+        self.is_adventure_mode() && (self.level() == 10 || self.level() == 20 || self.level() == 30)
+    }
+
+    /// ref: LawnApp::IsFinalBossLevel (LawnApp.cpp:2146-2155)
+    pub fn is_final_boss_level(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeFinalBoss
+            || (self.is_adventure_mode() && self.level() == 50)
+    }
+
+    /// ref: LawnApp::IsChallengeWithoutSeedBank (LawnApp.cpp:2157-2168)
+    pub fn is_challenge_without_seed_bank(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeRainingSeeds
+            || self.game_mode == GameMode::GamemodeUpsell
+            || self.game_mode == GameMode::GamemodeIntro
+            || self.is_whack_a_zombie_level()
+            || self.is_squirrel_level()
+            || self.is_scary_potter_level()
+            || self.game_mode == GameMode::GamemodeChallengeZenGarden
+            || self.game_mode == GameMode::GamemodeTreeOfWisdom
+    }
+
+    /// ref: Board::HasConveyorBeltSeedBank (Board.cpp:8547-8560)
+    pub fn has_conveyor_belt_seed_bank(&self) -> bool {
+        self.is_final_boss_level()
+            || self.is_mini_boss_level()
+            || self.is_shovel_level()
+            || self.is_wallnut_bowling_level()
+            || self.is_little_trouble_level()
+            || self.is_stormy_night_level()
+            || self.is_bungee_blitz_level()
+            || self.game_mode == GameMode::GamemodeChallengePortalCombat
+            || self.game_mode == GameMode::GamemodeChallengeColumn
+            || self.game_mode == GameMode::GamemodeChallengeInvisighoul
+    }
+
+    /// `IsFirstTimeAdventureMode` — the caller supplies "has finished
+    /// adventure" since that lives on the profile, not the board.
+    /// // ref: LawnApp::IsFirstTimeAdventureMode (LawnApp.cpp:2447-2450)
+    pub fn is_first_time_adventure_mode(&self, finished_adventure: bool) -> bool {
+        self.is_adventure_mode() && !finished_adventure
+    }
+
+    /// ref: Board::ChooseSeedsOnCurrentLevel (Board.cpp:1611-1626)
+    ///
+    /// `finished_adventure` = `mApp->HasFinishedAdventure()`.
+    pub fn choose_seeds_on_current_level(&self, finished_adventure: bool) -> bool {
+        if self.is_challenge_without_seed_bank() || self.has_conveyor_belt_seed_bank() {
+            return false;
+        }
+        if self.game_mode == GameMode::GamemodeChallengeIce
+            || self.game_mode == GameMode::GamemodeChallengeBeghouled
+            || self.game_mode == GameMode::GamemodeChallengeBeghouledTwist
+            || self.game_mode == GameMode::GamemodeChallengeZombiquarium
+        {
+            return false;
+        }
+        if self.is_izombie_level() || self.is_slot_machine_level() {
+            return false;
+        }
+        !self.is_first_time_adventure_mode(finished_adventure) || self.level() > 7
+    }
+
+    /// ref: Board::GetNumSeedsInBank (Board.cpp:8562-8622)
+    ///
+    /// `packet_upgrades` = `mPlayerInfo->mPurchases[STORE_ITEM_PACKET_UPGRADE]`,
+    /// `seeds_available` = `mApp->GetSeedsAvailable()` (see
+    /// [`award_seed_for_level`]).
+    pub fn num_seeds_in_bank(&self, packet_upgrades: i32, seeds_available: i32) -> i32 {
+        if self.is_scary_potter_level() {
+            return 1;
+        }
+        if self.is_whack_a_zombie_level() {
+            return 3;
+        }
+        if self.is_challenge_without_seed_bank() {
+            return 0;
+        }
+        if self.has_conveyor_belt_seed_bank() {
+            return 10;
+        }
+        if self.is_slot_machine_level() {
+            return 3;
+        }
+        if self.game_mode == GameMode::GamemodeChallengeIce {
+            return 6;
+        }
+        if self.game_mode == GameMode::GamemodeChallengeBeghouled
+            || self.game_mode == GameMode::GamemodeChallengeBeghouledTwist
+        {
+            return 0;
+        }
+        if self.game_mode == GameMode::GamemodeChallengeZombiquarium {
+            return 2;
+        }
+        if (GameMode::GamemodePuzzleIZombie1 as i32..=GameMode::GamemodePuzzleIZombie4 as i32)
+            .contains(&(self.game_mode as i32))
+        {
+            return 3;
+        }
+        if (GameMode::GamemodePuzzleIZombie5 as i32..=GameMode::GamemodePuzzleIZombie7 as i32)
+            .contains(&(self.game_mode as i32))
+        {
+            return 4;
+        }
+        if self.game_mode == GameMode::GamemodePuzzleIZombie8 {
+            return 6;
+        }
+        if self.game_mode == GameMode::GamemodePuzzleIZombie9 {
+            return 8;
+        }
+        if self.game_mode == GameMode::GamemodePuzzleIZombieEndless {
+            return 9;
+        }
+        (packet_upgrades + 6).min(seeds_available)
+    }
+
+    /// ref: Board::GetLevelRandSeed (Board.cpp:770-782)
+    ///
+    /// `player_id`/`finished_adventure` come from the profile;
+    /// `survival_stage` from the challenge when not in adventure.
+    pub fn level_rand_seed(&self, player_id: i32, finished_adventure: i32, survival_stage: i32) -> i32 {
+        let mut seed = player_id + self.base.board_rand_seed;
+        if self.is_adventure_mode() {
+            seed += finished_adventure * 101 + self.level();
+        } else {
+            seed += survival_stage * 101 + self.game_mode as i32;
+        }
+        seed
+    }
+
+    /// ref: Board::StageHasFog (Board.cpp:8680-8683) — stormy night and
+    /// Invisighoul clear it
+    pub fn stage_has_fog(&self) -> bool {
+        self.game_mode != GameMode::GamemodeChallengeInvisighoul
+            && !self.is_stormy_night_level()
+            && self.base.background == BackgroundType::Background4Fog
+    }
+
+    /// ref: Board::StageHasGraveStones (Board.cpp:8634-8647)
+    pub fn stage_has_grave_stones(&self) -> bool {
+        if self.is_wallnut_bowling_level()
+            || self.game_mode == GameMode::GamemodeChallengePogoParty
+            || self.game_mode == GameMode::GamemodeChallengeBeghouled
+            || self.game_mode == GameMode::GamemodeChallengeBeghouledTwist
+            || self.game_mode == GameMode::GamemodeChallengePortalCombat
+            || self.game_mode == GameMode::GamemodeChallengeLastStand
+            || self.is_izombie_level()
+            || self.is_scary_potter_level()
+        {
+            return false;
+        }
+        self.base.background == BackgroundType::Background2Night
+    }
+
+    /// ref: Board::SeedNotRecommendedForLevel (Board.cpp:8968-9000)
+    pub fn seed_not_recommended_for_level(&self, seed_type: SeedType) -> u32 {
+        use crate::plant_table::{is_aquatic, is_nocturnal};
+        let mut flags = 0u32;
+        let mut set = |bit: NotRecommend| flags |= 1 << bit as u32;
+        if is_nocturnal(seed_type) && !self.stage.is_night {
+            set(NotRecommend::NotRecommendedNocturnal);
+        }
+        if seed_type == SeedType::SeedInstantCoffee && self.stage.is_night {
+            set(NotRecommend::NotRecommendedAtNight);
+        }
+        if seed_type == SeedType::SeedGravebuster && !self.stage_has_grave_stones() {
+            set(NotRecommend::NotRecommendedNeedsGraves);
+        }
+        if seed_type == SeedType::SeedPlantern && !self.stage_has_fog() {
+            set(NotRecommend::NotRecommendedNeedsFog);
+        }
+        if seed_type == SeedType::SeedFlowerpot && !self.stage.has_roof() {
+            set(NotRecommend::NotRecommendedNeedsRoof);
+        }
+        if self.stage.has_roof() && (seed_type == SeedType::SeedSpikeweed || seed_type == SeedType::SeedSpikerock) {
+            set(NotRecommend::NotRecommendedOnRoof);
+        }
+        if !self.stage.has_pool() && is_aquatic(seed_type) {
+            set(NotRecommend::NotRecommendedNeedsPool);
+        }
+        flags
+    }
+
+    /// ref: LawnApp::GetAwardSeedForLevel (LawnApp.cpp:2233-2252)
+    pub fn award_seed_for_level(level: i32) -> i32 {
+        let area = (level - 1) / LEVELS_PER_AREA + 1;
+        let sub = (level - 1) % LEVELS_PER_AREA + 1;
+        let mut seeds = (area - 1) * 8 + sub;
+        if sub >= 10 {
+            seeds -= 2;
+        } else if sub >= 5 {
+            seeds -= 1;
+        }
+        seeds.min(40)
+    }
+
+    /// ref: LawnApp::GetSeedsAvailable (LawnApp.cpp:2254-2264)
+    pub fn seeds_available(level: i32, finished_adventure: bool) -> i32 {
+        if finished_adventure || level > 50 {
+            return 49;
+        }
+        Self::NUM_SEEDS_IN_CHOOSER.min(Self::award_seed_for_level(level))
+    }
+
+    /// ref: NUM_SEEDS_IN_CHOOSER (ConstEnums.h) — the chooser grid size
+    pub const NUM_SEEDS_IN_CHOOSER: i32 = 49;
 }
 
 #[cfg(test)]
@@ -332,5 +633,108 @@ mod tests {
         }
         b.set_plant_row(2, PlantRowType::PlantrowPool);
         assert_eq!(b.plant_row(2), PlantRowType::PlantrowPool);
+    }
+
+    #[test]
+    fn adventure_level_predicates_match_cpp() {
+        // ref: LawnApp.cpp adventure level mirrors (2076-2155)
+        let at = |level: i32| {
+            let mut b = lawn_board();
+            b.base.level = level;
+            b
+        };
+        assert!(at(5).is_wallnut_bowling_level());
+        assert!(at(15).is_whack_a_zombie_level());
+        assert!(at(25).is_little_trouble_level());
+        assert!(at(35).is_scary_potter_level());
+        assert!(at(40).is_stormy_night_level());
+        assert!(at(45).is_bungee_blitz_level());
+        assert!(at(50).is_final_boss_level());
+        assert!(at(10).is_mini_boss_level() && at(20).is_mini_boss_level() && at(30).is_mini_boss_level());
+        assert!(!at(12).is_mini_boss_level());
+        // conveyor-belt levels by adventure level — the C++ list does NOT
+        // include Whack a Zombie (15) or Scary Potter (35); both are
+        // no-seed-bank levels instead
+        for level in [5, 10, 20, 25, 30, 40, 45, 50] {
+            assert!(at(level).has_conveyor_belt_seed_bank(), "level {level}");
+        }
+        assert!(!at(15).has_conveyor_belt_seed_bank());
+        assert!(!at(35).has_conveyor_belt_seed_bank());
+        // normal levels do not
+        assert!(!at(3).has_conveyor_belt_seed_bank());
+    }
+
+    #[test]
+    fn choose_seeds_only_past_level_7_first_time() {
+        // ref: ChooseSeedsOnCurrentLevel (1611-1626)
+        let mut b = lawn_board();
+        b.base.level = 3;
+        assert!(!b.choose_seeds_on_current_level(false), "first-time level 3");
+        assert!(b.choose_seeds_on_current_level(true), "replay level 3");
+        b.base.level = 8;
+        assert!(b.choose_seeds_on_current_level(false), "first-time level 8");
+    }
+
+    #[test]
+    fn num_seeds_in_bank_modes_match_cpp() {
+        // ref: GetNumSeedsInBank (8562-8622)
+        let mut b = lawn_board();
+        assert_eq!(b.num_seeds_in_bank(0, 49), 6, "6 + packet upgrades");
+        assert_eq!(b.num_seeds_in_bank(2, 49), 8);
+        assert_eq!(b.num_seeds_in_bank(5, 9), 9, "capped by seeds available");
+        b.game_mode = GameMode::GamemodeChallengeLastStand;
+        // Last Stand still uses the standard formula (its packet set is
+        // constrained by SeedNotAllowedToPick instead)
+        assert_eq!(b.num_seeds_in_bank(0, 49), 6);
+        b.base.level = 35;
+        b.game_mode = GameMode::GamemodeScaryPotterEndless;
+        assert_eq!(b.num_seeds_in_bank(0, 49), 1, "scary potter");
+        b.game_mode = GameMode::GamemodePuzzleIZombie5;
+        assert_eq!(b.num_seeds_in_bank(0, 49), 4);
+        b.game_mode = GameMode::GamemodePuzzleIZombieEndless;
+        assert_eq!(b.num_seeds_in_bank(0, 49), 9);
+    }
+
+    #[test]
+    fn not_recommended_flags_match_level() {
+        // ref: SeedNotRecommendedForLevel (8968-9000)
+        let b = lawn_board();
+        // puffshroom on a day lawn: nocturnal
+        assert_ne!(
+            b.seed_not_recommended_for_level(SeedType::SeedPuffshroom) & (1 << NotRecommend::NotRecommendedNocturnal as u32),
+            0
+        );
+        // peashooter on a day lawn: nothing
+        assert_eq!(b.seed_not_recommended_for_level(SeedType::SeedPeashooter), 0);
+        // lily pad needs a pool
+        assert_ne!(
+            b.seed_not_recommended_for_level(SeedType::SeedLilypad) & (1 << NotRecommend::NotRecommendedNeedsPool as u32),
+            0
+        );
+        let pool = pool_board();
+        assert_eq!(pool.seed_not_recommended_for_level(SeedType::SeedLilypad), 0);
+        // flower pot needs a roof
+        assert_ne!(
+            b.seed_not_recommended_for_level(SeedType::SeedFlowerpot) & (1 << NotRecommend::NotRecommendedNeedsRoof as u32),
+            0
+        );
+        assert_eq!(roof_board().seed_not_recommended_for_level(SeedType::SeedFlowerpot), 0);
+    }
+
+    #[test]
+    fn award_seed_curve_matches_cpp() {
+        // ref: GetAwardSeedForLevel (2233-2252)
+        assert_eq!(Board::award_seed_for_level(1), 1);
+        // sub 5 (level 5) skips one award: 5 - 1 = 4
+        assert_eq!(Board::award_seed_for_level(5), 4);
+        assert_eq!(Board::award_seed_for_level(6), 5, "sub 6 skips one");
+        assert_eq!(Board::award_seed_for_level(10), 8, "sub 10 skips two");
+        assert_eq!(Board::award_seed_for_level(11), 9, "area 2 sub 1");
+        assert_eq!(Board::award_seed_for_level(50), 40, "capped at 40");
+        assert_eq!(Board::seeds_available(1, false), 1);
+        assert_eq!(Board::seeds_available(10, false), 8);
+        assert_eq!(Board::seeds_available(11, false), 9);
+        assert_eq!(Board::seeds_available(60, false), 49);
+        assert_eq!(Board::seeds_available(1, true), 49);
     }
 }

@@ -633,6 +633,54 @@ pub fn is_spiky(seed_type: SeedType) -> bool {
     matches!(seed_type, SeedType::SeedSpikeweed | SeedType::SeedSpikerock)
 }
 
+/// ref: Plant::IsNocturnal (Plant.cpp:5080-5093)
+pub fn is_nocturnal(seed_type: SeedType) -> bool {
+    matches!(
+        seed_type,
+        SeedType::SeedPuffshroom
+            | SeedType::SeedSeashroom
+            | SeedType::SeedSunshroom
+            | SeedType::SeedFumeshroom
+            | SeedType::SeedHypnoshroom
+            | SeedType::SeedDoomshroom
+            | SeedType::SeedIceshroom
+            | SeedType::SeedMagnetshroom
+            | SeedType::SeedScaredyshroom
+            | SeedType::SeedGloomshroom
+    )
+}
+
+/// ref: Plant::IsAquatic (Plant.cpp:5110-5117)
+pub fn is_aquatic(seed_type: SeedType) -> bool {
+    matches!(
+        seed_type,
+        SeedType::SeedLilypad
+            | SeedType::SeedTanglekelp
+            | SeedType::SeedSeashroom
+            | SeedType::SeedCattail
+    )
+}
+
+/// ref: Plant::IsFlying (Plant.cpp:5119-5122)
+pub fn is_flying(seed_type: SeedType) -> bool {
+    seed_type == SeedType::SeedInstantCoffee
+}
+
+/// ref: Plant::IsUpgrade (Plant.cpp:5124-5135)
+pub fn is_upgrade(seed_type: SeedType) -> bool {
+    matches!(
+        seed_type,
+        SeedType::SeedGatlingpea
+            | SeedType::SeedWintermelon
+            | SeedType::SeedTwinsunflower
+            | SeedType::SeedSpikerock
+            | SeedType::SeedCobcannon
+            | SeedType::SeedGoldMagnet
+            | SeedType::SeedGloomshroom
+            | SeedType::SeedCattail
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,6 +693,39 @@ mod tests {
             assert_eq!(d.seed_type as usize, i, "entry {} misordered", i);
         }
         assert_eq!(PLANT_DEFS.len(), 53);
+    }
+
+    #[test]
+    fn predicate_spot_checks_match_cpp() {
+        // ref: Plant::IsNocturnal (5080-5093) — mushrooms only
+        assert!(is_nocturnal(SeedType::SeedPuffshroom));
+        assert!(is_nocturnal(SeedType::SeedGloomshroom));
+        assert!(!is_nocturnal(SeedType::SeedSunflower));
+        assert!(!is_nocturnal(SeedType::SeedPlantern));
+        // ref: Plant::IsAquatic (5110-5117)
+        assert!(is_aquatic(SeedType::SeedLilypad));
+        assert!(is_aquatic(SeedType::SeedTanglekelp));
+        assert!(is_aquatic(SeedType::SeedSeashroom));
+        assert!(is_aquatic(SeedType::SeedCattail));
+        assert!(!is_aquatic(SeedType::SeedPeashooter));
+        // ref: Plant::IsFlying (5119-5122)
+        assert!(is_flying(SeedType::SeedInstantCoffee));
+        assert!(!is_flying(SeedType::SeedLilypad));
+        // ref: Plant::IsUpgrade (5124-5135) — exactly the eight store plants
+        for upgrade in [
+            SeedType::SeedGatlingpea,
+            SeedType::SeedWintermelon,
+            SeedType::SeedTwinsunflower,
+            SeedType::SeedSpikerock,
+            SeedType::SeedCobcannon,
+            SeedType::SeedGoldMagnet,
+            SeedType::SeedGloomshroom,
+            SeedType::SeedCattail,
+        ] {
+            assert!(is_upgrade(upgrade), "{upgrade:?}");
+        }
+        assert!(!is_upgrade(SeedType::SeedRepeater));
+        assert!(!is_upgrade(SeedType::SeedMelonpult));
     }
 
     #[test]
