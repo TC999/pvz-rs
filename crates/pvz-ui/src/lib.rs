@@ -4,9 +4,13 @@
 //! (AGENTS.md §6). Layout/data model only: nothing here touches winit, wgpu or
 //! any platform API, so the screens stay testable without a window.
 
+pub mod almanac;
 pub mod event;
+pub mod seed_chooser;
+pub mod store;
 pub mod selector;
 pub mod title;
+pub mod tooltip;
 pub mod widget;
 pub mod widgets;
 
