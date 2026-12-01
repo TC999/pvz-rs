@@ -18,6 +18,7 @@ pub mod rng;
 pub mod seed_bank;
 pub mod zombie;
 pub mod zombie_defs;
+pub mod zen_garden;
 pub mod zombie_move;
 
 // ref: 整个 src/Lawn 游戏逻辑层将在此 crate 落地（M3）
