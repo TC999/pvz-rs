@@ -1,0 +1,1770 @@
+//! Challenge mode: the level-init timing table, the Beghouled board logic
+//! and the art-challenge targets.
+//!
+//! Clean-room translation of `src/Lawn/Challenge.{h,cpp}` (5320 lines) in
+//! behaviour clusters (AGENTS.md 6). This first batch covers the parts that
+//! are pure decisions over the board state:
+//!
+//! 1. **state** -- the `Challenge` record's fields and its constructor
+//!    defaults (Challenge.cpp:68-105),
+//! 2. **level init / start** -- `InitLevel` (118-183) and `StartLevel`
+//!    (185-322), which only write counters, seed-bank contents, advice
+//!    strings and cursor state; every such write surfaces as a
+//!    [`ChallengeEvent`] so the shell applies it,
+//! 3. **Beghouled** -- the match-3 board: `BeghouledBoardState`, the
+//!    horizontal/vertical match walks, drag validity, falling and crater
+//!    bookkeeping (107-116, 324-604, 675-889),
+//! 4. **art challenge** -- the three target layouts and the completion scan
+//!    (1988-2058).
+//!
+//! The board/reanimation/music halves stay in the shell; `pvz-core` never
+//! touches a GPU or a window (AGENTS.md 3). Every item cites its C++ line
+//! range.
+
+use crate::board::{Board, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
+use crate::enums::{ChallengeState, GameMode, PlantRowType, SeedType};
+use crate::rng::MTRand;
+
+// =====================================================================
+// Constants (Challenge.cpp:59-66, Challenge.h:32-35)
+// =====================================================================
+
+/// ref: BEGHOULED_MAX_GRIDSIZEX (Challenge.h:32) -- the playable 8x5 area
+pub const BEGHOULED_MAX_GRIDSIZEX: i32 = 8;
+/// ref: BEGHOULED_MAX_GRIDSIZEY (Challenge.h:33)
+pub const BEGHOULED_MAX_GRIDSIZEY: i32 = 5;
+/// ref: the board-state array is [9][6] so the +1 match walks stay in bounds
+pub const BEGHOULED_STATE_X: usize = 9;
+pub const BEGHOULED_STATE_Y: usize = 6;
+/// ref: BEGHOULED_WINNING_SCORE (Challenge.cpp:59)
+pub const BEGHOULED_WINNING_SCORE: i32 = 75;
+/// ref: SLOT_MACHINE_WINNING_SCORE (60)
+pub const SLOT_MACHINE_WINNING_SCORE: i32 = 2000;
+/// ref: ZOMBIQUARIUM_WINNING_SCORE (61)
+pub const ZOMBIQUARIUM_WINNING_SCORE: i32 = 1000;
+/// ref: I_ZOMBIE_WINNING_SCORE (62)
+pub const I_ZOMBIE_WINNING_SCORE: i32 = 5;
+/// ref: MAX_PORTALS (63)
+pub const MAX_PORTALS: usize = 4;
+/// ref: MAX_SQUIRRELS (64)
+pub const MAX_SQUIRRELS: i32 = 7;
+/// ref: MAX_SCARY_POTS (65)
+pub const MAX_SCARY_POTS: i32 = 54;
+/// ref: STORM_FLASH_TIME (66)
+pub const STORM_FLASH_TIME: i32 = 150;
+/// ref: ART_CHALLEGE_SIZE_X (Challenge.h:34)
+pub const ART_CHALLENGE_SIZE_X: usize = MAX_GRID_SIZE_X;
+/// ref: MAX_PICK_GRID_SIZE (Challenge.h:35)
+pub const MAX_PICK_GRID_SIZE: usize = 50;
+
+/// ref: enum BeghouledUpgrade (Challenge.h:48-54)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum BeghouledUpgrade {
+    Repeater = 0,
+    Fumeshroom = 1,
+    Tallnut = 2,
+}
+
+/// ref: NUM_BEGHOULED_UPGRADES
+pub const NUM_BEGHOULED_UPGRADES: usize = 3;
+
+// =====================================================================
+// Beghouled board state
+// =====================================================================
+
+/// ref: struct BeghouledBoardState (Challenge.h:56-59) -- `mSeedType[9][6]`,
+/// indexed `[grid_x][grid_y]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeghouledBoardState {
+    pub seed_type: [[SeedType; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+}
+
+impl Default for BeghouledBoardState {
+    fn default() -> Self {
+        Self {
+            seed_type: [[SeedType::SeedNone; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+        }
+    }
+}
+
+impl BeghouledBoardState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// ref: BeghouledGetPlantAt (503-509) -- out-of-range reads return
+    /// SEED_NONE so the match walks terminate at the border.
+    pub fn get(&self, grid_x: i32, grid_y: i32) -> SeedType {
+        if grid_x < 0
+            || grid_x > BEGHOULED_MAX_GRIDSIZEX
+            || grid_y < 0
+            || grid_y > BEGHOULED_MAX_GRIDSIZEY
+        {
+            return SeedType::SeedNone;
+        }
+        self.seed_type[grid_x as usize][grid_y as usize]
+    }
+
+    /// Direct in-bounds write; the C++ writes `mSeedType[x][y]` unchecked.
+    pub fn set(&mut self, grid_x: i32, grid_y: i32, seed: SeedType) {
+        self.seed_type[grid_x as usize][grid_y as usize] = seed;
+    }
+}
+
+// =====================================================================
+// Beghouled match walks (698-734)
+// =====================================================================
+
+/// ref: BeghouledHorizontalMatchLength (698-708)
+///
+/// Returns 0 when the cell is empty **or when the cell to its left holds the
+/// same seed** — the walk only fires at the start of a run, which is what
+/// keeps `BeghouledRemoveMatches` from removing a run twice.
+pub fn beghouled_horizontal_match_length(
+    grid_x: i32,
+    grid_y: i32,
+    state: &BeghouledBoardState,
+) -> i32 {
+    let seed = state.get(grid_x, grid_y);
+    if seed == SeedType::SeedNone || state.get(grid_x - 1, grid_y) == seed {
+        return 0;
+    }
+    let mut length = 1;
+    while state.get(grid_x + length, grid_y) == seed {
+        length += 1;
+    }
+    length
+}
+
+/// ref: BeghouledVerticalMatchLength (710-720)
+pub fn beghouled_vertical_match_length(
+    grid_x: i32,
+    grid_y: i32,
+    state: &BeghouledBoardState,
+) -> i32 {
+    let seed = state.get(grid_x, grid_y);
+    if seed == SeedType::SeedNone || state.get(grid_x, grid_y - 1) == seed {
+        return 0;
+    }
+    let mut length = 1;
+    while state.get(grid_x, grid_y + length) == seed {
+        length += 1;
+    }
+    length
+}
+
+/// ref: BeghouledBoardHasMatch (722-734) -- the scan is the fixed 8x5 window
+/// (not MAX_GRID_SIZE), so the sentinel column/row never counts.
+pub fn beghouled_board_has_match(state: &BeghouledBoardState) -> bool {
+    for col in 0..8 {
+        for row in 0..5 {
+            if beghouled_horizontal_match_length(col, row, state) >= 3
+                || beghouled_vertical_match_length(col, row, state) >= 3
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// =====================================================================
+// Drag / twist validity (324-440, 736-781, 849-879)
+// =====================================================================
+
+/// ref: BeghouledIsValidMove (419-440) — swap two neighbours and see whether
+/// the board then holds a match. The state is restored before returning.
+pub fn beghouled_is_valid_move(
+    from_x: i32,
+    from_y: i32,
+    to_x: i32,
+    to_y: i32,
+    state: &mut BeghouledBoardState,
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+) -> bool {
+    if from_x < 0
+        || from_x > BEGHOULED_MAX_GRIDSIZEX
+        || to_x < 0
+        || to_x > BEGHOULED_MAX_GRIDSIZEX
+        || from_y < 0
+        || from_y > BEGHOULED_MAX_GRIDSIZEY
+        || to_y < 0
+        || to_y > BEGHOULED_MAX_GRIDSIZEY
+        || eated[from_x as usize][from_y as usize]
+        || eated[to_x as usize][to_y as usize]
+    {
+        return false;
+    }
+
+    let seed_from = state.get(from_x, from_y);
+    let seed_to = state.get(to_x, to_y);
+    if seed_from == SeedType::SeedNone {
+        return false;
+    }
+
+    state.set(from_x, from_y, seed_to);
+    state.set(to_x, to_y, seed_from);
+
+    let valid = beghouled_board_has_match(state);
+
+    state.set(from_x, from_y, seed_from);
+    state.set(to_x, to_y, seed_to);
+
+    valid
+}
+
+/// ref: BeghouledTwistValidMove (324-334) -- the twist mode's 2x2 must be
+/// fully planted, and the anchor is clamped to column 6 / row 3.
+pub fn beghouled_twist_valid_move(grid_x: i32, grid_y: i32, state: &BeghouledBoardState) -> bool {
+    if grid_y == -1 || grid_x > 6 || grid_y > 3 {
+        return false;
+    }
+
+    state.get(grid_x, grid_y) != SeedType::SeedNone
+        && state.get(grid_x + 1, grid_y) != SeedType::SeedNone
+        && state.get(grid_x, grid_y + 1) != SeedType::SeedNone
+        && state.get(grid_x + 1, grid_y + 1) != SeedType::SeedNone
+}
+
+/// ref: BeghouledTwistMoveCausesMatch (336-359) — rotate the 2x2 clockwise
+/// (a1 -> a2 -> a4 -> a3 -> a1), test, then restore.
+pub fn beghouled_twist_move_causes_match(
+    grid_x: i32,
+    grid_y: i32,
+    state: &mut BeghouledBoardState,
+) -> bool {
+    if !beghouled_twist_valid_move(grid_x, grid_y, state) {
+        return false;
+    }
+
+    let seed1 = state.get(grid_x, grid_y);
+    let seed2 = state.get(grid_x + 1, grid_y);
+    let seed3 = state.get(grid_x, grid_y + 1);
+    let seed4 = state.get(grid_x + 1, grid_y + 1);
+
+    // ref: 346-349 -- the rotation direction is load-bearing: (x+1,y) gets
+    // a1, (x+1,y+1) gets a2, (x,y+1) gets a4, (x,y) gets a3.
+    state.set(grid_x + 1, grid_y, seed1);
+    state.set(grid_x + 1, grid_y + 1, seed2);
+    state.set(grid_x, grid_y + 1, seed4);
+    state.set(grid_x, grid_y, seed3);
+
+    let has_match = beghouled_board_has_match(state);
+
+    state.set(grid_x, grid_y, seed1);
+    state.set(grid_x + 1, grid_y, seed2);
+    state.set(grid_x, grid_y + 1, seed3);
+    state.set(grid_x + 1, grid_y + 1, seed4);
+
+    has_match
+}
+
+/// ref: BeghouledCheckForPossibleMoves (849-879) — the mode selects the move
+/// test; any other mode reports "no moves".
+pub fn beghouled_check_for_possible_moves(
+    game_mode: GameMode,
+    state: &mut BeghouledBoardState,
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+) -> bool {
+    for row in 0..BEGHOULED_MAX_GRIDSIZEY {
+        for col in 0..BEGHOULED_MAX_GRIDSIZEX {
+            if game_mode == GameMode::GamemodeChallengeBeghouled {
+                if beghouled_is_valid_move(col, row, col + 1, row, state, eated)
+                    || beghouled_is_valid_move(col, row, col, row + 1, state, eated)
+                {
+                    return true;
+                }
+            } else if game_mode == GameMode::GamemodeChallengeBeghouledTwist {
+                if beghouled_twist_move_causes_match(col, row, state) {
+                    return true;
+                }
+            } else {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+// =====================================================================
+// Seed picking / hole filling / falling (540-572, 736-847)
+// =====================================================================
+
+/// ref: PvzpPickFromArray (PvzpCommon.h:72-77) — `theArray[Sexy::Rand(count)]`,
+/// i.e. the plain MTRand modulo pick.
+pub fn pick_from_array<T: Copy>(array: &[T], rng: &mut MTRand) -> Option<T> {
+    if array.is_empty() {
+        return None;
+    }
+    let index = rng.next_bounded(array.len() as u32) as usize;
+    array.get(index).copied()
+}
+
+/// ref: BeghouledPickSeed (736-781) — try the six base seeds in a fixed order,
+/// apply the purchased upgrades, and keep only the ones that do not create a
+/// match (unless `allow_matches`). The cell is left as SEED_NONE.
+pub fn beghouled_pick_seed(
+    grid_x: i32,
+    grid_y: i32,
+    state: &mut BeghouledBoardState,
+    allow_matches: bool,
+    upgrades: &[bool; NUM_BEGHOULED_UPGRADES],
+    rng: &mut MTRand,
+) -> SeedType {
+    let mut picks: [SeedType; 6] = [SeedType::SeedNone; 6];
+    let mut count = 0usize;
+
+    for (i, base) in [
+        SeedType::SeedPuffshroom,
+        SeedType::SeedStarfruit,
+        SeedType::SeedMagnetshroom,
+        SeedType::SeedSnowpea,
+        SeedType::SeedWallnut,
+        SeedType::SeedPeashooter,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut seed_type = base;
+        // ref: 757-768 -- the upgrades swap the base seed for its upgrade
+        if upgrades[BeghouledUpgrade::Repeater as usize] && seed_type == SeedType::SeedPeashooter {
+            seed_type = SeedType::SeedRepeater;
+        }
+        if upgrades[BeghouledUpgrade::Fumeshroom as usize] && seed_type == SeedType::SeedPuffshroom {
+            seed_type = SeedType::SeedFumeshroom;
+        }
+        if upgrades[BeghouledUpgrade::Tallnut as usize] && seed_type == SeedType::SeedWallnut {
+            seed_type = SeedType::SeedTallnut;
+        }
+
+        state.set(grid_x, grid_y, seed_type);
+
+        if allow_matches || !beghouled_board_has_match(state) {
+            picks[count] = seed_type;
+            count += 1;
+        }
+        let _ = i;
+    }
+
+    state.set(grid_x, grid_y, SeedType::SeedNone);
+    pick_from_array(&picks[..count], rng).unwrap_or(SeedType::SeedNone)
+}
+
+/// ref: BeghouledFillHoles (783-795) — walk column-major and fill every empty,
+/// non-crater cell.
+pub fn beghouled_fill_holes(
+    state: &mut BeghouledBoardState,
+    allow_matches: bool,
+    upgrades: &[bool; NUM_BEGHOULED_UPGRADES],
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+    rng: &mut MTRand,
+) {
+    for col in 0..BEGHOULED_MAX_GRIDSIZEX {
+        for row in 0..BEGHOULED_MAX_GRIDSIZEY {
+            if state.seed_type[col as usize][row as usize] == SeedType::SeedNone
+                && !eated[col as usize][row as usize]
+            {
+                let seed = beghouled_pick_seed(col, row, state, allow_matches, upgrades, rng);
+                state.set(col, row, seed);
+            }
+        }
+    }
+}
+
+/// One plant move the shell must apply (the C++ writes `Plant` fields
+/// directly).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeghouledPlantMove {
+    pub from_col: i32,
+    pub from_row: i32,
+    pub to_col: i32,
+    pub to_row: i32,
+}
+
+/// One new plant the shell must spawn. `fall_y` is the C++ `mY` the plant is
+/// created at before it slides down (797-813).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeghouledSpawn {
+    pub col: i32,
+    pub row: i32,
+    pub seed_type: SeedType,
+    pub fall_y: i32,
+}
+
+/// ref: BeghouledFallIntoSquare (540-558) — pull the nearest plant above down
+/// into the hole. Returns the move to apply, if any.
+pub fn beghouled_fall_into_square(
+    grid_x: i32,
+    grid_y: i32,
+    state: &mut BeghouledBoardState,
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+    occupied: &dyn Fn(i32, i32) -> Option<SeedType>,
+) -> Option<BeghouledPlantMove> {
+    if eated[grid_x as usize][grid_y as usize] {
+        return None;
+    }
+
+    let mut fall = None;
+    for above in (0..grid_y).rev() {
+        if let Some(seed) = occupied(grid_x, above) {
+            // ref: 550-554
+            state.set(grid_x, grid_y, seed);
+            state.set(grid_x, above, SeedType::SeedNone);
+            fall = Some(BeghouledPlantMove {
+                from_col: grid_x,
+                from_row: above,
+                to_col: grid_x,
+                to_row: grid_y,
+            });
+            break;
+        }
+    }
+    fall
+}
+
+/// ref: BeghouledMakePlantsFall (560-572) — bottom row first, so a column
+/// collapses one step per call.
+pub fn beghouled_make_plants_fall(
+    state: &mut BeghouledBoardState,
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+    occupied: &dyn Fn(i32, i32) -> Option<SeedType>,
+) -> Vec<BeghouledPlantMove> {
+    let mut moves = Vec::new();
+    for row in (0..BEGHOULED_MAX_GRIDSIZEY).rev() {
+        for col in 0..BEGHOULED_MAX_GRIDSIZEX {
+            if state.get(col, row) == SeedType::SeedNone {
+                if let Some(fall) = beghouled_fall_into_square(col, row, state, eated, occupied) {
+                    moves.push(fall);
+                }
+            }
+        }
+    }
+    moves
+}
+
+/// ref: BeghouledCreatePlants (797-813) — spawn a plant for every cell that
+/// was empty before the fill and is planted now. `fall_y` starts at 80 and
+/// drops 100 per spawn within the column, walking rows bottom-up.
+pub fn beghouled_create_plants(
+    old_state: &BeghouledBoardState,
+    new_state: &BeghouledBoardState,
+) -> Vec<BeghouledSpawn> {
+    let mut spawns = Vec::new();
+    for col in 0..BEGHOULED_MAX_GRIDSIZEX {
+        let mut fall_y = 80;
+        for row in (0..BEGHOULED_MAX_GRIDSIZEY).rev() {
+            let seed_type = new_state.seed_type[col as usize][row as usize];
+            if old_state.seed_type[col as usize][row as usize] == SeedType::SeedNone
+                && seed_type != SeedType::SeedNone
+            {
+                fall_y -= 100;
+                spawns.push(BeghouledSpawn {
+                    col,
+                    row,
+                    seed_type,
+                    fall_y,
+                });
+            }
+        }
+    }
+    spawns
+}
+
+/// ref: BeghouledMakeStartBoard (815-829) — fill an empty board without
+/// matches. Returns the spawns to create (empty when the fill produced a
+/// match, which the C++ treats as a failure and skips).
+pub fn beghouled_make_start_board(
+    current: &BeghouledBoardState,
+    upgrades: &[bool; NUM_BEGHOULED_UPGRADES],
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+    rng: &mut MTRand,
+) -> (BeghouledBoardState, Vec<BeghouledSpawn>) {
+    let empty = *current;
+    let mut board = *current;
+    beghouled_fill_holes(&mut board, false, upgrades, eated, rng);
+
+    if !beghouled_board_has_match(&board) {
+        let spawns = beghouled_create_plants(&empty, &board);
+        (board, spawns)
+    } else {
+        (board, Vec::new())
+    }
+}
+
+/// ref: BeghouledPopulateBoard (831-847) — fill, retry once when the result
+/// has no legal move, then create the plants.
+pub fn beghouled_populate_board(
+    current: &BeghouledBoardState,
+    game_mode: GameMode,
+    upgrades: &[bool; NUM_BEGHOULED_UPGRADES],
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+    rng: &mut MTRand,
+) -> (BeghouledBoardState, Vec<BeghouledSpawn>) {
+    let empty = *current;
+    let allow_cascades = beghouled_board_has_match(&empty);
+
+    let mut board = *current;
+    for _ in 0..2 {
+        board = *current;
+        beghouled_fill_holes(&mut board, allow_cascades, upgrades, eated, rng);
+        // ref: 842-843 -- refill once if the fill leaves no possible moves
+        if beghouled_check_for_possible_moves(game_mode, &mut board, eated) {
+            break;
+        }
+    }
+
+    let spawns = beghouled_create_plants(&empty, &board);
+    (board, spawns)
+}
+
+// =====================================================================
+// Scoring (606-673)
+// =====================================================================
+
+/// What a match scores, for the shell to apply.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeghouledScore {
+    /// ref: mChallengeScore after the increment
+    pub score: i32,
+    /// ref: 622-636 -- the first match fills the seed bank (4 or 5 packets)
+    pub seed_bank_fill: bool,
+    /// ref: 632 -- whether the 5th (crater) packet is included
+    pub seed_bank_has_crater: bool,
+    /// ref: 654 -- the level award drops
+    pub level_award: bool,
+    /// ref: 659-669 -- how many sun coins to spawn, and where the first goes
+    pub sun_coins: i32,
+    pub sun_pos_x: f32,
+    pub sun_pos_y: f32,
+    /// ref: 645-648 -- the "almost there" advice
+    pub almost_there: bool,
+}
+
+/// ref: BeghouledScore (606-673) — the pure half: score, advice thresholds,
+/// sun drops and the winning check. The foley/advice/coin calls become the
+/// returned [`BeghouledScore`] facts.
+pub fn beghouled_score(
+    grid_x: i32,
+    grid_y: i32,
+    num_plants: i32,
+    is_horizontal: bool,
+    score: i32,
+    seed_bank_packets: i32,
+    matches_this_move: i32,
+    can_clear_crater: bool,
+    board: &Board,
+) -> BeghouledScore {
+    let mut pos_x = board.grid_to_pixel_x(grid_x) as f32;
+    let mut pos_y = board.grid_to_pixel_y(grid_x, grid_y) as f32;
+    let offset = match num_plants {
+        3 => 80.0,
+        4 => 120.0,
+        _ => 160.0,
+    };
+    if is_horizontal {
+        pos_x += offset;
+    } else {
+        pos_y += offset;
+    }
+
+    let mut new_score = score + 1;
+    let seed_bank_fill = seed_bank_packets == 0;
+    let mut seed_bank_has_crater = false;
+    let mut almost_there = false;
+
+    if seed_bank_fill {
+        // ref: 624-636
+        seed_bank_has_crater = can_clear_crater;
+    } else if new_score >= BEGHOULED_WINNING_SCORE - 5 {
+        // ref: 645-648
+        almost_there = true;
+    }
+
+    let mut sun_coins = 0;
+    let mut level_award = false;
+    if new_score >= BEGHOULED_WINNING_SCORE {
+        new_score = BEGHOULED_WINNING_SCORE;
+        level_award = true;
+    } else {
+        // ref: 659-669
+        let mut num_suns = num_plants - 2 + matches_this_move;
+        if num_plants >= 5 {
+            num_suns += 2;
+        }
+        sun_coins = num_suns.clamp(1, 5);
+    }
+
+    BeghouledScore {
+        score: new_score,
+        seed_bank_fill,
+        seed_bank_has_crater,
+        level_award,
+        sun_coins,
+        sun_pos_x: pos_x,
+        sun_pos_y: pos_y,
+        almost_there,
+    }
+}
+
+// =====================================================================
+// Art challenge (1988-2058, Challenge.h:487-512)
+// =====================================================================
+
+/// ref: gArtChallengeWallnut (Challenge.h:487-494) — indexed [row][col].
+pub const ART_CHALLENGE_WALLNUT: [[SeedType; MAX_GRID_SIZE_X]; MAX_GRID_SIZE_Y] = [
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+];
+
+/// ref: gArtChallengeSunFlower (Challenge.h:496-503) — despite the name the
+/// layout is made of starfruit/wallnut/umbrella.
+pub const ART_CHALLENGE_SUNFLOWER: [[SeedType; MAX_GRID_SIZE_X]; MAX_GRID_SIZE_Y] = [
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedUmbrella, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedUmbrella, SeedType::SeedUmbrella, SeedType::SeedUmbrella, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+];
+
+/// ref: gArtChallengeStarFruit (Challenge.h:505-512)
+pub const ART_CHALLENGE_STARFRUIT: [[SeedType; MAX_GRID_SIZE_X]; MAX_GRID_SIZE_Y] = [
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone],
+    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+];
+
+/// ref: GetArtChallengeSeed (1988-2000) — note the table is read [gridY][gridX]
+/// and only for rows below 6.
+pub fn art_challenge_seed(game_mode: GameMode, grid_x: i32, grid_y: i32) -> SeedType {
+    if grid_y < 6 {
+        let table = match game_mode {
+            GameMode::GamemodeChallengeArtChallengeWallnut => &ART_CHALLENGE_WALLNUT,
+            GameMode::GamemodeChallengeArtChallengeSunflower => &ART_CHALLENGE_SUNFLOWER,
+            GameMode::GamemodeChallengeSeeingStars => &ART_CHALLENGE_STARFRUIT,
+            _ => return SeedType::SeedNone,
+        };
+        if grid_x >= 0 && (grid_x as usize) < ART_CHALLENGE_SIZE_X && grid_y >= 0 {
+            return table[grid_y as usize][grid_x as usize];
+        }
+    }
+    SeedType::SeedNone
+}
+
+/// ref: CheckForCompleteArtChallenge (2037-2058) — every non-NONE target cell
+/// must hold exactly that seed; `plant_at` returns the seed of the normal
+/// plant in a cell (TOPPLANT_ONLY_NORMAL_POSITION).
+pub fn check_for_complete_art_challenge(
+    game_mode: GameMode,
+    plant_at: &dyn Fn(i32, i32) -> Option<SeedType>,
+) -> bool {
+    for grid_y in 0..MAX_GRID_SIZE_Y as i32 {
+        for grid_x in 0..MAX_GRID_SIZE_X as i32 {
+            let seed_type = art_challenge_seed(game_mode, grid_x, grid_y);
+            if seed_type != SeedType::SeedNone {
+                match plant_at(grid_x, grid_y) {
+                    Some(planted) if planted == seed_type => {}
+                    _ => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
+// =====================================================================
+// Challenge state record (Challenge.h:61-87, Challenge.cpp:68-105)
+// =====================================================================
+
+/// The challenge's mutable state. // ref: class Challenge (Challenge.h:61-87)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Challenge {
+    pub beghouled_mouse_capture: bool,
+    pub beghouled_mouse_down_x: i32,
+    pub beghouled_mouse_down_y: i32,
+    /// ref: mBeghouledEated[9][6]
+    pub beghouled_eated: [[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+    /// ref: mBeghouledPurcasedUpgrade[NUM_BEGHOULED_UPGRADES] (sic)
+    pub beghouled_purchased_upgrade: [bool; NUM_BEGHOULED_UPGRADES],
+    pub beghouled_matches_this_move: i32,
+    pub challenge_state: ChallengeState,
+    pub challenge_state_counter: i32,
+    pub conveyor_belt_counter: i32,
+    pub challenge_score: i32,
+    pub show_bowling_line: bool,
+    pub last_conveyor_seed_type: SeedType,
+    pub survival_stage: i32,
+    pub slot_machine_roll_count: i32,
+    /// ref: mCloudsCounter[6]
+    pub clouds_counter: [i32; 6],
+    pub challenge_grid_x: i32,
+    pub challenge_grid_y: i32,
+    pub scary_potter_pots: i32,
+    pub rain_counter: i32,
+    pub tree_of_wisdom_talk_index: i32,
+}
+
+impl Default for Challenge {
+    fn default() -> Self {
+        // ref: Challenge::Challenge (68-105) — every field's initial value
+        Self {
+            beghouled_mouse_capture: false,
+            beghouled_mouse_down_x: 0,
+            beghouled_mouse_down_y: 0,
+            beghouled_eated: [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+            beghouled_purchased_upgrade: [false; NUM_BEGHOULED_UPGRADES],
+            beghouled_matches_this_move: 0,
+            challenge_state: ChallengeState::StatechallengeNormal,
+            challenge_state_counter: 0,
+            conveyor_belt_counter: 0,
+            challenge_score: 0,
+            show_bowling_line: false,
+            last_conveyor_seed_type: SeedType::SeedNone,
+            survival_stage: 0,
+            slot_machine_roll_count: 0,
+            clouds_counter: [0; 6],
+            challenge_grid_x: 0,
+            challenge_grid_y: 0,
+            scary_potter_pots: 0,
+            rain_counter: 0,
+            tree_of_wisdom_talk_index: 0,
+        }
+    }
+}
+
+/// ref: the `mBeghouledEated` write in BeghouledClearCrater (584-604)
+impl Challenge {
+    /// ref: BeghouledDragStart (881-889)
+    pub fn beghouled_drag_start(&mut self, x: i32, y: i32, level_award_dropped: bool) {
+        if !level_award_dropped {
+            self.beghouled_mouse_capture = true;
+            self.beghouled_mouse_down_x = x;
+            self.beghouled_mouse_down_y = y;
+        }
+    }
+
+    /// ref: BeghouledDragCancel (Challenge.h:102)
+    pub fn beghouled_drag_cancel(&mut self) {
+        self.beghouled_mouse_capture = false;
+    }
+
+    /// ref: BeghouledStartFalling (412-417) — sets the state and a 100-frame
+    /// counter; the advice clear is the shell's job.
+    pub fn beghouled_start_falling(&mut self, state: ChallengeState) {
+        self.challenge_state = state;
+        self.challenge_state_counter = 100;
+    }
+
+    /// ref: BeghouledClearCrater (584-604) — un-eat `count` craters in
+    /// column-major order and report how many were cleared. The caller runs
+    /// BeghouledUpdateCraters when the loop returns early.
+    pub fn beghouled_clear_crater(&mut self, count: i32) -> i32 {
+        let mut remaining = count;
+        let mut cleared = 0;
+        for column in self.beghouled_eated.iter_mut() {
+            for cell in column.iter_mut().take(BEGHOULED_MAX_GRIDSIZEY as usize) {
+                if *cell {
+                    *cell = false;
+                    cleared += 1;
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return cleared;
+                    }
+                }
+            }
+        }
+        cleared
+    }
+
+    /// ref: BeghouledCanClearCrater (3291-3305)
+    pub fn beghouled_can_clear_crater(&self) -> bool {
+        self.beghouled_eated
+            .iter()
+            .any(|column| column[..BEGHOULED_MAX_GRIDSIZEY as usize].iter().any(|&cell| cell))
+    }
+
+    /// ref: SlotMachineGetHandleRect (1100-1103) — the seed bank offset.
+    pub fn slot_machine_handle_rect(seed_bank_x: i32, seed_bank_y: i32) -> (i32, i32, i32, i32) {
+        (seed_bank_x + 473, seed_bank_y, 55, 80)
+    }
+}
+
+// =====================================================================
+// Level init / start: the effect lists (118-322)
+// =====================================================================
+
+/// A side effect `InitLevel` / `StartLevel` asks the shell to apply.
+///
+/// The C++ mutates `mBoard`, `mApp` and the seed bank directly; this port
+/// returns the same writes as a list so the logic stays testable headlessly
+/// and the shell applies them in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChallengeEffect {
+    /// ref: PlayFoley — the foley id surfaces as its C++ name
+    Foley(&'static str),
+    /// ref: mBoard->mSeedBank->AddSeed
+    AddSeed(SeedType),
+    /// ref: mChallengeState = ...
+    SetState(ChallengeState),
+    /// ref: mChallengeStateCounter = ...
+    SetStateCounter(i32),
+    /// ref: mConveyorBeltCounter = ...
+    SetConveyorBeltCounter(i32),
+    /// ref: mBoard->mZombieCountDown / mZombieCountDownStart = ...
+    SetZombieCountdown(i32),
+    /// ref: mBoard->mCurrentWave = ...
+    SetCurrentWave(i32),
+    /// ref: mBoard->mSeedBank->mSeedPackets[i].SetPacketType + mNumPackets = n
+    /// (the first match's 4/5 packets, 622-636)
+    FillSeedBank { packets: Vec<SeedType>, has_crater: bool },
+    /// ref: mBoard->DisplayAdvice(key, style, advice)
+    DisplayAdvice(&'static str),
+    /// ref: mBoard->NewPlant(col, row, seed, SEED_NONE)
+    NewPlant { col: i32, row: i32, seed: SeedType },
+    /// ref: mBoard->mCursorObject->mCursorType = CURSOR_TYPE_HAMMER
+    SetCursorHammer,
+    /// ref: mApp->mZenGarden->ZenGardenInitLevel() with GARDEN_MAIN
+    ZenGardenInitLevel,
+    /// ref: TreeOfWisdomInit()
+    TreeOfWisdomInit,
+    /// ref: ScaryPotterPopulate() / ScaryPotterStart() / IZombieInitLevel() ...
+    Subsystem(&'static str),
+    /// ref: mChallengeGridX / mChallengeGridY = -1
+    SetChallengeGrid(i32, i32),
+    /// ref: mShowBowlingLine = true
+    ShowBowlingLine,
+    /// ref: mBoard->mIceMinX[row] = 400; mIceTimer[row] = INT_MAX (205-211)
+    FreezeRow(i32),
+    /// ref: mBoard->SetTutorialState(TUTORIAL_SLOT_MACHINE_PULL)
+    SetTutorialSlotMachinePull,
+    /// ref: mBoard->mAdvice->IsBeingDisplayed() gate on the 640-644 advice
+    AdviceIfIdle(&'static str),
+}
+
+/// ref: Challenge::InitLevel (118-183) — everything it writes, in order.
+///
+/// `finished_adventure` is the profile's flag (mApp->HasFinishedAdventure()),
+/// needed by the level-5 tutorial check at 169-174.
+pub fn challenge_init_level(board: &Board, finished_adventure: bool) -> Vec<ChallengeEffect> {
+    let mut effects = Vec::new();
+    let mode = board.game_mode;
+
+    // ref: 120-124
+    if mode == GameMode::GamemodeChallengeRainingSeeds {
+        effects.push(ChallengeEffect::SetStateCounter(100));
+        effects.push(ChallengeEffect::Foley("FOLEY_RAIN"));
+    }
+    // ref: 125-130
+    if board.is_stormy_night_level() {
+        effects.push(ChallengeEffect::SetState(ChallengeState::StatechallengeStormFlash2));
+        effects.push(ChallengeEffect::SetStateCounter(100));
+        effects.push(ChallengeEffect::Foley("FOLEY_RAIN"));
+    }
+    // ref: 131-138
+    if board.is_final_boss_level() {
+        for seed in [
+            SeedType::SeedCabbagepult,
+            SeedType::SeedJalapeno,
+            SeedType::SeedCabbagepult,
+            SeedType::SeedIceshroom,
+        ] {
+            effects.push(ChallengeEffect::AddSeed(seed));
+        }
+        effects.push(ChallengeEffect::SetConveyorBeltCounter(1000));
+    }
+    // ref: 139-143
+    if mode == GameMode::GamemodeChallengeZenGarden {
+        effects.push(ChallengeEffect::ZenGardenInitLevel);
+    }
+    // ref: 144-154
+    if mode == GameMode::GamemodeChallengeColumn {
+        for seed in [
+            SeedType::SeedPotatomine,
+            SeedType::SeedTallnut,
+            SeedType::SeedMelonpult,
+            SeedType::SeedMagnetshroom,
+            SeedType::SeedInstantCoffee,
+            SeedType::SeedMelonpult,
+        ] {
+            effects.push(ChallengeEffect::AddSeed(seed));
+        }
+        effects.push(ChallengeEffect::SetConveyorBeltCounter(1000));
+    }
+    // ref: 155-160
+    if mode == GameMode::GamemodeChallengeInvisighoul {
+        effects.push(ChallengeEffect::AddSeed(SeedType::SeedPeashooter));
+        effects.push(ChallengeEffect::AddSeed(SeedType::SeedIceshroom));
+        effects.push(ChallengeEffect::SetConveyorBeltCounter(1000));
+    }
+    // ref: 161-164
+    if board.is_izombie_level() {
+        effects.push(ChallengeEffect::Subsystem("IZombieInitLevel"));
+    }
+    // ref: 165-168
+    if board.is_scary_potter_level() {
+        effects.push(ChallengeEffect::Subsystem("ScaryPotterPopulate"));
+    }
+    // ref: 169-174 -- the level-5 tutorial peashooters. The caller supplies
+    // "has finished adventure" through the board's own first-time check.
+    if board.is_first_time_adventure_mode(finished_adventure) && board.level() == 5 {
+        effects.push(ChallengeEffect::NewPlant { col: 5, row: 1, seed: SeedType::SeedPeashooter });
+        effects.push(ChallengeEffect::NewPlant { col: 7, row: 2, seed: SeedType::SeedPeashooter });
+        effects.push(ChallengeEffect::NewPlant { col: 6, row: 3, seed: SeedType::SeedPeashooter });
+    }
+    // ref: 175-179
+    if mode == GameMode::GamemodeChallengeBeghouledTwist {
+        effects.push(ChallengeEffect::SetChallengeGrid(-1, -1));
+    }
+    // ref: 180-183
+    if mode == GameMode::GamemodeTreeOfWisdom {
+        effects.push(ChallengeEffect::TreeOfWisdomInit);
+    }
+
+    effects
+}
+
+/// ref: Challenge::StartLevel (185-322) — everything it writes, in order.
+pub fn challenge_start_level(board: &Board) -> Vec<ChallengeEffect> {
+    let mut effects = Vec::new();
+    let mode = board.game_mode;
+
+    // ref: 187-199
+    if board.is_whack_a_zombie_level() {
+        effects.push(ChallengeEffect::SetCursorHammer);
+        effects.push(ChallengeEffect::SetZombieCountdown(200));
+        effects.push(ChallengeEffect::Subsystem("REANIM_HAMMER cursor"));
+    }
+    // ref: 200-204
+    if board.is_stormy_night_level() {
+        effects.push(ChallengeEffect::SetState(ChallengeState::StatechallengeStormFlash1));
+        effects.push(ChallengeEffect::SetStateCounter(400));
+    }
+    // ref: 206-213
+    if mode == GameMode::GamemodeChallengeBobsledBonanza {
+        for row in 0..MAX_GRID_SIZE_Y as i32 {
+            if board.plant_row(row) != PlantRowType::PlantrowPool {
+                effects.push(ChallengeEffect::FreezeRow(row));
+            }
+        }
+    }
+    // ref: 214-221
+    if board.is_wallnut_bowling_level() {
+        effects.push(ChallengeEffect::SetZombieCountdown(200));
+        effects.push(ChallengeEffect::AddSeed(SeedType::SeedWallnut));
+        effects.push(ChallengeEffect::SetConveyorBeltCounter(400));
+        effects.push(ChallengeEffect::ShowBowlingLine);
+    }
+    // ref: 222-225
+    if mode == GameMode::GamemodeChallengeShovel || mode == GameMode::GamemodeChallengeSquirrel {
+        effects.push(ChallengeEffect::Subsystem("ShovelAddWallnuts"));
+    }
+    // ref: 226-229
+    if board.is_scary_potter_level() {
+        effects.push(ChallengeEffect::Subsystem("ScaryPotterStart"));
+    }
+    // ref: 230-235
+    if board.is_little_trouble_level()
+        || board.is_stormy_night_level()
+        || board.is_bungee_blitz_level()
+        || mode == GameMode::GamemodeChallengeInvisighoul
+    {
+        effects.push(ChallengeEffect::SetZombieCountdown(200));
+        effects.push(ChallengeEffect::SetConveyorBeltCounter(200));
+    }
+    // ref: 236-247 -- the survival flag advice, only on the first stage
+    if board.is_survival_mode() {
+        effects.push(ChallengeEffect::AdviceIfIdle("SURVIVAL_FLAGS"));
+    }
+    // ref: 248-251
+    if mode == GameMode::GamemodeChallengeLastStand {
+        effects.push(ChallengeEffect::AdviceIfIdle("LAST_STAND_FLAGS"));
+    }
+    // ref: 252-263 -- the three art-challenge hints
+    match mode {
+        GameMode::GamemodeChallengeArtChallengeWallnut => {
+            effects.push(ChallengeEffect::DisplayAdvice("ADVICE_FILL_IN_WALLNUTS"))
+        }
+        GameMode::GamemodeChallengeArtChallengeSunflower => {
+            effects.push(ChallengeEffect::DisplayAdvice("ADVICE_FILL_IN_SPACES"))
+        }
+        GameMode::GamemodeChallengeSeeingStars => {
+            effects.push(ChallengeEffect::DisplayAdvice("ADVICE_FILL_IN_STARFRUIT"))
+        }
+        _ => {}
+    }
+    // ref: 264-267
+    if board.is_slot_machine_level() {
+        effects.push(ChallengeEffect::SetTutorialSlotMachinePull);
+    }
+    // ref: 268-285
+    if mode == GameMode::GamemodeChallengeBeghouled
+        || mode == GameMode::GamemodeChallengeBeghouledTwist
+    {
+        effects.push(ChallengeEffect::SetZombieCountdown(200));
+        effects.push(ChallengeEffect::SetStateCounter(1500));
+        effects.push(ChallengeEffect::Subsystem("BeghouledMakeStartBoard"));
+        effects.push(ChallengeEffect::Subsystem("BeghouledUpdateCraters"));
+        effects.push(ChallengeEffect::DisplayAdvice(if mode == GameMode::GamemodeChallengeBeghouled {
+            "ADVICE_BEGHOULED_DRAG_TO_MATCH_3"
+        } else {
+            "ADVICE_BEGHOULED_TWIST_TO_MATCH_3"
+        }));
+    }
+    // ref: 286-291
+    if board.is_mini_boss_level() {
+        effects.push(ChallengeEffect::SetZombieCountdown(100));
+        effects.push(ChallengeEffect::SetConveyorBeltCounter(200));
+    }
+    // ref: 292-295
+    if mode == GameMode::GamemodeChallengePortalCombat {
+        effects.push(ChallengeEffect::Subsystem("PortalStart"));
+    }
+    // ref: 296-300
+    if mode == GameMode::GamemodeChallengeColumn {
+        effects.push(ChallengeEffect::SetCurrentWave(9));
+        effects.push(ChallengeEffect::SetZombieCountdown(2400));
+    }
+    // ref: 301-304
+    if mode == GameMode::GamemodeChallengeAirRaid
+        || mode == GameMode::GamemodeChallengeBobsledBonanza
+    {
+        effects.push(ChallengeEffect::SetZombieCountdown(4500));
+    }
+    // ref: 305-308
+    if mode == GameMode::GamemodeChallengePogoParty {
+        effects.push(ChallengeEffect::SetZombieCountdown(5500));
+    }
+    // ref: 309-314
+    if mode == GameMode::GamemodeChallengeZombiquarium {
+        effects.push(ChallengeEffect::DisplayAdvice("ADVICE_ZOMBIQUARIUM_CLICK_TO_FEED"));
+        effects.push(ChallengeEffect::Subsystem("ZombiquariumSpawnSnorkle"));
+        effects.push(ChallengeEffect::Subsystem("ZombiquariumSpawnSnorkle"));
+    }
+    // ref: 315-318
+    if board.is_izombie_level() {
+        effects.push(ChallengeEffect::Subsystem("IZombieStart"));
+    }
+    // ref: 319-322
+    if board.is_squirrel_level() {
+        effects.push(ChallengeEffect::Subsystem("SquirrelStart"));
+    }
+
+    effects
+}
+
+// =====================================================================
+// Drag / twist input (361-501)
+// =====================================================================
+
+/// ref: BeghouledTwistSquareFromMouse (361-372) — the C++ samples the grid at
+/// `(x-40, y-40)` and rejects anything outside the 7x4 twist window.
+pub fn beghouled_twist_square_from_mouse(board: &Board, x: i32, y: i32) -> Option<(i32, i32)> {
+    let grid_x = board.pixel_to_grid_x(x - 40);
+    let grid_y = board.pixel_to_grid_y(x - 40, y - 40);
+    if grid_x == -1 || grid_y == -1 || grid_x > 6 || grid_y > 3 {
+        None
+    } else {
+        Some((grid_x, grid_y))
+    }
+}
+
+/// What a Beghouled drag update resolved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeghouledDrag {
+    /// ref: 446 — under 10 px in both axes, the drag is still pending
+    Pending,
+    /// ref: 468-479 — the move is illegal: the plant bounces by this pixel
+    /// offset and the foley plays
+    Reject { from_x: i32, from_y: i32, offset: (i32, i32) },
+    /// ref: 480-499 — the two plants swap grid cells
+    Swap { from: (i32, i32), to: (i32, i32) },
+}
+
+/// ref: BeghouledDragUpdate (442-501) — the pure half. `eated` is the crater
+/// map; the shell applies the swap/reject to the plant entities.
+pub fn beghouled_drag_update(
+    mouse_down: (i32, i32),
+    mouse: (i32, i32),
+    state: &mut BeghouledBoardState,
+    eated: &[[bool; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X],
+    board: &Board,
+) -> BeghouledDrag {
+    let delta_x = mouse.0 - mouse_down.0;
+    let delta_y = mouse.1 - mouse_down.1;
+    if delta_x.abs() < 10 && delta_y.abs() < 10 {
+        return BeghouledDrag::Pending;
+    }
+
+    let from_x = board.pixel_to_grid_x(mouse_down.0);
+    let from_y = board.pixel_to_grid_y(mouse_down.0, mouse_down.1);
+
+    // ref: 454-463 -- the dominant axis picks the neighbour
+    let (to_x, to_y) = if delta_x.abs() > delta_y.abs() {
+        (from_x + if delta_x > 0 { 1 } else { -1 }, from_y)
+    } else {
+        (from_x, from_y + if delta_y > 0 { 1 } else { -1 })
+    };
+
+    if !beghouled_is_valid_move(from_x, from_y, to_x, to_y, state, eated) {
+        // ref: 472-475 -- the bounce direction follows the target cell
+        let offset = if to_x > from_x {
+            (30, 0)
+        } else if to_x < from_x {
+            (-30, 0)
+        } else if to_y > from_y {
+            (0, 30)
+        } else {
+            (0, -30)
+        };
+        return BeghouledDrag::Reject {
+            from_x,
+            from_y,
+            offset,
+        };
+    }
+
+    BeghouledDrag::Swap {
+        from: (from_x, from_y),
+        to: (to_x, to_y),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board_of(rows: &[[SeedType; 8]; 5]) -> BeghouledBoardState {
+        let mut state = BeghouledBoardState::new();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, &seed) in row.iter().enumerate() {
+                state.set(x as i32, y as i32, seed);
+            }
+        }
+        state
+    }
+
+    const N: SeedType = SeedType::SeedNone;
+    const A: SeedType = SeedType::SeedPeashooter;
+    const B: SeedType = SeedType::SeedWallnut;
+    const C: SeedType = SeedType::SeedStarfruit;
+
+    #[test]
+    fn horizontal_match_needs_a_run_of_three_starting_at_the_left() {
+        let state = board_of(&[
+            [A, A, A, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        assert_eq!(beghouled_horizontal_match_length(0, 0, &state), 3);
+        // the second and third cells of the run report 0 (left neighbour matches)
+        assert_eq!(beghouled_horizontal_match_length(1, 0, &state), 0);
+        assert_eq!(beghouled_horizontal_match_length(2, 0, &state), 0);
+        assert!(beghouled_board_has_match(&state));
+    }
+
+    #[test]
+    fn vertical_match_needs_a_run_of_three_starting_at_the_top() {
+        let state = board_of(&[
+            [C, N, N, N, N, N, N, N],
+            [C, N, N, N, N, N, N, N],
+            [C, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        assert_eq!(beghouled_vertical_match_length(0, 0, &state), 3);
+        assert_eq!(beghouled_vertical_match_length(0, 1, &state), 0);
+        assert!(beghouled_board_has_match(&state));
+    }
+
+    #[test]
+    fn a_run_of_two_is_not_a_match() {
+        let state = board_of(&[
+            [A, A, N, N, N, N, N, N],
+            [B, B, N, N, N, N, N, N],
+            [C, C, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        assert!(!beghouled_board_has_match(&state));
+    }
+
+    #[test]
+    fn a_swap_that_makes_a_match_is_valid_and_is_undone() {
+        // row 0 is A A B A; swapping (2,0) with (3,0) yields A A A B
+        let mut state = board_of(&[
+            [A, A, B, A, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        let before = state;
+        assert!(beghouled_is_valid_move(2, 0, 3, 0, &mut state, &eated));
+        assert_eq!(state, before, "the probe restores the board");
+    }
+
+    #[test]
+    fn a_swap_with_no_match_is_invalid() {
+        let mut state = board_of(&[
+            [A, B, C, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        assert!(!beghouled_is_valid_move(0, 0, 1, 0, &mut state, &eated));
+    }
+
+    #[test]
+    fn a_crater_cell_cannot_take_part_in_a_move() {
+        let mut state = board_of(&[
+            [A, B, A, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        let mut eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        eated[2][0] = true;
+        assert!(!beghouled_is_valid_move(1, 0, 2, 0, &mut state, &eated));
+    }
+
+    #[test]
+    fn a_swap_from_an_empty_cell_is_invalid() {
+        let mut state = board_of(&[
+            [N, B, A, A, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        assert!(!beghouled_is_valid_move(0, 0, 1, 0, &mut state, &eated));
+    }
+
+    #[test]
+    fn twist_valid_move_needs_a_full_2x2_and_stays_in_bounds() {
+        let state = board_of(&[
+            [A, B, N, N, N, N, N, N],
+            [C, A, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        assert!(beghouled_twist_valid_move(0, 0, &state));
+        // row -1 and the 7/4 corner are rejected
+        assert!(!beghouled_twist_valid_move(0, -1, &state));
+        assert!(!beghouled_twist_valid_move(7, 0, &state));
+        assert!(!beghouled_twist_valid_move(0, 4, &state));
+
+        // an incomplete 2x2 is rejected
+        let holey = board_of(&[
+            [A, B, N, N, N, N, N, N],
+            [C, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        assert!(!beghouled_twist_valid_move(0, 0, &holey));
+    }
+
+    #[test]
+    fn twist_rotation_is_clockwise_and_is_restored() {
+        // The clockwise rotation maps new(x+1,y) <- old(x,y) and
+        // new(x+1,y+1) <- old(x+1,y). With old(0,0)=old(1,0)=A and old(1,1)=B
+        // the rotation makes column 1 read A A A while the original board has
+        // no match (column 1 was A B A).
+        let mut state = board_of(&[
+            [A, A, N, N, N, N, N, N],
+            [C, B, N, N, N, N, N, N],
+            [N, A, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        assert!(
+            !beghouled_board_has_match(&state),
+            "the starting board must not already hold a match"
+        );
+        let before = state;
+        assert!(beghouled_twist_move_causes_match(0, 0, &mut state));
+        assert_eq!(state, before, "the probe restores the board");
+    }
+
+    #[test]
+    fn pick_seed_never_returns_a_seed_that_matches() {
+        let mut rng = MTRand::with_seed(7);
+        let upgrades = [false; NUM_BEGHOULED_UPGRADES];
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        // a column of starfruit already: picking starfruit at (0,2) would make
+        // a vertical run of three
+        let mut state = board_of(&[
+            [C, N, N, N, N, N, N, N],
+            [C, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        for _ in 0..64 {
+            let seed = beghouled_pick_seed(0, 2, &mut state, false, &upgrades, &mut rng);
+            assert_ne!(seed, SeedType::SeedNone, "at least one candidate survives");
+            assert_ne!(seed, C, "starfruit would complete a vertical run");
+            assert_eq!(state.get(0, 2), SeedType::SeedNone, "the cell is left empty");
+        }
+    }
+
+    #[test]
+    fn purchased_upgrades_replace_the_base_seed() {
+        let mut rng = MTRand::with_seed(1);
+        let upgrades = [true; NUM_BEGHOULED_UPGRADES];
+        let mut state = BeghouledBoardState::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..400 {
+            let seed = beghouled_pick_seed(0, 0, &mut state, true, &upgrades, &mut rng);
+            seen.insert(seed as i32);
+        }
+        // upgraded replacements must appear; the base seeds they replace must not
+        assert!(seen.contains(&(SeedType::SeedRepeater as i32)));
+        assert!(seen.contains(&(SeedType::SeedFumeshroom as i32)));
+        assert!(seen.contains(&(SeedType::SeedTallnut as i32)));
+        assert!(!seen.contains(&(SeedType::SeedPeashooter as i32)));
+        assert!(!seen.contains(&(SeedType::SeedPuffshroom as i32)));
+        assert!(!seen.contains(&(SeedType::SeedWallnut as i32)));
+    }
+
+    #[test]
+    fn fill_holes_skips_crater_cells() {
+        let mut rng = MTRand::with_seed(3);
+        let upgrades = [false; NUM_BEGHOULED_UPGRADES];
+        let mut eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        eated[0][0] = true;
+        let mut state = BeghouledBoardState::new();
+        beghouled_fill_holes(&mut state, true, &upgrades, &eated, &mut rng);
+        assert_eq!(state.get(0, 0), SeedType::SeedNone, "the crater stays empty");
+        let mut filled = 0;
+        for x in 0..BEGHOULED_MAX_GRIDSIZEX {
+            for y in 0..BEGHOULED_MAX_GRIDSIZEY {
+                if state.get(x, y) != SeedType::SeedNone {
+                    filled += 1;
+                }
+            }
+        }
+        assert_eq!(filled, BEGHOULED_MAX_GRIDSIZEX * BEGHOULED_MAX_GRIDSIZEY - 1);
+    }
+
+    #[test]
+    fn start_board_has_no_match() {
+        let mut rng = MTRand::with_seed(11);
+        let upgrades = [false; NUM_BEGHOULED_UPGRADES];
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        let (board, spawns) = beghouled_make_start_board(
+            &BeghouledBoardState::new(),
+            &upgrades,
+            &eated,
+            &mut rng,
+        );
+        assert!(!beghouled_board_has_match(&board));
+        assert_eq!(spawns.len(), (BEGHOULED_MAX_GRIDSIZEX * BEGHOULED_MAX_GRIDSIZEY) as usize);
+    }
+
+    #[test]
+    fn create_plants_drops_each_spawn_100px_further_up() {
+        let empty = BeghouledBoardState::new();
+        let mut full = BeghouledBoardState::new();
+        for x in 0..BEGHOULED_MAX_GRIDSIZEX {
+            for y in 0..BEGHOULED_MAX_GRIDSIZEY {
+                full.set(x, y, A);
+            }
+        }
+        let spawns = beghouled_create_plants(&empty, &full);
+        // column 0 walks rows 4..0, so fall_y is 80-100, 80-200, ...
+        let column0: Vec<i32> = spawns.iter().filter(|s| s.col == 0).map(|s| s.fall_y).collect();
+        assert_eq!(column0, vec![-20, -120, -220, -320, -420]);
+    }
+
+    #[test]
+    fn scoring_caps_at_the_winning_score_and_drops_the_award() {
+        let board = Board::new(
+            crate::enums::BackgroundType::Background1Day,
+            GameMode::GamemodeChallengeBeghouled,
+        );
+        let result = beghouled_score(0, 0, 3, true, BEGHOULED_WINNING_SCORE - 1, 5, 0, false, &board);
+        assert_eq!(result.score, BEGHOULED_WINNING_SCORE);
+        assert!(result.level_award);
+        assert_eq!(result.sun_coins, 0, "the winning match spawns no suns");
+    }
+
+    #[test]
+    fn scoring_counts_suns_from_the_run_length() {
+        let board = Board::new(
+            crate::enums::BackgroundType::Background1Day,
+            GameMode::GamemodeChallengeBeghouled,
+        );
+        // 3-plant run, first match of the move: 3-2+0 = 1 sun
+        let three = beghouled_score(0, 0, 3, true, 0, 5, 0, false, &board);
+        assert_eq!(three.sun_coins, 1);
+        // 4-plant run: 4-2+0 = 2
+        let four = beghouled_score(0, 0, 4, false, 0, 5, 0, false, &board);
+        assert_eq!(four.sun_coins, 2);
+        // 5-plant run gets the +2 bonus: 5-2+0+2 = 5
+        let five = beghouled_score(0, 0, 5, true, 0, 5, 0, false, &board);
+        assert_eq!(five.sun_coins, 5);
+        // the horizontal/vertical flag only moves the spawn point
+        assert_ne!(three.sun_pos_x, four.sun_pos_x);
+    }
+
+    #[test]
+    fn the_first_match_fills_the_seed_bank() {
+        let board = Board::new(
+            crate::enums::BackgroundType::Background1Day,
+            GameMode::GamemodeChallengeBeghouled,
+        );
+        let first = beghouled_score(0, 0, 3, true, 0, 0, 0, true, &board);
+        assert!(first.seed_bank_fill);
+        assert!(first.seed_bank_has_crater, "the crater packet is offered when a crater exists");
+
+        let without_crater = beghouled_score(0, 0, 3, true, 0, 0, 0, false, &board);
+        assert!(!without_crater.seed_bank_has_crater);
+
+        let later = beghouled_score(0, 0, 3, true, 1, 4, 0, false, &board);
+        assert!(!later.seed_bank_fill);
+    }
+
+    #[test]
+    fn almost_there_fires_five_points_before_the_win() {
+        let board = Board::new(
+            crate::enums::BackgroundType::Background1Day,
+            GameMode::GamemodeChallengeBeghouled,
+        );
+        let near = beghouled_score(0, 0, 3, true, BEGHOULED_WINNING_SCORE - 6, 4, 0, false, &board);
+        assert!(near.almost_there);
+        let far = beghouled_score(0, 0, 3, true, 0, 4, 0, false, &board);
+        assert!(!far.almost_there);
+    }
+
+    #[test]
+    fn art_challenge_tables_are_indexed_row_major() {
+        // wallnut layout: row 0 has wallnuts in columns 4..=6
+        assert_eq!(
+            art_challenge_seed(GameMode::GamemodeChallengeArtChallengeWallnut, 4, 0),
+            SeedType::SeedWallnut
+        );
+        assert_eq!(
+            art_challenge_seed(GameMode::GamemodeChallengeArtChallengeWallnut, 0, 0),
+            SeedType::SeedNone
+        );
+        // row 1 has wallnuts in columns 3 and 7
+        assert_eq!(
+            art_challenge_seed(GameMode::GamemodeChallengeArtChallengeWallnut, 3, 1),
+            SeedType::SeedWallnut
+        );
+        assert_eq!(
+            art_challenge_seed(GameMode::GamemodeChallengeArtChallengeWallnut, 4, 1),
+            SeedType::SeedNone
+        );
+        // other modes have no target
+        assert_eq!(
+            art_challenge_seed(GameMode::GamemodeAdventure, 4, 0),
+            SeedType::SeedNone
+        );
+        // row 6+ is out of the table
+        assert_eq!(
+            art_challenge_seed(GameMode::GamemodeChallengeArtChallengeWallnut, 0, 6),
+            SeedType::SeedNone
+        );
+    }
+
+    #[test]
+    fn art_challenge_completes_only_when_every_target_is_planted() {
+        let mode = GameMode::GamemodeChallengeSeeingStars;
+        // the starfruit target has 13 planted cells; fill them all
+        let planted = |x: i32, y: i32| {
+            let seed = art_challenge_seed(mode, x, y);
+            if seed == SeedType::SeedNone {
+                None
+            } else {
+                Some(seed)
+            }
+        };
+        assert!(check_for_complete_art_challenge(mode, &planted));
+
+        // one wrong seed breaks it
+        let wrong = |x: i32, y: i32| {
+            if x == 3 && y == 0 {
+                Some(SeedType::SeedWallnut)
+            } else {
+                planted(x, y)
+            }
+        };
+        assert!(!check_for_complete_art_challenge(mode, &wrong));
+
+        // one missing plant breaks it
+        let missing = |x: i32, y: i32| {
+            if x == 3 && y == 0 {
+                None
+            } else {
+                planted(x, y)
+            }
+        };
+        assert!(!check_for_complete_art_challenge(mode, &missing));
+    }
+
+    #[test]
+    fn clear_crater_un_eats_in_column_major_order_and_stops_at_the_count() {
+        let mut challenge = Challenge::default();
+        challenge.beghouled_eated[0][0] = true;
+        challenge.beghouled_eated[3][2] = true;
+        challenge.beghouled_eated[5][4] = true;
+        assert!(challenge.beghouled_can_clear_crater());
+
+        assert_eq!(challenge.beghouled_clear_crater(2), 2);
+        assert!(!challenge.beghouled_eated[0][0]);
+        assert!(!challenge.beghouled_eated[3][2]);
+        assert!(challenge.beghouled_eated[5][4], "the third crater is untouched");
+    }
+
+    #[test]
+    fn drag_start_is_ignored_once_the_award_dropped() {
+        let mut challenge = Challenge::default();
+        challenge.beghouled_drag_start(10, 20, false);
+        assert!(challenge.beghouled_mouse_capture);
+        assert_eq!(challenge.beghouled_mouse_down_x, 10);
+
+        challenge.beghouled_drag_cancel();
+        challenge.beghouled_drag_start(30, 40, true);
+        assert!(!challenge.beghouled_mouse_capture);
+        assert_eq!(challenge.beghouled_mouse_down_x, 10, "unchanged");
+    }
+
+
+    fn board_with(mode: GameMode) -> Board {
+        Board::new(crate::enums::BackgroundType::Background1Day, mode)
+    }
+
+    #[test]
+    fn init_level_wires_the_final_boss_conveyor() {
+        let board = board_with(GameMode::GamemodeChallengeFinalBoss);
+        let effects = challenge_init_level(&board, true);
+        assert!(effects.contains(&ChallengeEffect::AddSeed(SeedType::SeedCabbagepult)));
+        assert!(effects.contains(&ChallengeEffect::AddSeed(SeedType::SeedJalapeno)));
+        assert!(effects.contains(&ChallengeEffect::AddSeed(SeedType::SeedIceshroom)));
+        // cabbagepult is added twice (133-135)
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|e| **e == ChallengeEffect::AddSeed(SeedType::SeedCabbagepult))
+                .count(),
+            2
+        );
+        assert!(effects.contains(&ChallengeEffect::SetConveyorBeltCounter(1000)));
+    }
+
+    #[test]
+    fn init_level_level_5_tutorial_plants_three_peashooters() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 5;
+        let first_time = challenge_init_level(&board, false);
+        let plants: Vec<_> = first_time
+            .iter()
+            .filter(|e| matches!(e, ChallengeEffect::NewPlant { .. }))
+            .collect();
+        assert_eq!(plants.len(), 3);
+        assert_eq!(
+            plants[0],
+            &ChallengeEffect::NewPlant { col: 5, row: 1, seed: SeedType::SeedPeashooter }
+        );
+        assert_eq!(
+            plants[1],
+            &ChallengeEffect::NewPlant { col: 7, row: 2, seed: SeedType::SeedPeashooter }
+        );
+        assert_eq!(
+            plants[2],
+            &ChallengeEffect::NewPlant { col: 6, row: 3, seed: SeedType::SeedPeashooter }
+        );
+
+        // a replay of the adventure (finished) gets no tutorial plants
+        let replay = challenge_init_level(&board, true);
+        assert!(!replay
+            .iter()
+            .any(|e| matches!(e, ChallengeEffect::NewPlant { .. })));
+    }
+
+    #[test]
+    fn init_level_stormy_night_starts_on_the_second_flash() {
+        let board = board_with(GameMode::GamemodeChallengeStormyNight);
+        let effects = challenge_init_level(&board, true);
+        assert!(effects.contains(&ChallengeEffect::SetState(
+            ChallengeState::StatechallengeStormFlash2
+        )));
+        assert!(effects.contains(&ChallengeEffect::SetStateCounter(100)));
+        assert!(effects.contains(&ChallengeEffect::Foley("FOLEY_RAIN")));
+    }
+
+    #[test]
+    fn init_level_twist_clears_the_twist_anchor() {
+        let board = board_with(GameMode::GamemodeChallengeBeghouledTwist);
+        let effects = challenge_init_level(&board, true);
+        assert!(effects.contains(&ChallengeEffect::SetChallengeGrid(-1, -1)));
+    }
+
+    #[test]
+    fn start_level_beghouled_sets_the_1500_frame_counter() {
+        let board = board_with(GameMode::GamemodeChallengeBeghouled);
+        let effects = challenge_start_level(&board);
+        assert!(effects.contains(&ChallengeEffect::SetZombieCountdown(200)));
+        assert!(effects.contains(&ChallengeEffect::SetStateCounter(1500)));
+        assert!(effects.contains(&ChallengeEffect::Subsystem("BeghouledMakeStartBoard")));
+        assert!(effects.contains(&ChallengeEffect::DisplayAdvice(
+            "ADVICE_BEGHOULED_DRAG_TO_MATCH_3"
+        )));
+    }
+
+    #[test]
+    fn start_level_twist_uses_the_twist_advice() {
+        let board = board_with(GameMode::GamemodeChallengeBeghouledTwist);
+        let effects = challenge_start_level(&board);
+        assert!(effects.contains(&ChallengeEffect::DisplayAdvice(
+            "ADVICE_BEGHOULED_TWIST_TO_MATCH_3"
+        )));
+    }
+
+    #[test]
+    fn start_level_wallnut_bowling_seeds_the_bank_and_shows_the_line() {
+        let board = board_with(GameMode::GamemodeChallengeWallnutBowling);
+        let effects = challenge_start_level(&board);
+        assert!(effects.contains(&ChallengeEffect::AddSeed(SeedType::SeedWallnut)));
+        assert!(effects.contains(&ChallengeEffect::SetConveyorBeltCounter(400)));
+        assert!(effects.contains(&ChallengeEffect::ShowBowlingLine));
+    }
+
+    #[test]
+    fn start_level_column_mode_jumps_to_wave_nine() {
+        let board = board_with(GameMode::GamemodeChallengeColumn);
+        let effects = challenge_start_level(&board);
+        assert!(effects.contains(&ChallengeEffect::SetCurrentWave(9)));
+        assert!(effects.contains(&ChallengeEffect::SetZombieCountdown(2400)));
+    }
+
+    #[test]
+    fn start_level_stormy_night_begins_the_first_flash() {
+        let board = board_with(GameMode::GamemodeChallengeStormyNight);
+        let effects = challenge_start_level(&board);
+        assert!(effects.contains(&ChallengeEffect::SetState(
+            ChallengeState::StatechallengeStormFlash1
+        )));
+        assert!(effects.contains(&ChallengeEffect::SetStateCounter(400)));
+    }
+
+    #[test]
+    fn start_level_art_challenges_show_their_hints() {
+        let wallnut = challenge_start_level(&board_with(
+            GameMode::GamemodeChallengeArtChallengeWallnut,
+        ));
+        assert!(wallnut.contains(&ChallengeEffect::DisplayAdvice("ADVICE_FILL_IN_WALLNUTS")));
+
+        let sun = challenge_start_level(&board_with(
+            GameMode::GamemodeChallengeArtChallengeSunflower,
+        ));
+        assert!(sun.contains(&ChallengeEffect::DisplayAdvice("ADVICE_FILL_IN_SPACES")));
+
+        let stars = challenge_start_level(&board_with(GameMode::GamemodeChallengeSeeingStars));
+        assert!(stars.contains(&ChallengeEffect::DisplayAdvice("ADVICE_FILL_IN_STARFRUIT")));
+    }
+
+    #[test]
+    fn start_level_zombiquarium_spawns_two_snorkels() {
+        let board = board_with(GameMode::GamemodeChallengeZombiquarium);
+        let effects = challenge_start_level(&board);
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|e| **e == ChallengeEffect::Subsystem("ZombiquariumSpawnSnorkle"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn twist_square_from_mouse_offsets_by_40px() {
+        let board = board_with(GameMode::GamemodeChallengeBeghouledTwist);
+        // (40+80*2, 80+100*1) offset by -40 lands in cell (1, 0)
+        assert_eq!(beghouled_twist_square_from_mouse(&board, 200, 120), Some((1, 0)));
+        // the 7th column and the 4th row are outside the twist window
+        assert_eq!(beghouled_twist_square_from_mouse(&board, 40 + 80 * 7 + 40, 120), None);
+    }
+
+    #[test]
+    fn drag_update_waits_below_the_10px_threshold() {
+        let board = board_with(GameMode::GamemodeChallengeBeghouled);
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        let mut state = BeghouledBoardState::new();
+        assert_eq!(
+            beghouled_drag_update((200, 200), (205, 206), &mut state, &eated, &board),
+            BeghouledDrag::Pending
+        );
+    }
+
+    #[test]
+    fn drag_update_rejects_with_the_opposite_bounce() {
+        let board = board_with(GameMode::GamemodeChallengeBeghouled);
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        let mut state = BeghouledBoardState::new();
+        // dragging right from cell (0,0) with no legal swap bounces left
+        let down = (board.grid_to_pixel_x(0) + 20, board.grid_to_pixel_y(0, 0) + 20);
+        let mouse = (down.0 + 40, down.1);
+        match beghouled_drag_update(down, mouse, &mut state, &eated, &board) {
+            BeghouledDrag::Reject { from_x, from_y, offset } => {
+                assert_eq!((from_x, from_y), (0, 0));
+                assert_eq!(offset, (30, 0), "a right drag that fails bounces right");
+            }
+            other => panic!("expected a reject, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn drag_update_reports_a_swap_when_the_move_matches() {
+        let board = board_with(GameMode::GamemodeChallengeBeghouled);
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        let mut state = board_of(&[
+            [A, A, B, A, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+            [N, N, N, N, N, N, N, N],
+        ]);
+        let down = (board.grid_to_pixel_x(2) + 20, board.grid_to_pixel_y(2, 0) + 20);
+        let mouse = (down.0 + 40, down.1);
+        assert_eq!(
+            beghouled_drag_update(down, mouse, &mut state, &eated, &board),
+            BeghouledDrag::Swap { from: (2, 0), to: (3, 0) }
+        );
+    }
+
+    #[test]
+    fn possible_moves_are_mode_specific() {
+        let mut rng = MTRand::with_seed(5);
+        let upgrades = [false; NUM_BEGHOULED_UPGRADES];
+        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
+        let mut board = BeghouledBoardState::new();
+        beghouled_fill_holes(&mut board, false, &upgrades, &eated, &mut rng);
+
+        // the fill produces a playable board in beghouled mode most of the time;
+        // the mode that is not a beghouled mode always reports no moves
+        assert!(!beghouled_check_for_possible_moves(
+            GameMode::GamemodeAdventure,
+            &mut board,
+            &eated
+        ));
+    }
+}
