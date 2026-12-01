@@ -22,7 +22,7 @@
 //! range.
 
 use crate::board::{Board, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
-use crate::enums::{ChallengeState, GameMode, PlantRowType, SeedType};
+use crate::enums::{ChallengeState, GameMode, GridItemState, PlantRowType, SeedType, ZombieType};
 use crate::rng::MTRand;
 
 // =====================================================================
@@ -1137,6 +1137,1093 @@ pub fn beghouled_drag_update(
     }
 }
 
+// =====================================================================
+// Zombie wave tables (2248-2489)
+// =====================================================================
+
+/// ref: NUM_ZOMBIE_TYPES - the array size the survival picker rolls against
+pub const NUM_ZOMBIE_TYPES: u32 = 33;
+
+/// ref: InitZombieWavesFromList (2281-2287) - mark each listed type allowed.
+pub fn init_zombie_waves_from_list(allowed: &mut [bool], list: &[ZombieType]) {
+    for &zombie in list {
+        allowed[zombie as usize] = true;
+    }
+}
+
+/// ref: InitZombieWavesSurvival (2248-2279) - the endless/survival stage
+/// roster: always normal, then a coin flip between newspaper and cone, then
+/// min(stage + 1, 9) extra types from the level RNG with the stage rules.
+#[derive(Debug, Clone, Copy)]
+pub struct SurvivalWaveFacts {
+    pub stage: i32,
+    /// ref: mBoard->GetLevelRandSeed()
+    pub level_rand_seed: u32,
+    pub stage_has_pool: bool,
+    pub stage_has_roof: bool,
+    pub stage_has_grave_stones: bool,
+    /// ref: mBoard->GetSurvivalFlagsCompleted()
+    pub flags_completed: i32,
+    /// ref: mApp->IsSurvivalEndless(mGameMode)
+    pub survival_endless: bool,
+    /// ref: mApp->IsSurvivalNormal(mGameMode)
+    pub survival_normal: bool,
+}
+
+/// ref: Board::IsZombieTypePoolOnly
+pub fn is_zombie_type_pool_only(zombie: ZombieType) -> bool {
+    matches!(
+        zombie,
+        ZombieType::ZombieDuckyTube | ZombieType::ZombieSnorkel | ZombieType::ZombieDolphinRider
+    )
+}
+
+/// ref: Board::IsZombieTypeSpawnedOnly
+pub fn is_zombie_type_spawned_only(zombie: ZombieType) -> bool {
+    matches!(
+        zombie,
+        ZombieType::ZombieImp
+            | ZombieType::ZombieBungee
+            | ZombieType::ZombieCatapult
+            | ZombieType::ZombieBoss
+            | ZombieType::ZombiePeaHead
+            | ZombieType::ZombieWallnutHead
+            | ZombieType::ZombieJalapenoHead
+            | ZombieType::ZombieGatlingHead
+            | ZombieType::ZombieSquashHead
+            | ZombieType::ZombieTallnutHead
+            | ZombieType::ZombieRedeyeGargantuar
+    )
+}
+
+/// ref: Zombie::IsZombotany
+pub fn is_zombotany(zombie: ZombieType) -> bool {
+    matches!(
+        zombie,
+        ZombieType::ZombiePeaHead
+            | ZombieType::ZombieWallnutHead
+            | ZombieType::ZombieJalapenoHead
+            | ZombieType::ZombieGatlingHead
+            | ZombieType::ZombieSquashHead
+            | ZombieType::ZombieTallnutHead
+    )
+}
+
+/// ref: InitZombieWavesSurvival (2248-2279)
+pub fn init_zombie_waves_survival(allowed: &mut [bool], facts: &SurvivalWaveFacts) {
+    allowed[ZombieType::ZombieNormal as usize] = true;
+
+    // ref: 2253-2260 -- the level RNG is a fresh MTRand seeded from the
+    // board's level seed, so the survival roster is reproducible per level.
+    let mut level_rng = MTRand::with_seed(facts.level_rand_seed);
+    if level_rng.next_bounded(5) == 0 {
+        allowed[ZombieType::ZombieNewspaper as usize] = true;
+    } else {
+        allowed[ZombieType::ZombieTrafficCone as usize] = true;
+    }
+
+    let mut capacity = (facts.stage + 1).min(9);
+    // ref: 2263-2278 -- the C++ relies on the continue clauses eventually
+    // accepting a type; the guard only bounds pathological inputs.
+    let mut guard = 0;
+    while capacity > 0 && guard < 100_000 {
+        guard += 1;
+        let roll = level_rng.next_bounded(NUM_ZOMBIE_TYPES) as i32;
+        let Ok(candidate) = ZombieType::try_from(roll) else {
+            continue;
+        };
+        if allowed[candidate as usize] {
+            continue;
+        }
+        if is_zombie_type_pool_only(candidate) && !facts.stage_has_pool {
+            continue;
+        }
+        if facts.stage_has_roof
+            && matches!(candidate, ZombieType::ZombieDigger | ZombieType::ZombieDancer)
+        {
+            continue;
+        }
+        if facts.stage_has_grave_stones && candidate == ZombieType::ZombieZamboni {
+            continue;
+        }
+        if !facts.stage_has_roof && !facts.survival_endless && candidate == ZombieType::ZombieBungee
+        {
+            continue;
+        }
+        if facts.flags_completed < 10 && candidate == ZombieType::ZombieRedeyeGargantuar {
+            continue;
+        }
+        if facts.survival_normal && roll > ZombieType::ZombieSnorkel as i32 {
+            continue;
+        }
+        if is_zombie_type_spawned_only(candidate)
+            || is_zombotany(candidate)
+            || candidate == ZombieType::ZombieDuckyTube
+            || candidate == ZombieType::ZombieYeti
+        {
+            continue;
+        }
+
+        allowed[candidate as usize] = true;
+        capacity -= 1;
+    }
+}
+/// The roster facts InitZombieWaves reads from the board/app.
+#[derive(Debug, Clone, Copy)]
+pub struct WaveFacts {
+    pub game_mode: GameMode,
+    pub survival_stage: i32,
+    pub is_survival_mode: bool,
+    pub survival_normal: bool,
+    pub level: i32,
+    pub is_bungee_blitz: bool,
+    pub is_little_trouble: bool,
+    pub is_whack_a_zombie: bool,
+    pub is_shovel: bool,
+    pub is_wallnut_bowling: bool,
+    pub is_stormy_night: bool,
+    pub can_spawn_yetis: bool,
+    /// ref: mBoard->GetLevelRandSeed() for the survival roster
+    pub level_rand_seed: u32,
+    pub stage_has_pool: bool,
+    pub stage_has_roof: bool,
+    pub stage_has_grave_stones: bool,
+    pub flags_completed: i32,
+    pub survival_endless: bool,
+}
+
+/// ref: InitZombieWaves (2289-2489) - the per-mode allowed-zombie roster, in
+/// the order the C++ sets them.
+pub fn init_zombie_waves(facts: &WaveFacts) -> Vec<ZombieType> {
+    use ZombieType::*;
+    let mut list: Vec<ZombieType> = Vec::new();
+    fn push(list: &mut Vec<ZombieType>, types: &[ZombieType]) {
+        for &t in types {
+            if !list.contains(&t) {
+                list.push(t);
+            }
+        }
+    }
+
+    let mode = facts.game_mode;
+    if facts.is_survival_mode {
+        if facts.survival_stage == 0 {
+            if facts.survival_normal {
+                push(&mut list, &[ZombieNormal, ZombieTrafficCone]);
+            } else {
+                push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail]);
+            }
+        } else {
+            let mut allowed = [false; 40];
+            let survival = SurvivalWaveFacts {
+                stage: facts.survival_stage,
+                level_rand_seed: facts.level_rand_seed,
+                stage_has_pool: facts.stage_has_pool,
+                stage_has_roof: facts.stage_has_roof,
+                stage_has_grave_stones: facts.stage_has_grave_stones,
+                flags_completed: facts.flags_completed,
+                survival_endless: facts.survival_endless,
+                survival_normal: facts.survival_normal,
+            };
+            init_zombie_waves_survival(&mut allowed, &survival);
+            for (index, &is_allowed) in allowed.iter().enumerate() {
+                if is_allowed {
+                    if let Ok(zombie) = ZombieType::try_from(index as i32) {
+                        push(&mut list, &[zombie]);
+                    }
+                }
+            }
+        }
+    } else if mode == GameMode::GamemodeChallengeSpeed {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombieDolphinRider, ZombiePolevaulter]);
+    } else if mode == GameMode::GamemodeChallengePogoParty {
+        push(&mut list, &[ZombiePogo]);
+    } else if facts.is_bungee_blitz {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieLadder]);
+    } else if mode == GameMode::GamemodeChallengeSunnyDay {
+        push(&mut list, &[
+            ZombieNormal,
+            ZombiePail,
+            ZombieTrafficCone,
+            ZombieFootball,
+            ZombiePolevaulter,
+            ZombieJackInTheBox,
+        ]);
+    } else if mode == GameMode::GamemodeChallengePortalCombat {
+        push(&mut list, &[ZombieNormal, ZombiePail, ZombieFootball, ZombieBalloon]);
+    } else if facts.is_little_trouble {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombieFootball, ZombieSnorkel]);
+    } else if mode == GameMode::GamemodeChallengeBigTime {
+        push(&mut list, &[
+            ZombieNormal,
+            ZombieTrafficCone,
+            ZombiePail,
+            ZombieDoor,
+            ZombieFootball,
+            ZombieJackInTheBox,
+        ]);
+    } else if mode == GameMode::GamemodeChallengeRainingSeeds {
+        push(&mut list, &[
+            ZombieNormal,
+            ZombieTrafficCone,
+            ZombiePail,
+            ZombieDoor,
+            ZombieFootball,
+            ZombieNewspaper,
+            ZombieJackInTheBox,
+            ZombieBungee,
+        ]);
+    } else if mode == GameMode::GamemodeChallengeHighGravity {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieDoor, ZombieBalloon]);
+    } else if facts.is_whack_a_zombie {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail]);
+    } else if mode == GameMode::GamemodeChallengeBobsledBonanza {
+        push(&mut list, &[ZombieBobsled, ZombieZamboni]);
+    } else if mode == GameMode::GamemodeChallengeAirRaid {
+        push(&mut list, &[ZombieBalloon]);
+    } else if mode == GameMode::GamemodeChallengeBeghouled
+        || mode == GameMode::GamemodeChallengeBeghouledTwist
+    {
+        push(&mut list, &[
+            ZombieNormal,
+            ZombieTrafficCone,
+            ZombiePail,
+            ZombieDoor,
+            ZombieFootball,
+            ZombieNewspaper,
+        ]);
+    } else if mode == GameMode::GamemodeChallengeLastStand {
+        push(&mut list, &[
+            ZombieNormal,
+            ZombieTrafficCone,
+            ZombiePail,
+            ZombieDoor,
+            ZombieFootball,
+            ZombieNewspaper,
+            ZombieJackInTheBox,
+            ZombiePolevaulter,
+            ZombieDolphinRider,
+            ZombieLadder,
+        ]);
+    } else if mode == GameMode::GamemodeChallengeColumn {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieFootball]);
+    } else if mode == GameMode::GamemodeChallengeInvisighoul {
+        push(&mut list, &[
+            ZombieNormal,
+            ZombieTrafficCone,
+            ZombiePail,
+            ZombieDolphinRider,
+            ZombieZamboni,
+            ZombieJackInTheBox,
+        ]);
+    } else if mode == GameMode::GamemodeChallengeWarAndPeas {
+        push(&mut list, &[ZombiePeaHead, ZombieWallnutHead]);
+    } else if mode == GameMode::GamemodeChallengeWarAndPeas2 {
+        push(&mut list, &[
+            ZombiePeaHead,
+            ZombieWallnutHead,
+            ZombieJalapenoHead,
+            ZombieGatlingHead,
+            ZombieSquashHead,
+            ZombieTallnutHead,
+        ]);
+    } else if facts.is_shovel {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone]);
+    } else if facts.is_wallnut_bowling {
+        if mode == GameMode::GamemodeChallengeWallnutBowling
+            || mode == GameMode::GamemodeAdventure
+        {
+            push(&mut list, &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombiePolevaulter,
+                ZombieNewspaper,
+            ]);
+        } else if mode == GameMode::GamemodeChallengeWallnutBowling2 {
+            push(&mut list, &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombiePolevaulter,
+                ZombieNewspaper,
+                ZombieDancer,
+                ZombieDoor,
+            ]);
+        }
+    } else if facts.is_stormy_night {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombieDolphinRider, ZombieBalloon]);
+    } else {
+        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail]);
+    }
+
+    // ref: 2487-2488 -- the yeti is an extra on top of any roster
+    if facts.can_spawn_yetis && !facts.is_whack_a_zombie && !facts.is_little_trouble {
+        push(&mut list, &[ZombieYeti]);
+    }
+
+    let _ = facts.level;
+    list
+}
+// =====================================================================
+// Whack a Zombie spawning (2491-2649)
+// =====================================================================
+
+/// ref: PvzpAnimateCurve - the EASE_IN / LINEAR variants used here.
+pub fn animate_curve(start: i32, end: i32, time: i32, from: f32, to: f32, ease_in: bool) -> f32 {
+    if time <= start {
+        return from;
+    }
+    if time >= end {
+        return to;
+    }
+    let t = (time - start) as f32 / (end - start) as f32;
+    let t = if ease_in { t * t } else { t };
+    from + (to - from) * t
+}
+
+/// ref: RandRangeFloat - lo + Rand(hi - lo)
+pub fn rand_range_float(lo: f32, hi: f32, rng: &mut MTRand) -> f32 {
+    lo + rng.next_f32(hi - lo)
+}
+
+/// ref: RandRangeInt - lo + Rand(hi - lo + 1)
+pub fn rand_range_int(lo: i32, hi: i32, rng: &mut MTRand) -> i32 {
+    if hi <= lo {
+        return lo;
+    }
+    lo + rng.next_bounded((hi - lo + 1) as u32) as i32
+}
+
+/// ref: PvzpPickArrayItemFromWeightedArray (PvzpCommon.cpp:118-146) - the
+/// modulo roll over the total weight, then the first entry that drives the
+/// accumulator negative. Entries are (x, y, weight).
+pub fn weighted_pick_index(weights: &[(i32, i32, i32)], rng: &mut MTRand) -> Option<usize> {
+    let total: i32 = weights.iter().map(|w| w.2).sum();
+    if total <= 0 {
+        return None;
+    }
+    let mut remaining = rng.next_bounded(total as u32) as i32;
+    for (index, entry) in weights.iter().enumerate() {
+        remaining -= entry.2;
+        if remaining < 0 {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// ref: WhackAZombiePlaceGraves (2491-2532) - pick gravestone cells from
+/// columns 3..8, preferring cells that already hold a plant (weight 100000
+/// vs 1). Returns the cells to place graves at, in pick order.
+pub fn whack_a_zombie_place_graves(
+    grave_count: i32,
+    can_add_grave_at: &dyn Fn(i32, i32) -> bool,
+    has_plant_at: &dyn Fn(i32, i32) -> bool,
+    rng: &mut MTRand,
+) -> Vec<(i32, i32)> {
+    let mut picks: Vec<(i32, i32, i32)> = Vec::new();
+    for col in 3..MAX_GRID_SIZE_X as i32 {
+        for row in 0..MAX_GRID_SIZE_Y as i32 {
+            if !can_add_grave_at(col, row) {
+                continue;
+            }
+            let weight = if has_plant_at(col, row) { 1 } else { 100_000 };
+            picks.push((col, row, weight));
+        }
+    }
+
+    let count = grave_count.min(picks.len() as i32);
+    if picks.is_empty() || count <= 0 {
+        return Vec::new();
+    }
+
+    let mut placed = Vec::new();
+    for _ in 0..count {
+        let Some(index) = weighted_pick_index(&picks, rng) else {
+            break;
+        };
+        placed.push((picks[index].0, picks[index].1));
+        picks[index].2 = 0;
+    }
+    placed
+}
+
+/// One zombie the Whack-a-Zombie spawner wants placed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WhackSpawn {
+    pub zombie_type: ZombieType,
+    pub grid_x: i32,
+    pub grid_y: i32,
+    /// ref: mVelX = RandRangeFloat(0.5, aMaxSpeed)
+    pub vel_x: f32,
+}
+
+/// The board facts WhackAZombieSpawning reads and writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhackBoardState {
+    pub current_wave: i32,
+    pub num_waves: i32,
+    pub zombie_countdown: i32,
+}
+
+/// What one WhackAZombieSpawning tick produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhackTick {
+    pub state: WhackBoardState,
+    pub challenge_state_counter: i32,
+    /// ref: 2543-2544 - place this many graves (max(1, 5 - existing))
+    pub graves_to_place: Option<i32>,
+    /// ref: 2547 - NextWaveComing()
+    pub next_wave_coming: bool,
+    pub spawns: Vec<WhackSpawn>,
+}
+/// ref: WhackAZombieSpawning (2534-2649)
+pub fn whack_a_zombie_spawning(
+    state: &mut WhackBoardState,
+    challenge_state_counter: &mut i32,
+    graves: &[(i32, i32)],
+    blocked_by_gravebuster: &dyn Fn(i32, i32) -> bool,
+    rng: &mut MTRand,
+) -> WhackTick {
+    let mut tick = WhackTick {
+        state: state.clone(),
+        challenge_state_counter: *challenge_state_counter,
+        graves_to_place: None,
+        next_wave_coming: false,
+        spawns: Vec::new(),
+    };
+
+    // ref: 2536-2537
+    if state.current_wave == state.num_waves && state.zombie_countdown == 0 {
+        return tick;
+    }
+
+    state.zombie_countdown -= 1;
+
+    // ref: 2540-2544
+    if state.zombie_countdown == 100 && state.current_wave > 0 {
+        tick.graves_to_place = Some(1);
+    }
+    // ref: 2545-2548
+    if state.zombie_countdown == 5 {
+        tick.next_wave_coming = true;
+    }
+    // ref: 2549-2555
+    if state.zombie_countdown == 0 {
+        state.zombie_countdown = 2000;
+        if state.current_wave < state.num_waves {
+            state.current_wave += 1;
+        }
+        *challenge_state_counter = if state.current_wave == state.num_waves { 300 } else { 1 };
+    } else if state.zombie_countdown < 300 {
+        // ref: 2556-2559 -- the early return skips the spawn logic entirely
+        tick.state = state.clone();
+        tick.challenge_state_counter = *challenge_state_counter;
+        return tick;
+    }
+
+    // ref: 2561
+    *challenge_state_counter -= 1;
+    if *challenge_state_counter != 0 {
+        tick.state = state.clone();
+        tick.challenge_state_counter = *challenge_state_counter;
+        return tick;
+    }
+
+    let phase = (((state.current_wave - 1) * 6) / 12).clamp(0, 5) as usize;
+    const DOUBLE_CHANCE: [i32; 6] = [0, 30, 10, 10, 15, 18];
+    const TRIPLE_CHANCE: [i32; 6] = [0, 0, 0, 0, 10, 13];
+    const PAIL_CHANCE: [i32; 6] = [0, 0, 0, 10, 15, 15];
+    const CONE_CHANCE: [i32; 6] = [0, 0, 30, 30, 30, 30];
+
+    let mut zombie_count = 1;
+    let mut zombie_type = ZombieType::ZombieNormal;
+    // ref: 2571-2572 -- both rolls happen even when unused, so the RNG stream
+    // must consume them in this order.
+    let num_hit = rng.next_bounded(100) as i32;
+    let type_hit = rng.next_bounded(100) as i32;
+    let is_final_wave = state.current_wave == state.num_waves;
+
+    if is_final_wave {
+        zombie_count = 20;
+    } else if num_hit < TRIPLE_CHANCE[phase] {
+        zombie_count = 3;
+    } else if num_hit < TRIPLE_CHANCE[phase] + DOUBLE_CHANCE[phase] {
+        zombie_count = 2;
+    }
+
+    if type_hit < PAIL_CHANCE[phase] && zombie_count < 3 {
+        zombie_type = ZombieType::ZombiePail;
+    } else if type_hit < PAIL_CHANCE[phase] + CONE_CHANCE[phase] {
+        zombie_type = ZombieType::ZombieTrafficCone;
+    }
+
+    // ref: 2597-2614 -- the usable graves
+    let mut grave_picks: Vec<(i32, i32, i32)> = Vec::new();
+    for &(grid_x, grid_y) in graves {
+        if !blocked_by_gravebuster(grid_x, grid_y) {
+            grave_picks.push((grid_x, grid_y, 1));
+        }
+    }
+
+    let mut max_speed = animate_curve(1, 12, state.current_wave, 1.0, 3.0, true);
+    zombie_count = zombie_count.min(grave_picks.len() as i32);
+
+    for _ in 0..zombie_count {
+        let Some(index) = weighted_pick_index(&grave_picks, rng) else {
+            break;
+        };
+        let (grid_x, grid_y, _) = grave_picks[index];
+        grave_picks[index].2 = 0;
+
+        if is_final_wave {
+            // ref: 2624-2628
+            zombie_type = if rng.next_bounded(2) == 0 {
+                ZombieType::ZombieTrafficCone
+            } else {
+                ZombieType::ZombiePail
+            };
+            max_speed = 2.0;
+        }
+
+        let vel_x = rand_range_float(0.5, max_speed, rng);
+        tick.spawns.push(WhackSpawn {
+            zombie_type,
+            grid_x,
+            grid_y,
+            vel_x,
+        });
+    }
+
+    // ref: 2640-2647
+    let counter_min = animate_curve(1, 12, state.current_wave, 100.0, 30.0, false) as i32;
+    let counter_max = animate_curve(1, 12, state.current_wave, 200.0, 60.0, false) as i32;
+    *challenge_state_counter = rand_range_int(counter_min, counter_max, rng);
+    if is_final_wave {
+        state.zombie_countdown = 0;
+        *challenge_state_counter = 0;
+    }
+
+    tick.state = state.clone();
+    tick.challenge_state_counter = *challenge_state_counter;
+    tick
+}
+
+/// ref: UpdateZombieSpawning (2651-2669) - which modes bypass the normal
+/// wave spawner.
+pub fn update_zombie_spawning_is_custom(board: &Board) -> bool {
+    let mode = board.game_mode;
+    board.is_whack_a_zombie_level()
+        || board.is_final_boss_level()
+        || mode == GameMode::GamemodeChallengeIce
+        || mode == GameMode::GamemodeChallengeZenGarden
+        || mode == GameMode::GamemodeTreeOfWisdom
+        || mode == GameMode::GamemodeChallengeZombiquarium
+        || board.is_izombie_level()
+        || board.is_squirrel_level()
+        || board.is_scary_potter_level()
+}
+
+/// ref: LastStandUpdate's onslaught gate (2668)
+pub fn last_stand_suppresses_spawning(mode: GameMode, state: ChallengeState) -> bool {
+    mode == GameMode::GamemodeChallengeLastStand
+        && state != ChallengeState::StatechallengeLastStandOnslaught
+}
+// =====================================================================
+// Scary Potter (3456-3837)
+// =====================================================================
+
+/// ref: ScaryPotType (ConstEnums.h)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaryPotType {
+    Seed,
+    Zombie,
+    Sun,
+}
+
+/// One pot the population step wants created.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScaryPotSpawn {
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub pot_type: ScaryPotType,
+    pub zombie_type: ZombieType,
+    pub seed_type: SeedType,
+    /// ref: SCARYPOT_SUN rolls Rand(3) + 1
+    pub sun_count: i32,
+}
+
+/// ref: ScaryPotterDontPlaceInCol (3456-3465) - zero the weight of a column.
+pub fn scary_potter_dont_place_in_col(col: i32, grid_array: &mut [(i32, i32, i32)]) {
+    for entry in grid_array.iter_mut() {
+        if entry.0 == col {
+            entry.2 = 0;
+        }
+    }
+}
+
+/// ref: ScaryPotterPopulate's grid array (3536-3549) - every cell of the
+/// 9x5 board with weight 1.
+pub fn scary_potter_grid_array() -> Vec<(i32, i32, i32)> {
+    let mut array = Vec::with_capacity(MAX_SCARY_POTS as usize);
+    for grid_x in 0..MAX_GRID_SIZE_X as i32 {
+        for grid_y in 0..(MAX_GRID_SIZE_Y as i32 - 1) {
+            array.push((grid_x, grid_y, 1));
+        }
+    }
+    array
+}
+
+/// ref: ScaryPotterPlacePot (3481-3502) - pop count weighted cells.
+pub fn scary_potter_place_pot(
+    pot_type: ScaryPotType,
+    zombie_type: ZombieType,
+    seed_type: SeedType,
+    count: i32,
+    grid_array: &mut [(i32, i32, i32)],
+    rng: &mut MTRand,
+) -> Vec<ScaryPotSpawn> {
+    let mut spawns = Vec::new();
+    let mut remaining = count;
+    while remaining > 0 {
+        let Some(index) = weighted_pick_index(grid_array, rng) else {
+            break;
+        };
+        let (grid_x, grid_y, _) = grid_array[index];
+        grid_array[index].2 = 0;
+        // ref: 3496-3499 -- the sun pots roll 1..3 suns
+        let sun_count = if pot_type == ScaryPotType::Sun {
+            rng.next_bounded(3) as i32 + 1
+        } else {
+            0
+        };
+        spawns.push(ScaryPotSpawn {
+            grid_x,
+            grid_y,
+            pot_type,
+            zombie_type,
+            seed_type,
+            sun_count,
+        });
+        remaining -= 1;
+    }
+    spawns
+}
+
+/// ref: ScaryPotterChangePotType (3504-3532) - convert up to count of the
+/// matching pots, picked without replacement. Returns the indices to convert.
+pub fn scary_potter_change_pot_type(
+    pot_state: GridItemState,
+    count: i32,
+    pots: &[(ScaryPotType, ZombieType)],
+    rng: &mut MTRand,
+) -> Vec<usize> {
+    let mut candidates: Vec<(i32, i32, i32)> = Vec::new();
+    for (index, (pot_type, zombie_type)) in pots.iter().enumerate() {
+        let matches = match pot_state {
+            GridItemState::GriditemStateScaryPotLeaf => *pot_type == ScaryPotType::Seed,
+            GridItemState::GriditemStateScaryPotZombie => {
+                *zombie_type == ZombieType::ZombieGargantuar
+            }
+            _ => false,
+        };
+        if matches {
+            candidates.push((index as i32, 0, 1));
+        }
+    }
+
+    let total = count.min(candidates.len() as i32);
+    let mut converted = Vec::new();
+    for _ in 0..total {
+        let Some(pick) = weighted_pick_index(&candidates, rng) else {
+            break;
+        };
+        converted.push(candidates[pick].0 as usize);
+        candidates[pick].2 = 0;
+    }
+    converted
+}
+
+/// ref: ScaryPotterCountSunInPot (3868-3871)
+pub fn scary_potter_count_sun_in_pot(sun_count: i32) -> i32 {
+    sun_count
+}
+
+/// ref: ScaryPotterIsCompleted (3765-3778) - no live pots left and no enemy
+/// zombies on screen.
+pub fn scary_potter_is_completed(live_pots: usize, enemies_on_screen: bool) -> bool {
+    if live_pots > 0 {
+        return false;
+    }
+    !enemies_on_screen
+}
+
+/// ref: PuzzleIsAwardStage (3830-3837)
+pub fn puzzle_is_award_stage(mode: GameMode, survival_stage: i32, adventure_mode: bool) -> bool {
+    if adventure_mode {
+        return false;
+    }
+    let goal = if mode == GameMode::GamemodePuzzleIZombieEndless {
+        3
+    } else if mode == GameMode::GamemodeScaryPotterEndless {
+        10
+    } else {
+        1
+    };
+    survival_stage % goal == 0
+}
+
+/// ref: the coin types PuzzlePhaseComplete can pick (Coin.h)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PuzzleCoin {
+    AwardPresent,
+    AwardChocolate,
+    AwardMoneyBag,
+    AwardBagDiamond,
+}
+
+/// ref: PuzzlePhaseComplete's coin roll (3839-3866)
+pub fn puzzle_phase_complete_coin(
+    can_drop_potted_plant: bool,
+    can_drop_chocolate: bool,
+    rng: &mut MTRand,
+) -> PuzzleCoin {
+    let hit = rng.next_bounded(100) as i32;
+    if hit < 15 {
+        if can_drop_potted_plant {
+            PuzzleCoin::AwardPresent
+        } else {
+            PuzzleCoin::AwardMoneyBag
+        }
+    } else if hit < 30 {
+        if can_drop_chocolate {
+            PuzzleCoin::AwardChocolate
+        } else {
+            PuzzleCoin::AwardMoneyBag
+        }
+    } else {
+        PuzzleCoin::AwardBagDiamond
+    }
+}
+
+/// ref: IZombieSeedTypeToZombieType (4001-4024) - the I-Zombie packet roster.
+pub fn izombie_seed_type_to_zombie_type(seed_type: SeedType) -> Option<ZombieType> {
+    use SeedType as S;
+    use ZombieType as Z;
+    Some(match seed_type {
+        S::SeedZombieNormal => Z::ZombieNormal,
+        S::SeedZombieTrafficCone => Z::ZombieTrafficCone,
+        S::SeedZombiePolevaulter => Z::ZombiePolevaulter,
+        S::SeedZombiePail => Z::ZombiePail,
+        S::SeedZombieLadder => Z::ZombieLadder,
+        S::SeedZombieDigger => Z::ZombieDigger,
+        S::SeedZombieBungee => Z::ZombieBungee,
+        S::SeedZombieFootball => Z::ZombieFootball,
+        S::SeedZombieBalloon => Z::ZombieBalloon,
+        S::SeedZombieScreenDoor => Z::ZombieDoor,
+        S::SeedZomboni => Z::ZombieZamboni,
+        S::SeedZombiePogo => Z::ZombiePogo,
+        S::SeedZombieDancer => Z::ZombieDancer,
+        S::SeedZombieGargantuar => Z::ZombieGargantuar,
+        S::SeedZombieImp => Z::ZombieImp,
+        _ => return None,
+    })
+}
+
+// =====================================================================
+// Last Stand (4855-4903)
+// =====================================================================
+
+/// ref: LastStandUpdate (4855-4877)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastStandUpdate {
+    /// ref: 4859-4872 -- show the store button with this label and rect
+    pub show_button: Option<LastStandButton>,
+    /// ref: 4875-4876 -- the onslaught counter increments
+    pub counter_incremented: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastStandButton {
+    /// ref: START_ONSLAUGHT for stage 0, CONTINUE_ONSLAUGHT afterwards
+    pub label: &'static str,
+    /// ref: Resize(300,559,210,46) / Resize(270,559,257,46)
+    pub rect: (i32, i32, i32, i32),
+}
+
+/// ref: LastStandUpdate (4855-4877)
+pub fn last_stand_update(
+    next_survival_stage_counter: i32,
+    state: ChallengeState,
+    survival_stage: i32,
+    store_button_hidden: bool,
+    playing: bool,
+) -> LastStandUpdate {
+    let mut update = LastStandUpdate {
+        show_button: None,
+        counter_incremented: false,
+    };
+
+    if next_survival_stage_counter == 0
+        && state == ChallengeState::StatechallengeNormal
+        && store_button_hidden
+    {
+        update.show_button = Some(if survival_stage == 0 {
+            LastStandButton {
+                label: "START_ONSLAUGHT",
+                rect: (300, 559, 210, 46),
+            }
+        } else {
+            LastStandButton {
+                label: "CONTINUE_ONSLAUGHT",
+                rect: (270, 559, 257, 46),
+            }
+        });
+    }
+
+    if state == ChallengeState::StatechallengeLastStandOnslaught && playing {
+        update.counter_incremented = true;
+    }
+
+    update
+}
+
+/// ref: LastStandCompletedStage (4879-4894) - the plant countdown clamp.
+pub fn last_stand_completed_stage(
+    plant_state: crate::plant::PlantState,
+    state_countdown: i32,
+) -> Option<i32> {
+    use crate::plant::PlantState as P;
+    if matches!(
+        plant_state,
+        P::ChomperDigesting
+            | P::CobcannonArming
+            | P::MagnetshroomSucking
+            | P::MagnetshroomCharging
+    ) {
+        Some(state_countdown.min(200))
+    } else {
+        None
+    }
+}
+/// One pot line in the population spec: (pot type, zombie, seed, count).
+type PotLine = (ScaryPotType, ZombieType, SeedType, i32);
+
+/// ref: ScaryPotterPopulate (3534-3755) - the full pot layout for a mode.
+///
+/// The C++ is one long switch of `ScaryPotterDontPlaceInCol` +
+/// `ScaryPotterPlacePot` calls; the same data is expressed here as
+/// (blocked columns, pot lines) so the ordering that matters - which cells
+/// are excluded before the weighted picks - is preserved exactly.
+pub fn scary_potter_populate(
+    board: &Board,
+    survival_stage: i32,
+    rng: &mut MTRand,
+) -> Vec<ScaryPotSpawn> {
+    use ScaryPotType::*;
+    use SeedType as S;
+    use ZombieType as Z;
+
+    let mut blocked: Vec<i32> = Vec::new();
+    let mut pot_lines: Vec<PotLine> = Vec::new();
+
+    if board.is_adventure_mode() && board.level() == 35 {
+        // ref: 3551-3596 -- the three adventure stages
+        match survival_stage {
+            0 => {
+                blocked.extend(0..=5);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedPeashooter, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 5),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 4),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 1),
+                ];
+            }
+            1 => {
+                blocked.extend(0..=4);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedPeashooter, 4),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 4),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 5),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 1),
+                    (Zombie, Z::ZombieFootball, S::SeedNone, 1),
+                ];
+            }
+            2 => {
+                blocked.extend(0..=3);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedPeashooter, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedHypnoshroom, 5),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 6),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 2),
+                    (Zombie, Z::ZombieDancer, S::SeedNone, 1),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                ];
+            }
+            _ => {}
+        }
+    } else {
+        // ref: 3599-3751 -- the puzzle-mode layouts
+        match board.game_mode {
+            GameMode::GamemodeScaryPotter1 => {
+                blocked.extend(0..=3);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedPeashooter, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 5),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 6),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 3),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                ];
+            }
+            GameMode::GamemodeScaryPotter2 => {
+                blocked.extend([0, 1, 2, 8]);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 7),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 3),
+                    (Seed, Z::ZombieInvalid, S::SeedWallnut, 3),
+                    (Seed, Z::ZombieInvalid, S::SeedPotatomine, 2),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 6),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 3),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                ];
+            }
+            GameMode::GamemodeScaryPotter3 => {
+                blocked.extend(0..=2);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 6),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 4),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedHypnoshroom, 3),
+                    (Seed, Z::ZombieInvalid, S::SeedWallnut, 3),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 8),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 2),
+                    (Zombie, Z::ZombieDancer, S::SeedNone, 1),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                ];
+            }
+            GameMode::GamemodeScaryPotter4 => {
+                blocked.extend(0..=1);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedPuffshroom, 11),
+                    (Seed, Z::ZombieInvalid, S::SeedHypnoshroom, 4),
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 4),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 8),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 7),
+                    (Zombie, Z::ZombieFootball, S::SeedNone, 1),
+                ];
+            }
+            GameMode::GamemodeScaryPotter5 => {
+                blocked.extend(0..=1);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 6),
+                    (Seed, Z::ZombieInvalid, S::SeedPumpkinshell, 3),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 4),
+                    (Seed, Z::ZombieInvalid, S::SeedHypnoshroom, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedMagnetshroom, 3),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 6),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 5),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                    (Zombie, Z::ZombieFootball, S::SeedNone, 3),
+                ];
+            }
+            GameMode::GamemodeScaryPotter6 => {
+                blocked.extend(0..=1);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 7),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedTallnut, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedThreepeater, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedTorchwood, 4),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 7),
+                    (Zombie, Z::ZombiePolevaulter, S::SeedNone, 5),
+                    (Zombie, Z::ZombieFootball, S::SeedNone, 2),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                ];
+            }
+            GameMode::GamemodeScaryPotter7 => {
+                blocked.extend(0..=2);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedSpikeweed, 13),
+                    (Seed, Z::ZombieInvalid, S::SeedWallnut, 3),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 3),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 10),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 1),
+                ];
+            }
+            GameMode::GamemodeScaryPotter8 => {
+                blocked.extend(0..=1);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedPuffshroom, 7),
+                    (Seed, Z::ZombieInvalid, S::SeedTallnut, 3),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 4),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 8),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 4),
+                    (Zombie, Z::ZombiePogo, S::SeedNone, 4),
+                ];
+            }
+            GameMode::GamemodeScaryPotter9 => {
+                blocked.extend(0..=1);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 6),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedPeashooter, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedThreepeater, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedPotatomine, 1),
+                    (Seed, Z::ZombieInvalid, S::SeedWallnut, 1),
+                    (Seed, Z::ZombieInvalid, S::SeedPlantern, 1),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 8),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 5),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                    (Zombie, Z::ZombieGargantuar, S::SeedNone, 1),
+                ];
+            }
+            GameMode::GamemodeScaryPotterEndless => {
+                // ref: 3725 -- the extra gargantuars scale with the stage
+                let extra = (survival_stage / 10).clamp(0, 8);
+                blocked.extend(0..=1);
+                pot_lines = vec![
+                    (Seed, Z::ZombieInvalid, S::SeedLeftpeater, 6),
+                    (Seed, Z::ZombieInvalid, S::SeedSnowpea, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedPeashooter, 1),
+                    (Seed, Z::ZombieInvalid, S::SeedThreepeater, 2),
+                    (Seed, Z::ZombieInvalid, S::SeedSquash, 5),
+                    (Seed, Z::ZombieInvalid, S::SeedPotatomine, 1),
+                    (Seed, Z::ZombieInvalid, S::SeedWallnut, 1),
+                    (Seed, Z::ZombieInvalid, S::SeedPlantern, 1),
+                    (Sun, Z::ZombieInvalid, S::SeedNone, 1),
+                    (Zombie, Z::ZombieNormal, S::SeedNone, 8 - extra),
+                    (Zombie, Z::ZombiePail, S::SeedNone, 5),
+                    (Zombie, Z::ZombieJackInTheBox, S::SeedNone, 1),
+                    (Zombie, Z::ZombieGargantuar, S::SeedNone, 1 + extra),
+                ];
+            }
+            _ => {}
+        }
+    }
+
+    let mut grid = scary_potter_grid_array();
+    for col in blocked {
+        scary_potter_dont_place_in_col(col, &mut grid);
+    }
+
+    let mut spawns: Vec<ScaryPotSpawn> = Vec::new();
+    for (pot_type, zombie_type, seed_type, count) in pot_lines {
+        if count <= 0 {
+            continue;
+        }
+        let placed = scary_potter_place_pot(pot_type, zombie_type, seed_type, count, &mut grid, rng);
+        spawns.extend(placed);
+    }
+    spawns
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1306,7 +2393,6 @@ mod tests {
     fn pick_seed_never_returns_a_seed_that_matches() {
         let mut rng = MTRand::with_seed(7);
         let upgrades = [false; NUM_BEGHOULED_UPGRADES];
-        let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
         // a column of starfruit already: picking starfruit at (0,2) would make
         // a vertical run of three
         let mut state = board_of(&[
@@ -1749,6 +2835,454 @@ mod tests {
             beghouled_drag_update(down, mouse, &mut state, &eated, &board),
             BeghouledDrag::Swap { from: (2, 0), to: (3, 0) }
         );
+    }
+
+
+    // -- batch two: waves, whack, scary potter, last stand ------------------
+
+    fn wave_facts(mode: GameMode) -> WaveFacts {
+        WaveFacts {
+            game_mode: mode,
+            survival_stage: 0,
+            is_survival_mode: false,
+            survival_normal: false,
+            level: 1,
+            is_bungee_blitz: false,
+            is_little_trouble: false,
+            is_whack_a_zombie: false,
+            is_shovel: false,
+            is_wallnut_bowling: false,
+            is_stormy_night: false,
+            can_spawn_yetis: false,
+            level_rand_seed: 1,
+            stage_has_pool: false,
+            stage_has_roof: false,
+            stage_has_grave_stones: false,
+            flags_completed: 0,
+            survival_endless: false,
+        }
+    }
+
+    #[test]
+    fn default_roster_is_the_three_basics() {
+        let roster = init_zombie_waves(&wave_facts(GameMode::GamemodeAdventure));
+        assert_eq!(
+            roster,
+            vec![ZombieType::ZombieNormal, ZombieType::ZombieTrafficCone, ZombieType::ZombiePail]
+        );
+    }
+
+    #[test]
+    fn bobsled_bonanza_roster_is_bobsled_and_zamboni() {
+        let roster = init_zombie_waves(&wave_facts(GameMode::GamemodeChallengeBobsledBonanza));
+        assert_eq!(roster, vec![ZombieType::ZombieBobsled, ZombieType::ZombieZamboni]);
+    }
+
+    #[test]
+    fn last_stand_roster_has_ten_types() {
+        let roster = init_zombie_waves(&wave_facts(GameMode::GamemodeChallengeLastStand));
+        assert_eq!(roster.len(), 10);
+        assert!(roster.contains(&ZombieType::ZombieDolphinRider));
+        assert!(roster.contains(&ZombieType::ZombieLadder));
+    }
+
+    #[test]
+    fn wallnut_bowling_two_adds_the_dancer_and_door() {
+        let mut facts = wave_facts(GameMode::GamemodeChallengeWallnutBowling2);
+        facts.is_wallnut_bowling = true;
+        let roster = init_zombie_waves(&facts);
+        assert!(roster.contains(&ZombieType::ZombieDancer));
+        assert!(roster.contains(&ZombieType::ZombieDoor));
+        assert_eq!(roster.len(), 7);
+    }
+
+    #[test]
+    fn the_yeti_is_appended_but_not_on_whack_or_little_trouble() {
+        let mut facts = wave_facts(GameMode::GamemodeAdventure);
+        facts.can_spawn_yetis = true;
+        let roster = init_zombie_waves(&facts);
+        assert_eq!(roster.last(), Some(&ZombieType::ZombieYeti));
+
+        facts.is_whack_a_zombie = true;
+        assert!(!init_zombie_waves(&facts).contains(&ZombieType::ZombieYeti));
+
+        facts.is_whack_a_zombie = false;
+        facts.is_little_trouble = true;
+        assert!(!init_zombie_waves(&facts).contains(&ZombieType::ZombieYeti));
+    }
+
+    #[test]
+    fn survival_stage_zero_splits_normal_and_hard() {
+        let mut facts = wave_facts(GameMode::GamemodeSurvivalNormalStage1);
+        facts.is_survival_mode = true;
+        facts.survival_normal = true;
+        assert_eq!(
+            init_zombie_waves(&facts),
+            vec![ZombieType::ZombieNormal, ZombieType::ZombieTrafficCone]
+        );
+
+        facts.survival_normal = false;
+        assert_eq!(init_zombie_waves(&facts).len(), 3);
+    }
+
+    #[test]
+    fn survival_roster_is_deterministic_for_a_seed() {
+        let facts = SurvivalWaveFacts {
+            stage: 4,
+            level_rand_seed: 12345,
+            stage_has_pool: true,
+            stage_has_roof: false,
+            stage_has_grave_stones: false,
+            flags_completed: 20,
+            survival_endless: true,
+            survival_normal: false,
+        };
+        let mut first = [false; 40];
+        init_zombie_waves_survival(&mut first, &facts);
+        let mut second = [false; 40];
+        init_zombie_waves_survival(&mut second, &facts);
+        assert_eq!(first, second);
+        assert!(first[ZombieType::ZombieNormal as usize]);
+        // 1 normal + 1 coin flip + min(stage+1,9) = 5 extra
+        let count = first.iter().filter(|&&v| v).count();
+        assert_eq!(count, 2 + 5);
+    }
+
+    #[test]
+    fn survival_roster_never_picks_spawned_only_types() {
+        let facts = SurvivalWaveFacts {
+            stage: 9,
+            level_rand_seed: 7,
+            stage_has_pool: true,
+            stage_has_roof: false,
+            stage_has_grave_stones: false,
+            flags_completed: 50,
+            survival_endless: true,
+            survival_normal: false,
+        };
+        let mut allowed = [false; 40];
+        init_zombie_waves_survival(&mut allowed, &facts);
+        for (index, &is_allowed) in allowed.iter().enumerate() {
+            if !is_allowed {
+                continue;
+            }
+            let Ok(zombie) = ZombieType::try_from(index as i32) else {
+                continue;
+            };
+            assert!(!is_zombie_type_spawned_only(zombie), "{zombie:?} is spawned-only");
+            assert!(!is_zombotany(zombie), "{zombie:?} is zombotany");
+            assert_ne!(zombie, ZombieType::ZombieYeti);
+            assert_ne!(zombie, ZombieType::ZombieDuckyTube);
+        }
+    }
+
+    #[test]
+    fn grave_placement_prefers_empty_cells() {
+        let mut rng = MTRand::with_seed(3);
+        let graves = whack_a_zombie_place_graves(
+            3,
+            &|_, _| true,
+            &|col, row| col == 3 && row == 0,
+            &mut rng,
+        );
+        assert_eq!(graves.len(), 3);
+        assert!(
+            !graves.contains(&(3, 0)),
+            "a cell that holds a plant is weighted 1 against 100000"
+        );
+    }
+
+    #[test]
+    fn grave_placement_stops_when_the_board_is_full() {
+        let mut rng = MTRand::with_seed(3);
+        let graves = whack_a_zombie_place_graves(10, &|_, _| false, &|_, _| false, &mut rng);
+        assert!(graves.is_empty());
+    }
+
+    #[test]
+    fn grave_placement_only_uses_columns_from_three() {
+        let mut rng = MTRand::with_seed(9);
+        let graves = whack_a_zombie_place_graves(20, &|_, _| true, &|_, _| false, &mut rng);
+        assert!(!graves.is_empty());
+        for (col, _) in &graves {
+            assert!(*col >= 3, "column {col} is left of the spawn zone");
+        }
+    }
+
+    #[test]
+    fn whack_spawning_stops_on_the_final_wave_with_no_countdown() {
+        let mut state = WhackBoardState {
+            current_wave: 3,
+            num_waves: 3,
+            zombie_countdown: 0,
+        };
+        let mut counter = 10;
+        let mut rng = MTRand::with_seed(1);
+        let tick = whack_a_zombie_spawning(&mut state, &mut counter, &[], &|_, _| false, &mut rng);
+        assert!(tick.spawns.is_empty());
+        assert_eq!(counter, 10, "the guard returns before touching the counter");
+    }
+
+    #[test]
+    fn whack_spawning_counts_down_and_requests_graves_at_100() {
+        let mut state = WhackBoardState {
+            current_wave: 1,
+            num_waves: 5,
+            zombie_countdown: 101,
+        };
+        let mut counter = 5;
+        let mut rng = MTRand::with_seed(1);
+        let tick = whack_a_zombie_spawning(&mut state, &mut counter, &[], &|_, _| false, &mut rng);
+        assert_eq!(state.zombie_countdown, 100);
+        assert_eq!(tick.graves_to_place, Some(1));
+    }
+
+    #[test]
+    fn whack_spawning_spawns_one_zombie_per_grave() {
+        let mut state = WhackBoardState {
+            current_wave: 1,
+            num_waves: 5,
+            zombie_countdown: 1000,
+        };
+        let mut counter = 1;
+        let mut rng = MTRand::with_seed(2);
+        let graves = [(3, 0), (4, 1), (5, 2)];
+        let tick =
+            whack_a_zombie_spawning(&mut state, &mut counter, &graves, &|_, _| false, &mut rng);
+        assert!(!tick.spawns.is_empty());
+        for spawn in &tick.spawns {
+            assert!(graves.contains(&(spawn.grid_x, spawn.grid_y)));
+            assert!(spawn.vel_x >= 0.5 && spawn.vel_x <= 3.0);
+        }
+    }
+
+    #[test]
+    fn scary_potter_grid_skips_the_last_row() {
+        let grid = scary_potter_grid_array();
+        assert_eq!(grid.len(), MAX_GRID_SIZE_X * (MAX_GRID_SIZE_Y - 1));
+        assert!(!grid.iter().any(|(_, y, _)| *y == 5));
+    }
+
+    #[test]
+    fn dont_place_in_col_zeroes_only_that_column() {
+        let mut grid = scary_potter_grid_array();
+        scary_potter_dont_place_in_col(2, &mut grid);
+        for (x, _, weight) in &grid {
+            if *x == 2 {
+                assert_eq!(*weight, 0);
+            } else {
+                assert_eq!(*weight, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn placing_pots_never_reuses_a_cell() {
+        let mut rng = MTRand::with_seed(4);
+        let mut grid = scary_potter_grid_array();
+        let pots = scary_potter_place_pot(
+            ScaryPotType::Seed,
+            ZombieType::ZombieInvalid,
+            SeedType::SeedPeashooter,
+            10,
+            &mut grid,
+            &mut rng,
+        );
+        assert_eq!(pots.len(), 10);
+        let mut cells: Vec<(i32, i32)> = pots.iter().map(|p| (p.grid_x, p.grid_y)).collect();
+        cells.sort();
+        cells.dedup();
+        assert_eq!(cells.len(), 10, "every pot lands on its own cell");
+    }
+
+    #[test]
+    fn sun_pots_roll_between_one_and_three_suns() {
+        let mut rng = MTRand::with_seed(8);
+        let mut grid = scary_potter_grid_array();
+        let pots = scary_potter_place_pot(
+            ScaryPotType::Sun,
+            ZombieType::ZombieInvalid,
+            SeedType::SeedNone,
+            20,
+            &mut grid,
+            &mut rng,
+        );
+        assert_eq!(pots.len(), 20);
+        for pot in &pots {
+            assert!((1..=3).contains(&pot.sun_count), "sun count {}", pot.sun_count);
+        }
+    }
+
+    #[test]
+    fn scary_potter_one_populates_fifteen_pots() {
+        let board = board_with(GameMode::GamemodeScaryPotter1);
+        let mut rng = MTRand::with_seed(6);
+        let pots = scary_potter_populate(&board, 0, &mut rng);
+        // 5 + 5 + 5 seed pots + 6 + 3 + 1 zombie pots
+        assert_eq!(pots.len(), 25);
+        let seeds = pots.iter().filter(|p| p.pot_type == ScaryPotType::Seed).count();
+        assert_eq!(seeds, 15);
+        let zombies = pots.iter().filter(|p| p.pot_type == ScaryPotType::Zombie).count();
+        assert_eq!(zombies, 10);
+        // no pot is placed in the blocked columns 0..=3
+        for pot in &pots {
+            assert!(pot.grid_x > 3, "pot in blocked column {}", pot.grid_x);
+        }
+    }
+
+    #[test]
+    fn scary_potter_endless_scales_the_gargantuars() {
+        let board = board_with(GameMode::GamemodeScaryPotterEndless);
+        let count_garg = |stage: i32| {
+            let mut rng = MTRand::with_seed(2);
+            scary_potter_populate(&board, stage, &mut rng)
+                .iter()
+                .filter(|p| p.zombie_type == ZombieType::ZombieGargantuar)
+                .count()
+        };
+        assert_eq!(count_garg(0), 1);
+        assert_eq!(count_garg(10), 2);
+        assert_eq!(count_garg(100), 9, "the extra count clamps at 8");
+    }
+
+    #[test]
+    fn scary_potter_completion_needs_no_pots_and_no_zombies() {
+        assert!(!scary_potter_is_completed(1, false));
+        assert!(!scary_potter_is_completed(0, true));
+        assert!(scary_potter_is_completed(0, false));
+    }
+
+    #[test]
+    fn award_stage_goals_differ_by_mode() {
+        assert!(!puzzle_is_award_stage(GameMode::GamemodeScaryPotter1, 0, true));
+        assert!(puzzle_is_award_stage(GameMode::GamemodeScaryPotter1, 3, false));
+        assert!(!puzzle_is_award_stage(GameMode::GamemodeScaryPotterEndless, 9, false));
+        assert!(puzzle_is_award_stage(GameMode::GamemodeScaryPotterEndless, 10, false));
+        assert!(!puzzle_is_award_stage(GameMode::GamemodePuzzleIZombieEndless, 2, false));
+        assert!(puzzle_is_award_stage(GameMode::GamemodePuzzleIZombieEndless, 3, false));
+    }
+
+    #[test]
+    fn phase_complete_coin_bands_are_fifteen_and_thirty() {
+        // the roll is deterministic per seed, so drive it with a fixed seed
+        let mut rng = MTRand::with_seed(0);
+        let mut saw_present = false;
+        let mut saw_chocolate = false;
+        let mut saw_diamond = false;
+        for _ in 0..200 {
+            match puzzle_phase_complete_coin(true, true, &mut rng) {
+                PuzzleCoin::AwardPresent => saw_present = true,
+                PuzzleCoin::AwardChocolate => saw_chocolate = true,
+                PuzzleCoin::AwardBagDiamond => saw_diamond = true,
+                PuzzleCoin::AwardMoneyBag => {}
+            }
+        }
+        assert!(saw_present && saw_chocolate && saw_diamond);
+    }
+
+    #[test]
+    fn phase_complete_falls_back_to_money_bags() {
+        let mut rng = MTRand::with_seed(0);
+        for _ in 0..200 {
+            let coin = puzzle_phase_complete_coin(false, false, &mut rng);
+            assert_ne!(coin, PuzzleCoin::AwardPresent);
+            assert_ne!(coin, PuzzleCoin::AwardChocolate);
+        }
+    }
+
+    #[test]
+    fn izombie_seed_mapping_covers_the_packet_roster() {
+        assert_eq!(
+            izombie_seed_type_to_zombie_type(SeedType::SeedZombieNormal),
+            Some(ZombieType::ZombieNormal)
+        );
+        assert_eq!(
+            izombie_seed_type_to_zombie_type(SeedType::SeedZombieScreenDoor),
+            Some(ZombieType::ZombieDoor)
+        );
+        assert_eq!(
+            izombie_seed_type_to_zombie_type(SeedType::SeedZomboni),
+            Some(ZombieType::ZombieZamboni)
+        );
+        assert_eq!(
+            izombie_seed_type_to_zombie_type(SeedType::SeedPeashooter),
+            None
+        );
+    }
+
+    #[test]
+    fn last_stand_button_labels_switch_after_the_first_stage() {
+        let first = last_stand_update(0, ChallengeState::StatechallengeNormal, 0, true, true);
+        let button = first.show_button.expect("button shown");
+        assert_eq!(button.label, "START_ONSLAUGHT");
+        assert_eq!(button.rect, (300, 559, 210, 46));
+
+        let later = last_stand_update(0, ChallengeState::StatechallengeNormal, 1, true, true);
+        let button = later.show_button.expect("button shown");
+        assert_eq!(button.label, "CONTINUE_ONSLAUGHT");
+        assert_eq!(button.rect, (270, 559, 257, 46));
+
+        // a pending inter-stage counter or a visible button hides it
+        assert!(last_stand_update(5, ChallengeState::StatechallengeNormal, 0, true, true)
+            .show_button
+            .is_none());
+        assert!(last_stand_update(0, ChallengeState::StatechallengeNormal, 0, false, true)
+            .show_button
+            .is_none());
+    }
+
+    #[test]
+    fn last_stand_counter_only_ticks_during_the_onslaught() {
+        assert!(last_stand_update(
+            0,
+            ChallengeState::StatechallengeLastStandOnslaught,
+            0,
+            false,
+            true
+        )
+        .counter_incremented);
+        assert!(!last_stand_update(0, ChallengeState::StatechallengeNormal, 0, false, true)
+            .counter_incremented);
+        assert!(!last_stand_update(
+            0,
+            ChallengeState::StatechallengeLastStandOnslaught,
+            0,
+            false,
+            false
+        )
+        .counter_incremented);
+    }
+
+    #[test]
+    fn last_stand_clamps_only_the_four_busy_plant_states() {
+        use crate::plant::PlantState as P;
+        assert_eq!(last_stand_completed_stage(P::ChomperDigesting, 5000), Some(200));
+        assert_eq!(last_stand_completed_stage(P::CobcannonArming, 100), Some(100));
+        assert_eq!(last_stand_completed_stage(P::MagnetshroomSucking, 900), Some(200));
+        assert_eq!(last_stand_completed_stage(P::MagnetshroomCharging, 900), Some(200));
+        assert_eq!(last_stand_completed_stage(P::Ready, 900), None);
+    }
+
+    #[test]
+    fn custom_spawners_cover_the_expected_modes() {
+        assert!(update_zombie_spawning_is_custom(&board_with(
+            GameMode::GamemodeChallengeWhackAZombie
+        )));
+        assert!(update_zombie_spawning_is_custom(&board_with(
+            GameMode::GamemodeChallengeZenGarden
+        )));
+        assert!(update_zombie_spawning_is_custom(&board_with(
+            GameMode::GamemodeScaryPotter1
+        )));
+        assert!(!update_zombie_spawning_is_custom(&board_with(GameMode::GamemodeAdventure)));
+        assert!(last_stand_suppresses_spawning(
+            GameMode::GamemodeChallengeLastStand,
+            ChallengeState::StatechallengeNormal
+        ));
+        assert!(!last_stand_suppresses_spawning(
+            GameMode::GamemodeChallengeLastStand,
+            ChallengeState::StatechallengeLastStandOnslaught
+        ));
     }
 
     #[test]
