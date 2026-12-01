@@ -17,6 +17,7 @@ pub mod replay;
 pub mod save;
 pub mod rng;
 pub mod seed_bank;
+pub mod settings;
 pub mod zombie;
 pub mod zombie_defs;
 pub mod zen_garden;

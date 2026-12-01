@@ -12,6 +12,7 @@ pub mod datasync;
 pub mod entity;
 pub mod player;
 pub mod profile;
+pub mod registry;
 pub mod tails;
 pub mod v4;
 
