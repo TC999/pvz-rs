@@ -18,8 +18,8 @@
 //! Every method cites its C++ line range.
 
 use crate::enums::{
-    BackgroundType, CoinType, GameMode, GardenType, GridItemState, PottedPlantAge, PottedPlantNeed,
-    SeedType, StoreItem,
+    BackgroundType, ChallengeState, CoinType, DrawVariation, GameMode, GardenType, GridItemType,
+    GridItemState, PottedPlantAge, PottedPlantNeed, SeedType, StoreItem,
 };
 use crate::plant_table::{is_aquatic, is_nocturnal};
 use crate::rng::MTRand;
@@ -752,6 +752,64 @@ pub fn update_stinky_motion_trail(item: &mut crate::grid_item::GridItem, high_on
 // Inventory & the garden shell
 // =====================================================================
 
+/// What the care actions need from the shell. Extends the reads of
+/// [`ZenBoard`](ZenBoard) with the tutorial state and the placed list.
+pub trait ZenSession {
+    /// ref: mBoard->mTutorialState
+    fn tutorial_state(&self) -> u32;
+    fn set_tutorial_state(&mut self, state: u32);
+    /// the placed plants this session owns
+    fn placed(&self) -> &[ZenPlaced];
+    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced>;
+    /// ref: mApp->mPlayerInfo->mPurchases mutator + reader
+    fn purchase(&self, item: StoreItem) -> u32;
+    fn set_purchase(&mut self, item: StoreItem, value: u32);
+    /// profile plants (shared with ZenBoard impls)
+    fn plants(&self) -> &[PottedPlant];
+    fn plants_mut(&mut self) -> &mut Vec<PottedPlant>;
+    /// scripted RNG (C++ Sexy::Rand)
+    fn rng(&mut self) -> &mut MTRand;
+    /// ref: mPlayerInfo->mLastStinkyChocolateTime
+    fn last_stinky_chocolate_time(&self) -> u32;
+    fn set_last_stinky_chocolate_time(&mut self, value: u32);
+    /// ref: mPlayerInfo->mHasWokenStinky
+    fn set_has_woken_stinky(&mut self);
+    /// ref: mPlayerInfo->mHasSeenStinky (1291)
+    fn set_has_seen_stinky(&mut self);
+    /// ref: mPlayerInfo->mStinkyPosX/Y 写回 (2440-2441)
+    fn set_stinky_pos(&mut self, x: f32, y: f32);
+    /// ref: mApp->mCrazyDaveMessageIndex (-1 idle)
+    fn crazy_dave_message_index(&self) -> i32;
+    /// ref: mApp->AdvanceCrazyDaveText() (2081)
+    fn advance_crazy_dave_text(&mut self) -> bool;
+    /// ref: mApp->CrazyDaveLeave() (2083)
+    fn crazy_dave_leave(&mut self);
+    /// ref: mApp->CrazyDaveTalkIndex (2407)
+    fn crazy_dave_talk(&mut self, message_index: i32);
+    /// ref: mPlayerInfo->AddCoins (503)
+    fn add_coins(&mut self, amount: i32);
+    /// ref: mApp->mZenGarden->mGardenType
+    fn garden_type(&self) -> GardenType;
+    /// ref: mBoard->mBackground (the grid table pick)
+    fn background(&self) -> BackgroundType;
+    /// ref: mApp->mGameMode
+    fn game_mode(&self) -> GameMode;
+    /// ref: mBoard->DisplayAdvice (the tutorial/advice strings)
+    fn display_advice(&mut self, key: &str);
+    /// ref: mPlayerInfo->mStinkyPosX/Y read (1301-1302)
+    fn stinky_pos(&self) -> (f32, f32);
+    /// ref: mPlayerInfo->mHasSeenStinky read
+    fn has_seen_stinky(&self) -> bool;
+    /// ref: mPlayerInfo->mHasWokenStinky read
+    fn has_woken_stinky(&self) -> bool;
+    /// ref: mApp->mCrazyDaveMessageIndex != -1 (357)
+    fn crazy_dave_talking(&self) -> bool;
+    /// ref: IsZenGardenFull's coin scan (323-328); None = no board (324)
+    fn dropped_present_count(&self) -> Option<i32>;
+}
+
+/// Blanket: every zen session is also a board read.
+
 /// The board reads the garden shell needs, mirroring the mBoard-> reads.
 pub trait ZenBoard {
     /// ref: mBoard->mBackground (1975-1985)
@@ -780,6 +838,47 @@ pub trait ZenBoard {
     /// ref: mPlayerInfo->mLastStinkyChocolateTime (2340/1535)
     fn last_stinky_chocolate_time(&self) -> u32;
 }
+impl<T: ZenGrids + ?Sized> ZenBoard for T {
+    fn background(&self) -> BackgroundType {
+        ZenSession::background(self)
+    }
+    fn game_mode(&self) -> GameMode {
+        ZenSession::game_mode(self)
+    }
+    fn purchase(&self, item: StoreItem) -> u32 {
+        ZenSession::purchase(self, item)
+    }
+    fn stinky_pos(&self) -> (f32, f32) {
+        ZenSession::stinky_pos(self)
+    }
+    fn has_seen_stinky(&self) -> bool {
+        ZenSession::has_seen_stinky(self)
+    }
+    fn has_woken_stinky(&self) -> bool {
+        ZenSession::has_woken_stinky(self)
+    }
+    fn crazy_dave_talking(&self) -> bool {
+        ZenSession::crazy_dave_talking(self)
+    }
+    fn dropped_present_count(&self) -> Option<i32> {
+        Some(0)
+    }
+    fn plants(&self) -> &[PottedPlant] {
+        ZenSession::plants(self)
+    }
+    fn plants_mut(&mut self) -> &mut Vec<PottedPlant> {
+        ZenSession::plants_mut(self)
+    }
+    fn rng(&mut self) -> &mut MTRand {
+        ZenSession::rng(self)
+    }
+    fn set_purchase(&mut self, item: StoreItem, value: u32) {
+        ZenSession::set_purchase(self, item, value)
+    }
+    fn last_stinky_chocolate_time(&self) -> u32 {
+        ZenSession::last_stinky_chocolate_time(self)
+    }
+}
 
 /// What the inventory mutations want the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -806,7 +905,7 @@ pub enum ZenEvent {
 
 /// ref: IsZenGardenFull (321-341) -- main-garden plants + dropped presents
 /// against the 8x4 capacity.
-pub fn is_zen_garden_full(board: &dyn ZenBoard, include_dropped_presents: bool) -> bool {
+pub fn is_zen_garden_full(board: &dyn ZenSession, include_dropped_presents: bool) -> bool {
     let mut dropped = 0;
     if include_dropped_presents {
         dropped += board.dropped_present_count().unwrap_or(0);
@@ -821,7 +920,7 @@ pub fn is_zen_garden_full(board: &dyn ZenBoard, include_dropped_presents: bool) 
 
 /// ref: FindOpenZenGardenSpot (348-383) -- a uniform random free spot;
 /// Crazy Dave's bubble reserves the top-left 2x1 (357-360).
-pub fn find_open_zen_garden_spot(board: &mut dyn ZenBoard, rng: &mut MTRand) -> (i32, i32) {
+pub fn find_open_zen_garden_spot(board: &mut dyn ZenSession, rng: &mut MTRand) -> (i32, i32) {
     let mut picks: Vec<(i32, i32)> = Vec::new();
     let dave_talking = board.crazy_dave_talking();
     let plants = board.plants().to_vec();
@@ -854,7 +953,7 @@ pub fn find_open_zen_garden_spot(board: &mut dyn ZenBoard, rng: &mut MTRand) -> 
 /// Returns the events the shell applies; the plant index is the vec length
 /// before the push (C++ mNumPottedPlants before the increment).
 pub fn add_potted_plant(
-    board: &mut dyn ZenBoard,
+    board: &mut dyn ZenSession,
     spec: &PottedPlant,
     rng: &mut MTRand,
     events: &mut Vec<ZenEvent>,
@@ -885,7 +984,7 @@ pub fn sell_price(plant: &PottedPlant) -> i32 {
 /// ref: the sell flow's array compaction (506-522) -- remove the plant at
 /// `index` and shift the survivors down; the caller fixes the placed
 /// entities' mPottedPlantIndex values.
-pub fn remove_potted_plant_at(board: &mut dyn ZenBoard, index: usize) {
+pub fn remove_potted_plant_at(board: &mut dyn ZenSession, index: usize) {
     let plants = board.plants_mut();
     if index < plants.len() {
         plants.remove(index);
@@ -893,7 +992,7 @@ pub fn remove_potted_plant_at(board: &mut dyn ZenBoard, index: usize) {
 }
 
 /// ref: GetPottedPlantInWheelbarrow (1960-1971)
-pub fn get_potted_plant_in_wheelbarrow(board: &dyn ZenBoard) -> Option<usize> {
+pub fn get_potted_plant_in_wheelbarrow(board: &dyn ZenSession) -> Option<usize> {
     board
         .plants()
         .iter()
@@ -902,7 +1001,7 @@ pub fn get_potted_plant_in_wheelbarrow(board: &dyn ZenBoard) -> Option<usize> {
 
 /// ref: MouseDownWithEmptyWheelBarrow (1950-1958) -- pick a plant up.
 pub fn mouse_down_with_empty_wheelbarrow(
-    board: &mut dyn ZenBoard,
+    board: &mut dyn ZenSession,
     plant_index: usize,
     events: &mut Vec<ZenEvent>,
 ) {
@@ -917,7 +1016,7 @@ pub fn mouse_down_with_empty_wheelbarrow(
 /// spot. `can_plant_at` mirrors Board::CanPlantAt's OK check; the caller
 /// supplies it to avoid dragging the whole planting table in.
 pub fn mouse_down_with_full_wheelbarrow(
-    board: &mut dyn ZenBoard,
+    board: &mut dyn ZenSession,
     x: i32,
     y: i32,
     can_plant_at: impl Fn(i32, i32, SeedType) -> bool,
@@ -994,19 +1093,19 @@ pub fn next_garden(
 }
 
 /// ref: CanDropChocolate (316-319)
-pub fn can_drop_chocolate(board: &dyn ZenBoard) -> bool {
+pub fn can_drop_chocolate(board: &dyn ZenSession) -> bool {
     has_purchased_stinky(board)
         && board.purchase(StoreItem::StoreItemChocolate) < CHOCOLATE_STOCK_MAX
 }
 
 /// ref: HasPurchasedStinky (1279-1282)
-pub fn has_purchased_stinky(board: &dyn ZenBoard) -> bool {
+pub fn has_purchased_stinky(board: &dyn ZenSession) -> bool {
     board.purchase(StoreItem::StoreItemStinkyTheSnail) != 0
 }
 
 /// ref: ShouldStinkyBeAwake (2354-2363) -- chocolate high or inside the
 /// 3-minute wake window; both use wrapping u32 math (the 2106 comment).
-pub fn should_stinky_be_awake(board: &dyn ZenBoard, clock: ZenClock) -> bool {
+pub fn should_stinky_be_awake(board: &dyn ZenSession, clock: ZenClock) -> bool {
     let now = clock.now as u32;
     // ref: 2356-2359 -- IsStinkyHighOnChocolate (2337-2341)
     if now.wrapping_sub(board.last_stinky_chocolate_time()) < 3600 {
@@ -1017,12 +1116,12 @@ pub fn should_stinky_be_awake(board: &dyn ZenBoard, clock: ZenClock) -> bool {
 }
 
 /// ref: CanDropPottedPlantLoot (343-346)
-pub fn can_drop_potted_plant_loot(board: &dyn ZenBoard, has_finished_adventure: bool) -> bool {
+pub fn can_drop_potted_plant_loot(board: &dyn ZenSession, has_finished_adventure: bool) -> bool {
     has_finished_adventure && !is_zen_garden_full(board, true)
 }
 
 /// ref: ResetStinkyTimers (1519-1523) -- the cheat/debug reset.
-pub fn reset_stinky_timers(board: &mut dyn ZenBoard) {
+pub fn reset_stinky_timers(board: &mut dyn ZenSession) {
     board.set_purchase(StoreItem::StoreItemStinkyTheSnail, 2);
     board.set_purchase(StoreItem::StoreItemChocolate, 0);
 }
@@ -1069,29 +1168,6 @@ pub struct ZenPlaced {
     pub has_glow: bool,
 }
 
-/// What the care actions need from the shell. Extends the reads of
-/// [`ZenBoard`](ZenBoard) with the tutorial state and the placed list.
-pub trait ZenSession {
-    /// ref: mBoard->mTutorialState
-    fn tutorial_state(&self) -> u32;
-    fn set_tutorial_state(&mut self, state: u32);
-    /// the placed plants this session owns
-    fn placed(&self) -> &[ZenPlaced];
-    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced>;
-    /// ref: mApp->mPlayerInfo->mPurchases mutator + reader
-    fn purchase(&self, item: StoreItem) -> u32;
-    fn set_purchase(&mut self, item: StoreItem, value: u32);
-    /// profile plants (shared with ZenBoard impls)
-    fn plants(&self) -> &[PottedPlant];
-    fn plants_mut(&mut self) -> &mut Vec<PottedPlant>;
-    /// scripted RNG (C++ Sexy::Rand)
-    fn rng(&mut self) -> &mut MTRand;
-    /// ref: mPlayerInfo->mLastStinkyChocolateTime
-    fn last_stinky_chocolate_time(&self) -> u32;
-    fn set_last_stinky_chocolate_time(&mut self, value: u32);
-    /// ref: mPlayerInfo->mHasWokenStinky
-    fn set_has_woken_stinky(&mut self);
-}
 
 /// Tutorial state ids the zen flow uses (TutorialState enum values).
 pub const TUTORIAL_ZEN_GARDEN_WATER_PLANT: u32 = 14;
@@ -1378,4 +1454,677 @@ pub fn potted_plant_update(
         }
     }
     update_plant_effect_state(session, placed_index, clock, garden_type);
+}
+
+// =====================================================================
+// Batch 3: tool routing, the zen-tool grid items and the garden loop
+// =====================================================================
+
+/// The cursor/tool the player holds. // ref: CursorType (the zen subset)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZenTool {
+    WateringCan,
+    GoldWateringCan,
+    Fertilizer,
+    BugSpray,
+    Phonograph,
+    Chocolate,
+    MoneySign,
+    Glove,
+    WheelBarrow,
+    Normal,
+}
+
+/// Grid items the zen session owns (zen tools + Stinky). The C++ parks them
+/// on mBoard->mGridItems; this session keeps its own list so the loop is
+/// headless.
+pub trait ZenGrids: ZenSession {
+    /// ref: mBoard->mChallenge->mChallengeState + counter (1757-1770)
+    fn challenge_state(&self) -> ChallengeState;
+    fn set_challenge_state(&mut self, state: ChallengeState);
+    fn challenge_state_counter(&self) -> i32;
+    fn set_challenge_state_counter(&mut self, counter: i32);
+    /// the session's grid items (alive ones; dead are dropped)
+    fn grid_items(&self) -> &[crate::grid_item::GridItem];
+    fn grid_items_mut(&mut self) -> &mut Vec<crate::grid_item::GridItem>;
+    /// ref: IsPlantInGoldWateringCanRange (Board) -- the gold can's area soak
+    fn in_gold_can_range(&self, x: i32, y: i32, placed_index: usize) -> bool;
+    /// ref: Board::ToolHitTest -- the highlighted plant under the cursor;
+    /// None when the click misses every placed plant.
+    fn tool_hit_test(&self, x: i32, y: i32) -> Option<usize>;
+    /// ref: mBoard->mHighlighted reads in MouseDownWithFeedingTool
+    fn highlighted_plant(&self) -> Option<usize>;
+    /// ref: the foley/sample ids
+    fn play_foley(&mut self, foley: &str);
+    fn play_sample(&mut self, sample: &str);
+    /// ref: ClearCursor (457, 1014, 1092...)
+    fn clear_cursor(&mut self);
+    /// the cursor tool currently held
+    fn cursor_tool(&self) -> ZenTool;
+}
+
+/// Map a cursor tool to the zen-tool GridItemState.
+/// // ref: 952-1011 (the per-tool anim setup)
+fn tool_state(tool: ZenTool) -> GridItemState {
+    match tool {
+        ZenTool::WateringCan => GridItemState::GriditemStateZenToolWateringCan,
+        ZenTool::GoldWateringCan => GridItemState::GriditemStateZenToolGoldWateringCan,
+        ZenTool::Fertilizer => GridItemState::GriditemStateZenToolFertilizer,
+        ZenTool::BugSpray => GridItemState::GriditemStateZenToolBugSpray,
+        ZenTool::Phonograph => GridItemState::GriditemStateZenToolPhonograph,
+        _ => GridItemState::GriditemStateNormal,
+    }
+}
+
+/// The stock item each tool consumes.
+/// // ref: 936/944/990/1000 -- the purchase decrements
+fn tool_stock(tool: ZenTool) -> StoreItem {
+    match tool {
+        ZenTool::Fertilizer => StoreItem::StoreItemFertilizer,
+        ZenTool::BugSpray => StoreItem::StoreItemBugSpray,
+        ZenTool::Chocolate => StoreItem::StoreItemChocolate,
+        _ => StoreItem::StoreItemInvalid,
+    }
+}
+
+/// ref: MouseDownWithFeedingTool (910-1015) -- apply the held tool.
+///
+/// The reanimation spawns are view events; the purchase decrements, the zen
+/// tool grid items and the tutorial follow-up are logic.
+pub fn mouse_down_with_feeding_tool(
+    session: &mut dyn ZenGrids,
+    x: i32,
+    y: i32,
+    tool: ZenTool,
+    clock: ZenClock,
+    events: &mut Vec<ZenEvent>,
+) {
+    // ref: 912-924 -- the highlighted plant is the feed target
+    let target = session.highlighted_plant();
+
+    // ref: 926-948 -- chocolate wakes Stinky and/or feeds the plant
+    if tool == ZenTool::Chocolate {
+        // ref: 930-940 -- Stinky first
+        let stinky_hit = session
+            .grid_items()
+            .iter()
+            .position(|g| g.grid_item_type == GridItemType::GriditemStinky && g.highlighted);
+        if let Some(idx) = stinky_hit {
+            // ref: WakeStinky 2327-2335
+            let stamp = if clock.now == 0 { 1 } else { clock.now as u32 };
+            session.set_purchase(StoreItem::StoreItemStinkyTheSnail, stamp);
+            session.play_sample("TAP");
+            session.set_has_woken_stinky();
+            session.set_last_stinky_chocolate_time(clock.now as u32);
+            let stock = session.purchase(StoreItem::StoreItemChocolate);
+            if stock > 0 {
+                session.set_purchase(StoreItem::StoreItemChocolate, stock - 1);
+            }
+            session.play_foley("WAKEUP");
+            session.play_sample("MINDCONTROLLED");
+            let pos = session.grid_items()[idx].pos_x;
+            let _ = pos;
+        }
+        if let Some(placed_index) = target {
+            // ref: 942-947
+            let stock = session.purchase(StoreItem::StoreItemChocolate);
+            if stock > 0 {
+                session.set_purchase(StoreItem::StoreItemChocolate, stock - 1);
+            }
+            feed_chocolate_to_plant(session, placed_index, clock, events);
+            session.play_foley("WAKEUP");
+        }
+    }
+
+    // ref: 950-1012 -- the zen tool animation item + the stock decrement
+    if let Some(placed_index) = target {
+        if matches!(
+            tool,
+            ZenTool::WateringCan
+                | ZenTool::GoldWateringCan
+                | ZenTool::Fertilizer
+                | ZenTool::BugSpray
+                | ZenTool::Phonograph
+        ) {
+            let potted_index = session.placed()[placed_index].potted_index;
+            let plant_x = session.plants()[potted_index].x;
+            let plant_y = session.plants()[potted_index].y;
+            let mut item = crate::grid_item::GridItem {
+                grid_item_type: GridItemType::GriditemZenTool,
+                grid_item_state: tool_state(tool),
+                grid_x: session.placed()[placed_index].grid_x,
+                grid_y: session.placed()[placed_index].grid_y,
+                pos_x: (plant_x + 40) as f32,
+                pos_y: (plant_y + 40) as f32,
+                render_order: 0, // ref: 958 -- RENDER_LAYER_ABOVE_UI
+                ..crate::grid_item::GridItem::default()
+            };
+            // ref: 960-979 -- the gold can soaks an area at the click point
+            if tool == ZenTool::GoldWateringCan {
+                item.pos_x = x as f32;
+                item.pos_y = y as f32;
+                session.play_foley("WATERING");
+            } else if tool == ZenTool::WateringCan {
+                session.play_foley("WATERING");
+            } else if tool == ZenTool::Fertilizer {
+                session.play_foley("FERTILIZER");
+            } else if tool == ZenTool::BugSpray {
+                session.play_foley("BUGSPRAY");
+            } else if tool == ZenTool::Phonograph {
+                session.play_foley("PHONOGRAPH");
+            }
+            // ref: 989-1001 -- the stock decrement (asserted > OFFSET in C++)
+            let stock_item = tool_stock(tool);
+            if stock_item != StoreItem::StoreItemInvalid {
+                let stock = session.purchase(stock_item);
+                if stock > PURCHASE_COUNT_OFFSET {
+                    session.set_purchase(stock_item, stock - 1);
+                }
+            }
+            session.grid_items_mut().push(item);
+        }
+    }
+
+    // ref: 1014
+    session.clear_cursor();
+}
+
+/// ref: ZenToolUpdate (1723-1741) -- a finished tool animation applies.
+pub fn zen_tool_update(
+    session: &mut dyn ZenGrids,
+    item_index: usize,
+    clock: ZenClock,
+    events: &mut Vec<ZenEvent>,
+) {
+    let item = &session.grid_items()[item_index];
+    // ref: 1732-1735 -- the phonograph loops twice
+    let play_time = if item.grid_item_state == GridItemState::GriditemStateZenToolPhonograph {
+        2
+    } else {
+        1
+    };
+    // the view tracks loop counts; the logic re-checks via the item's counter
+    // (the shell stores finished loops in grid_item_counter)
+    if item.grid_item_counter >= play_time {
+        let (x, y, state) = (item.pos_x, item.pos_y, item.grid_item_state);
+        do_feeding_tool(session, x as i32, y as i32, state, clock, events);
+        session.grid_items_mut().remove(item_index);
+    }
+}
+
+/// ref: DoFeedingTool (1025-1085) -- apply a finished tool animation.
+pub fn do_feeding_tool(
+    session: &mut dyn ZenGrids,
+    x: i32,
+    y: i32,
+    tool_state: GridItemState,
+    clock: ZenClock,
+    events: &mut Vec<ZenEvent>,
+) {
+    // ref: 1027-1043 -- the gold can waters every plant in range
+    if tool_state == GridItemState::GriditemStateZenToolGoldWateringCan {
+        let count = session.placed().len();
+        for i in 0..count {
+            if session.in_gold_can_range(x, y, i) {
+                let potted_index = session.placed()[i].potted_index;
+                let need = get_plants_need(
+                    &NeedQuery { clock, garden_type: GardenType::GardenMain, plants: session.plants() },
+                    &session.plants()[potted_index],
+                );
+                if need == PottedPlantNeed::PlantneedWater {
+                    plant_watered(session, i, clock, events);
+                }
+            }
+        }
+        return;
+    }
+
+    // ref: 1045-1067 -- the single-plant tools
+    let grid_x = pixel_to_grid_x(session.background(), x, y);
+    let grid_y = pixel_to_grid_y(session.background(), x, y);
+    let target = session.tool_hit_test(x, y);
+    if let Some(placed_index) = target {
+        let potted_index = session.placed()[placed_index].potted_index;
+        let need = get_plants_need(
+            &NeedQuery { clock, garden_type: GardenType::GardenMain, plants: session.plants() },
+            &session.plants()[potted_index],
+        );
+        let want = match tool_state {
+            GridItemState::GriditemStateZenToolWateringCan => Some(PottedPlantNeed::PlantneedWater),
+            GridItemState::GriditemStateZenToolFertilizer => Some(PottedPlantNeed::PlantneedFertilizer),
+            GridItemState::GriditemStateZenToolBugSpray => Some(PottedPlantNeed::PlantneedBugspray),
+            GridItemState::GriditemStateZenToolPhonograph => Some(PottedPlantNeed::PlantneedPhonograph),
+            _ => None,
+        };
+        if want == Some(need) {
+            match need {
+                PottedPlantNeed::PlantneedWater => plant_watered(session, placed_index, clock, events),
+                PottedPlantNeed::PlantneedFertilizer => plant_fertilized(session, placed_index, clock, events),
+                _ => plant_fulfill_need(session, placed_index, clock, events),
+            }
+        }
+
+        // ref: 1069-1083 -- the fertilizer tutorial's completion + restock
+        if session.tutorial_state() == TUTORIAL_ZEN_GARDEN_FERTILIZE_PLANTS
+            && tool_state == GridItemState::GriditemStateZenToolFertilizer
+        {
+            if all_plants_fertilized(session) {
+                session.set_tutorial_state(TUTORIAL_ZEN_GARDEN_COMPLETED);
+                session.display_advice("ADVICE_ZEN_GARDEN_CONTINUE_ADVENTURE");
+            } else if session.purchase(StoreItem::StoreItemFertilizer) == PURCHASE_COUNT_OFFSET {
+                session.set_purchase(StoreItem::StoreItemFertilizer, PURCHASE_COUNT_OFFSET + 5);
+                session.display_advice("ADVICE_ZEN_GARDEN_NEED_MORE_FERTILIZER");
+            }
+        }
+    }
+    let _ = (grid_x, grid_y);
+}
+
+/// ref: AllPlantsHaveBeenFertilized (635-646) -- no sprouts remain.
+pub fn all_plants_fertilized(session: &dyn ZenSession) -> bool {
+    session
+        .plants()
+        .iter()
+        .all(|p| p.plant_age != PottedPlantAge::PlantageSprout)
+}
+
+/// ref: CountPlantsNeedingFertilizer (621-633)
+pub fn count_plants_needing_fertilizer(session: &dyn ZenSession, clock: ZenClock, garden_type: GardenType) -> i32 {
+    session
+        .plants()
+        .iter()
+        .filter(|p| {
+            get_plants_need(&NeedQuery { clock, garden_type, plants: session.plants() }, p)
+                == PottedPlantNeed::PlantneedFertilizer
+        })
+        .count() as i32
+}
+
+/// ref: PlantsNeedWater (597-608)
+pub fn plants_need_water(session: &dyn ZenSession, clock: ZenClock, garden_type: GardenType) -> bool {
+    session.plants().iter().any(|p| {
+        get_plants_need(&NeedQuery { clock, garden_type, plants: session.plants() }, p)
+            == PottedPlantNeed::PlantneedWater
+    })
+}
+
+/// ref: MouseDownWithMoneySign (455-527) -- the sell flow.
+///
+/// The C++ runs Crazy Dave's pitch and a Yes/No dialog inline; this port
+/// returns the pending sale for the shell to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingSale {
+    pub placed_index: usize,
+    pub price: i32,
+}
+
+pub fn mouse_down_with_money_sign(
+    session: &mut dyn ZenGrids,
+    placed_index: usize,
+    _clock: ZenClock,
+) -> PendingSale {
+    session.clear_cursor();
+    let potted_index = session.placed()[placed_index].potted_index;
+    let (seed, age) = {
+        let p = &session.plants()[potted_index];
+        (p.seed_type, p.plant_age)
+    };
+    PendingSale {
+        placed_index,
+        price: plant_sell_price(seed, age),
+    }
+}
+
+/// ref: 494-526 -- the Yes branch: pay, compact the profile array and fix
+/// the placed entities' indices.
+pub fn confirm_sale(
+    session: &mut dyn ZenGrids,
+    sale: PendingSale,
+    accepted: bool,
+    events: &mut Vec<ZenEvent>,
+) {
+    if !accepted {
+        return;
+    }
+    let placed_index = sale.placed_index;
+    let potted_index = session.placed()[placed_index].potted_index;
+    // ref: 503-504
+    session.add_coins(sale.price);
+    // ref: 506-522 -- compact the profile vec
+    remove_potted_plant_at(session, potted_index);
+    // ref: 511-519 -- the placed entities above the sale shift down
+    for placed in session.placed_mut() {
+        if placed.potted_index > potted_index {
+            placed.potted_index -= 1;
+        }
+    }
+    // ref: 522-525
+    events.push(ZenEvent::FoleyUseShovel);
+    session.placed_mut().remove(placed_index);
+}
+
+/// ref: MouseDownWithTool (1087-1132) -- the whole tool routing.
+pub fn mouse_down_with_tool(
+    session: &mut dyn ZenGrids,
+    x: i32,
+    y: i32,
+    tool: ZenTool,
+    clock: ZenClock,
+    events: &mut Vec<ZenEvent>,
+) -> ToolOutcome {
+    // ref: 1089-1094 -- a loaded wheelbarrow drops at the click point
+    if tool == ZenTool::WheelBarrow && get_potted_plant_in_wheelbarrow(session).is_some() {
+        // snapshot the occupancy the closure checks (avoids double-borrowing
+        // the session through both arguments)
+        let occupied: Vec<(i32, i32)> = session
+            .placed()
+            .iter()
+            .map(|p| (p.grid_x, p.grid_y))
+            .collect();
+        mouse_down_with_full_wheelbarrow(session, x, y, |gx, gy, _seed| {
+            !occupied.contains(&(gx, gy))
+        }, events);
+        session.clear_cursor();
+        return ToolOutcome::Handled;
+    }
+    // ref: 1096-1104 -- the feeding tools route straight in
+    if matches!(
+        tool,
+        ZenTool::WateringCan
+            | ZenTool::GoldWateringCan
+            | ZenTool::Fertilizer
+            | ZenTool::BugSpray
+            | ZenTool::Phonograph
+            | ZenTool::Chocolate
+    ) {
+        mouse_down_with_feeding_tool(session, x, y, tool, clock, events);
+        return ToolOutcome::Handled;
+    }
+    // ref: 1106-1112 -- no plant under the cursor: drop foley + clear
+    let Some(placed_index) = session.tool_hit_test(x, y) else {
+        session.play_foley("DROP");
+        session.clear_cursor();
+        return ToolOutcome::Missed;
+    };
+    match tool {
+        // ref: 1114-1117
+        ZenTool::MoneySign => {
+            let sale = mouse_down_with_money_sign(session, placed_index, clock);
+            ToolOutcome::SellPrompt(sale)
+        }
+        // ref: 1118-1122 -- the empty wheelbarrow picks the plant up
+        ZenTool::WheelBarrow => {
+            mouse_down_with_empty_wheelbarrow(session, placed_index, events);
+            session.clear_cursor();
+            ToolOutcome::Handled
+        }
+        // ref: 1123-1131 -- the glove picks the plant up for a move
+        ZenTool::Glove => {
+            session.play_sample("TAP");
+            ToolOutcome::PickedUp(placed_index)
+        }
+        _ => ToolOutcome::Handled,
+    }
+}
+
+/// What mouse_down_with_tool decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOutcome {
+    Handled,
+    Missed,
+    PickedUp(usize),
+    SellPrompt(PendingSale),
+}
+
+// =====================================================================
+// The garden loop
+// =====================================================================
+
+/// ref: ZenGardenUpdate (1743-1808) -- one garden tick.
+///
+/// The C++ gates on the store dialog and runs Crazy Dave inline; the shell
+/// does that and calls this with `store_open`/`dave_updates` flags.
+pub fn zen_garden_update(
+    session: &mut dyn ZenGrids,
+    clock: ZenClock,
+    garden_type: GardenType,
+    store_open: bool,
+    events: &mut Vec<ZenEvent>,
+) {
+    // ref: 1745-1748
+    if store_open {
+        return;
+    }
+
+    // ref: 1755-1771 -- the challenge fade timer (the auto-visit-store nudge)
+    let cursor_holding = session.cursor_tool() != ZenTool::Normal;
+    if cursor_holding {
+        session.set_challenge_state_counter(3000);
+        session.set_challenge_state(ChallengeState::StatechallengeNormal);
+    } else if session.tutorial_state() == TUTORIAL_OFF {
+        let counter = session.challenge_state_counter();
+        if counter > 0 {
+            session.set_challenge_state_counter(counter - 1);
+        }
+        if session.challenge_state() == ChallengeState::StatechallengeNormal
+            && session.challenge_state_counter() == 0
+        {
+            session.set_challenge_state(ChallengeState::StatechallengeZenFading);
+            session.set_challenge_state_counter(50);
+        }
+    }
+
+    // ref: 1773 -- the daily need refresh
+    update_plant_needs(session, clock, garden_type);
+
+    // ref: 1775-1784 -- the placed plants tick
+    let count = session.placed().len();
+    let mut index = 0;
+    while index < count {
+        let potted = session.placed()[index].potted_index;
+        let _ = potted;
+        potted_plant_update(session, index, clock, garden_type, events);
+        index += 1;
+    }
+
+    // ref: 1786-1799 -- the grid items (tools + Stinky)
+    let mut index = 0;
+    while index < session.grid_items().len() {
+        let item_type = session.grid_items()[index].grid_item_type;
+        match item_type {
+            GridItemType::GriditemZenTool => {
+                zen_tool_update(session, index, clock, events);
+            }
+            GridItemType::GriditemStinky => {
+                stinky_grid_update(session, index, clock, events);
+            }
+            _ => {}
+        }
+        let alive = session.grid_items().get(index).map(|g| !g.dead).unwrap_or(false);
+        if !alive {
+            session.grid_items_mut().remove(index);
+        } else {
+            index += 1;
+        }
+    }
+
+    // ref: 1801-1807 -- the visit-store nudge
+    if session.tutorial_state() == TUTORIAL_ZEN_GARDEN_KEEP_WATERING
+        && count_plants_needing_fertilizer(session, clock, garden_type) > 0
+    {
+        session.display_advice("ADVICE_ZEN_GARDEN_VISIT_STORE");
+        session.set_tutorial_state(TUTORIAL_ZEN_GARDEN_VISIT_STORE);
+    }
+}
+
+/// ref: UpdatePlantNeeds (821-836) -- the daily refresh walk.
+pub fn update_plant_needs(session: &mut dyn ZenSession, clock: ZenClock, _garden: GardenType) {
+    let mut rng = MTRand::with_seed(clock.now as u32);
+    for i in 0..session.plants().len() {
+        let clone = session.plants()[i].clone();
+        refresh_plant_needs(clock, GardenType::GardenMain, &mut session.plants_mut()[i], &mut rng);
+        let _ = clone;
+    }
+}
+
+/// ref: AddStinky (1284-1329) -- spawn the snail if owned and in the main
+/// garden; the first sight stamps the purchase slot.
+pub fn add_stinky(session: &mut dyn ZenGrids, clock: ZenClock) {
+    if !has_purchased_stinky(session) || session.garden_type() != GardenType::GardenMain {
+        return;
+    }
+    // ref: 1291-1297 -- first sight
+    if !session.has_seen_stinky() {
+        let stamp = if clock.now == 0 { 1 } else { clock.now as u32 };
+        session.set_purchase(StoreItem::StoreItemStinkyTheSnail, stamp);
+        session.set_has_seen_stinky();
+    }
+    let (sx, sy) = session.stinky_pos();
+    let mut item = crate::grid_item::GridItem {
+        grid_item_type: GridItemType::GriditemStinky,
+        pos_x: sx,
+        pos_y: sy,
+        goal_x: sx,
+        goal_y: sy,
+        reanim_alive: true,
+        ..crate::grid_item::GridItem::default()
+    };
+    // ref: 1309-1314 -- a first spawn (0,0) snaps to a wander goal
+    if sx == 0.0 {
+        let spots: Vec<StinkySpot> = special_grid_placements(session.background())
+            .iter()
+            .map(|g| StinkySpot { pixel_x: g.pixel_x, pixel_y: g.pixel_y, has_plant: false })
+            .collect();
+        let mut events = Vec::new();
+        let mut rng = MTRand::with_seed(clock.now as u32);
+        stinky_pick_goal(&mut item, &[], &spots, &mut rng, &mut events);
+        item.pos_x = item.goal_x;
+        item.pos_y = item.goal_y;
+    }
+    // ref: 1316-1325 -- wake window decides the starting pose
+    if should_stinky_be_awake(session, clock) {
+        item.grid_item_state = GridItemState::GriditemStinkyWalkingLeft;
+    } else {
+        item.pos_y = STINKY_SLEEP_POS_Y;
+        item.grid_item_state = GridItemState::GriditemStinkySleeping;
+    }
+    session.grid_items_mut().push(item);
+}
+
+/// ref: GetStinky (1810-1822)
+pub fn get_stinky(session: &dyn ZenGrids) -> Option<usize> {
+    session
+        .grid_items()
+        .iter()
+        .position(|g| g.grid_item_type == GridItemType::GriditemStinky && !g.dead)
+}
+
+/// ref: StinkyUpdate -- the grid-item wrapper: build the frame from the
+/// session and run the state machine.
+pub fn stinky_grid_update(
+    session: &mut dyn ZenGrids,
+    item_index: usize,
+    clock: ZenClock,
+    events: &mut Vec<ZenEvent>,
+) {
+    let coins: Vec<StinkyCoin> = Vec::new(); // the session's coins ride the board loop
+    let spots: Vec<StinkySpot> = special_grid_placements(session.background())
+        .iter()
+        .map(|g| StinkySpot { pixel_x: g.pixel_x, pixel_y: g.pixel_y, has_plant: false })
+        .collect();
+    let chocolate_cursor = session.cursor_tool() == ZenTool::Chocolate;
+    let should_awake = should_stinky_be_awake(session, clock);
+    let last_choc = session.last_stinky_chocolate_time();
+    let frame = StinkyFrame {
+        coins: &coins,
+        spots: &spots,
+        ground_track_velocity: 0.5, // the renderer supplies the crawl speed
+        chocolate_cursor,
+        should_be_awake: should_awake,
+    };
+    let mut rng = MTRand::with_seed(clock.now as u32);
+    let mut stinky_events = Vec::new();
+    let item = &mut session.grid_items_mut()[item_index];
+    stinky_update(item, &frame, clock, last_choc, &mut rng, &mut stinky_events);
+    let _ = events;
+}
+
+/// ref: LeaveGarden (2426-2461) -- apply pending tools, stash Stinky, score
+/// the collected coins.
+pub fn leave_garden(session: &mut dyn ZenGrids, clock: ZenClock, events: &mut Vec<ZenEvent>) {
+    let mut index = 0;
+    while index < session.grid_items().len() {
+        let (item_type, x, y, state) = {
+            let g = &session.grid_items()[index];
+            (g.grid_item_type, g.pos_x, g.pos_y, g.grid_item_state)
+        };
+        match item_type {
+            GridItemType::GriditemZenTool => {
+                // ref: 2433-2437 -- a pending tool still applies
+                do_feeding_tool(session, x as i32, y as i32, state, clock, events);
+                session.grid_items_mut().remove(index);
+            }
+            GridItemType::GriditemStinky => {
+                // ref: 2438-2443 -- stash the position for next time
+                let (px, py) = (session.grid_items()[index].pos_x, session.grid_items()[index].pos_y);
+                session.set_stinky_pos(px, py);
+                session.grid_items_mut().remove(index);
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+}
+
+/// ref: SetupForZenTutorial (2398-2408)
+pub fn setup_for_zen_tutorial(session: &mut dyn ZenSession) {
+    session.crazy_dave_talk(2100);
+}
+
+/// ref: ShowTutorialArrowOnWateringCan (2060-2067)
+pub fn show_tutorial_arrow_on_watering_can(session: &mut dyn ZenSession) {
+    session.display_advice("ADVICE_ZEN_GARDEN_PICK_UP_WATER");
+    session.set_tutorial_state(TUTORIAL_ZEN_GARDEN_PICKUP_WATER);
+}
+
+/// ref: AdvanceCrazyDaveDialog (2069-2100)
+pub fn advance_crazy_dave_dialog(
+    session: &mut dyn ZenSession,
+    clock: ZenClock,
+    store_open: bool,
+    sell_dialog_open: bool,
+) -> bool {
+    if session.crazy_dave_message_index() == -1 || store_open || sell_dialog_open {
+        return false;
+    }
+    // ref: 2076-2079
+    if session.crazy_dave_message_index() == 2104 {
+        show_tutorial_arrow_on_watering_can(session);
+    }
+    // ref: 2081-2085
+    if !session.advance_crazy_dave_text() {
+        session.crazy_dave_leave();
+        return false;
+    }
+    // ref: 2087-2099 -- the tutorial gift: two marigolds on message 2102
+    if session.crazy_dave_message_index() == 2102 && session.plants().is_empty() {
+        for _ in 0..2 {
+            let mut rng = MTRand::with_seed(clock.now as u32);
+            let mut spec = PottedPlant::default();
+            spec.initialize_potted_plant(SeedType::SeedMarigold, &mut rng);
+            // ref: 2093-2096 -- a random variation and a fixed feed count
+            spec.draw_variation =
+                DrawVariation::try_from(rand_range(session, 2, 12)).unwrap_or(DrawVariation::VariationMarigoldWhite);
+            spec.feedings_per_grow = 3;
+            let mut events = Vec::new();
+            add_potted_plant(session, &spec, &mut rng, &mut events);
+        }
+    }
+    true
+}
+
+/// ref: RandRangeInt(min,max) via the session RNG
+fn rand_range(session: &mut dyn ZenSession, min: i32, max: i32) -> i32 {
+    session.rng().next_bounded((max - min + 1) as u32) as i32 + min
 }

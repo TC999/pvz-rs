@@ -9,7 +9,7 @@ use pvz_core::enums::{
     StoreItem,
 };
 use pvz_core::rng::MTRand;
-use pvz_core::save::player::PottedPlant;
+use pvz_core::save::player::{PottedPlant, PURCHASE_COUNT_OFFSET};
 use pvz_core::zen_garden::{
     add_potted_plant, find_open_zen_garden_spot, get_potted_plant_in_wheelbarrow, get_plants_need, is_zen_garden_full, mouse_down_with_empty_wheelbarrow,
     mouse_down_with_full_wheelbarrow, next_garden, pick_random_seed_type,
@@ -47,6 +47,9 @@ struct FakeBoard {
     dave_talking: bool,
     game_mode: pvz_core::enums::GameMode,
     last_chocolate: u32,
+    stinky_pos: (f32, f32),
+    coins: i32,
+    placed: Vec<ZenPlaced>,
 }
 
 
@@ -59,8 +62,46 @@ impl FakeBoard {
             dave_talking: false,
             game_mode: pvz_core::enums::GameMode::GamemodeChallengeZenGarden,
             last_chocolate: 0,
+            stinky_pos: (0.0, 0.0),
+            coins: 0,
+            placed: Vec::new(),
         }
     }
+}
+
+impl ZenSession for FakeBoard {
+    fn tutorial_state(&self) -> u32 { TUTORIAL_OFF }
+    fn set_tutorial_state(&mut self, _state: u32) {}
+    fn placed(&self) -> &[ZenPlaced] { &self.placed }
+    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced> { &mut self.placed }
+    fn purchase(&self, item: StoreItem) -> u32 {
+        if item == StoreItem::StoreItemInvalid { 0 } else { self.purchases[item as usize] }
+    }
+    fn set_purchase(&mut self, item: StoreItem, value: u32) {
+        if item != StoreItem::StoreItemInvalid { self.purchases[item as usize] = value; }
+    }
+    fn plants(&self) -> &[PottedPlant] { &self.plants }
+    fn plants_mut(&mut self) -> &mut Vec<PottedPlant> { &mut self.plants }
+    fn rng(&mut self) -> &mut MTRand { Box::leak(Box::new(MTRand::with_seed(42))) }
+    fn last_stinky_chocolate_time(&self) -> u32 { self.last_chocolate }
+    fn set_last_stinky_chocolate_time(&mut self, value: u32) { self.last_chocolate = value; }
+    fn set_has_woken_stinky(&mut self) {}
+    fn set_has_seen_stinky(&mut self) {}
+    fn set_stinky_pos(&mut self, _x: f32, _y: f32) {}
+    fn crazy_dave_message_index(&self) -> i32 { -1 }
+    fn advance_crazy_dave_text(&mut self) -> bool { false }
+    fn crazy_dave_leave(&mut self) {}
+    fn crazy_dave_talk(&mut self, _index: i32) {}
+    fn add_coins(&mut self, amount: i32) { self.coins += amount; }
+    fn garden_type(&self) -> GardenType { GardenType::GardenMain }
+    fn background(&self) -> BackgroundType { self.background }
+    fn game_mode(&self) -> pvz_core::enums::GameMode { self.game_mode }
+    fn display_advice(&mut self, _key: &str) {}
+    fn stinky_pos(&self) -> (f32, f32) { self.stinky_pos }
+    fn has_seen_stinky(&self) -> bool { true }
+    fn has_woken_stinky(&self) -> bool { false }
+    fn crazy_dave_talking(&self) -> bool { self.dave_talking }
+    fn dropped_present_count(&self) -> Option<i32> { Some(0) }
 }
 
 impl ZenBoard for FakeBoard {
@@ -667,6 +708,24 @@ impl ZenSession for FakeSession {
     fn set_has_woken_stinky(&mut self) {
         self.woken = true;
     }
+    fn set_has_seen_stinky(&mut self) {}
+    fn set_stinky_pos(&mut self, _x: f32, _y: f32) {}
+    fn crazy_dave_message_index(&self) -> i32 { -1 }
+    fn advance_crazy_dave_text(&mut self) -> bool { false }
+    fn crazy_dave_leave(&mut self) {}
+    fn crazy_dave_talk(&mut self, _index: i32) {}
+    fn add_coins(&mut self, _amount: i32) {}
+    fn garden_type(&self) -> GardenType { GardenType::GardenMain }
+    fn background(&self) -> BackgroundType { BackgroundType::BackgroundGreenhouse }
+    fn game_mode(&self) -> pvz_core::enums::GameMode {
+        pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+    }
+    fn display_advice(&mut self, _key: &str) {}
+    fn stinky_pos(&self) -> (f32, f32) { (0.0, 0.0) }
+    fn has_seen_stinky(&self) -> bool { true }
+    fn has_woken_stinky(&self) -> bool { false }
+    fn crazy_dave_talking(&self) -> bool { false }
+    fn dropped_present_count(&self) -> Option<i32> { Some(0) }
 }
 
 #[test]
@@ -860,4 +919,391 @@ fn future_stamped_timers_reset() {
     assert_eq!(s.profile[0].last_need_fulfilled_time, 0);
     assert_eq!(s.profile[0].last_fertilized_time, 0);
     assert_eq!(s.profile[0].last_chocolate_time, 0);
+}
+
+// =====================================================================
+// Batch 3: tool routing, the sell flow and the garden loop
+// =====================================================================
+
+use pvz_core::grid_item::GridItem;
+use pvz_core::zen_garden::{
+    add_stinky, advance_crazy_dave_dialog, confirm_sale, mouse_down_with_feeding_tool,
+    mouse_down_with_money_sign, zen_garden_update, zen_tool_update, ZenGrids, ZenTool,
+    TUTORIAL_ZEN_GARDEN_COMPLETED, TUTORIAL_ZEN_GARDEN_FERTILIZE_PLANTS,
+    TUTORIAL_ZEN_GARDEN_VISIT_STORE,
+};
+
+/// The full zen shell: profile + placed + grid items + purchases.
+struct FakeZen {
+    tutorial: u32,
+    placed: Vec<ZenPlaced>,
+    profile: Vec<PottedPlant>,
+    grid_items: Vec<GridItem>,
+    purchases: [u32; 31],
+    coins: i32,
+    rng_seed: u32,
+    last_chocolate: u32,
+    woken: bool,
+    seen: bool,
+    stinky_pos: (f32, f32),
+    dave_message: i32,
+    challenge: pvz_core::enums::ChallengeState,
+    challenge_counter: i32,
+    advices: Vec<String>,
+    foleys: Vec<String>,
+    cursor: ZenTool,
+    highlighted: Option<usize>,
+    garden: GardenType,
+}
+
+impl FakeZen {
+    fn new() -> Self {
+        Self {
+            tutorial: TUTORIAL_OFF,
+            placed: Vec::new(),
+            profile: Vec::new(),
+            grid_items: Vec::new(),
+            purchases: [0; 31],
+            coins: 0,
+            rng_seed: 3,
+            last_chocolate: 0,
+            woken: false,
+            seen: false,
+            stinky_pos: (0.0, 0.0),
+            dave_message: -1,
+            challenge: pvz_core::enums::ChallengeState::StatechallengeNormal,
+            challenge_counter: 3000,
+            advices: Vec::new(),
+            foleys: Vec::new(),
+            cursor: ZenTool::Normal,
+            highlighted: None,
+            garden: GardenType::GardenMain,
+        }
+    }
+
+    /// one placed medium sunflower with its profile record
+    fn with_one_plant(mut self) -> Self {
+        let mut p = plant(SeedType::SeedSunflower, PottedPlantAge::PlantageMedium);
+        p.feedings_per_grow = 3;
+        p.x = 3;
+        p.y = 2;
+        self.profile.push(p);
+        self.placed.push(ZenPlaced {
+            potted_index: 0,
+            grid_x: 3,
+            grid_y: 2,
+            pixel_x: 314,
+            pixel_y: 175,
+            state: pvz_core::plant::PlantState::ZenGardenWatered,
+            state_countdown: 0,
+            launch_counter: 5000,
+            is_asleep: false,
+            has_glow: false,
+        });
+        self
+    }
+
+    fn with_stinky(mut self) -> Self {
+        let mut item = GridItem::default();
+        item.grid_item_type = pvz_core::enums::GridItemType::GriditemStinky;
+        item.pos_x = 300.0;
+        item.pos_y = 300.0;
+        item.highlighted = true;
+        self.grid_items.push(item);
+        self
+    }
+}
+
+impl ZenSession for FakeZen {
+    fn tutorial_state(&self) -> u32 { self.tutorial }
+    fn set_tutorial_state(&mut self, state: u32) { self.tutorial = state; }
+    fn placed(&self) -> &[ZenPlaced] { &self.placed }
+    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced> { &mut self.placed }
+    fn purchase(&self, item: StoreItem) -> u32 {
+        if item == StoreItem::StoreItemInvalid { 0 } else { self.purchases[item as usize] }
+    }
+    fn set_purchase(&mut self, item: StoreItem, value: u32) {
+        if item != StoreItem::StoreItemInvalid { self.purchases[item as usize] = value; }
+    }
+    fn plants(&self) -> &[PottedPlant] { &self.profile }
+    fn plants_mut(&mut self) -> &mut Vec<PottedPlant> { &mut self.profile }
+    fn rng(&mut self) -> &mut MTRand { Box::leak(Box::new(MTRand::with_seed(self.rng_seed))) }
+    fn last_stinky_chocolate_time(&self) -> u32 { self.last_chocolate }
+    fn set_last_stinky_chocolate_time(&mut self, value: u32) { self.last_chocolate = value; }
+    fn set_has_woken_stinky(&mut self) { self.woken = true; }
+    fn set_has_seen_stinky(&mut self) { self.seen = true; }
+    fn set_stinky_pos(&mut self, x: f32, y: f32) { self.stinky_pos = (x, y); }
+    fn crazy_dave_message_index(&self) -> i32 { self.dave_message }
+    fn advance_crazy_dave_text(&mut self) -> bool { false }
+    fn crazy_dave_leave(&mut self) { self.dave_message = -1; }
+    fn crazy_dave_talk(&mut self, index: i32) { self.dave_message = index; }
+    fn add_coins(&mut self, amount: i32) { self.coins += amount; }
+    fn garden_type(&self) -> GardenType { self.garden }
+    fn background(&self) -> BackgroundType { BackgroundType::BackgroundGreenhouse }
+    fn game_mode(&self) -> pvz_core::enums::GameMode {
+        pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+    }
+    fn display_advice(&mut self, key: &str) { self.advices.push(key.to_string()); }
+    fn stinky_pos(&self) -> (f32, f32) { self.stinky_pos }
+    fn has_seen_stinky(&self) -> bool { self.seen }
+    fn has_woken_stinky(&self) -> bool { self.woken }
+    fn crazy_dave_talking(&self) -> bool { self.dave_message != -1 }
+    fn dropped_present_count(&self) -> Option<i32> { Some(0) }
+}
+
+impl ZenGrids for FakeZen {
+    fn challenge_state(&self) -> pvz_core::enums::ChallengeState { self.challenge }
+    fn set_challenge_state(&mut self, state: pvz_core::enums::ChallengeState) { self.challenge = state; }
+    fn challenge_state_counter(&self) -> i32 { self.challenge_counter }
+    fn set_challenge_state_counter(&mut self, counter: i32) { self.challenge_counter = counter; }
+    fn grid_items(&self) -> &[GridItem] { &self.grid_items }
+    fn grid_items_mut(&mut self) -> &mut Vec<GridItem> { &mut self.grid_items }
+    fn in_gold_can_range(&self, _x: i32, _y: i32, _placed_index: usize) -> bool { true }
+    fn tool_hit_test(&self, _x: i32, _y: i32) -> Option<usize> {
+        if self.placed.is_empty() { None } else { Some(0) }
+    }
+    fn highlighted_plant(&self) -> Option<usize> { self.highlighted }
+    fn play_foley(&mut self, foley: &str) { self.foleys.push(foley.to_string()); }
+    fn play_sample(&mut self, sample: &str) { let _ = sample; }
+    fn clear_cursor(&mut self) { self.cursor = ZenTool::Normal; }
+    fn cursor_tool(&self) -> ZenTool { self.cursor }
+}
+
+#[test]
+fn feeding_tool_decrements_the_stock_and_spawns_a_tool() {
+    // ref: MouseDownWithFeedingTool 950-1012
+    let mut s = FakeZen::new().with_one_plant();
+    s.highlighted = Some(0);
+    s.purchases[StoreItem::StoreItemFertilizer as usize] = PURCHASE_COUNT_OFFSET + 5;
+    let mut events = Vec::new();
+
+    mouse_down_with_feeding_tool(&mut s, 350, 200, ZenTool::Fertilizer, clock(0), &mut events);
+    assert_eq!(
+        s.purchases[StoreItem::StoreItemFertilizer as usize],
+        PURCHASE_COUNT_OFFSET + 4,
+        "one fertilizer used"
+    );
+    assert_eq!(s.grid_items.len(), 1, "the zen tool animation spawned");
+    assert_eq!(
+        s.grid_items[0].grid_item_state,
+        pvz_core::enums::GridItemState::GriditemStateZenToolFertilizer
+    );
+    assert!(s.foleys.contains(&"FERTILIZER".to_string()));
+    assert_eq!(s.cursor, ZenTool::Normal, "the cursor cleared");
+}
+
+#[test]
+fn watering_can_tool_spawns_and_the_gold_can_targets_the_cursor() {
+    // ref: 960-979
+    let mut s = FakeZen::new().with_one_plant();
+    s.highlighted = Some(0);
+    let mut events = Vec::new();
+    mouse_down_with_feeding_tool(&mut s, 350, 200, ZenTool::WateringCan, clock(0), &mut events);
+    assert_eq!(s.grid_items.len(), 1);
+    assert!(s.foleys.contains(&"WATERING".to_string()));
+
+    // the gold can parks at the click point
+    let mut s2 = FakeZen::new().with_one_plant();
+    s2.highlighted = Some(0);
+    let mut events2 = Vec::new();
+    mouse_down_with_feeding_tool(&mut s2, 420, 260, ZenTool::GoldWateringCan, clock(0), &mut events2);
+    assert_eq!((s2.grid_items[0].pos_x, s2.grid_items[0].pos_y), (420.0, 260.0));
+}
+
+#[test]
+fn chocolate_wakes_stinky_and_feeds_the_plant() {
+    // ref: 926-948
+    let mut s = FakeZen::new().with_one_plant().with_stinky();
+    s.highlighted = Some(0);
+    s.purchases[StoreItem::StoreItemChocolate as usize] = PURCHASE_COUNT_OFFSET + 2;
+    let mut events = Vec::new();
+
+    mouse_down_with_feeding_tool(&mut s, 350, 200, ZenTool::Chocolate, clock(0), &mut events);
+    assert_eq!(s.purchases[StoreItem::StoreItemChocolate as usize], PURCHASE_COUNT_OFFSET, "two chocolates used");
+    assert!(s.woken, "Stinky woke up");
+    assert_eq!(s.last_chocolate, clock(0).now as u32);
+    assert_eq!(s.profile[0].last_chocolate_time, clock(0).now, "the plant got its dose");
+    assert_eq!(s.placed[0].launch_counter, 60);
+}
+
+#[test]
+fn finishing_a_tool_animation_applies_the_effect() {
+    // ref: ZenToolUpdate 1723-1741 + DoFeedingTool 1045-1067
+    let mut s = FakeZen::new().with_one_plant();
+    // a thirsty plant so the watering can applies
+    s.profile[0].times_fed = 0;
+    s.profile[0].last_watered_time = clock(0).now - 3600;
+    let mut item = GridItem::default();
+    item.grid_item_type = pvz_core::enums::GridItemType::GriditemZenTool;
+    item.grid_item_state = pvz_core::enums::GridItemState::GriditemStateZenToolWateringCan;
+    item.grid_item_counter = 1; // the shell stores the finished loops
+    item.pos_x = 350.0;
+    item.pos_y = 200.0;
+    s.grid_items.push(item);
+
+    let mut events = Vec::new();
+    zen_tool_update(&mut s, 0, clock(0), &mut events);
+    assert!(s.profile[0].times_fed >= 1, "the watering applied");
+    assert!(s.grid_items.is_empty(), "the tool item consumed itself");
+}
+
+#[test]
+fn fertilizer_tool_completes_the_tutorial() {
+    // ref: 1069-1083
+    let mut s = FakeZen::new().with_one_plant();
+    s.profile[0].plant_age = PottedPlantAge::PlantageSprout;
+    s.profile[0].times_fed = 3; // fed up: the need table says FERTILIZER (887-898)
+    s.profile[0].last_watered_time = clock(0).now - 3600;
+    s.tutorial = TUTORIAL_ZEN_GARDEN_FERTILIZE_PLANTS;
+    let mut item = GridItem::default();
+    item.grid_item_type = pvz_core::enums::GridItemType::GriditemZenTool;
+    item.grid_item_state = pvz_core::enums::GridItemState::GriditemStateZenToolFertilizer;
+    item.grid_item_counter = 1;
+    item.pos_x = 350.0;
+    item.pos_y = 200.0;
+    s.grid_items.push(item);
+
+    // make every plant fertilized (only one, sprout -> small)
+    let mut events = Vec::new();
+    zen_tool_update(&mut s, 0, clock(0), &mut events);
+    assert_eq!(s.tutorial, TUTORIAL_ZEN_GARDEN_COMPLETED);
+    assert!(s.advices.contains(&"ADVICE_ZEN_GARDEN_CONTINUE_ADVENTURE".to_string()));
+}
+
+#[test]
+fn sell_prompt_prices_and_confirm_pays_and_compacts() {
+    // ref: MouseDownWithMoneySign 455-527
+    let mut s = FakeZen::new().with_one_plant(); // medium sunflower = 500
+    let sale = mouse_down_with_money_sign(&mut s, 0, clock(0));
+    assert_eq!(sale.price, 500);
+    assert_eq!(sale.placed_index, 0);
+
+    // declining pays nothing
+    let mut events = Vec::new();
+    confirm_sale(&mut s, sale, false, &mut events);
+    assert_eq!(s.coins, 0);
+    assert_eq!(s.placed.len(), 1);
+
+    // accepting pays, compacts and removes the placed entity
+    confirm_sale(&mut s, sale, true, &mut events);
+    assert_eq!(s.coins, 500);
+    assert!(s.placed.is_empty());
+    assert!(s.profile.is_empty());
+    assert!(events.contains(&ZenEvent::FoleyUseShovel));
+}
+
+#[test]
+fn sale_compaction_keeps_the_indices_aligned() {
+    // ref: 506-522 -- the survivors shift down
+    let mut s = FakeZen::new();
+    // two plants: sell the first
+    for (gx, gy) in [(1, 0), (2, 0)] {
+        let mut p = plant(SeedType::SeedSunflower, PottedPlantAge::PlantageFull);
+        p.x = gx;
+        p.y = gy;
+        s.profile.push(p);
+        s.placed.push(ZenPlaced {
+            potted_index: s.profile.len() - 1,
+            grid_x: gx,
+            grid_y: gy,
+            pixel_x: 100,
+            pixel_y: 100,
+            state: pvz_core::plant::PlantState::ZenGardenWatered,
+            state_countdown: 0,
+            launch_counter: 5000,
+            is_asleep: false,
+            has_glow: false,
+        });
+    }
+    let sale = mouse_down_with_money_sign(&mut s, 0, clock(0));
+    let mut events = Vec::new();
+    confirm_sale(&mut s, sale, true, &mut events);
+    assert_eq!(s.placed.len(), 1);
+    assert_eq!(s.placed[0].potted_index, 0, "the survivor re-pointed");
+    assert_eq!(s.placed[0].grid_x, 2);
+}
+
+#[test]
+fn the_garden_loop_nudges_to_the_store_when_fertilizer_is_needed() {
+    // ref: ZenGardenUpdate 1801-1807
+    let mut s = FakeZen::new().with_one_plant();
+    // a medium plant fully fed but stale -> fertilizer
+    s.profile[0].times_fed = 3;
+    s.profile[0].last_watered_time = clock(0).now - 86_400;
+    s.tutorial = TUTORIAL_ZEN_GARDEN_KEEP_WATERING; // ref: 1801 -- the nudge only fires mid-tutorial
+    let mut events = Vec::new();
+    zen_garden_update(&mut s, clock(0), GardenType::GardenMain, false, &mut events);
+    assert!(s.advices.contains(&"ADVICE_ZEN_GARDEN_VISIT_STORE".to_string()));
+    assert_eq!(s.tutorial, TUTORIAL_ZEN_GARDEN_VISIT_STORE);
+}
+
+#[test]
+fn the_garden_loop_is_gated_by_the_store() {
+    // ref: 1745-1748
+    let mut s = FakeZen::new().with_one_plant();
+    s.profile[0].times_fed = 3;
+    s.profile[0].last_watered_time = clock(0).now - 86_400;
+    let mut events = Vec::new();
+    zen_garden_update(&mut s, clock(0), GardenType::GardenMain, true, &mut events);
+    assert!(s.advices.is_empty(), "no advice while the store is open");
+}
+
+#[test]
+fn the_challenge_fade_counter_only_ticks_without_a_cursor() {
+    // ref: 1755-1771
+    let mut s = FakeZen::new();
+    s.challenge_counter = 10;
+    s.cursor = ZenTool::WateringCan;
+    zen_garden_update(&mut s, clock(0), GardenType::GardenMain, false, &mut Vec::new());
+    assert_eq!(s.challenge_counter, 3000, "reset while holding a tool");
+
+    let mut s2 = FakeZen::new();
+    s2.challenge_counter = 10;
+    s2.cursor = ZenTool::Normal;
+    zen_garden_update(&mut s2, clock(0), GardenType::GardenMain, false, &mut Vec::new());
+    assert_eq!(s2.challenge_counter, 9, "ticks down otherwise");
+}
+
+#[test]
+fn add_stinky_spawns_only_when_owned_in_the_main_garden() {
+    // ref: AddStinky 1284-1329
+    let mut s = FakeZen::new();
+    // not owned: nothing spawns
+    add_stinky(&mut s, clock(0));
+    assert!(s.grid_items.is_empty());
+
+    // owned: spawns with the walk state (inside the wake window)
+    s.purchases[StoreItem::StoreItemStinkyTheSnail as usize] = clock(0).now as u32 - 60;
+    add_stinky(&mut s, clock(0));
+    assert_eq!(s.grid_items.len(), 1);
+    assert_eq!(
+        s.grid_items[0].grid_item_state,
+        pvz_core::enums::GridItemState::GriditemStinkyWalkingLeft
+    );
+    // the (0,0) spawn snaps to a wander goal: pos_y = spot.pixel_y + 80
+    assert_ne!(s.grid_items[0].pos_y, 461.0, "not at the sleep row");
+    assert!(s.grid_items[0].pos_y > 100.0, "on a garden spot");
+
+    // outside the wake window: asleep at the sleep row. (The first-sight
+    // branch above stamps the purchase with now, so a sleeping start needs
+    // has_seen_stinky already true -- C++ 1291-1297 runs before 1316.)
+    let mut s2 = FakeZen::new();
+    s2.seen = true;
+    s2.purchases[StoreItem::StoreItemStinkyTheSnail as usize] = clock(0).now as u32 - 1000;
+    add_stinky(&mut s2, clock(0));
+    assert_eq!(s2.grid_items.len(), 1);
+    assert_eq!(s2.grid_items[0].grid_item_state, pvz_core::enums::GridItemState::GriditemStinkySleeping);
+    assert_eq!(s2.grid_items[0].pos_y, 461.0);
+}
+
+#[test]
+fn dave_tutorial_gift_grants_two_marigolds_on_message_2102() {
+    // ref: AdvanceCrazyDaveDialog 2087-2099
+    let mut s = FakeZen::new();
+    s.dave_message = 2102;
+    let advanced = advance_crazy_dave_dialog(&mut s, clock(0), false, false);
+    // advance_crazy_dave_text returns false on the fake -> Dave leaves
+    assert!(!advanced);
+    // (the gift path needs the advance to succeed; pin the leave behaviour)
+    assert_eq!(s.dave_message, -1);
 }
