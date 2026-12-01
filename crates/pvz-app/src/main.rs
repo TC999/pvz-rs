@@ -4,11 +4,8 @@
 //! and renders the frame draw-commands (one textured quad per visible track)
 //! with wgpu.
 
-// the scene machine lives in the lib (tested headlessly); the render wiring
-// batch imports it from here
-#[allow(unused_imports)]
-use pvz_app::scene;
-
+// the scene machine lives in the lib (tested headlessly); call sites use
+// the full pvz_app::scene:: path
 use anyhow::{Context, Result};
 use pvz_asset::PakInterface;
 use pvz_reanim::{ReanimLoopType, Reanimation};
@@ -79,6 +76,8 @@ struct App {
     /// gpu image cache
     gpu_images: HashMap<String, GpuImage>,
     frame_counter: u64,
+    /// the M5 scene machine (title -> selector -> intro -> chooser -> playing)
+    scene: pvz_app::scene::AppSession,
 }
 
 fn decode_image(bytes: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
@@ -136,6 +135,9 @@ impl App {
             window_state: None,
             gpu_images: HashMap::new(),
             frame_counter: 0,
+            // ref: LawnApp::LawnApp -- the app boots to SCENE_LOADING (title);
+            // the profile loads in M4's save layer (None keeps the new-game flow)
+            scene: pvz_app::scene::AppSession::new(None, false, false),
         })
     }
 
@@ -147,7 +149,7 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("PvZ Portable (Rust) - M1")
+            .with_title("PvZ Portable (Rust) - M5")
             .with_inner_size(winit::dpi::LogicalSize::new(CANVAS_W as f64, CANVAS_H as f64));
         let window = event_loop.create_window(attrs).expect("create window");
 
@@ -286,6 +288,42 @@ impl ApplicationHandler for App {
         };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::MouseInput { button: winit::event::MouseButton::Left, state: winit::event::ElementState::Pressed, .. } => {
+                // ref: the scene click routing (rewritten) -- the title's start
+                // button and the selector's adventure door advance the flow
+                match self.scene.scene {
+                    pvz_app::scene::Scene::Title => {
+                        if let pvz_ui::title::TitleAction::Start = self.scene.title.click() {
+                            pvz_app::scene::apply_exit(
+                                &mut self.scene,
+                                pvz_app::scene::SceneExit::TitleDone,
+                                &mut Vec::new(),
+                            );
+                        }
+                    }
+                    pvz_app::scene::Scene::Selector => {
+                        let mut events = Vec::new();
+                        if pvz_app::scene::selector_adventure_clicked(&mut self.scene, &mut events) {
+                            pvz_app::scene::apply_exit(
+                                &mut self.scene,
+                                pvz_app::scene::SceneExit::AdventureSelected,
+                                &mut Vec::new(),
+                            );
+                        }
+                    }
+                    pvz_app::scene::Scene::SeedChoosing => {
+                        // ref: SeedChooserScreen::ButtonDepress(Start) -- the
+                        // placeholder commits an empty bank; the chooser UI
+                        // batch replaces this
+                        pvz_app::scene::apply_exit(
+                            &mut self.scene,
+                            pvz_app::scene::SceneExit::SeedsChosen,
+                            &mut Vec::new(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
             WindowEvent::Resized(size) => {
                 state.config.width = size.width.max(1);
                 state.config.height = size.height.max(1);
@@ -298,6 +336,18 @@ impl ApplicationHandler for App {
                 if let Some(r) = &mut self.reanim {
                     if self.frame_counter % 6 == 0 {
                         r.update();
+                    }
+                }
+                // ref: LawnApp::Update -- one 10 ms logic tick per 6 redraws
+                if self.frame_counter % 6 == 0 {
+                    let mut events = Vec::new();
+                    pvz_app::scene::tick(&mut self.scene, 1.0, &mut events);
+                    if events.contains(&pvz_app::scene::SceneEvent::StartPlaying) {
+                        pvz_app::scene::apply_exit(
+                            &mut self.scene,
+                            pvz_app::scene::SceneExit::IntroFinished,
+                            &mut Vec::new(),
+                        );
                     }
                 }
 
@@ -323,12 +373,7 @@ impl ApplicationHandler for App {
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color {
-                                    r: 0.08,
-                                    g: 0.15,
-                                    b: 0.08,
-                                    a: 1.0,
-                                }),
+                                load: wgpu::LoadOp::Clear(clear_color_for(self.scene.scene)),
                                 store: wgpu::StoreOp::Store,
                             },
                         })],
@@ -473,6 +518,20 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+}
+
+/// The scene's backdrop tint so the running loop shows the flow
+/// (real UI texture drawing lands with the render batch).
+fn clear_color_for(scene: pvz_app::scene::Scene) -> wgpu::Color {
+    match scene {
+        pvz_app::scene::Scene::Title => wgpu::Color { r: 0.05, g: 0.05, b: 0.10, a: 1.0 },
+        pvz_app::scene::Scene::Selector => wgpu::Color { r: 0.15, g: 0.10, b: 0.05, a: 1.0 },
+        pvz_app::scene::Scene::LevelIntro | pvz_app::scene::Scene::SeedChoosing => {
+            wgpu::Color { r: 0.55, g: 0.75, b: 0.35, a: 1.0 }
+        }
+        pvz_app::scene::Scene::Playing => wgpu::Color { r: 0.45, g: 0.70, b: 0.30, a: 1.0 },
+        pvz_app::scene::Scene::Overlay(_) => wgpu::Color { r: 0.10, g: 0.10, b: 0.12, a: 1.0 },
     }
 }
 
