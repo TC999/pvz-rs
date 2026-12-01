@@ -18,7 +18,9 @@
 
 use crate::board::Board;
 use crate::curve::animate_curve;
-use crate::enums::{BackgroundType, GameMode};
+use crate::challenge::{weighted_pick_index, NUM_ZOMBIE_TYPES};
+use crate::enums::{BackgroundType, GameMode, ZombieType};
+use crate::rng::MTRand;
 
 // =====================================================================
 // Timing constants (Cutscene.cpp:49-87)
@@ -513,6 +515,730 @@ pub enum CutsceneEvent {
     MusicFadeOut,
     /// ref: 1546 -- the shovel tutorial starts
     ShovelTutorialStart,
+}
+
+
+// =====================================================================
+// The lost-game cutscene timings (CutScene.cpp:81-87)
+// =====================================================================
+
+pub const LOST_TIME_PAN_RIGHT_START: i32 = 1500;
+pub const LOST_TIME_PAN_RIGHT_END: i32 = 3500;
+pub const LOST_TIME_BRAIN_GRAPHIC_START: i32 = 6000;
+pub const LOST_TIME_BRAIN_GRAPHIC_SHAKE: i32 = 7000;
+pub const LOST_TIME_BRAIN_GRAPHIC_CANCEL_SHAKE: i32 = 8000;
+pub const LOST_TIME_BRAIN_GRAPHIC_END: i32 = 11000;
+pub const LOST_TIME_END: i32 = 11000;
+
+// =====================================================================
+// Street-zombie placement (CutScene.cpp:130-601)
+// =====================================================================
+
+/// ref: Is2x2Zombie (330-333)
+pub fn is_2x2_zombie(zombie_type: ZombieType) -> bool {
+    matches!(
+        zombie_type,
+        ZombieType::ZombieGargantuar | ZombieType::ZombieRedeyeGargantuar
+    )
+}
+
+/// The board/stage facts the street placement reads.
+#[derive(Debug, Clone, Copy)]
+pub struct StreetFacts {
+    pub stage_has_pool: bool,
+    pub stage_has_roof: bool,
+    pub stage_has_fog: bool,
+    pub is_little_trouble: bool,
+    /// ref: mApp->CanShowAlmanac() || mApp->CanShowStore()
+    pub can_show_almanac_or_store: bool,
+    /// ref: mGameMode == GAMEMODE_CHALLENGE_WAR_AND_PEAS_2
+    pub war_and_peas_2: bool,
+    /// ref: mApp->IsBungeeBlitzLevel()
+    pub is_bungee_blitz: bool,
+}
+
+/// ref: CanZombieGoInGridSpot (199-264)
+///
+/// The 5x5 preview grid is indexed [grid_x][grid_y]; the C++ reads it with
+/// the grid spot as the first index everywhere.
+pub fn can_zombie_go_in_grid_spot(
+    zombie_type: ZombieType,
+    grid_x: i32,
+    grid_y: i32,
+    zombie_grid: &[[bool; 5]; 5],
+    facts: &StreetFacts,
+) -> bool {
+    if zombie_grid[grid_x as usize][grid_y as usize] {
+        return false;
+    }
+
+    if is_2x2_zombie(zombie_type) {
+        if grid_x == 0 || grid_y == 0 {
+            return false;
+        }
+        if zombie_grid[(grid_x - 1) as usize][grid_y as usize]
+            || zombie_grid[grid_x as usize][(grid_y - 1) as usize]
+            || zombie_grid[(grid_x - 1) as usize][(grid_y - 1) as usize]
+        {
+            return false;
+        }
+    }
+
+    if grid_x == 4 {
+        if grid_y == 0 {
+            return false;
+        }
+    } else {
+        if zombie_type == ZombieType::ZombieZamboni {
+            return false;
+        }
+        if grid_x == 0 && facts.stage_has_pool {
+            return false;
+        }
+    }
+
+    if facts.stage_has_roof && grid_x == 0 && grid_y == 0 {
+        return false;
+    }
+    if grid_x == 4 && facts.stage_has_fog && zombie_type == ZombieType::ZombieBalloon {
+        return false;
+    }
+
+    if is_2x2_zombie(zombie_type)
+        || zombie_type == ZombieType::ZombieZamboni
+        || zombie_type == ZombieType::ZombieBobsled
+        || zombie_type == ZombieType::ZombiePolevaulter
+    {
+        if grid_x == 0 {
+            return false;
+        }
+        if grid_x == 1 && (facts.stage_has_pool || grid_y == 0) {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// ref: FindPlaceForStreetZombies (266-303) — the bungee always lands at
+/// (0,0); everything else picks a free spot, falling back to (2,2) when the
+/// grid is full (with the C++ log line).
+pub fn find_place_for_street_zombies(
+    zombie_type: ZombieType,
+    zombie_grid: &[[bool; 5]; 5],
+    facts: &StreetFacts,
+    rng: &mut MTRand,
+) -> (i32, i32) {
+    if zombie_type == ZombieType::ZombieBungee {
+        return (0, 0);
+    }
+
+    let mut picks: Vec<(i32, i32, i32)> = Vec::new();
+    for grid_x in 0..5 {
+        for grid_y in 0..5 {
+            if can_zombie_go_in_grid_spot(zombie_type, grid_x, grid_y, zombie_grid, facts) {
+                picks.push((grid_x, grid_y, 1));
+            }
+        }
+    }
+
+    if picks.is_empty() {
+        return (2, 2);
+    }
+    match weighted_pick_index(&picks, rng) {
+        Some(index) => (picks[index].0, picks[index].1),
+        None => (2, 2),
+    }
+}
+
+/// One zombie the intro preview wants created.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreetZombie {
+    pub zombie_type: ZombieType,
+    /// ref: the type actually spawned (ducky tube becomes pea head)
+    pub spawn_type: ZombieType,
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub render_order: i32,
+    /// ref: the row forced for bungee/bobsled previews
+    pub row: i32,
+}
+/// ref: PlaceAZombie (130-197) — the preview zombie's screen position and
+/// render order. The reanimation calls become fields the shell applies.
+pub fn place_a_zombie(
+    zombie_type: ZombieType,
+    grid_x: i32,
+    grid_y: i32,
+    facts: &StreetFacts,
+    rng: &mut MTRand,
+) -> StreetZombie {
+    let mut spawn_type = zombie_type;
+    let mut put_on_ducky_tube = false;
+    // ref: 132-137
+    if zombie_type == ZombieType::ZombieDuckyTube && facts.war_and_peas_2 {
+        spawn_type = ZombieType::ZombiePeaHead;
+        put_on_ducky_tube = true;
+    }
+    let _ = put_on_ducky_tube;
+
+    // ref: 141-146
+    let mut pos_x = (grid_x * 56 + 830) as f32;
+    let mut pos_y = (grid_y * 90 + 70) as f32;
+    if grid_x % 2 == 1 {
+        pos_y += 30.0;
+    }
+
+    // ref: 153-157
+    if facts.stage_has_roof {
+        pos_y -= (grid_y * 2 - grid_x * 7 + 30) as f32;
+        pos_x -= 5.0;
+    }
+
+    // ref: 158-180 -- the jitter ladder; the RNG order matters
+    if spawn_type == ZombieType::ZombieZamboni {
+        pos_y -= 10.0;
+        pos_x -= 30.0;
+    } else if facts.is_little_trouble {
+        pos_y += rng.next_bounded(50) as f32 - 25.0;
+        pos_x += rng.next_bounded(50) as f32 - 25.0;
+    } else if is_2x2_zombie(spawn_type) {
+        pos_x += rng.next_bounded(15) as f32 - 20.0;
+    } else if grid_y == 4 && facts.can_show_almanac_or_store {
+        pos_x += rng.next_bounded(15) as f32;
+    } else {
+        pos_y += rng.next_bounded(15) as f32;
+        pos_x += rng.next_bounded(15) as f32;
+    }
+
+    // ref: 181 -- RENDER_LAYER_LAWN with the per-column/row offset
+    let mut render_order = Board::make_render_order(
+        crate::enums::RenderLayer::RenderLayerLawn,
+        0,
+        (grid_x % 2) * 2 + grid_y * 4,
+    );
+    let mut row = grid_y;
+
+    // ref: 183-196 -- the two overrides
+    if spawn_type == ZombieType::ZombieBungee {
+        render_order = Board::make_render_order(crate::enums::RenderLayer::RenderLayerGround, 0, 0);
+        row = 0;
+        pos_x = grid_x as f32 * 50.0 + 950.0;
+        pos_y = 50.0;
+    } else if spawn_type == ZombieType::ZombieBobsled {
+        render_order = Board::make_render_order(crate::enums::RenderLayer::RenderLayerLawn, 0, 1000);
+        row = 0;
+        pos_x = 1105.0;
+        pos_y = 480.0;
+    }
+
+    StreetZombie {
+        zombie_type,
+        spawn_type,
+        grid_x,
+        grid_y,
+        pos_x,
+        pos_y,
+        render_order,
+        row,
+    }
+}
+
+/// ref: FindAndPlaceZombie (305-328) — mark the grid (plus the 2x2 footprint)
+/// and place the preview. Bungee blitz places two extra bungees at columns
+/// 1 and 2 of the same row.
+pub fn find_and_place_zombie(
+    zombie_type: ZombieType,
+    zombie_grid: &mut [[bool; 5]; 5],
+    facts: &StreetFacts,
+    rng: &mut MTRand,
+    placed: &mut Vec<StreetZombie>,
+) {
+    let (grid_x, grid_y) = find_place_for_street_zombies(zombie_type, zombie_grid, facts, rng);
+
+    if zombie_type != ZombieType::ZombieBungee {
+        zombie_grid[grid_x as usize][grid_y as usize] = true;
+    }
+    if is_2x2_zombie(zombie_type) {
+        zombie_grid[(grid_x - 1) as usize][grid_y as usize] = true;
+        zombie_grid[grid_x as usize][(grid_y - 1) as usize] = true;
+        zombie_grid[(grid_x - 1) as usize][(grid_y - 1) as usize] = true;
+    }
+
+    placed.push(place_a_zombie(zombie_type, grid_x, grid_y, facts, rng));
+    if zombie_type == ZombieType::ZombieBungee && facts.is_bungee_blitz {
+        placed.push(place_a_zombie(ZombieType::ZombieBungee, 1, grid_y, facts, rng));
+        placed.push(place_a_zombie(ZombieType::ZombieBungee, 2, grid_y, facts, rng));
+    }
+}
+
+/// The wave facts PlaceStreetZombies reads.
+#[derive(Debug, Clone, Copy)]
+pub struct StreetZombieFacts {
+    pub is_final_boss: bool,
+    pub is_stormy_night: bool,
+    pub is_little_trouble: bool,
+    pub is_mini_boss: bool,
+    pub adventure_mode: bool,
+    pub bobsled_bonanza: bool,
+    pub last_stand: bool,
+    pub stage_has_pool: bool,
+}
+
+/// ref: PlaceStreetZombies (501-601) — the intro's zombie preview.
+///
+/// `waves` is mBoard->mZombiesInWave flattened per wave; each wave is
+/// terminated by ZOMBIE_INVALID. `zombie_allowed` is mBoard->mZombieAllowed
+/// for the Last Stand minimum-one rule.
+pub fn place_street_zombies(
+    waves: &[Vec<ZombieType>],
+    zombie_allowed: &[bool],
+    facts: &StreetZombieFacts,
+    street: &StreetFacts,
+    rng: &mut MTRand,
+) -> Vec<StreetZombie> {
+    if facts.is_final_boss {
+        return Vec::new();
+    }
+
+    let mut type_count = [0i32; 40];
+    let mut total_zombie_count = 0i32;
+
+    for wave in waves {
+        for &zombie_type in wave {
+            if zombie_type == ZombieType::ZombieInvalid {
+                break;
+            }
+            if zombie_type == ZombieType::ZombieFlag {
+                continue;
+            }
+            if zombie_type == ZombieType::ZombieYeti && !facts.is_stormy_night {
+                continue;
+            }
+            if zombie_type == ZombieType::ZombieBobsled && !facts.bobsled_bonanza {
+                continue;
+            }
+
+            type_count[zombie_type as usize] += 1;
+            total_zombie_count += 1;
+            if matches!(
+                zombie_type,
+                ZombieType::ZombieBungee | ZombieType::ZombieBobsled
+            ) {
+                // ref: 546-549 -- at most one preview each
+                type_count[zombie_type as usize] = 1;
+            }
+        }
+    }
+
+    // ref: 553-563
+    if facts.last_stand {
+        for index in 0..type_count.len().min(zombie_allowed.len()) {
+            if index != ZombieType::ZombieYeti as usize && zombie_allowed[index] {
+                type_count[index] = type_count[index].max(1);
+            }
+        }
+    }
+    // ref: 564-567
+    if facts.stage_has_pool {
+        type_count[ZombieType::ZombieDuckyTube as usize] = 1;
+    }
+
+    let mut preview_capacity = 10;
+    if facts.is_little_trouble {
+        preview_capacity = 15;
+    } else if (facts.is_stormy_night && facts.adventure_mode) || facts.is_mini_boss {
+        preview_capacity = 18;
+    }
+
+    let mut zombie_grid = [[false; 5]; 5];
+    let mut placed: Vec<StreetZombie> = Vec::new();
+
+    // ref: 581-587 -- the 2x2s and the zamboni go first
+    for roll in 0..NUM_ZOMBIE_TYPES {
+        let Ok(zombie_type) = ZombieType::try_from(roll as i32) else {
+            continue;
+        };
+        if type_count[zombie_type as usize] != 0
+            && (is_2x2_zombie(zombie_type) || zombie_type == ZombieType::ZombieZamboni)
+        {
+            find_and_place_zombie(zombie_type, &mut zombie_grid, street, rng, &mut placed);
+        }
+    }
+    // ref: 588-600 -- then the rest, scaled to the preview capacity
+    for roll in 0..NUM_ZOMBIE_TYPES {
+        let Ok(zombie_type) = ZombieType::try_from(roll as i32) else {
+            continue;
+        };
+        if type_count[zombie_type as usize] == 0
+            || is_2x2_zombie(zombie_type)
+            || zombie_type == ZombieType::ZombieZamboni
+        {
+            continue;
+        }
+        let num_in_wave = type_count[zombie_type as usize];
+        // ref: 593 -- the C++ divides by the total; an empty roster would
+        // divide by zero, so the guard keeps total >= 1.
+        let preview_num = num_in_wave * preview_capacity / total_zombie_count.max(1);
+        let preview_num = preview_num.clamp(1, num_in_wave);
+        for _ in 0..preview_num {
+            find_and_place_zombie(zombie_type, &mut zombie_grid, street, rng, &mut placed);
+        }
+    }
+
+    placed
+}
+// =====================================================================
+// Lawn items: flower pots and the rake (603-621, 1055-1089)
+// =====================================================================
+
+/// ref: IsSurvivalRepick (623-626) -- a survival stage past the first
+/// replays the intro with the board already furnished.
+pub fn is_survival_repick(survival_mode: bool, survival_stage: i32, level_intro: bool) -> bool {
+    survival_mode && survival_stage > 0 && level_intro
+}
+
+/// ref: AddFlowerPots (1055-1089) -- how many columns get flower pots.
+/// The C++ then calls CanPlantAt for every cell in those columns.
+pub fn flower_pot_columns(
+    level: i32,
+    mode: GameMode,
+    stage_has_roof: bool,
+) -> i32 {
+    if level == 41 {
+        5
+    } else if level == 42 {
+        4
+    } else if (43..=50).contains(&level) {
+        3
+    } else if mode == GameMode::GamemodeChallengeColumn {
+        8
+    } else if stage_has_roof {
+        3
+    } else {
+        0
+    }
+}
+
+/// ref: ShowShovel (1326-1342) — the modes that never show the shovel.
+pub fn should_show_shovel(
+    mode: GameMode,
+    whack_a_zombie: bool,
+    wallnut_bowling: bool,
+    izombie: bool,
+    first_time_adventure: bool,
+    level: i32,
+) -> bool {
+    if whack_a_zombie
+        || wallnut_bowling
+        || mode == GameMode::GamemodeChallengeBeghouled
+        || mode == GameMode::GamemodeChallengeBeghouledTwist
+        || mode == GameMode::GamemodeChallengeZenGarden
+        || mode == GameMode::GamemodeChallengeZombiquarium
+        || mode == GameMode::GamemodeTreeOfWisdom
+        || izombie
+    {
+        return false;
+    }
+    !first_time_adventure || level > 4
+}
+
+// =====================================================================
+// Crazy Dave's text timing tags (1716-1740)
+// =====================================================================
+
+/// ref: ParseDelayTimeFromMessage (1716-1727) — the ~~{DELAY_n}~~ tag.
+/// The C++ slices from index+7 up to the first '}' and runs atoi; a missing
+/// tag yields 100.
+pub fn parse_delay_time_from_message(text: &str) -> i32 {
+    match text.find("{DELAY_") {
+        Some(index) => {
+            let rest = &text[index + 7..];
+            let end = rest.find('}').unwrap_or(rest.len());
+            atoi(&rest[..end])
+        }
+        None => 100,
+    }
+}
+
+/// ref: ParseTalkTimeFromMessage (1729-1740) — the ~~{TIME_n}~~ tag.
+pub fn parse_talk_time_from_message(text: &str) -> i32 {
+    match text.find("{TIME_") {
+        Some(index) => {
+            let rest = &text[index + 6..];
+            let end = rest.find('}').unwrap_or(rest.len());
+            atoi(&rest[..end])
+        }
+        None => 100,
+    }
+}
+
+/// ref: the C `atoi` semantics the tags rely on — optional whitespace, an
+/// optional sign, digits until the first non-digit; anything else is 0.
+fn atoi(text: &str) -> i32 {
+    let trimmed = text.trim_start();
+    let bytes = trimmed.as_bytes();
+    let mut index = 0usize;
+    let mut negative = false;
+    if index < bytes.len() && (bytes[index] == b'+' || bytes[index] == b'-') {
+        negative = bytes[index] == b'-';
+        index += 1;
+    }
+    let mut value: i32 = 0;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        value = value.saturating_mul(10).saturating_add((bytes[index] - b'0') as i32);
+        index += 1;
+    }
+    if negative {
+        -value
+    } else {
+        value
+    }
+}
+
+// =====================================================================
+// CancelIntro (959-1040)
+// =====================================================================
+
+/// What CancelIntro asks the shell to apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelIntroEffect {
+    /// ref: 961-962 -- both run before the time check
+    PreloadAndPlaceZombies,
+    /// ref: 968 -- the board snaps to the scrolled-right position
+    BoardScrollRight,
+    /// ref: 970-973 -- the house-name advice is cleared
+    ClearHouseNameAdvice,
+    /// ref: 975-986 -- Dave enters and his dialog is skipped to the end
+    SkipDaveDialog,
+    /// ref: 988-997 -- the level-5 tutorial plants die and the bowling line
+    /// turns on
+    KillLevel5TutorialPlants,
+    /// ref: 999
+    CrazyDaveDie,
+    /// ref: 1006
+    PlaceLawnItems,
+    /// ref: 1007-1010 -- the stormy-night counter resets
+    ResetStormCounter,
+    /// ref: 1011-1014
+    PlayBossEnter,
+    /// ref: 1015-1018
+    SeedBankToEndPosition,
+    /// ref: 1020
+    EnableGraveStones,
+    /// ref: 1021
+    ShowShovel,
+    /// ref: 1023-1026
+    StartGameMusic,
+    /// ref: 1028-1032
+    ClearFog,
+    /// ref: 1034-1037
+    ShowMenuButton,
+    /// ref: 1038
+    StopDiggerFoley,
+}
+
+/// The board/app facts CancelIntro branches on.
+#[derive(Debug, Clone, Copy)]
+pub struct CancelIntroFacts {
+    pub non_scrolling: bool,
+    pub choose_seeds_on_current_level: bool,
+    pub stormy_night: bool,
+    pub final_boss: bool,
+    pub challenge_without_seed_bank: bool,
+    pub level: i32,
+    pub fog_blown_countdown: i32,
+    /// ref: mTutorialState == TUTORIAL_ZEN_GARDEN_PICKUP_WATER
+    pub zen_water_tutorial: bool,
+}
+
+/// ref: CancelIntro (959-1040) — the two-branch skip.
+///
+/// Returns the new cutscene time plus the effects, in C++ order.
+pub fn cancel_intro(
+    cutscene_time: i32,
+    durations: &CutsceneDurations,
+    facts: &CancelIntroFacts,
+) -> (i32, Vec<CancelIntroEffect>) {
+    let mut effects = vec![CancelIntroEffect::PreloadAndPlaceZombies];
+    let mut time = cutscene_time;
+
+    // ref: 963-998 -- the early branch only runs before the pan right ends
+    if time < durations.crazy_dave_time + TIME_PAN_RIGHT_END {
+        time = TIME_SEED_CHOOSER_SLIDE_ON_END + durations.crazy_dave_time - 20;
+        if !facts.non_scrolling {
+            effects.push(CancelIntroEffect::BoardScrollRight);
+        }
+        effects.push(CancelIntroEffect::ClearHouseNameAdvice);
+        effects.push(CancelIntroEffect::SkipDaveDialog);
+        if facts.level == 5 {
+            effects.push(CancelIntroEffect::KillLevel5TutorialPlants);
+        }
+    }
+    effects.push(CancelIntroEffect::CrazyDaveDie);
+
+    // ref: 1001-1039
+    if time > durations.crazy_dave_time + TIME_PAN_LEFT_START
+        || !facts.choose_seeds_on_current_level
+    {
+        time = TIME_INTRO_END
+            + durations.lawn_mower_time
+            + durations.sod_time
+            + durations.grave_stone_time
+            + durations.crazy_dave_time
+            + durations.fog_time
+            + durations.boss_time
+            + durations.ready_set_plant_time
+            - 20;
+
+        effects.push(CancelIntroEffect::PlaceLawnItems);
+        if facts.stormy_night {
+            effects.push(CancelIntroEffect::ResetStormCounter);
+        }
+        if facts.final_boss {
+            effects.push(CancelIntroEffect::PlayBossEnter);
+        }
+        if !facts.challenge_without_seed_bank {
+            effects.push(CancelIntroEffect::SeedBankToEndPosition);
+        }
+        effects.push(CancelIntroEffect::EnableGraveStones);
+        effects.push(CancelIntroEffect::ShowShovel);
+        if facts.final_boss {
+            effects.push(CancelIntroEffect::StartGameMusic);
+        }
+        if facts.fog_blown_countdown > 0 {
+            effects.push(CancelIntroEffect::ClearFog);
+        }
+        if !facts.zen_water_tutorial {
+            effects.push(CancelIntroEffect::ShowMenuButton);
+        }
+        effects.push(CancelIntroEffect::StopDiggerFoley);
+    }
+
+    (time, effects)
+}
+// =====================================================================
+// Zombies won (1455-1522)
+// =====================================================================
+
+/// What UpdateZombiesWon asks the shell to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZombiesWonEvent {
+    /// ref: 1469 -- the board pans right by this offset
+    PanBoard(i32),
+    /// ref: 1474 -- FOLEY_CHOMP
+    FoleyChomp,
+    /// ref: 1478-1489 -- spawn the REANIM_ZOMBIES_WON reanimation
+    SpawnBrainGraphic,
+    /// ref: 1491-1494 -- SetShakeOverride(..., 1.0)
+    ShakeOn,
+    /// ref: 1495-1498 -- SetShakeOverride(..., 0.0)
+    ShakeOff,
+    /// ref: 1499-1502 -- SetFramesForLayer(~~anim_screen~~)
+    SwitchToScreenFrames,
+    /// ref: 1504-1521 -- the game-over dialog; ~~flags~~ is the survival
+    /// flag count for the survival message (None = plain game over)
+    GameOver(Option<i32>),
+}
+
+/// ref: UpdateZombiesWon (1465-1522) — one tick of the lost-game cutscene.
+pub fn update_zombies_won(
+    cutscene_time: &mut i32,
+    survival_mode: bool,
+    flags_completed: i32,
+    events: &mut Vec<ZombiesWonEvent>,
+) {
+    // ref: 1385-1389 -- Update advances the clock by 10 *before* calling
+    // UpdateZombiesWon, so every marker below compares the advanced time.
+    *cutscene_time += 10;
+
+    // ref: 1467-1470
+    if *cutscene_time > LOST_TIME_PAN_RIGHT_START && *cutscene_time <= LOST_TIME_PAN_RIGHT_END {
+        // ref: 1469 -- CalcPosition with CURVE_EASE_IN_OUT
+        let offset = crate::curve::animate_curve(
+            LOST_TIME_PAN_RIGHT_START,
+            LOST_TIME_PAN_RIGHT_END,
+            *cutscene_time,
+            0,
+            BOARD_OFFSET,
+            crate::enums::PvzpCurves::CurveEaseInOut,
+        );
+        events.push(ZombiesWonEvent::PanBoard(offset));
+    }
+
+    // ref: 1472-1475
+    if *cutscene_time == LOST_TIME_BRAIN_GRAPHIC_START - 400
+        || *cutscene_time == LOST_TIME_BRAIN_GRAPHIC_START - 900
+    {
+        events.push(ZombiesWonEvent::FoleyChomp);
+    }
+    // ref: 1478-1489
+    if *cutscene_time == LOST_TIME_BRAIN_GRAPHIC_START {
+        events.push(ZombiesWonEvent::SpawnBrainGraphic);
+    }
+    // ref: 1491-1494
+    if *cutscene_time == LOST_TIME_BRAIN_GRAPHIC_SHAKE {
+        events.push(ZombiesWonEvent::ShakeOn);
+    }
+    // ref: 1495-1498
+    if *cutscene_time == LOST_TIME_BRAIN_GRAPHIC_CANCEL_SHAKE {
+        events.push(ZombiesWonEvent::ShakeOff);
+    }
+    // ref: 1499-1502
+    if *cutscene_time == LOST_TIME_BRAIN_GRAPHIC_END {
+        events.push(ZombiesWonEvent::SwitchToScreenFrames);
+    }
+    // ref: 1504-1521
+    if *cutscene_time == LOST_TIME_END {
+        events.push(ZombiesWonEvent::GameOver(if survival_mode {
+            Some(flags_completed)
+        } else {
+            None
+        }));
+    }
+
+}
+
+/// ref: StartZombiesWon (1455-1463)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartZombiesWonEffect {
+    HideMenuButton,
+    HideShovel,
+    StopAllMusic,
+    StopAllZombieSounds,
+    PlayLoseMusic,
+}
+
+pub fn start_zombies_won(cutscene_time: &mut i32) -> Vec<StartZombiesWonEffect> {
+    *cutscene_time = 0;
+    vec![
+        StartZombiesWonEffect::HideMenuButton,
+        StartZombiesWonEffect::HideShovel,
+        StartZombiesWonEffect::StopAllMusic,
+        StartZombiesWonEffect::StopAllZombieSounds,
+        StartZombiesWonEffect::PlayLoseMusic,
+    ]
+}
+
+/// ref: IsCutSceneOver (1524-1528)
+pub fn is_cutscene_over(cutscene_time: i32) -> bool {
+    cutscene_time >= LOST_TIME_END
+}
+
+/// ref: ZombieWonClick (1530-1536)
+pub fn zombie_won_click(cutscene_time: i32, cheat_keys: bool) -> bool {
+    is_cutscene_over(cutscene_time) || cheat_keys
+}
+
+/// ref: AddGraveStoneParticles (1042-1053) — the shell walks its grid items;
+/// this returns the live gravestone indices it must add particles to.
+pub fn add_grave_stone_particles(slots: &[(usize, bool, bool)]) -> Vec<usize> {
+    slots
+        .iter()
+        .filter(|(_, dead, is_gravestone)| !*dead && *is_gravestone)
+        .map(|(index, _, _)| *index)
+        .collect()
 }
 
 // =====================================================================

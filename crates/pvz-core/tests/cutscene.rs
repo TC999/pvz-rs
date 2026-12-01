@@ -524,3 +524,406 @@ fn chooser_opens_with_dave_offset() {
     }
     panic!("chooser never opened; time={}", scene.cutscene_time);
 }
+
+
+// =====================================================================
+// M6: street zombies, lawn items, CancelIntro, zombies won
+// =====================================================================
+
+use pvz_core::cutscene::{
+    cancel_intro, can_zombie_go_in_grid_spot, find_place_for_street_zombies,
+    flower_pot_columns, is_2x2_zombie, is_cutscene_over, is_survival_repick,
+    parse_delay_time_from_message, parse_talk_time_from_message, place_a_zombie,
+    place_street_zombies, should_show_shovel, start_zombies_won, update_zombies_won,
+    zombie_won_click, CancelIntroEffect, CancelIntroFacts, StartZombiesWonEffect,
+    StreetFacts, StreetZombieFacts, ZombiesWonEvent, LOST_TIME_BRAIN_GRAPHIC_START,
+    LOST_TIME_END,
+};
+use pvz_core::enums::ZombieType;
+use pvz_core::rng::MTRand;
+
+fn street_facts() -> StreetFacts {
+    StreetFacts {
+        stage_has_pool: false,
+        stage_has_roof: false,
+        stage_has_fog: false,
+        is_little_trouble: false,
+        can_show_almanac_or_store: true,
+        war_and_peas_2: false,
+        is_bungee_blitz: false,
+    }
+}
+
+#[test]
+fn only_the_gargantuars_are_2x2() {
+    assert!(is_2x2_zombie(ZombieType::ZombieGargantuar));
+    assert!(is_2x2_zombie(ZombieType::ZombieRedeyeGargantuar));
+    assert!(!is_2x2_zombie(ZombieType::ZombieNormal));
+    assert!(!is_2x2_zombie(ZombieType::ZombieZamboni));
+}
+
+#[test]
+fn a_2x2_zombie_needs_the_upper_left_corner_free() {
+    let facts = street_facts();
+    let grid = [[false; 5]; 5];
+    // column 0 and row 0 cannot anchor a 2x2
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 0, 2, &grid, &facts));
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 2, 0, &grid, &facts));
+    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 2, 2, &grid, &facts));
+
+    // and any of its three neighbours blocks it
+    let mut blocked = grid;
+    blocked[1][2] = true;
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 2, 2, &blocked, &facts));
+}
+
+#[test]
+fn the_last_column_only_takes_the_bottom_row() {
+    let facts = street_facts();
+    let grid = [[false; 5]; 5];
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 4, 0, &grid, &facts));
+    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 4, 1, &grid, &facts));
+}
+
+#[test]
+fn the_zamboni_needs_a_full_column() {
+    let facts = street_facts();
+    let grid = [[false; 5]; 5];
+    // outside column 4 the zamboni is always rejected
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieZamboni, 2, 2, &grid, &facts));
+    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieZamboni, 4, 2, &grid, &facts));
+}
+
+#[test]
+fn pool_stages_reject_column_zero() {
+    let mut facts = street_facts();
+    facts.stage_has_pool = true;
+    let grid = [[false; 5]; 5];
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 0, 2, &grid, &facts));
+    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 1, 2, &grid, &facts));
+}
+
+#[test]
+fn roof_stages_reject_the_top_left_corner_and_fog_rejects_balloons() {
+    let mut facts = street_facts();
+    facts.stage_has_roof = true;
+    facts.stage_has_fog = true;
+    let grid = [[false; 5]; 5];
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 0, 0, &grid, &facts));
+    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieBalloon, 4, 2, &grid, &facts));
+}
+
+#[test]
+fn bungee_previews_always_land_at_the_origin() {
+    let facts = street_facts();
+    let grid = [[true; 5]; 5];
+    let mut rng = MTRand::with_seed(1);
+    assert_eq!(
+        find_place_for_street_zombies(ZombieType::ZombieBungee, &grid, &facts, &mut rng),
+        (0, 0)
+    );
+}
+
+#[test]
+fn a_full_grid_falls_back_to_the_centre() {
+    let facts = street_facts();
+    let grid = [[true; 5]; 5];
+    let mut rng = MTRand::with_seed(1);
+    assert_eq!(
+        find_place_for_street_zombies(ZombieType::ZombieNormal, &grid, &facts, &mut rng),
+        (2, 2)
+    );
+}
+
+#[test]
+fn a_street_zombie_position_follows_the_column_formula() {
+    let facts = street_facts();
+    let mut rng = MTRand::with_seed(5);
+    let placed = place_a_zombie(ZombieType::ZombieNormal, 0, 0, &facts, &mut rng);
+    // ref: 141-146 -- x = gridX*56 + 830, y = gridY*90 + 70 (+30 on odd columns)
+    // ref: 176-180 -- the final else branch draws posY first, then posX
+    assert_eq!(placed.pos_y, 70.0 + rng_probe(5, 1) as f32);
+    assert_eq!(placed.pos_x, 830.0 + rng_probe(5, 2) as f32);
+    assert_eq!(placed.row, 0);
+}
+
+/// Reproduce the Nth draw of a seeded MTRand so the position test can assert
+/// the exact jitter without duplicating the ladder.
+fn rng_probe(seed: u32, draws: usize) -> u32 {
+    let mut rng = MTRand::with_seed(seed);
+    let mut last = 0;
+    for _ in 0..draws {
+        last = rng.next_bounded(15);
+    }
+    last
+}
+
+#[test]
+fn bungee_previews_sit_at_the_top_right() {
+    let facts = street_facts();
+    let mut rng = MTRand::with_seed(1);
+    let placed = place_a_zombie(ZombieType::ZombieBungee, 3, 2, &facts, &mut rng);
+    assert_eq!(placed.row, 0);
+    assert_eq!(placed.pos_x, 3.0 * 50.0 + 950.0);
+    assert_eq!(placed.pos_y, 50.0);
+}
+
+#[test]
+fn bobsled_previews_sit_at_the_bottom_right() {
+    let facts = street_facts();
+    let mut rng = MTRand::with_seed(1);
+    let placed = place_a_zombie(ZombieType::ZombieBobsled, 1, 1, &facts, &mut rng);
+    assert_eq!(placed.row, 0);
+    assert_eq!(placed.pos_x, 1105.0);
+    assert_eq!(placed.pos_y, 480.0);
+}
+
+#[test]
+fn ducky_tubes_become_pea_heads_in_war_and_peas_2() {
+    let mut facts = street_facts();
+    facts.war_and_peas_2 = true;
+    let mut rng = MTRand::with_seed(1);
+    let placed = place_a_zombie(ZombieType::ZombieDuckyTube, 1, 1, &facts, &mut rng);
+    assert_eq!(placed.zombie_type, ZombieType::ZombieDuckyTube);
+    assert_eq!(placed.spawn_type, ZombieType::ZombiePeaHead);
+}
+
+#[test]
+fn the_boss_level_has_no_street_zombies() {
+    let facts = StreetZombieFacts {
+        is_final_boss: true,
+        is_stormy_night: false,
+        is_little_trouble: false,
+        is_mini_boss: false,
+        adventure_mode: false,
+        bobsled_bonanza: false,
+        last_stand: false,
+        stage_has_pool: false,
+    };
+    let mut rng = MTRand::with_seed(1);
+    let placed = place_street_zombies(&[], &[], &facts, &street_facts(), &mut rng);
+    assert!(placed.is_empty());
+}
+
+#[test]
+fn flags_yetis_and_off_mode_bobsleds_are_not_previewed() {
+    let facts = StreetZombieFacts {
+        is_final_boss: false,
+        is_stormy_night: false,
+        is_little_trouble: false,
+        is_mini_boss: false,
+        adventure_mode: false,
+        bobsled_bonanza: false,
+        last_stand: false,
+        stage_has_pool: false,
+    };
+    let waves = vec![vec![
+        ZombieType::ZombieFlag,
+        ZombieType::ZombieYeti,
+        ZombieType::ZombieBobsled,
+        ZombieType::ZombieInvalid,
+    ]];
+    let mut rng = MTRand::with_seed(1);
+    let placed = place_street_zombies(&waves, &[], &facts, &street_facts(), &mut rng);
+    assert!(placed.is_empty());
+}
+
+#[test]
+fn pool_stages_always_preview_a_ducky_tube() {
+    let facts = StreetZombieFacts {
+        is_final_boss: false,
+        is_stormy_night: false,
+        is_little_trouble: false,
+        is_mini_boss: false,
+        adventure_mode: false,
+        bobsled_bonanza: false,
+        last_stand: false,
+        stage_has_pool: true,
+    };
+    let mut street = street_facts();
+    street.stage_has_pool = true;
+    let waves = vec![vec![ZombieType::ZombieNormal, ZombieType::ZombieInvalid]];
+    let mut rng = MTRand::with_seed(4);
+    let placed = place_street_zombies(&waves, &[], &facts, &street, &mut rng);
+    assert!(placed
+        .iter()
+        .any(|z| z.zombie_type == ZombieType::ZombieDuckyTube));
+}
+
+#[test]
+fn flower_pot_columns_follow_the_level_table() {
+    assert_eq!(flower_pot_columns(41, GameMode::GamemodeAdventure, false), 5);
+    assert_eq!(flower_pot_columns(42, GameMode::GamemodeAdventure, false), 4);
+    assert_eq!(flower_pot_columns(43, GameMode::GamemodeAdventure, false), 3);
+    assert_eq!(flower_pot_columns(50, GameMode::GamemodeAdventure, false), 3);
+    assert_eq!(flower_pot_columns(51, GameMode::GamemodeAdventure, false), 0);
+    assert_eq!(flower_pot_columns(1, GameMode::GamemodeChallengeColumn, false), 8);
+    assert_eq!(flower_pot_columns(1, GameMode::GamemodeAdventure, true), 3);
+}
+
+#[test]
+fn the_shovel_is_hidden_in_the_shovel_free_modes() {
+    assert!(!should_show_shovel(
+        GameMode::GamemodeAdventure,
+        true,
+        false,
+        false,
+        false,
+        20
+    ));
+    assert!(!should_show_shovel(
+        GameMode::GamemodeChallengeBeghouled,
+        false,
+        false,
+        false,
+        false,
+        20
+    ));
+    assert!(should_show_shovel(
+        GameMode::GamemodeAdventure,
+        false,
+        false,
+        false,
+        false,
+        5
+    ));
+    // first-time adventure levels 1..4 hide it
+    assert!(!should_show_shovel(
+        GameMode::GamemodeAdventure,
+        false,
+        false,
+        false,
+        true,
+        4
+    ));
+}
+
+#[test]
+fn survival_repick_needs_a_later_stage_in_the_intro() {
+    assert!(is_survival_repick(true, 1, true));
+    assert!(!is_survival_repick(true, 0, true));
+    assert!(!is_survival_repick(true, 1, false));
+    assert!(!is_survival_repick(false, 1, true));
+}
+
+#[test]
+fn dave_delay_and_talk_tags_parse_with_atoi() {
+    assert_eq!(parse_delay_time_from_message("hello {DELAY_250} world"), 250);
+    assert_eq!(parse_delay_time_from_message("no tag"), 100);
+    assert_eq!(parse_talk_time_from_message("hi {TIME_400} bye"), 400);
+    assert_eq!(parse_talk_time_from_message("no tag"), 100);
+    // atoi stops at the first non-digit and handles a missing '}'
+    assert_eq!(parse_delay_time_from_message("{DELAY_12x} "), 12);
+    assert_eq!(parse_delay_time_from_message("{DELAY_300"), 300);
+}
+
+fn cancel_facts() -> CancelIntroFacts {
+    CancelIntroFacts {
+        non_scrolling: false,
+        choose_seeds_on_current_level: true,
+        stormy_night: false,
+        final_boss: false,
+        challenge_without_seed_bank: false,
+        level: 3,
+        fog_blown_countdown: 0,
+        zen_water_tutorial: false,
+    }
+}
+
+#[test]
+fn cancelling_before_the_pan_skips_to_the_chooser_window() {
+    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let durations = compute_durations(&facts(&b, 26));
+    let (time, effects) = cancel_intro(0, &durations, &cancel_facts());
+    assert_eq!(time, 4250 + durations.crazy_dave_time - 20);
+    assert!(effects.contains(&CancelIntroEffect::BoardScrollRight));
+    assert!(effects.contains(&CancelIntroEffect::ClearHouseNameAdvice));
+    assert!(effects.contains(&CancelIntroEffect::SkipDaveDialog));
+    // the second branch did not run
+    assert!(!effects.contains(&CancelIntroEffect::PlaceLawnItems));
+}
+
+#[test]
+fn cancelling_late_fast_forwards_to_the_intro_end() {
+    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let durations = compute_durations(&facts(&b, 26));
+    let (time, effects) = cancel_intro(999_999, &durations, &cancel_facts());
+    let expected = 6000
+        + durations.lawn_mower_time
+        + durations.sod_time
+        + durations.grave_stone_time
+        + durations.crazy_dave_time
+        + durations.fog_time
+        + durations.boss_time
+        + durations.ready_set_plant_time
+        - 20;
+    assert_eq!(time, expected);
+    assert!(effects.contains(&CancelIntroEffect::PlaceLawnItems));
+    assert!(effects.contains(&CancelIntroEffect::EnableGraveStones));
+    assert!(effects.contains(&CancelIntroEffect::ShowShovel));
+    assert!(effects.contains(&CancelIntroEffect::StopDiggerFoley));
+}
+
+#[test]
+fn cancelling_the_boss_level_starts_the_music() {
+    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let durations = compute_durations(&facts(&b, 26));
+    let mut f = cancel_facts();
+    f.final_boss = true;
+    let (_, effects) = cancel_intro(999_999, &durations, &f);
+    assert!(effects.contains(&CancelIntroEffect::PlayBossEnter));
+    assert!(effects.contains(&CancelIntroEffect::StartGameMusic));
+}
+
+#[test]
+fn cancelling_a_seed_bank_less_challenge_skips_the_bank_move() {
+    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let durations = compute_durations(&facts(&b, 26));
+    let mut f = cancel_facts();
+    f.challenge_without_seed_bank = true;
+    let (_, effects) = cancel_intro(999_999, &durations, &f);
+    assert!(!effects.contains(&CancelIntroEffect::SeedBankToEndPosition));
+}
+
+#[test]
+fn the_lost_cutscene_fires_its_markers_at_the_cpp_times() {
+    let mut time = LOST_TIME_BRAIN_GRAPHIC_START - 10;
+    let mut events = Vec::new();
+    update_zombies_won(&mut time, false, 0, &mut events);
+    assert!(events.contains(&ZombiesWonEvent::SpawnBrainGraphic));
+    assert_eq!(time, LOST_TIME_BRAIN_GRAPHIC_START);
+
+    let mut events = Vec::new();
+    update_zombies_won(&mut time, false, 0, &mut events);
+    assert!(events.is_empty(), "nothing fires at the graphic start + 10");
+}
+
+#[test]
+fn the_lost_cutscene_ends_with_a_game_over_dialog() {
+    let mut time = LOST_TIME_END - 10;
+    let mut events = Vec::new();
+    update_zombies_won(&mut time, false, 0, &mut events);
+    assert!(events.contains(&ZombiesWonEvent::GameOver(None)));
+
+    let mut time = LOST_TIME_END - 10;
+    let mut events = Vec::new();
+    update_zombies_won(&mut time, true, 7, &mut events);
+    assert!(events.contains(&ZombiesWonEvent::GameOver(Some(7))));
+}
+
+#[test]
+fn start_zombies_won_resets_the_clock_and_stops_the_music() {
+    let mut time = 5000;
+    let effects = start_zombies_won(&mut time);
+    assert_eq!(time, 0);
+    assert!(effects.contains(&StartZombiesWonEffect::StopAllMusic));
+    assert!(effects.contains(&StartZombiesWonEffect::PlayLoseMusic));
+}
+
+#[test]
+fn the_lost_cutscene_is_over_only_at_the_end() {
+    assert!(!is_cutscene_over(LOST_TIME_END - 1));
+    assert!(is_cutscene_over(LOST_TIME_END));
+    assert!(!zombie_won_click(LOST_TIME_END - 1, false));
+    assert!(zombie_won_click(LOST_TIME_END - 1, true));
+}
