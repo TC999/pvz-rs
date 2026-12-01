@@ -78,6 +78,13 @@ struct App {
     frame_counter: u64,
     /// the M5 scene machine (title -> selector -> intro -> chooser -> playing)
     scene: pvz_app::scene::AppSession,
+    /// the persisted settings loaded from registry.regemu (M6)
+    settings: pvz_core::settings::Settings,
+    /// the resolved app-data directory the settings and saves live in
+    data_dir: PathBuf,
+    /// set once the settings were written on shutdown, so the exit path and
+    /// the CloseRequested handler cannot double-write
+    settings_saved: bool,
 }
 
 fn decode_image(bytes: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
@@ -94,7 +101,11 @@ fn image_id_to_path(id: &str) -> Option<String> {
 }
 
 impl App {
-    fn new(pak_path: Option<PathBuf>) -> Result<Self> {
+    fn new(
+        pak_path: Option<PathBuf>,
+        settings: pvz_core::settings::Settings,
+        data_dir: PathBuf,
+    ) -> Result<Self> {
         let mut images = HashMap::new();
         let mut reanim = None;
         if let Some(pak) = &pak_path {
@@ -138,9 +149,31 @@ impl App {
             // ref: LawnApp::LawnApp -- the app boots to SCENE_LOADING (title);
             // the profile loads in M4's save layer (None keeps the new-game flow)
             scene: pvz_app::scene::AppSession::new(None, false, false),
+            settings,
+            data_dir,
+            settings_saved: false,
         })
     }
 
+    /// ref: SexyAppBase::WriteToRegistry (1082-1093) — volumes, mute, screen
+    /// mode, window position, custom cursors, vsync and the clean-exit marker.
+    fn persist_settings(&mut self) {
+        if self.settings_saved {
+            return;
+        }
+        self.settings_saved = true;
+        if self.settings.registry_key.is_empty() {
+            return;
+        }
+        match pvz_app::paths::save_settings(&self.data_dir, &self.settings) {
+            Ok(bytes) => tracing::info!(
+                dir = %self.data_dir.display(),
+                bytes,
+                "settings saved"
+            ),
+            Err(err) => tracing::warn!(%err, "could not save settings"),
+        }
+    }
 }
 
 impl ApplicationHandler for App {
@@ -148,9 +181,17 @@ impl ApplicationHandler for App {
         if self.window_state.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
-            .with_title("PvZ Portable (Rust) - M5")
+        // ref: SexyAppBase::mPreferredX/mPreferredY + mWidth/mHeight — the saved
+        // window position wins over the default 800x600 canvas
+        let mut attrs = Window::default_attributes()
+            .with_title("PvZ Portable (Rust) - M6")
             .with_inner_size(winit::dpi::LogicalSize::new(CANVAS_W as f64, CANVAS_H as f64));
+        if self.settings.preferred_x >= 0 && self.settings.preferred_y >= 0 {
+            attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(
+                self.settings.preferred_x,
+                self.settings.preferred_y,
+            ));
+        }
         let window = event_loop.create_window(attrs).expect("create window");
 
         let size = window.inner_size();
@@ -287,7 +328,10 @@ impl ApplicationHandler for App {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.persist_settings();
+                event_loop.exit();
+            }
             WindowEvent::MouseInput { button: winit::event::MouseButton::Left, state: winit::event::ElementState::Pressed, .. } => {
                 // ref: the scene click routing (rewritten) -- the title's start
                 // button and the selector's adventure door advance the flow
@@ -328,6 +372,11 @@ impl ApplicationHandler for App {
                 state.config.width = size.width.max(1);
                 state.config.height = size.height.max(1);
                 state.surface.configure(&state.device, &state.config);
+            }
+            WindowEvent::Moved(position) => {
+                // ref: mPreferredX/mPreferredY are written back on exit
+                self.settings.preferred_x = position.x;
+                self.settings.preferred_y = position.y;
             }
             WindowEvent::RedrawRequested => {
                 self.frame_counter += 1;
@@ -535,25 +584,37 @@ fn clear_color_for(scene: pvz_app::scene::Scene) -> wgpu::Color {
     }
 }
 
-fn parse_args() -> Option<PathBuf> {
+/// The parsed command line. // ref: the C++ -resdir/-savedir switches
+struct Args {
+    pak: Option<PathBuf>,
+    /// ref: -savedir <path> overrides the OS app-data folder
+    savedir: Option<PathBuf>,
+}
+
+fn parse_args() -> Args {
     let mut args = std::env::args().skip(1);
     let mut pak = None;
+    let mut savedir = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-pak" => pak = args.next().map(PathBuf::from),
+            "-savedir" => savedir = args.next().map(PathBuf::from),
             other => {
-                if other.to_ascii_lowercase().ends_with(".pak") {
+                if let Some(path) = other.strip_prefix("-savedir=") {
+                    savedir = Some(PathBuf::from(path));
+                } else if other.to_ascii_lowercase().ends_with(".pak") {
                     pak = Some(PathBuf::from(other));
                 }
             }
         }
     }
-    pak
+    Args { pak, savedir }
 }
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
-    let pak = parse_args().or_else(|| {
+    let args = parse_args();
+    let pak = args.pak.or_else(|| {
         // default: main.pak in the current directory (repo layout)
         let cand = PathBuf::from("main.pak");
         cand.is_file().then_some(cand)
@@ -564,8 +625,30 @@ fn main() -> Result<()> {
         tracing::info!("no main.pak found; window will stay on the clear color");
     }
 
-    let mut app = App::new(pak)?;
+    // ref: SexyAppBase::ReadFromRegistry (1319-1360) — the settings load before
+    // the window exists so the saved size/position/vsync apply immediately.
+    let data_dir = pvz_app::paths::app_data_dir(args.savedir.as_deref());
+    // The C++ only enables persistence when the properties define RegistryKey;
+    // this port defaults it on (see pvz_app::paths' module docs).
+    let registry_key = if std::env::var_os("PVZ_DISABLE_SETTINGS").is_some() {
+        String::new()
+    } else {
+        pvz_app::paths::DEFAULT_REGISTRY_KEY.to_string()
+    };
+    let settings = pvz_app::paths::load_settings(&data_dir, &registry_key);
+    tracing::info!(
+        dir = %data_dir.display(),
+        music = settings.music_volume,
+        sfx = settings.sfx_volume,
+        windowed = settings.is_windowed,
+        graceful = settings.last_shutdown_was_graceful,
+        "settings loaded"
+    );
+
+    let mut app = App::new(pak, settings, data_dir)?;
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
+    // ref: SexyAppBase::PreTerminate + the exit path both call WriteToRegistry
+    app.persist_settings();
     Ok(())
 }

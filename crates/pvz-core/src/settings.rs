@@ -325,7 +325,10 @@ mod tests {
         s.auto_mute_count = 1;
         let reg = registry_with(&s);
         let path = ValuePath::resolve("K", "Muted");
-        assert_eq!(reg.read(&path.key, &path.value).and_then(|v| v.as_i32()), Some(1));
+        assert_eq!(
+            reg.read(&path.key, &path.value).and_then(|v| v.as_i32()),
+            Some(1)
+        );
 
         // auto-muted only: the difference is 0, so nothing is persisted
         let mut auto_only = Settings::new("K");
@@ -352,11 +355,17 @@ mod tests {
         s.is_windowed = true;
         let reg = registry_with(&s);
         let path = ValuePath::resolve("K", "ScreenMode");
-        assert_eq!(reg.read(&path.key, &path.value).and_then(|v| v.as_i32()), Some(0));
+        assert_eq!(
+            reg.read(&path.key, &path.value).and_then(|v| v.as_i32()),
+            Some(0)
+        );
 
         s.is_windowed = false;
         let reg = registry_with(&s);
-        assert_eq!(reg.read(&path.key, &path.value).and_then(|v| v.as_i32()), Some(1));
+        assert_eq!(
+            reg.read(&path.key, &path.value).and_then(|v| v.as_i32()),
+            Some(1)
+        );
 
         let mut back = Settings::new("K");
         let mut reg_mut = reg.clone();
@@ -389,8 +398,14 @@ mod tests {
         let mut reg_mut = reg.clone();
         loaded.read_from(&mut reg_mut);
         assert_eq!(loaded.music_volume, 0.4);
-        assert_eq!(loaded.sfx_volume, 0.7, "no SfxVolume entry keeps the default");
-        assert_eq!(loaded.preferred_x, 9, "no PreferredX entry keeps the default");
+        assert_eq!(
+            loaded.sfx_volume, 0.7,
+            "no SfxVolume entry keeps the default"
+        );
+        assert_eq!(
+            loaded.preferred_x, 9,
+            "no PreferredX entry keeps the default"
+        );
     }
 
     #[test]
@@ -399,7 +414,11 @@ mod tests {
         let _s = Settings::new("K");
         // a string where an integer is expected
         let path = ValuePath::resolve("K", "MusicVolume");
-        reg.write(&path.key, &path.value, RegValue::new(value_type::SZ, b"85".to_vec()));
+        reg.write(
+            &path.key,
+            &path.value,
+            RegValue::new(value_type::SZ, b"85".to_vec()),
+        );
 
         let mut loaded = Settings::new("K");
         let mut reg_mut = reg.clone();
@@ -408,7 +427,11 @@ mod tests {
 
         // a DWORD of the wrong size is ignored too (RegistryReadInteger needs 4)
         let path = ValuePath::resolve("K", "SfxVolume");
-        reg.write(&path.key, &path.value, RegValue::new(value_type::DWORD, vec![1, 2]));
+        reg.write(
+            &path.key,
+            &path.value,
+            RegValue::new(value_type::DWORD, vec![1, 2]),
+        );
         let mut reg_mut2 = reg.clone();
         loaded.read_from(&mut reg_mut2);
         assert_eq!(loaded.sfx_volume, DEFAULT_SFX_VOLUME);
@@ -442,7 +465,10 @@ mod tests {
         let path = ValuePath::resolve(&s.registry_key, "CurUser");
         let value = reg.read(&path.key, &path.value).expect("CurUser present");
         assert_eq!(value.ty, value_type::SZ);
-        assert_eq!(value.bytes, b"Dave", "REGEMU_SZ payload has no NUL terminator");
+        assert_eq!(
+            value.bytes, b"Dave",
+            "REGEMU_SZ payload has no NUL terminator"
+        );
     }
 
     #[test]

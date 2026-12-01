@@ -91,18 +91,54 @@ pub fn write_record_slot(record: &mut [u8], slot: ZombatarSlot, value: i32) {
 /// 12 skin tones, then 18 (base 12) and 18 (base 30) part colours; index 29
 /// and 47 are the two "no colour" swatches.
 pub const ZOMBATAR_COLORS: [(u8, u8, u8); 48] = [
-    (134, 147, 122), (79, 135, 94), (127, 135, 94), (120, 130, 50),
-    (156, 163, 105), (96, 151, 11), (147, 184, 77), (82, 143, 54),
-    (121, 168, 99), (65, 156, 74), (107, 178, 114), (104, 121, 90),
-    (151, 33, 33), (199, 53, 53), (220, 112, 47), (251, 251, 172),
-    (240, 210, 87), (165, 126, 65), (106, 72, 32), (72, 35, 5),
-    (50, 56, 61), (0, 0, 10), (197, 239, 239), (63, 109, 242),
-    (13, 202, 151), (158, 183, 19), (30, 210, 64), (225, 65, 230),
-    (128, 47, 204), (255, 255, 255), (238, 19, 24), (247, 89, 215),
-    (239, 198, 253), (160, 56, 241), (86, 74, 241), (74, 160, 241),
-    (199, 244, 251), (49, 238, 237), (16, 194, 66), (112, 192, 33),
-    (16, 145, 52), (248, 247, 41), (227, 180, 20), (241, 115, 25),
-    (248, 247, 175), (103, 85, 54), (159, 17, 20), (255, 255, 255),
+    (134, 147, 122),
+    (79, 135, 94),
+    (127, 135, 94),
+    (120, 130, 50),
+    (156, 163, 105),
+    (96, 151, 11),
+    (147, 184, 77),
+    (82, 143, 54),
+    (121, 168, 99),
+    (65, 156, 74),
+    (107, 178, 114),
+    (104, 121, 90),
+    (151, 33, 33),
+    (199, 53, 53),
+    (220, 112, 47),
+    (251, 251, 172),
+    (240, 210, 87),
+    (165, 126, 65),
+    (106, 72, 32),
+    (72, 35, 5),
+    (50, 56, 61),
+    (0, 0, 10),
+    (197, 239, 239),
+    (63, 109, 242),
+    (13, 202, 151),
+    (158, 183, 19),
+    (30, 210, 64),
+    (225, 65, 230),
+    (128, 47, 204),
+    (255, 255, 255),
+    (238, 19, 24),
+    (247, 89, 215),
+    (239, 198, 253),
+    (160, 56, 241),
+    (86, 74, 241),
+    (74, 160, 241),
+    (199, 244, 251),
+    (49, 238, 237),
+    (16, 194, 66),
+    (112, 192, 33),
+    (16, 145, 52),
+    (248, 247, 41),
+    (227, 180, 20),
+    (241, 115, 25),
+    (248, 247, 175),
+    (103, 85, 54),
+    (159, 17, 20),
+    (255, 255, 255),
 ];
 
 /// ref: ZombatarGetColor (Zombatar.h:91-96) -- a negative index reads white
@@ -214,7 +250,13 @@ pub struct ZombatarPartLayout {
     pub draw_order: i32,
 }
 
-const fn layout(offset_x: i32, offset_y: i32, extra_x: i32, extra_y: i32, draw_order: i32) -> ZombatarPartLayout {
+const fn layout(
+    offset_x: i32,
+    offset_y: i32,
+    extra_x: i32,
+    extra_y: i32,
+    draw_order: i32,
+) -> ZombatarPartLayout {
     ZombatarPartLayout {
         offset_x,
         offset_y,
@@ -226,69 +268,141 @@ const fn layout(offset_x: i32, offset_y: i32, extra_x: i32, extra_y: i32, draw_o
 
 /// ref: gClothesLayout (Zombatar.cpp:26-31)
 pub const CLOTHES_LAYOUT: [ZombatarPartLayout; 12] = [
-    layout(88, 110, 0, 0, 0), layout(75, 100, 0, 0, 0), layout(85, 112, 0, 0, 0),
-    layout(76, 110, 0, 0, 0), layout(89, 115, 0, 0, 0), layout(93, 110, 0, 0, 0),
-    layout(78, 105, 0, 0, 0), layout(88, 110, 0, 0, 0), layout(88, 102, 0, 0, 0),
-    layout(85, 110, 0, 0, 0), layout(85, 110, 0, 0, 0), layout(79, 112, 0, 0, 0),
+    layout(88, 110, 0, 0, 0),
+    layout(75, 100, 0, 0, 0),
+    layout(85, 112, 0, 0, 0),
+    layout(76, 110, 0, 0, 0),
+    layout(89, 115, 0, 0, 0),
+    layout(93, 110, 0, 0, 0),
+    layout(78, 105, 0, 0, 0),
+    layout(88, 110, 0, 0, 0),
+    layout(88, 102, 0, 0, 0),
+    layout(85, 110, 0, 0, 0),
+    layout(85, 110, 0, 0, 0),
+    layout(79, 112, 0, 0, 0),
 ];
 
 /// ref: gTidbitsLayout (Zombatar.cpp:33-38)
 pub const TIDBITS_LAYOUT: [ZombatarPartLayout; 14] = [
-    layout(28, 63, 18, 48, 2), layout(28, 63, 0, 0, 2), layout(46, 111, 0, 0, 2),
-    layout(31, 62, 0, 0, 2), layout(31, 58, 0, 0, 2), layout(28, 66, 0, 0, 2),
-    layout(28, 72, 0, 0, 2), layout(33, 55, 0, 0, 2), layout(21, 76, 0, 0, 2),
-    layout(36, 71, 0, 0, 2), layout(36, 70, 0, 0, 2), layout(86, 91, 0, 6, 2),
-    layout(88, 50, 0, 8, 2), layout(113, 115, 0, 0, 2),
+    layout(28, 63, 18, 48, 2),
+    layout(28, 63, 0, 0, 2),
+    layout(46, 111, 0, 0, 2),
+    layout(31, 62, 0, 0, 2),
+    layout(31, 58, 0, 0, 2),
+    layout(28, 66, 0, 0, 2),
+    layout(28, 72, 0, 0, 2),
+    layout(33, 55, 0, 0, 2),
+    layout(21, 76, 0, 0, 2),
+    layout(36, 71, 0, 0, 2),
+    layout(36, 70, 0, 0, 2),
+    layout(86, 91, 0, 6, 2),
+    layout(88, 50, 0, 8, 2),
+    layout(113, 115, 0, 0, 2),
 ];
 
 /// ref: gAccessoryLayout (Zombatar.cpp:40-46)
 pub const ACCESSORY_LAYOUT: [ZombatarPartLayout; 15] = [
-    layout(103, 110, 0, 0, 4), layout(108, 110, 0, 0, 4), layout(86, 113, 0, 0, 4),
-    layout(131, 95, 0, 0, 4), layout(131, 100, 0, 0, 4), layout(131, 100, 0, 0, 4),
-    layout(104, 111, 0, 0, 4), layout(118, 65, 0, 0, 4), layout(61, 118, 0, 0, 4),
-    layout(43, 100, 0, 0, 4), layout(135, 92, 0, 0, 4), layout(78, 130, 0, 0, 4),
-    layout(68, 145, 0, 0, 4), layout(133, 70, 0, 0, 4), layout(13, 40, 0, 0, 10),
+    layout(103, 110, 0, 0, 4),
+    layout(108, 110, 0, 0, 4),
+    layout(86, 113, 0, 0, 4),
+    layout(131, 95, 0, 0, 4),
+    layout(131, 100, 0, 0, 4),
+    layout(131, 100, 0, 0, 4),
+    layout(104, 111, 0, 0, 4),
+    layout(118, 65, 0, 0, 4),
+    layout(61, 118, 0, 0, 4),
+    layout(43, 100, 0, 0, 4),
+    layout(135, 92, 0, 0, 4),
+    layout(78, 130, 0, 0, 4),
+    layout(68, 145, 0, 0, 4),
+    layout(133, 70, 0, 0, 4),
+    layout(13, 40, 0, 0, 10),
 ];
 
 /// ref: gFacialHairLayout (Zombatar.cpp:48-54)
 pub const FACIAL_HAIR_LAYOUT: [ZombatarPartLayout; 24] = [
-    layout(35, 107, 1, 0, 6), layout(51, 110, 0, 0, 6), layout(45, 110, 0, 0, 6),
-    layout(38, 105, 3, 2, 6), layout(69, 145, 0, 0, 6), layout(48, 112, 0, 0, 6),
-    layout(13, 107, 0, 0, 6), layout(45, 105, 1, 1, 6), layout(41, 105, 1, 1, 6),
-    layout(44, 112, 1, 2, 6), layout(43, 88, 1, 4, 6), layout(28, 105, 8, 1, 6),
-    layout(45, 110, 0, 0, 6), layout(18, 103, 1, 1, 6), layout(63, 145, 2, 1, 6),
-    layout(63, 140, 1, 1, 6), layout(43, 110, 0, 0, 6), layout(58, 96, 1, 3, 6),
-    layout(46, 92, 0, 0, 6), layout(114, 80, 0, 0, 6), layout(118, 83, 1, 1, 6),
-    layout(13, 87, 3, 4, 6), layout(58, 145, 1, 1, 6), layout(38, 108, 4, 2, 6),
+    layout(35, 107, 1, 0, 6),
+    layout(51, 110, 0, 0, 6),
+    layout(45, 110, 0, 0, 6),
+    layout(38, 105, 3, 2, 6),
+    layout(69, 145, 0, 0, 6),
+    layout(48, 112, 0, 0, 6),
+    layout(13, 107, 0, 0, 6),
+    layout(45, 105, 1, 1, 6),
+    layout(41, 105, 1, 1, 6),
+    layout(44, 112, 1, 2, 6),
+    layout(43, 88, 1, 4, 6),
+    layout(28, 105, 8, 1, 6),
+    layout(45, 110, 0, 0, 6),
+    layout(18, 103, 1, 1, 6),
+    layout(63, 145, 2, 1, 6),
+    layout(63, 140, 1, 1, 6),
+    layout(43, 110, 0, 0, 6),
+    layout(58, 96, 1, 3, 6),
+    layout(46, 92, 0, 0, 6),
+    layout(114, 80, 0, 0, 6),
+    layout(118, 83, 1, 1, 6),
+    layout(13, 87, 3, 4, 6),
+    layout(58, 145, 1, 1, 6),
+    layout(38, 108, 4, 2, 6),
 ];
 
 /// ref: gHairLayout (Zombatar.cpp:56-62)
 pub const HAIR_LAYOUT: [ZombatarPartLayout; 16] = [
-    layout(23, 0, 8, 1, 8), layout(23, 25, 2, 3, 8), layout(23, 30, 0, 0, 8),
-    layout(30, 15, 0, 0, 8), layout(36, 37, 0, 0, 8), layout(39, 13, 0, 0, 8),
-    layout(51, 22, 0, 0, 8), layout(28, 15, 0, 0, 8), layout(128, 55, 0, 0, 8),
-    layout(22, 32, 0, 0, 8), layout(25, 19, 2, 2, 8), layout(51, -5, 2, 2, 8),
-    layout(33, 13, 2, 2, 8), layout(9, -2, 1, 5, 8), layout(45, 4, 0, -1, 8),
+    layout(23, 0, 8, 1, 8),
+    layout(23, 25, 2, 3, 8),
+    layout(23, 30, 0, 0, 8),
+    layout(30, 15, 0, 0, 8),
+    layout(36, 37, 0, 0, 8),
+    layout(39, 13, 0, 0, 8),
+    layout(51, 22, 0, 0, 8),
+    layout(28, 15, 0, 0, 8),
+    layout(128, 55, 0, 0, 8),
+    layout(22, 32, 0, 0, 8),
+    layout(25, 19, 2, 2, 8),
+    layout(51, -5, 2, 2, 8),
+    layout(33, 13, 2, 2, 8),
+    layout(9, -2, 1, 5, 8),
+    layout(45, 4, 0, -1, 8),
     layout(26, 20, 0, 0, 8),
 ];
 
 /// ref: gEyewearLayout (Zombatar.cpp:64-70)
 pub const EYEWEAR_LAYOUT: [ZombatarPartLayout; 16] = [
-    layout(28, 73, 0, 0, 10), layout(31, 85, 0, -1, 10), layout(28, 69, 0, 1, 10),
-    layout(28, 78, 0, -1, 10), layout(30, 75, -1, -1, 10), layout(30, 78, -1, -1, 10),
-    layout(50, 90, -1, -1, 10), layout(32, 70, -1, -1, 10), layout(36, 100, -1, -1, 10),
-    layout(31, 75, -1, -1, 10), layout(31, 67, -1, -1, 10), layout(38, 95, -1, -1, 10),
-    layout(30, 81, 0, 0, 10), layout(35, 64, 0, 0, 10), layout(42, 65, 0, 0, 10),
+    layout(28, 73, 0, 0, 10),
+    layout(31, 85, 0, -1, 10),
+    layout(28, 69, 0, 1, 10),
+    layout(28, 78, 0, -1, 10),
+    layout(30, 75, -1, -1, 10),
+    layout(30, 78, -1, -1, 10),
+    layout(50, 90, -1, -1, 10),
+    layout(32, 70, -1, -1, 10),
+    layout(36, 100, -1, -1, 10),
+    layout(31, 75, -1, -1, 10),
+    layout(31, 67, -1, -1, 10),
+    layout(38, 95, -1, -1, 10),
+    layout(30, 81, 0, 0, 10),
+    layout(35, 64, 0, 0, 10),
+    layout(42, 65, 0, 0, 10),
     layout(35, 65, 0, 0, 10),
 ];
 
 /// ref: gHatsLayout (Zombatar.cpp:72-78)
 pub const HATS_LAYOUT: [ZombatarPartLayout; 14] = [
-    layout(28, 5, 2, 1, 12), layout(47, 12, 0, 0, 12), layout(36, 20, 15, -1, 12),
-    layout(11, 10, 0, 0, 12), layout(41, 16, 0, 0, 12), layout(18, 3, 4, -2, 12),
-    layout(53, 17, 0, 15, 12), layout(3, 0, 0, -2, 12), layout(38, 0, -1, -2, 12),
-    layout(13, 45, 0, 0, 12), layout(63, 8, 1, 14, 12), layout(43, 15, 0, 0, 12),
-    layout(18, 0, 0, 0, 12), layout(23, 5, 0, 0, 12),
+    layout(28, 5, 2, 1, 12),
+    layout(47, 12, 0, 0, 12),
+    layout(36, 20, 15, -1, 12),
+    layout(11, 10, 0, 0, 12),
+    layout(41, 16, 0, 0, 12),
+    layout(18, 3, 4, -2, 12),
+    layout(53, 17, 0, 15, 12),
+    layout(3, 0, 0, -2, 12),
+    layout(38, 0, -1, -2, 12),
+    layout(13, 45, 0, 0, 12),
+    layout(63, 8, 1, 14, 12),
+    layout(43, 15, 0, 0, 12),
+    layout(18, 0, 0, 0, 12),
+    layout(23, 5, 0, 0, 12),
 ];
 
 /// ref: GetPartLayout (Zombatar.cpp:80-100) — the facial-hair page folds
@@ -303,7 +417,9 @@ pub fn get_part_layout(page: ZombatarPage, index: i32) -> Option<ZombatarPartLay
             if folded > 16 {
                 folded -= folded / 17;
             }
-            (0..24).contains(&folded).then(|| FACIAL_HAIR_LAYOUT[folded as usize])
+            (0..24)
+                .contains(&folded)
+                .then(|| FACIAL_HAIR_LAYOUT[folded as usize])
         }
         ZombatarPage::Hair => (index < 16).then(|| HAIR_LAYOUT[index.max(0) as usize]),
         ZombatarPage::Eyewear => (index < 16).then(|| EYEWEAR_LAYOUT[index.max(0) as usize]),
@@ -386,7 +502,10 @@ pub fn page_allows_colors(page: ZombatarPage, part: i32) -> bool {
     if part < 0 {
         return false;
     }
-    matches!(get_part_color_mode(page, part), ColorMode::One | ColorMode::Two)
+    matches!(
+        get_part_color_mode(page, part),
+        ColorMode::One | ColorMode::Two
+    )
 }
 
 /// ref: PageAllowsNone (ZombatarWidget.cpp:656-659)
@@ -480,11 +599,7 @@ impl ZombatarDraft {
                 -1
             };
 
-            draft.color[page as usize] = if color < 0 {
-                COLOR_NONE
-            } else {
-                color.min(47)
-            };
+            draft.color[page as usize] = if color < 0 { COLOR_NONE } else { color.min(47) };
         }
 
         draft
@@ -606,7 +721,9 @@ pub fn zombatar_draw_parts(draft: &ZombatarDraft) -> Vec<ZombatarDrawPart> {
         if index < 0 {
             continue;
         }
-        let draw_order = get_part_layout(page, index).map(|l| l.draw_order).unwrap_or(0);
+        let draw_order = get_part_layout(page, index)
+            .map(|l| l.draw_order)
+            .unwrap_or(0);
         parts.push(ZombatarDrawPart {
             page,
             index,
@@ -692,8 +809,18 @@ mod tests {
     fn facial_hair_folds_indices_above_sixteen() {
         // ref: Zombatar.cpp:87-92 -- aIdx -= aIdx / 17, so 17 folds onto 16
         // and 33 folds onto 32 (which is past the 24-entry table).
-        assert_eq!(get_part_layout(ZombatarPage::FacialHair, 17).unwrap().offset_x, 43);
-        assert_eq!(get_part_layout(ZombatarPage::FacialHair, 16).unwrap().offset_x, 43);
+        assert_eq!(
+            get_part_layout(ZombatarPage::FacialHair, 17)
+                .unwrap()
+                .offset_x,
+            43
+        );
+        assert_eq!(
+            get_part_layout(ZombatarPage::FacialHair, 16)
+                .unwrap()
+                .offset_x,
+            43
+        );
         // 33 folds to 32, which is past the 24-entry table
         assert!(get_part_layout(ZombatarPage::FacialHair, 33).is_none());
         // 24 folds to 23, which is still inside the table
@@ -720,18 +847,48 @@ mod tests {
     #[test]
     fn colour_modes_follow_the_page_table() {
         assert_eq!(get_part_color_mode(ZombatarPage::Skin, 0), ColorMode::Skin);
-        assert_eq!(get_part_color_mode(ZombatarPage::Clothes, 0), ColorMode::None);
-        assert_eq!(get_part_color_mode(ZombatarPage::FacialHair, 0), ColorMode::One);
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Clothes, 0),
+            ColorMode::None
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::FacialHair, 0),
+            ColorMode::One
+        );
         assert_eq!(get_part_color_mode(ZombatarPage::Hair, 2), ColorMode::None);
         assert_eq!(get_part_color_mode(ZombatarPage::Hair, 3), ColorMode::One);
-        assert_eq!(get_part_color_mode(ZombatarPage::Backdrops, 4), ColorMode::Two);
-        assert_eq!(get_part_color_mode(ZombatarPage::Backdrops, 3), ColorMode::None);
-        assert_eq!(get_part_color_mode(ZombatarPage::Tidbits, 0), ColorMode::Two);
-        assert_eq!(get_part_color_mode(ZombatarPage::Tidbits, 3), ColorMode::None);
-        assert_eq!(get_part_color_mode(ZombatarPage::Eyewear, 11), ColorMode::Two);
-        assert_eq!(get_part_color_mode(ZombatarPage::Eyewear, 12), ColorMode::None);
-        assert_eq!(get_part_color_mode(ZombatarPage::Accessory, 7), ColorMode::Two);
-        assert_eq!(get_part_color_mode(ZombatarPage::Accessory, 8), ColorMode::None);
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Backdrops, 4),
+            ColorMode::Two
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Backdrops, 3),
+            ColorMode::None
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Tidbits, 0),
+            ColorMode::Two
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Tidbits, 3),
+            ColorMode::None
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Eyewear, 11),
+            ColorMode::Two
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Eyewear, 12),
+            ColorMode::None
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Accessory, 7),
+            ColorMode::Two
+        );
+        assert_eq!(
+            get_part_color_mode(ZombatarPage::Accessory, 8),
+            ColorMode::None
+        );
         assert_eq!(get_part_color_mode(ZombatarPage::Hats, 12), ColorMode::None);
         assert_eq!(get_part_color_mode(ZombatarPage::Hats, 13), ColorMode::Two);
     }
@@ -769,7 +926,10 @@ mod tests {
         assert_eq!(draft.part[ZombatarPage::Skin as usize], 0);
         assert_eq!(draft.color[ZombatarPage::Skin as usize], 0);
         assert_eq!(draft.part[ZombatarPage::Backdrops as usize], 4);
-        assert_eq!(draft.color[ZombatarPage::Backdrops as usize], PART_COLOR_NONE_2);
+        assert_eq!(
+            draft.color[ZombatarPage::Backdrops as usize],
+            PART_COLOR_NONE_2
+        );
         for page in ZombatarPage::ALL.into_iter().skip(1) {
             if page == ZombatarPage::Backdrops {
                 continue;
@@ -807,7 +967,10 @@ mod tests {
         let mut draft = ZombatarDraft::reset();
         draft.color[ZombatarPage::Skin as usize] = 40;
         let record = draft.encode();
-        assert_eq!(read_signed_record_slot(&record, ZombatarSlot::SkinColor), 11);
+        assert_eq!(
+            read_signed_record_slot(&record, ZombatarSlot::SkinColor),
+            11
+        );
 
         let back = ZombatarDraft::decode(&record);
         assert_eq!(back.color[ZombatarPage::Skin as usize], 11);
@@ -874,7 +1037,10 @@ mod tests {
         // deleting the first shifts the second down
         assert!(heads.delete_current(0));
         assert_eq!(heads.head_count(), 1);
-        assert_eq!(heads.load_current_to_draft(0).part[ZombatarPage::Hats as usize], 3);
+        assert_eq!(
+            heads.load_current_to_draft(0).part[ZombatarPage::Hats as usize],
+            3
+        );
 
         assert!(!heads.delete_current(0));
         assert_eq!(heads.head_count(), 0);
@@ -916,7 +1082,10 @@ mod tests {
     #[test]
     fn the_avatar_skips_none_parts_and_the_backdrop() {
         let draft = ZombatarDraft::reset();
-        assert!(zombatar_draw_parts(&draft).is_empty(), "the reset draft has no body parts");
+        assert!(
+            zombatar_draw_parts(&draft).is_empty(),
+            "the reset draft has no body parts"
+        );
 
         let mut with_parts = draft;
         with_parts.part[ZombatarPage::Hair as usize] = 1;

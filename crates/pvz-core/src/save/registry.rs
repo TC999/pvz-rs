@@ -450,7 +450,11 @@ mod tests {
     fn keys_serialize_in_byte_order_like_std_map() {
         let mut reg = Registry::new();
         reg.write("SOFTWARE\\Zeta", "a", RegValue::new(value_type::SZ, vec![]));
-        reg.write("SOFTWARE\\Alpha", "a", RegValue::new(value_type::SZ, vec![]));
+        reg.write(
+            "SOFTWARE\\Alpha",
+            "a",
+            RegValue::new(value_type::SZ, vec![]),
+        );
 
         let bytes = reg.to_bytes();
         let alpha = find(&bytes, b"SOFTWARE\\Alpha");
@@ -468,8 +472,16 @@ mod tests {
     #[test]
     fn a_short_file_keeps_the_parsed_prefix() {
         let mut reg = Registry::new();
-        reg.write("SOFTWARE\\A", "x", RegValue::new(value_type::SZ, b"1".to_vec()));
-        reg.write("SOFTWARE\\B", "y", RegValue::new(value_type::SZ, b"2".to_vec()));
+        reg.write(
+            "SOFTWARE\\A",
+            "x",
+            RegValue::new(value_type::SZ, b"1".to_vec()),
+        );
+        reg.write(
+            "SOFTWARE\\B",
+            "y",
+            RegValue::new(value_type::SZ, b"2".to_vec()),
+        );
 
         let full = reg.to_bytes();
         // Cut inside the second key's value-name length. The C++ inserts
@@ -486,10 +498,7 @@ mod tests {
 
     #[test]
     fn bad_magic_is_rejected() {
-        assert_eq!(
-            Registry::from_bytes(b"NOTREG"),
-            Err(RegError::BadHeader)
-        );
+        assert_eq!(Registry::from_bytes(b"NOTREG"), Err(RegError::BadHeader));
     }
 
     #[test]

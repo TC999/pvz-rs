@@ -545,8 +545,14 @@ impl DemoRecorder {
 /// One decoded demo command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DemoEvent {
-    MouseMove { x: i32, y: i32 },
-    MouseButton { down: bool, button: i32 },
+    MouseMove {
+        x: i32,
+        y: i32,
+    },
+    MouseButton {
+        down: bool,
+        button: i32,
+    },
     MouseWheel(i32),
     KeyDown(i32),
     KeyUp(i32),
@@ -557,7 +563,10 @@ pub enum DemoEvent {
     MouseEnter,
     MouseExit,
     LoadingComplete,
-    VideoData { windowed: bool, refresh_rate: u8 },
+    VideoData {
+        windowed: bool,
+        refresh_rate: u8,
+    },
     Close,
     Idle,
     /// A game-logic command the caller must consume: the decoder rewinds to
@@ -756,7 +765,9 @@ impl<'a> DemoPlayer<'a> {
                     y: self.last_mouse_y,
                 }
             }
-            DemoCommand::ActivateApp => DemoEvent::ActivateApp(self.reader.read_num_bits(1, false) != 0),
+            DemoCommand::ActivateApp => {
+                DemoEvent::ActivateApp(self.reader.read_num_bits(1, false) != 0)
+            }
             DemoCommand::Size => DemoEvent::Size(self.reader.read_boolean()),
             DemoCommand::KeyDown => DemoEvent::KeyDown(self.reader.read_num_bits(8, false)),
             DemoCommand::KeyUp => DemoEvent::KeyUp(self.reader.read_num_bits(8, false)),
@@ -910,7 +921,10 @@ impl DemoFile {
         if remaining == 0 {
             return Err(DemoError::EmptyStream);
         }
-        let stream = reader.bytes(remaining).ok_or(DemoError::Truncated)?.to_vec();
+        let stream = reader
+            .bytes(remaining)
+            .ok_or(DemoError::Truncated)?
+            .to_vec();
 
         Ok(Self {
             rand_seed,
@@ -1003,7 +1017,11 @@ pub fn demo_files_to_prune(prefix: &str, files: &[String], limit: u32) -> Vec<St
     stamped.sort_by(|a, b| {
         let key = |name: &str| {
             let stamp_len = prefix.len() + 16;
-            (name[..stamp_len].to_string(), name.len(), (*name).to_string())
+            (
+                name[..stamp_len].to_string(),
+                name.len(),
+                (*name).to_string(),
+            )
         };
         key(a).cmp(&key(b))
     });
@@ -1122,7 +1140,10 @@ mod tests {
         let mut reader = BitReader::new(recorder.buffer().as_bytes());
         assert_eq!(reader.read_num_bits(4, false), 0);
         assert_eq!(reader.read_num_bits(1, false), 0, "long form");
-        assert_eq!(reader.read_num_bits(5, false), DemoCommand::MousePosition as i32);
+        assert_eq!(
+            reader.read_num_bits(5, false),
+            DemoCommand::MousePosition as i32
+        );
         assert_eq!(reader.read_num_bits(12, false), 500);
         assert_eq!(reader.read_num_bits(12, false), 300);
     }
@@ -1170,7 +1191,10 @@ mod tests {
         // ref: the C++ Buffer tracks mDataBitSize as whole bytes, so the
         // padding bits of the last byte decode as a zero-delta mouse move.
         // The port reproduces that instead of hiding it.
-        assert_eq!(player.next_event(), Some(DemoEvent::MouseMove { x: 0, y: 0 }));
+        assert_eq!(
+            player.next_event(),
+            Some(DemoEvent::MouseMove { x: 0, y: 0 })
+        );
         assert_eq!(player.next_event(), None);
     }
 
@@ -1181,8 +1205,14 @@ mod tests {
         recorder.record_mouse_position(110, 205);
         let stream = recorder.buffer().as_bytes().to_vec();
         let mut player = DemoPlayer::new(&stream);
-        assert_eq!(player.next_event(), Some(DemoEvent::MouseMove { x: 100, y: 200 }));
-        assert_eq!(player.next_event(), Some(DemoEvent::MouseMove { x: 110, y: 205 }));
+        assert_eq!(
+            player.next_event(),
+            Some(DemoEvent::MouseMove { x: 100, y: 200 })
+        );
+        assert_eq!(
+            player.next_event(),
+            Some(DemoEvent::MouseMove { x: 110, y: 205 })
+        );
     }
 
     #[test]
@@ -1230,7 +1260,10 @@ mod tests {
         let mut player = DemoPlayer::new(recorder.buffer().as_bytes());
         assert_eq!(player.next_event(), Some(DemoEvent::MouseEnter));
         // the trailing padding bits decode as a zero-delta mouse move
-        assert_eq!(player.next_event(), Some(DemoEvent::MouseMove { x: 0, y: 0 }));
+        assert_eq!(
+            player.next_event(),
+            Some(DemoEvent::MouseMove { x: 0, y: 0 })
+        );
         assert_eq!(player.next_event(), None);
     }
 
@@ -1307,7 +1340,11 @@ mod tests {
         assert_eq!(&bytes[12..20], &0x0102_0304_0506_0708u64.to_le_bytes());
         assert_eq!(&bytes[20..24], &3600u32.to_le_bytes());
         assert_eq!(&bytes[24..26], &0u16.to_le_bytes(), "empty version tag");
-        assert_eq!(&bytes[26..30], &4u32.to_le_bytes(), "marker block = count only");
+        assert_eq!(
+            &bytes[26..30],
+            &4u32.to_le_bytes(),
+            "marker block = count only"
+        );
         assert_eq!(&bytes[30..34], &0u32.to_le_bytes());
         assert_eq!(&bytes[34..38], &0u32.to_le_bytes(), "update count");
         assert_eq!(&bytes[38..39], &[0xFF]);
@@ -1390,7 +1427,10 @@ mod tests {
         let parsed = DemoFile::from_bytes(&file.to_bytes()).expect("parse");
         let mut player = DemoPlayer::new(&parsed.stream);
         assert_eq!(player.next_event(), Some(DemoEvent::LoadingComplete));
-        assert_eq!(player.next_event(), Some(DemoEvent::MouseMove { x: 300, y: 400 }));
+        assert_eq!(
+            player.next_event(),
+            Some(DemoEvent::MouseMove { x: 300, y: 400 })
+        );
         assert_eq!(
             player.next_event(),
             Some(DemoEvent::MouseButton {
