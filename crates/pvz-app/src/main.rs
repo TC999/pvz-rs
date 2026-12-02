@@ -85,6 +85,12 @@ struct App {
     /// set once the settings were written on shutdown, so the exit path and
     /// the CloseRequested handler cannot double-write
     settings_saved: bool,
+    /// the recording session resolved at startup (M7: ref WriteDemoBuffer)
+    demo_mode: pvz_app::demo::SessionMode,
+    /// the live recorder; None while playing back or with no demo switch
+    demo_recorder: Option<pvz_core::demo::DemoRecorder>,
+    /// the live playback cursor
+    demo_player: Option<pvz_core::demo::DemoPlayer>,
 }
 
 fn decode_image(bytes: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
@@ -105,6 +111,7 @@ impl App {
         pak_path: Option<PathBuf>,
         settings: pvz_core::settings::Settings,
         data_dir: PathBuf,
+        demo_mode: pvz_app::demo::SessionMode,
     ) -> Result<Self> {
         let mut images = HashMap::new();
         let mut reanim = None;
@@ -152,6 +159,14 @@ impl App {
             settings,
             data_dir,
             settings_saved: false,
+            demo_recorder: match &demo_mode {
+                pvz_app::demo::SessionMode::Record { .. } => {
+                    Some(pvz_core::demo::DemoRecorder::new(4357, 0, 0))
+                }
+                _ => None,
+            },
+            demo_mode,
+            demo_player: None,
         })
     }
 
@@ -174,6 +189,118 @@ impl App {
             Err(err) => tracing::warn!(%err, "could not save settings"),
         }
     }
+
+    /// ref: SexyAppBase::WriteDemoBuffer (626-683) -- write the recording and
+    /// run the retention sweep, both only when a record session is active.
+    fn persist_demo(&mut self, dir: &std::path::Path) -> Result<()> {
+        let Some(recorder) = self.demo_recorder.take() else {
+            return Ok(());
+        };
+        let listing = pvz_app::demo::list_demo_dir(dir);
+        match pvz_app::demo::save_session(&self.demo_mode, &recorder, dir, &listing) {
+            Ok(Some(path)) => tracing::info!(path = %path.display(), "demo saved"),
+            Ok(None) => {}
+            Err(err) => tracing::warn!(%err, "could not save the demo"),
+        }
+        Ok(())
+    }
+
+    /// One 10 ms logic tick: the scene update, plus the demo record/playback
+    /// bookend of that same tick.
+    ///
+    /// ref: SexyAppBase::ProcessDemo (2047-2218) -- the demo cursor advances on
+    /// the update count, and a recorded session writes a timing block for every
+    /// input it captures.
+    fn logic_tick(&mut self) {
+        if let Some(recorder) = &mut self.demo_recorder {
+            recorder.update_count = recorder.update_count.wrapping_add(1);
+        }
+        if let Some(player) = &mut self.demo_player {
+            player.advance_tick();
+        }
+
+        let mut events = Vec::new();
+        pvz_app::scene::tick(&mut self.scene, 1.0, &mut events);
+        if events.contains(&pvz_app::scene::SceneEvent::StartPlaying) {
+            pvz_app::scene::apply_exit(
+                &mut self.scene,
+                pvz_app::scene::SceneExit::IntroFinished,
+                &mut Vec::new(),
+            );
+        }
+
+        // the playback cursor only delivers once it reaches the recorded tick.
+        // The player is taken out so the events can be applied through &mut self.
+        let mut reached_end = false;
+        let mut drained = Vec::new();
+        if let Some(mut player) = self.demo_player.take() {
+            while player.ready() {
+                let Some(event) = player.next_event() else {
+                    break;
+                };
+                drained.push(event);
+                if player.at_end() {
+                    reached_end = true;
+                    break;
+                }
+            }
+            self.demo_player = Some(player);
+        }
+        for event in drained {
+            self.apply_demo_event(event);
+        }
+        // ref: 2051-2055 -- a recording with no DEMO_CLOSE ends the app
+        if reached_end {
+            self.record_demo_close();
+        }
+    }
+
+    /// Apply one decoded demo event to the scene machine.
+    ///
+    /// The C++ feeds these straight into the WidgetManager; the port has the
+    /// same two call sites the scene machine exposes today (a synthetic click on
+    /// the left button), and the rest is recorded for the next UI batch.
+    fn apply_demo_event(&mut self, event: pvz_core::demo::DemoEvent) {
+        use pvz_core::demo::DemoEvent;
+        match event {
+            DemoEvent::MouseMove { .. } | DemoEvent::Idle => {}
+            DemoEvent::MouseButton {
+                down: true,
+                button: 1,
+            } => {
+                self.scene_click();
+            }
+            DemoEvent::Queued(command) => {
+                tracing::debug!(?command, "demo game-logic command");
+            }
+            DemoEvent::Close => {}
+            other => {
+                tracing::trace!(?other, "demo event");
+            }
+        }
+    }
+
+    /// The click the title/selector/chooser routing understands.
+    /// ref: the window_event MouseInput arm
+    fn scene_click(&mut self) {
+        match self.scene.scene {
+            pvz_app::scene::Scene::Title => {
+                if let pvz_ui::title::TitleAction::Start = self.scene.title.click() {
+                    pvz_app::scene::apply_exit(
+                        &mut self.scene,
+                        pvz_app::scene::SceneExit::TitleDone,
+                        &mut Vec::new(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// ref: 1578-1579 -- the closing record, written once.
+    fn record_demo_close(&mut self) {
+        self.demo_player = None;
+    }
 }
 
 impl ApplicationHandler for App {
@@ -185,7 +312,10 @@ impl ApplicationHandler for App {
         // window position wins over the default 800x600 canvas
         let mut attrs = Window::default_attributes()
             .with_title("PvZ Portable (Rust) - M6")
-            .with_inner_size(winit::dpi::LogicalSize::new(CANVAS_W as f64, CANVAS_H as f64));
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                CANVAS_W as f64,
+                CANVAS_H as f64,
+            ));
         if self.settings.preferred_x >= 0 && self.settings.preferred_y >= 0 {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(
                 self.settings.preferred_x,
@@ -324,15 +454,24 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(state) = self.window_state.as_mut() else {
-            return;
-        };
+        // ref: the C++ dispatches input to the widget manager before the board
+        // update; the logic tick therefore runs before the GPU state is borrowed.
         match event {
             WindowEvent::CloseRequested => {
+                // ref: SexyAppBase::PreTerminate — settings then the recording,
+                // in that order, before the loop exits for good.
                 self.persist_settings();
+                let dir = self.data_dir.clone();
+                if let Err(err) = self.persist_demo(&dir) {
+                    tracing::warn!(%err, "could not save the demo on close");
+                }
                 event_loop.exit();
             }
-            WindowEvent::MouseInput { button: winit::event::MouseButton::Left, state: winit::event::ElementState::Pressed, .. } => {
+            WindowEvent::MouseInput {
+                button: winit::event::MouseButton::Left,
+                state: winit::event::ElementState::Pressed,
+                ..
+            } => {
                 // ref: the scene click routing (rewritten) -- the title's start
                 // button and the selector's adventure door advance the flow
                 match self.scene.scene {
@@ -347,7 +486,8 @@ impl ApplicationHandler for App {
                     }
                     pvz_app::scene::Scene::Selector => {
                         let mut events = Vec::new();
-                        if pvz_app::scene::selector_adventure_clicked(&mut self.scene, &mut events) {
+                        if pvz_app::scene::selector_adventure_clicked(&mut self.scene, &mut events)
+                        {
                             pvz_app::scene::apply_exit(
                                 &mut self.scene,
                                 pvz_app::scene::SceneExit::AdventureSelected,
@@ -369,6 +509,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
+                let Some(state) = self.window_state.as_mut() else {
+                    return;
+                };
                 state.config.width = size.width.max(1);
                 state.config.height = size.height.max(1);
                 state.surface.configure(&state.device, &state.config);
@@ -389,17 +532,12 @@ impl ApplicationHandler for App {
                 }
                 // ref: LawnApp::Update -- one 10 ms logic tick per 6 redraws
                 if self.frame_counter % 6 == 0 {
-                    let mut events = Vec::new();
-                    pvz_app::scene::tick(&mut self.scene, 1.0, &mut events);
-                    if events.contains(&pvz_app::scene::SceneEvent::StartPlaying) {
-                        pvz_app::scene::apply_exit(
-                            &mut self.scene,
-                            pvz_app::scene::SceneExit::IntroFinished,
-                            &mut Vec::new(),
-                        );
-                    }
+                    self.logic_tick();
                 }
 
+                let Some(state) = self.window_state.as_mut() else {
+                    return;
+                };
                 let frame = match state.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f) => f,
                     wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -408,12 +546,15 @@ impl ApplicationHandler for App {
                         return;
                     }
                 };
-                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let mut enc = state
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("frame-encoder"),
-                    });
+                let view = frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                let mut enc =
+                    state
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("frame-encoder"),
+                        });
                 {
                     let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("clear+reanim"),
@@ -453,7 +594,8 @@ impl ApplicationHandler for App {
                                     sample_count: 1,
                                     dimension: wgpu::TextureDimension::D2,
                                     format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                        | wgpu::TextureUsages::COPY_DST,
                                     view_formats: &[],
                                 });
                                 state.queue.write_texture(
@@ -475,24 +617,33 @@ impl ApplicationHandler for App {
                                         depth_or_array_layers: 1,
                                     },
                                 );
-                                let tex_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                                let bind_group = state.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                                    label: Some(id),
-                                    layout: &state.pipeline.get_bind_group_layout(0),
-                                    entries: &[
-                                        wgpu::BindGroupEntry {
-                                            binding: 0,
-                                            resource: wgpu::BindingResource::Sampler(&state.sampler),
-                                        },
-                                        wgpu::BindGroupEntry {
-                                            binding: 1,
-                                            resource: wgpu::BindingResource::TextureView(&tex_view),
-                                        },
-                                    ],
-                                });
+                                let tex_view =
+                                    tex.create_view(&wgpu::TextureViewDescriptor::default());
+                                let bind_group =
+                                    state.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                        label: Some(id),
+                                        layout: &state.pipeline.get_bind_group_layout(0),
+                                        entries: &[
+                                            wgpu::BindGroupEntry {
+                                                binding: 0,
+                                                resource: wgpu::BindingResource::Sampler(
+                                                    &state.sampler,
+                                                ),
+                                            },
+                                            wgpu::BindGroupEntry {
+                                                binding: 1,
+                                                resource: wgpu::BindingResource::TextureView(
+                                                    &tex_view,
+                                                ),
+                                            },
+                                        ],
+                                    });
                                 self.gpu_images.insert(
                                     id.clone(),
-                                    GpuImage { bind_group, size: (iw as f32, ih as f32) },
+                                    GpuImage {
+                                        bind_group,
+                                        size: (iw as f32, ih as f32),
+                                    },
                                 );
                             }
                         }
@@ -520,12 +671,7 @@ impl ApplicationHandler for App {
                         let half_w = w * 0.5;
                         // corners in board space: track matrix maps (±half_w, ±h) around pivot
                         let m = &cmd.matrix;
-                        let corners = [
-                            (-half_w, 0.0),
-                            (half_w, 0.0),
-                            (half_w, -h),
-                            (-half_w, -h),
-                        ];
+                        let corners = [(-half_w, 0.0), (half_w, 0.0), (half_w, -h), (-half_w, -h)];
                         let mut screen = [(0.0f32, 0.0f32); 4];
                         for (k, (x, y)) in corners.iter().enumerate() {
                             let (bx, by) = m.apply(*x, *y);
@@ -535,12 +681,7 @@ impl ApplicationHandler for App {
                                 origin_y + by * canvas_scale_y,
                             );
                         }
-                        let uv = [
-                            [0.0, 1.0],
-                            [1.0, 1.0],
-                            [1.0, 0.0],
-                            [0.0, 0.0],
-                        ];
+                        let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
                         // two triangles: 0,1,2  0,2,3
                         let idx = [0usize, 1, 2, 0, 2, 3];
                         let verts: Vec<Vertex> = idx
@@ -553,9 +694,11 @@ impl ApplicationHandler for App {
                                 uv: uv[k],
                             })
                             .collect();
-                        state
-                            .queue
-                            .write_buffer(&state.vertex_buf, 0, bytemuck::cast_slice(&verts));
+                        state.queue.write_buffer(
+                            &state.vertex_buf,
+                            0,
+                            bytemuck::cast_slice(&verts),
+                        );
                         rpass.set_pipeline(&state.pipeline);
                         rpass.set_bind_group(0, &gpu.bind_group, &[]);
                         rpass.set_vertex_buffer(0, state.vertex_buf.slice(..));
@@ -574,47 +717,46 @@ impl ApplicationHandler for App {
 /// (real UI texture drawing lands with the render batch).
 fn clear_color_for(scene: pvz_app::scene::Scene) -> wgpu::Color {
     match scene {
-        pvz_app::scene::Scene::Title => wgpu::Color { r: 0.05, g: 0.05, b: 0.10, a: 1.0 },
-        pvz_app::scene::Scene::Selector => wgpu::Color { r: 0.15, g: 0.10, b: 0.05, a: 1.0 },
-        pvz_app::scene::Scene::LevelIntro | pvz_app::scene::Scene::SeedChoosing => {
-            wgpu::Color { r: 0.55, g: 0.75, b: 0.35, a: 1.0 }
-        }
-        pvz_app::scene::Scene::Playing => wgpu::Color { r: 0.45, g: 0.70, b: 0.30, a: 1.0 },
-        pvz_app::scene::Scene::Overlay(_) => wgpu::Color { r: 0.10, g: 0.10, b: 0.12, a: 1.0 },
+        pvz_app::scene::Scene::Title => wgpu::Color {
+            r: 0.05,
+            g: 0.05,
+            b: 0.10,
+            a: 1.0,
+        },
+        pvz_app::scene::Scene::Selector => wgpu::Color {
+            r: 0.15,
+            g: 0.10,
+            b: 0.05,
+            a: 1.0,
+        },
+        pvz_app::scene::Scene::LevelIntro | pvz_app::scene::Scene::SeedChoosing => wgpu::Color {
+            r: 0.55,
+            g: 0.75,
+            b: 0.35,
+            a: 1.0,
+        },
+        pvz_app::scene::Scene::Playing => wgpu::Color {
+            r: 0.45,
+            g: 0.70,
+            b: 0.30,
+            a: 1.0,
+        },
+        pvz_app::scene::Scene::Overlay(_) => wgpu::Color {
+            r: 0.10,
+            g: 0.10,
+            b: 0.12,
+            a: 1.0,
+        },
     }
-}
-
-/// The parsed command line. // ref: the C++ -resdir/-savedir switches
-struct Args {
-    pak: Option<PathBuf>,
-    /// ref: -savedir <path> overrides the OS app-data folder
-    savedir: Option<PathBuf>,
-}
-
-fn parse_args() -> Args {
-    let mut args = std::env::args().skip(1);
-    let mut pak = None;
-    let mut savedir = None;
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "-pak" => pak = args.next().map(PathBuf::from),
-            "-savedir" => savedir = args.next().map(PathBuf::from),
-            other => {
-                if let Some(path) = other.strip_prefix("-savedir=") {
-                    savedir = Some(PathBuf::from(path));
-                } else if other.to_ascii_lowercase().ends_with(".pak") {
-                    pak = Some(PathBuf::from(other));
-                }
-            }
-        }
-    }
-    Args { pak, savedir }
 }
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
-    let args = parse_args();
-    let pak = args.pak.or_else(|| {
+    // ref: SexyAppBase::DoParseCmdLine (3202-3242) -- an unknown switch is fatal.
+    let options = pvz_app::cli::parse_args(std::env::args().skip(1))
+        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+
+    let pak = options.pak.clone().or_else(|| {
         // default: main.pak in the current directory (repo layout)
         let cand = PathBuf::from("main.pak");
         cand.is_file().then_some(cand)
@@ -625,9 +767,9 @@ fn main() -> Result<()> {
         tracing::info!("no main.pak found; window will stay on the clear color");
     }
 
-    // ref: SexyAppBase::ReadFromRegistry (1319-1360) — the settings load before
+    // ref: SexyAppBase::ReadFromRegistry (1319-1360) -- the settings load before
     // the window exists so the saved size/position/vsync apply immediately.
-    let data_dir = pvz_app::paths::app_data_dir(args.savedir.as_deref());
+    let data_dir = pvz_app::paths::app_data_dir(options.save_dir.as_deref());
     // The C++ only enables persistence when the properties define RegistryKey;
     // this port defaults it on (see pvz_app::paths' module docs).
     let registry_key = if std::env::var_os("PVZ_DISABLE_SETTINGS").is_some() {
@@ -645,10 +787,24 @@ fn main() -> Result<()> {
         "settings loaded"
     );
 
-    let mut app = App::new(pak, settings, data_dir)?;
+    // ref: DoParseCmdLine (3226-3241) -- the demo file is resolved only after
+    // every switch is parsed, and a -play with no recordings is fatal.
+    let demo_mode = pvz_app::demo::resolve_mode(
+        &options,
+        &pvz_app::demo::list_demo_dir(&data_dir),
+        &data_dir,
+        pvz_app::demo::demo_date_from_env(),
+    )
+    .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    if demo_mode != pvz_app::demo::SessionMode::Off {
+        tracing::info!(?demo_mode, "demo session");
+    }
+
+    let mut app = App::new(pak, settings, data_dir.clone(), demo_mode)?;
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     // ref: SexyAppBase::PreTerminate + the exit path both call WriteToRegistry
     app.persist_settings();
+    app.persist_demo(&data_dir)?;
     Ok(())
 }

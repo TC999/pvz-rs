@@ -45,10 +45,7 @@ pub enum Scene {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {
     Store,
-    Almanac {
-        seed: SeedType,
-        zombie: i32,
-    },
+    Almanac { seed: SeedType, zombie: i32 },
     Options,
     ZenGarden,
 }
@@ -111,7 +108,10 @@ impl AppSession {
             &AppFacts {
                 is_ice_demo: false,
                 is_trial_stage_locked: trial_locked,
-                has_finished_adventure: player.as_ref().map(|p| p.finished_adventure > 0).unwrap_or(false),
+                has_finished_adventure: player
+                    .as_ref()
+                    .map(|p| p.finished_adventure > 0)
+                    .unwrap_or(false),
                 unlock_selector_cheat: cheat_keys,
             },
         );
@@ -138,7 +138,11 @@ impl AppSession {
             &AppFacts {
                 is_ice_demo: false,
                 is_trial_stage_locked: self.trial_locked,
-                has_finished_adventure: self.player.as_ref().map(|p| p.finished_adventure > 0).unwrap_or(false),
+                has_finished_adventure: self
+                    .player
+                    .as_ref()
+                    .map(|p| p.finished_adventure > 0)
+                    .unwrap_or(false),
                 unlock_selector_cheat: self.cheat_keys,
             },
         );
@@ -152,7 +156,11 @@ impl AppSession {
         let background = background_for_level(self.level);
         let mut board = Board::new(background, self.game_mode);
         board.base.level = self.level;
-        let finished = self.player.as_ref().map(|p| p.finished_adventure > 0).unwrap_or(false);
+        let finished = self
+            .player
+            .as_ref()
+            .map(|p| p.finished_adventure > 0)
+            .unwrap_or(false);
         let facts = IntroFacts {
             board: &board,
             finished_adventure: finished,
@@ -223,7 +231,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 return;
             };
             cutscene.board_update_counter += 1;
-            let finished = session.player.as_ref().map(|p| p.finished_adventure > 0).unwrap_or(false);
+            let finished = session
+                .player
+                .as_ref()
+                .map(|p| p.finished_adventure > 0)
+                .unwrap_or(false);
             let in_shovel = false; // the shovel tutorial is M6
             let upsell = false;
             cutscene.update(board, finished, in_shovel, upsell, &mut Vec::new());
@@ -307,7 +319,11 @@ pub enum SceneEvent {
 /// ref: GameSelector::ClickedAdventure (rewritten) -- the selector's
 /// adventure click with the trial-reset + zen-tutorial gates.
 pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<SceneEvent>) -> bool {
-    let finished = session.player.as_ref().map(|p| p.finished_adventure > 0).unwrap_or(false);
+    let finished = session
+        .player
+        .as_ref()
+        .map(|p| p.finished_adventure > 0)
+        .unwrap_or(false);
     let app = AppFacts {
         is_ice_demo: false,
         is_trial_stage_locked: session.trial_locked,
@@ -323,7 +339,10 @@ pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<Sce
         events.push(SceneEvent::PersistProfile);
     }
     // ref: 259 -- the zen tutorial gate (level 45+ with no potted plants)
-    if pvz_ui::selector::SelectorState::should_do_zen_tutorial_before_adventure(session.player.as_ref(), &app) {
+    if pvz_ui::selector::SelectorState::should_do_zen_tutorial_before_adventure(
+        session.player.as_ref(),
+        &app,
+    ) {
         session.scene = Scene::Overlay(OverlayKind::ZenGarden);
         return true;
     }

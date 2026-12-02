@@ -129,14 +129,24 @@ impl BitWriter {
 
 /// The read side of `Buffer`.
 /// // ref: mData / mReadBitPos
+///
+/// The bytes are owned so a player can outlive the buffer it was parsed from
+/// (the app keeps one playback cursor across the whole frame loop).
 #[derive(Debug, Clone)]
-pub struct BitReader<'a> {
-    data: &'a [u8],
+pub struct BitReader {
+    data: Vec<u8>,
     bit_pos: usize,
 }
 
-impl<'a> BitReader<'a> {
-    pub fn new(data: &'a [u8]) -> Self {
+impl BitReader {
+    pub fn new(data: &[u8]) -> Self {
+        Self {
+            data: data.to_vec(),
+            bit_pos: 0,
+        }
+    }
+
+    pub fn from_vec(data: Vec<u8>) -> Self {
         Self { data, bit_pos: 0 }
     }
 
@@ -596,7 +606,7 @@ pub enum GameLogicCommand {
 /// ref: PrepareDemoCommand (2021-2045) — the tick delta and the header.
 ///
 /// Returns `(tick_delta, is_short, command_num, header_bit_pos)`.
-fn read_command_header(reader: &mut BitReader<'_>) -> (u32, bool, i32, usize) {
+fn read_command_header(reader: &mut BitReader) -> (u32, bool, i32, usize) {
     let header_bit_pos = reader.bit_pos();
     let delta = reader.read_num_bits(4, false) as u32;
     let is_short = reader.read_num_bits(1, false) == 1;
@@ -610,8 +620,8 @@ fn read_command_header(reader: &mut BitReader<'_>) -> (u32, bool, i32, usize) {
 
 /// The playback cursor. // ref: the mDemo* read fields of SexyAppBase
 #[derive(Debug, Clone)]
-pub struct DemoPlayer<'a> {
-    reader: BitReader<'a>,
+pub struct DemoPlayer {
+    reader: BitReader,
     /// ref: mLastDemoUpdateCnt
     pub last_demo_update_count: u32,
     /// ref: mUpdateCount
@@ -628,10 +638,25 @@ pub struct DemoPlayer<'a> {
     pending_header: Option<usize>,
 }
 
-impl<'a> DemoPlayer<'a> {
-    pub fn new(data: &'a [u8]) -> Self {
+impl DemoPlayer {
+    pub fn new(data: &[u8]) -> Self {
         Self {
             reader: BitReader::new(data),
+            last_demo_update_count: 0,
+            update_count: 0,
+            last_mouse_x: 0,
+            last_mouse_y: 0,
+            queued_since: 0,
+            command_queued: false,
+            needs_command: true,
+            pending_header: None,
+        }
+    }
+
+    /// Playback from an owned stream (the app's parsed `.dmo`).
+    pub fn from_bytes(data: Vec<u8>) -> Self {
+        Self {
+            reader: BitReader::from_vec(data),
             last_demo_update_count: 0,
             update_count: 0,
             last_mouse_x: 0,
@@ -1003,29 +1028,93 @@ pub fn is_stamped_demo_file_name(prefix: &str, name: &str) -> bool {
     suffix.is_empty() || (suffix.starts_with('-') && digits(&suffix[1..]))
 }
 
-/// ref: the retention sweep (672-680): keep the newest `limit` stamped files.
-/// `files` is the directory listing; the returned list is the ones to delete.
-pub fn demo_files_to_prune(prefix: &str, files: &[String], limit: u32) -> Vec<String> {
-    if limit == 0 {
-        return Vec::new();
+/// ref: the reserved automatic name (626-680) -- `<prefix>-YYYYMMDD-HHMMSS[-N].dmo`.
+///
+/// The clock is a parameter: `pvz-core` never reads the system time, exactly
+/// like the save tail helpers.
+pub fn automatic_demo_file_name(prefix: &str, date: DemoDate, ordinal: i32) -> String {
+    let mut name = format!(
+        "{prefix}-{:04}{:02}{:02}-{:02}{:02}{:02}",
+        date.year, date.month, date.day, date.hour, date.minute, date.second
+    );
+    if ordinal > 0 {
+        name.push_str(&format!("-{ordinal}"));
     }
-    let mut stamped: Vec<&String> = files
+    name.push_str(".dmo");
+    name
+}
+
+/// The broken-down local clock the automatic name needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DemoDate {
+    /// full year (2026, not 126) -- the C++ formats tm_year + 1900
+    pub year: i32,
+    /// ref: tm_mon is 0-based; this is the 1-based month the name uses
+    pub month: i32,
+    /// ref: tm_mday is already 1-based
+    pub day: i32,
+    pub hour: i32,
+    pub minute: i32,
+    pub second: i32,
+}
+
+impl DemoDate {
+    /// ref: 616-624 -- the sort key of the stamped name is its leading
+    /// `YYYYMMDD-HHMMSS` text, so the components simply become a comparable
+    /// tuple.
+    pub fn stamp(&self) -> (i32, i32, i32, i32, i32, i32) {
+        (self.year, self.month, self.day, self.hour, self.minute, self.second)
+    }
+}
+
+/// ref: `FindDemoFiles(prefix, stampedOnly)` (601-624)
+///
+/// Keeps the names that start with `<prefix>-` and end in `.dmo`,
+/// then sorts oldest first. The C++ sort key is `(theLeadingStampText,
+/// name.size(), name)` where the leading text is the first `prefix.size() + 16`
+/// characters -- for a stamped name that is exactly the `YYYYMMDD-HHMMSS`
+/// prefix, so the order is chronological and suffixed files (`-1`, `-2`, ...)
+/// follow their base name.
+pub fn find_demo_files(prefix: &str, names: &[String], stamped_only: bool) -> Vec<String> {
+    let filter = format!("{prefix}-");
+    let mut found: Vec<&String> = names
         .iter()
-        .filter(|name| is_stamped_demo_file_name(prefix, name))
+        .filter(|name| name.starts_with(&filter) && name.ends_with(".dmo"))
+        .filter(|name| !stamped_only || is_stamped_demo_file_name(prefix, name))
         .collect();
-    // ref: 617-622 -- the sort key is (stamp, name length, name)
-    stamped.sort_by(|a, b| {
-        let key = |name: &str| {
-            let stamp_len = prefix.len() + 16;
-            (
-                name[..stamp_len].to_string(),
-                name.len(),
-                (*name).to_string(),
-            )
+
+    // ref: 617-622 -- the key is (leading YYYYMMDD-HHMMSS) as one string, then
+    // the name length, then the name itself.
+    found.sort_by(|a, b| {
+        let key = |name: &String| {
+            let stamp = name[..name.len().min(prefix.len() + 16)].to_string();
+            (stamp, name.len(), (*name).clone())
         };
         key(a).cmp(&key(b))
     });
-    stamped.into_iter().skip(limit as usize).cloned().collect()
+    found.into_iter().cloned().collect()
+}
+
+/// ref: the retention sweep (672-680) — `FindDemoFiles(prefix, true)` returns
+/// the stamped names in **ascending** (oldest-first) order and the loop deletes
+/// from index `limit` onward.
+///
+/// Quirk kept verbatim: with an ascending list the deleted tail is the *newest*
+/// recordings, so the C++ keeps the `limit` oldest files and throws away the
+/// fresh ones it just wrote. This function therefore returns the names to
+/// delete, and those come out newest-first. Renaming it to say "keep newest"
+/// would be a behaviour change, not a cleanup (AGENTS.md 9).
+pub fn demo_files_to_prune(prefix: &str, files: &[String], limit: u32) -> Vec<String> {
+    if limit == 0 {
+        // ref: 672 -- a zero limit means never prune
+        return Vec::new();
+    }
+    // ref: 674-678 -- FindDemoFiles(prefix, trueRev), then drop the first
+    // `limit` entries, which are the ones to keep
+    find_demo_files(prefix, files, true)
+        .into_iter()
+        .skip(limit as usize)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1400,7 +1489,55 @@ mod tests {
     }
 
     #[test]
-    fn the_retention_sweep_keeps_the_newest_stamped_files() {
+    fn the_automatic_name_is_the_cpp_stamp() {
+        let date = DemoDate {
+            year: 2026,
+            month: 12,
+            day: 2,
+            hour: 8,
+            minute: 27,
+            second: 5,
+        };
+        assert_eq!(automatic_demo_file_name("sexyapp", date, 0), "sexyapp-20261202-082705.dmo");
+        assert_eq!(
+            automatic_demo_file_name("sexyapp", date, 3),
+            "sexyapp-20261202-082705-3.dmo"
+        );
+
+        assert!(is_stamped_demo_file_name(
+            "sexyapp",
+            &automatic_demo_file_name("sexyapp", date, 0)
+        ));
+        assert!(is_stamped_demo_file_name(
+            "sexyapp",
+            &automatic_demo_file_name("sexyapp", date, 12)
+        ));
+    }
+
+    #[test]
+    fn find_demo_files_sorts_oldest_first_and_skips_manuals() {
+        let names = [
+            "sexyapp-20260103-120000.dmo".to_string(),
+            "manual.dmo".to_string(),
+            "sexyapp-20260101-120000.dmo".to_string(),
+            "sexyapp-20260102-120000.dmo".to_string(),
+        ];
+        let found = find_demo_files("sexyapp", &names, false);
+        assert_eq!(
+            found,
+            vec![
+                "sexyapp-20260101-120000.dmo".to_string(),
+                "sexyapp-20260102-120000.dmo".to_string(),
+                "sexyapp-20260103-120000.dmo".to_string(),
+            ]
+        );
+
+        // stamped-only skips the manual name
+        assert!(find_demo_files("sexyapp", &names, true).len() == 3);
+    }
+
+    #[test]
+    fn the_retention_sweep_deletes_the_newest_and_keeps_the_oldest() {
         let files = vec![
             "sexyapp-20260101-120000.dmo".to_string(),
             "sexyapp-20260102-120000.dmo".to_string(),
@@ -1408,6 +1545,7 @@ mod tests {
             "manual.dmo".to_string(),
         ];
         let pruned = demo_files_to_prune("sexyapp", &files, 2);
+        // the C++ deletes the *tail* of the ascending list, i.e. the newest
         assert_eq!(pruned, vec!["sexyapp-20260103-120000.dmo".to_string()]);
         // a zero limit disables pruning
         assert!(demo_files_to_prune("sexyapp", &files, 0).is_empty());

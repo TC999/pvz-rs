@@ -18,6 +18,7 @@ pvz-core = { path = "../pvz-core" }
 pvz-ui = { path = "../pvz-ui" }
 pvz-reanim.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 bytemuck.workspace = true
 tracing.workspace = true
 tracing-subscriber = "0.3"

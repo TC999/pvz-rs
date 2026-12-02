@@ -1427,6 +1427,7 @@ dependencies = [
  "pvz-core",
  "pvz-reanim",
  "pvz-ui",
+ "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
  "wgpu",
