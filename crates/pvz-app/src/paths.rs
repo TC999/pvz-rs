@@ -59,6 +59,84 @@ pub fn app_data_dir(savedir: Option<&Path>) -> PathBuf {
     PathBuf::from("savedata")
 }
 
+/// The resource (read-only) folder: where `main.pak` and `properties/` live.
+///
+/// ref: SexyAppBase::Init (3364-3370) — the C++ first tries to chdir into
+/// `mResourceDir` and falls back to an explicit resource folder when that
+/// fails. A process-wide chdir is a poor fit for a Rust app (it breaks other
+/// threads and relative paths), so the port always uses the explicit form:
+/// every resource path is resolved against the returned folder.
+///
+/// Order: `-resdir` wins; otherwise the executable's directory (which is what
+/// the README promises: "launch the binary from any working directory");
+/// otherwise the current directory.
+pub fn resource_dir(explicit: Option<&Path>) -> PathBuf {
+    if let Some(dir) = explicit {
+        return dir.to_path_buf();
+    }
+    // ref: SDL_GetBasePath's role — the directory holding the executable
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            return parent.to_path_buf();
+        }
+    }
+    PathBuf::from(".")
+}
+
+/// ref: Sexy::GetResourcePath (Common.cpp:143-146) — `gResourceFolder / rel`.
+pub fn resource_path(dir: &Path, relative: &str) -> PathBuf {
+    dir.join(relative.replace('\\', "/"))
+}
+
+/// Load the properties tables in the C++ order.
+///
+/// ref: LawnApp::LawnApp (1643-1646) — `default.xml`, then `Layout.xml`, then
+/// `pvz-portable.xml`. Each file is merged over the previous ones, so the last
+/// one wins; that is the override mechanism AGENTS.md 5.5 protects.
+///
+/// A missing file is not an error (`required=false` in the C++): a checkout
+/// without `properties/` still boots, it just has no strings.
+///
+/// The files are read from the resource folder first, then from the pak. The
+/// C++ reads them through the pak virtual filesystem, and a bare checkout keeps
+/// them on disk, so both spellings have to work.
+pub fn load_properties(
+    dir: &Path,
+    pak: Option<&mut pvz_asset::PakInterface>,
+) -> pvz_asset::properties::Properties {
+    const FILES: [&str; 3] = [
+        "properties/default.xml",
+        "properties/Layout.xml",
+        "properties/pvz-portable.xml",
+    ];
+
+    let mut merged = pvz_asset::properties::Properties::new();
+    let mut pak = pak;
+    for file in FILES {
+        let bytes = std::fs::read(resource_path(dir, file))
+            .ok()
+            .or_else(|| pak.as_deref_mut().and_then(|pak| pak.read(file)));
+        let Some(bytes) = bytes else {
+            continue;
+        };
+        match pvz_asset::properties::parse_properties(&bytes) {
+            Ok(props) => merged.merge(&props),
+            // ref: a failed LoadProperties leaves the earlier values in place
+            Err(err) => tracing::warn!(file, %err, "properties file rejected"),
+        }
+    }
+    merged
+}
+/// Find `main.pak`, mirroring the C++ lookup order.
+///
+/// The C++ has a single resource folder, so this is just the one candidate.
+/// The port additionally accepts a `.pak` path on the command line (see
+/// [`crate::cli`]), which is how a checkout is launched without `-resdir`.
+pub fn find_pak(dir: &Path) -> Option<PathBuf> {
+    let candidate = resource_path(dir, "main.pak");
+    candidate.is_file().then_some(candidate)
+}
+
 /// The full path of one app-data file.
 pub fn app_data_path(dir: &Path, relative: &str) -> PathBuf {
     dir.join(relative.replace('\\', "/"))
@@ -97,6 +175,77 @@ pub fn save_settings(dir: &Path, settings: &Settings) -> std::io::Result<usize> 
 mod tests {
     use super::*;
 
+    #[test]
+    fn properties_load_in_override_order_from_disk() {
+        let dir = std::env::temp_dir().join("pvz-rs-properties");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("properties")).unwrap();
+        std::fs::write(
+            dir.join("properties/default.xml"),
+            b"<Properties><String id=\"A\">default</String><String id=\"B\">keep</String></Properties>",
+        )
+        .unwrap();
+        // pvz-portable.xml overrides A only
+        std::fs::write(
+            dir.join("properties/pvz-portable.xml"),
+            b"<Properties><String id=\"A\">override</String></Properties>",
+        )
+        .unwrap();
+
+        let props = load_properties(&dir, None);
+        assert_eq!(props.get_string("A", ""), "override");
+        assert_eq!(props.get_string("B", ""), "keep");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_properties_folder_still_boots() {
+        let dir = std::env::temp_dir().join("pvz-rs-properties-empty");
+        let _ = std::fs::remove_dir_all(&dir);
+        let props = load_properties(&dir, None);
+        assert!(props.strings.is_empty());
+        assert_eq!(props.get_string("ANY", "fallback"), "fallback");
+    }
+    #[test]
+    fn resdir_wins_over_the_executable_folder() {
+        let dir = resource_dir(Some(Path::new("D:/game")));
+        assert_eq!(dir, PathBuf::from("D:/game"));
+
+        // without -resdir the executable's folder is used, and it is never
+        // empty even when current_exe fails.
+        let default = resource_dir(None);
+        assert!(!default.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn resource_paths_join_like_the_cpp() {
+        let dir = Path::new("res");
+        assert_eq!(
+            resource_path(dir, "main.pak"),
+            PathBuf::from("res/main.pak")
+        );
+        // the C++ spells Windows separators in some relative names
+        assert_eq!(
+            resource_path(dir, "properties\\default.xml"),
+            PathBuf::from("res/properties/default.xml")
+        );
+    }
+
+    #[test]
+    fn find_pak_only_reports_an_existing_file() {
+        let temp = std::env::temp_dir().join("pvz-rs-find-pak");
+        let _ = std::fs::remove_dir_all(&temp);
+        assert!(find_pak(&temp).is_none(), "a missing folder has no pak");
+
+        std::fs::create_dir_all(&temp).unwrap();
+        assert!(find_pak(&temp).is_none());
+
+        std::fs::write(temp.join("main.pak"), b"x").unwrap();
+        assert_eq!(find_pak(&temp), Some(temp.join("main.pak")));
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
     #[test]
     fn savedir_overrides_the_default_folder() {
         let dir = app_data_dir(Some(Path::new("D:/saves")));

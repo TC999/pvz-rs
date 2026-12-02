@@ -756,16 +756,35 @@ fn main() -> Result<()> {
     let options = pvz_app::cli::parse_args(std::env::args().skip(1))
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;
 
-    let pak = options.pak.clone().or_else(|| {
-        // default: main.pak in the current directory (repo layout)
-        let cand = PathBuf::from("main.pak");
-        cand.is_file().then_some(cand)
-    });
+    // ref: SexyAppBase::Init (3364-3370) -- the resource folder locates
+    // main.pak and properties/. -resdir wins, then the executable's folder.
+    // A bare .pak switch overrides just the file.
+    let res_dir = pvz_app::paths::resource_dir(options.resource_dir.as_deref());
+    let pak = options
+        .pak
+        .clone()
+        .or_else(|| pvz_app::paths::find_pak(&res_dir));
     if let Some(p) = &pak {
-        tracing::info!(pak = %p.display(), "using pak");
+        tracing::info!(pak = %p.display(), resdir = %res_dir.display(), "using pak");
     } else {
-        tracing::info!("no main.pak found; window will stay on the clear color");
+        tracing::warn!(
+            resdir = %res_dir.display(),
+            "no main.pak found; window will stay on the clear color"
+        );
     }
+
+    // ref: LawnApp::LawnApp (1643-1646) -- default.xml, Layout.xml, then the
+    // pvz-portable.xml override, all merged in that order.
+    let mut pak_reader = pak.as_ref().and_then(|path| {
+        let mut interface = pvz_asset::PakInterface::new();
+        interface.add_pak_file(path).ok().map(|_| interface)
+    });
+    let properties = pvz_app::paths::load_properties(&res_dir, pak_reader.as_mut());
+    tracing::info!(
+        strings = properties.strings.len(),
+        integers = properties.integers.len(),
+        "properties loaded"
+    );
 
     // ref: SexyAppBase::ReadFromRegistry (1319-1360) -- the settings load before
     // the window exists so the saved size/position/vsync apply immediately.

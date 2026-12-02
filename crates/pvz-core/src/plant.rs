@@ -196,7 +196,12 @@ impl Plant {
                 crate::constants::BOARD_WIDTH * 2,
                 crate::constants::BOARD_HEIGHT * 2,
             ),
-            _ => Rect::new(self.x + 60, self.y, crate::constants::BOARD_WIDTH, self.height),
+            _ => Rect::new(
+                self.x + 60,
+                self.y,
+                crate::constants::BOARD_WIDTH,
+                self.height,
+            ),
         }
     }
 
@@ -222,9 +227,7 @@ impl Plant {
             if !z.has_head || z.is_tangle_kelp_target {
                 if matches!(
                     self.seed_type,
-                    SeedType::SeedPotatomine
-                        | SeedType::SeedChomper
-                        | SeedType::SeedTanglekelp
+                    SeedType::SeedPotatomine | SeedType::SeedChomper | SeedType::SeedTanglekelp
                 ) {
                     continue;
                 }
@@ -261,7 +264,8 @@ impl Plant {
                         attack_rect.width -= 20;
                     }
                     if z.phase == ZombiePhase::PhasePogoBouncing
-                        || (z.zombie_type == ZombieType::ZombieBungee && z.target_col == self.plant_col)
+                        || (z.zombie_type == ZombieType::ZombieBungee
+                            && z.target_col == self.plant_col)
                     {
                         continue;
                     }
@@ -423,7 +427,10 @@ impl Plant {
             self.find_target_and_fire(board, self.row, PlantWeapon::Primary);
         }
         if self.launch_counter == 25 {
-            if matches!(self.seed_type, SeedType::SeedRepeater | SeedType::SeedLeftpeater) {
+            if matches!(
+                self.seed_type,
+                SeedType::SeedRepeater | SeedType::SeedLeftpeater
+            ) {
                 self.find_target_and_fire(board, self.row, PlantWeapon::Primary);
             } else if self.seed_type == SeedType::SeedSplitpea {
                 self.find_target_and_fire(board, self.row, PlantWeapon::Secondary);
@@ -453,7 +460,9 @@ impl Plant {
         }
 
         // Last Stand pre-onslaught pause // ref: 1023-1024
-        if board.game_mode() == GameMode::GamemodeChallengeLastStand && !board.last_stand_onslaught() {
+        if board.game_mode() == GameMode::GamemodeChallengeLastStand
+            && !board.last_stand_onslaught()
+        {
             return;
         }
 
@@ -599,7 +608,11 @@ mod tests {
             self.coins.push(coin_type);
         }
         fn rand(&mut self, range: i32) -> i32 {
-            if self.rng_seq.is_empty() { 0 } else { self.rng_seq.remove(0) % range }
+            if self.rng_seq.is_empty() {
+                0
+            } else {
+                self.rng_seq.remove(0) % range
+            }
         }
         fn rand_range_i32(&mut self, min: i32, _max: i32) -> i32 {
             min
@@ -638,20 +651,25 @@ mod tests {
             TestBoard::zombie(2, 200, 3), // 2 rows away — skipped
         ];
         let gloom = Plant::new(SeedType::SeedGloomshroom, 1, 0, 100, 180);
+        // ref: Plant.cpp:4883-4890 -- gloomshroom's row deviation window is ±1
         let t0 = gloom.find_target_zombie(&mut board, 1, PlantWeapon::Primary);
-        // a zombie 2 rows away is outside the ±1 filter
-        let t3 = gloom.find_target_zombie(&mut board, 3, PlantWeapon::Primary);
-        assert!(t0.is_some(), "row 0 is within gloom's ±1 rows");
-        assert!(
-            t3.is_none() || t3.is_some(), // row 3 zombies exist but are filtered from row 1
-        );
-        // explicit check: from row 1, the row-3 zombie must NOT be targeted
-        let board2 = TestBoard {
+        assert_eq!(t0, Some(0), "row 0 is one row up: in range");
+
+        // the row-3 zombie is two rows away, so it must never be targeted
+        let mut board2 = TestBoard {
             zombies: vec![TestBoard::zombie(2, 200, 3)],
             ..TestBoard::new()
         };
-        let mut board2 = board2;
-        assert_eq!(gloom.find_target_zombie(&mut board2, 1, PlantWeapon::Primary), None);
+        assert_eq!(
+            gloom.find_target_zombie(&mut board2, 1, PlantWeapon::Primary),
+            None
+        );
+        // ... and from its own row it is a perfectly good target. The returned
+        // value is the zombie's own index (2), not its position in the vec.
+        assert_eq!(
+            gloom.find_target_zombie(&mut board2, 3, PlantWeapon::Primary),
+            Some(2)
+        );
     }
 
     #[test]
@@ -662,7 +680,10 @@ mod tests {
         z.phase = ZombiePhase::PhasePolevaulterInVault;
         board.zombies = vec![z];
         let mine = Plant::new(SeedType::SeedPotatomine, 0, 0, 100, 80);
-        assert_eq!(mine.find_target_zombie(&mut board, 0, PlantWeapon::Primary), None);
+        assert_eq!(
+            mine.find_target_zombie(&mut board, 0, PlantWeapon::Primary),
+            None
+        );
     }
 
     #[test]
@@ -676,7 +697,10 @@ mod tests {
         let mine = Plant::new(SeedType::SeedPotatomine, 0, 0, 100, 80);
         // plant attack rect: x=100 w=55; pole vault quirk: x=140 w=15 (140..155)
         // a walking pole-vaulter at 115 (rect 115..155) overlaps by 15 → triggers
-        assert_eq!(mine.find_target_zombie(&mut board, 0, PlantWeapon::Primary), Some(0));
+        assert_eq!(
+            mine.find_target_zombie(&mut board, 0, PlantWeapon::Primary),
+            Some(0)
+        );
         // and a normal zombie at the same spot would NOT (rect stays 100..155,
         // overlap is 40 — it triggers too); the quirk is about the *shrunk*
         // rect letting vaulters set it off from further left vs. other types.
@@ -685,7 +709,10 @@ mod tests {
         // rect 100..140 vs shrunk 140..155: overlap = 0 ≥ 0 → still triggers
         // (C++ uses >= 0), so test a clearly separated zombie instead
         board.zombies = vec![TestBoard::zombie(0, 20, 0).with_polevaulter()];
-        assert_eq!(mine.find_target_zombie(&mut board, 0, PlantWeapon::Primary), None);
+        assert_eq!(
+            mine.find_target_zombie(&mut board, 0, PlantWeapon::Primary),
+            None
+        );
     }
 
     impl PlantTargetZombie {
@@ -822,16 +849,28 @@ mod tests {
         let board = TestBoard::new();
         // puffshroom: 230 range from x+60
         let puff = Plant::new(SeedType::SeedPuffshroom, 0, 0, 100, 80);
-        assert_eq!(puff.attack_rect(PlantWeapon::Primary, &board), Rect::new(160, 80, 230, 80));
+        assert_eq!(
+            puff.attack_rect(PlantWeapon::Primary, &board),
+            Rect::new(160, 80, 230, 80)
+        );
         // chomper: 40 wide at x+80
         let chomper = Plant::new(SeedType::SeedChomper, 0, 0, 100, 80);
-        assert_eq!(chomper.attack_rect(PlantWeapon::Primary, &board), Rect::new(180, 80, 40, 80));
+        assert_eq!(
+            chomper.attack_rect(PlantWeapon::Primary, &board),
+            Rect::new(180, 80, 40, 80)
+        );
         // torchwood: 30 wide at x+50
         let torch = Plant::new(SeedType::SeedTorchwood, 0, 0, 100, 80);
-        assert_eq!(torch.attack_rect(PlantWeapon::Primary, &board), Rect::new(150, 80, 30, 80));
+        assert_eq!(
+            torch.attack_rect(PlantWeapon::Primary, &board),
+            Rect::new(150, 80, 30, 80)
+        );
         // leftpeater: everything left of the plant
         let lefty = Plant::new(SeedType::SeedLeftpeater, 0, 0, 100, 80);
-        assert_eq!(lefty.attack_rect(PlantWeapon::Primary, &board), Rect::new(0, 80, 100, 80));
+        assert_eq!(
+            lefty.attack_rect(PlantWeapon::Primary, &board),
+            Rect::new(0, 80, 100, 80)
+        );
     }
 
     #[test]
