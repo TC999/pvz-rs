@@ -1,7 +1,8 @@
 //! Game constants. // ref: src/GameConstants.h (full transcription)
 
-/// ref: PI
-pub const PI: f64 = 3.141592653589793;
+/// ref: PI (GameConstants.h) -- the literal is exactly `std::f64::consts::PI`,
+/// so the constant is aliased rather than respelled (clippy::approx_constant).
+pub const PI: f64 = std::f64::consts::PI;
 
 // Constants
 pub const BOARD_WIDTH: i32 = 800;

@@ -793,7 +793,7 @@ fn main() -> Result<()> {
         &options,
         &pvz_app::demo::list_demo_dir(&data_dir),
         &data_dir,
-        pvz_app::demo::demo_date_from_env(),
+        pvz_app::demo::now_demo_date(),
     )
     .map_err(|err| anyhow::anyhow!(err.to_string()))?;
     if demo_mode != pvz_app::demo::SessionMode::Off {

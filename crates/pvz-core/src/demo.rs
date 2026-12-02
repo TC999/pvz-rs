@@ -1063,8 +1063,60 @@ impl DemoDate {
     /// `YYYYMMDD-HHMMSS` text, so the components simply become a comparable
     /// tuple.
     pub fn stamp(&self) -> (i32, i32, i32, i32, i32, i32) {
-        (self.year, self.month, self.day, self.hour, self.minute, self.second)
+        (
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+        )
     }
+
+    /// Break a Unix timestamp into calendar fields.
+    ///
+    /// `utc_offset_seconds` is the local time's offset from UTC, so passing
+    /// `+08:00` (28800) yields Hong Kong wall-clock fields. The conversion is
+    /// the standard days-from-civil algorithm (Howard Hinnant's `civil_from_days`),
+    /// which is exact for every date the game can produce and needs no crate.
+    ///
+    /// ref: the C++ calls `localtime` and formats `tm_year + 1900`, `tm_mon + 1`
+    /// and `tm_mday` (3175-3179) -- this is the same result without the libc
+    /// dependency, so the name is reproducible under test.
+    pub fn from_unix_seconds(unix_seconds: i64, utc_offset_seconds: i32) -> Self {
+        let local = unix_seconds + utc_offset_seconds as i64;
+        // days since 1970-01-01, floor division so pre-epoch stamps stay correct
+        let days = local.div_euclid(86_400);
+        let seconds_of_day = local.rem_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        Self {
+            year,
+            month,
+            day,
+            hour: (seconds_of_day / 3600) as i32,
+            minute: ((seconds_of_day % 3600) / 60) as i32,
+            second: (seconds_of_day % 60) as i32,
+        }
+    }
+}
+
+/// Days-since-1970 to (year, month, day).
+///
+/// Hinnant's algorithm: shift the epoch to 0000-03-01 so leap days land at the
+/// end of the cycle, then undo the shift. Valid for the whole i64 range the
+/// intermediate arithmetic does not overflow.
+fn civil_from_days(days: i64) -> (i32, i32, i32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11], March-based
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    (year as i32, m as i32, d as i32)
 }
 
 /// ref: `FindDemoFiles(prefix, stampedOnly)` (601-624)
@@ -1489,6 +1541,76 @@ mod tests {
     }
 
     #[test]
+    fn unix_seconds_break_into_utc_fields() {
+        // 2026-12-02T00:00:00Z
+        let date = DemoDate::from_unix_seconds(1_796_169_600, 0);
+        assert_eq!((date.year, date.month, date.day), (2026, 12, 2));
+        assert_eq!((date.hour, date.minute, date.second), (0, 0, 0));
+
+        // the Unix epoch itself
+        let date = DemoDate::from_unix_seconds(0, 0);
+        assert_eq!(
+            (
+                date.year,
+                date.month,
+                date.day,
+                date.hour,
+                date.minute,
+                date.second
+            ),
+            (1970, 1, 1, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn a_local_offset_shifts_the_clock() {
+        // 2026-12-02T00:00:00Z is 08:00 in Hong Kong
+        let utc = DemoDate::from_unix_seconds(1_796_169_600, 0);
+        let hk = DemoDate::from_unix_seconds(1_796_169_600, 8 * 3600);
+        assert_eq!(utc.hour, 0);
+        assert_eq!(hk.hour, 8);
+        assert_eq!((hk.year, hk.month, hk.day), (2026, 12, 2));
+
+        // crossing midnight backwards lands on the previous day
+        let west = DemoDate::from_unix_seconds(1_796_169_600, -8 * 3600);
+        assert_eq!((west.year, west.month, west.day), (2026, 12, 1));
+        assert_eq!(west.hour, 16);
+    }
+
+    #[test]
+    fn leap_days_and_year_ends_round_trip() {
+        // 2024-02-29T12:34:56Z
+        let date = DemoDate::from_unix_seconds(1_709_210_096, 0);
+        assert_eq!((date.year, date.month, date.day), (2024, 2, 29));
+        assert_eq!((date.hour, date.minute, date.second), (12, 34, 56));
+
+        // 1999-12-31T23:59:59Z
+        let date = DemoDate::from_unix_seconds(946_684_799, 0);
+        assert_eq!((date.year, date.month, date.day), (1999, 12, 31));
+        assert_eq!((date.hour, date.minute, date.second), (23, 59, 59));
+
+        // 2000-03-01T00:00:00Z, the first day past the leap day
+        let date = DemoDate::from_unix_seconds(951_868_800, 0);
+        assert_eq!((date.year, date.month, date.day), (2000, 3, 1));
+    }
+
+    #[test]
+    fn pre_epoch_stamps_stay_correct() {
+        // 1969-12-31T23:59:59Z is -1 second
+        let date = DemoDate::from_unix_seconds(-1, 0);
+        assert_eq!((date.year, date.month, date.day), (1969, 12, 31));
+        assert_eq!((date.hour, date.minute, date.second), (23, 59, 59));
+    }
+
+    #[test]
+    fn a_broken_down_date_formats_the_name_the_cpp_writes() {
+        let date = DemoDate::from_unix_seconds(1_796_169_600, 8 * 3600);
+        assert_eq!(
+            automatic_demo_file_name("sexyapp", date, 0),
+            "sexyapp-20261202-080000.dmo"
+        );
+    }
+    #[test]
     fn the_automatic_name_is_the_cpp_stamp() {
         let date = DemoDate {
             year: 2026,
@@ -1498,7 +1620,10 @@ mod tests {
             minute: 27,
             second: 5,
         };
-        assert_eq!(automatic_demo_file_name("sexyapp", date, 0), "sexyapp-20261202-082705.dmo");
+        assert_eq!(
+            automatic_demo_file_name("sexyapp", date, 0),
+            "sexyapp-20261202-082705.dmo"
+        );
         assert_eq!(
             automatic_demo_file_name("sexyapp", date, 3),
             "sexyapp-20261202-082705-3.dmo"

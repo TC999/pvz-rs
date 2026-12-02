@@ -177,43 +177,85 @@ pub fn load_session(path: &Path) -> Result<DemoFile, SessionError> {
     Ok(DemoFile::from_bytes(&bytes)?)
 }
 
-/// The stamp source: `pvz-core` never reads the system clock, so the app takes
-/// takes the stamp from `PVZ_DEMO_STAMP=YYYYMMDD-HHMMSS` when it is set, and
-/// otherwise falls back to a fixed epoch, so a recording never silently claims
-/// a wall-clock time it did not read.
-pub fn demo_date_from_env() -> DemoDate {
-    parse_stamp_env(std::env::var("PVZ_DEMO_STAMP").ok().as_deref())
+/// The wall clock for an automatic recording name.
+///
+/// ref: `GetTimestampedDemoFileName` (3175-3179) calls `time()` + `localtime()`.
+/// The port uses `std::time::SystemTime` for the instant and
+/// [`local_utc_offset_seconds`] for the zone, so the name is the same local
+/// clock the C++ formats.
+pub fn now_demo_date() -> DemoDate {
+    let unix_seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    DemoDate::from_unix_seconds(unix_seconds, local_utc_offset_seconds())
 }
 
-fn parse_stamp_env(value: Option<&str>) -> DemoDate {
-    let fallback = DemoDate {
-        year: 1970,
-        month: 1,
-        day: 1,
-        hour: 0,
-        minute: 0,
-        second: 0,
-    };
-    let Some(text) = value else {
-        return fallback;
-    };
-    let bytes = text.as_bytes();
-    let digits = |range: std::ops::Range<usize>| -> Option<i32> {
-        let slice = text.get(range)?;
-        slice.parse().ok()
-    };
-    // the shape is YYYYMMDD-HHMMSS
-    if text.len() != 15 || bytes[8] != b'-' {
-        return fallback;
+/// The local zone's offset from UTC, in seconds.
+///
+/// `std::time` has no notion of a time zone, so this is the one platform bit
+/// the app layer has to supply. On Windows the offset comes from
+/// `GetTimeZoneInformation`'s bias pair; elsewhere `TZ`'s fixed offset is
+/// honoured when it is spelled as `UTC+HH:MM`/`UTC-HH:MM`, and UTC is the
+/// fallback. The C++ gets the same number from `localtime`, which is why only
+/// the demo file name (never a save format) depends on it.
+#[cfg(windows)]
+pub fn local_utc_offset_seconds() -> i32 {
+    // ref: the C++ localtime consults the same registry-backed zone data.
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: [u16; 16],
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: [u16; 16],
+        daylight_bias: i32,
     }
-    DemoDate {
-        year: digits(0..4).unwrap_or(1970),
-        month: digits(4..6).unwrap_or(1),
-        day: digits(6..8).unwrap_or(1),
-        hour: digits(9..11).unwrap_or(0),
-        minute: digits(11..13).unwrap_or(0),
-        second: digits(13..15).unwrap_or(0),
+    extern "system" {
+        fn GetTimeZoneInformation(info: *mut SystemTimeZoneInformation) -> u32;
     }
+
+    let mut info = SystemTimeZoneInformation::default();
+    // TIME_ZONE_ID_INVALID is 0xFFFFFFFF
+    let result = unsafe { GetTimeZoneInformation(&mut info) };
+    if result == u32::MAX {
+        return 0;
+    }
+    // ref: UTC = local + bias (minutes), and the daylight bias is already
+    // folded in when the zone reports TIME_ZONE_ID_DAYLIGHT (2)
+    let mut minutes = info.bias;
+    if result == 2 {
+        minutes += info.daylight_bias;
+    }
+    -(minutes * 60)
+}
+
+/// Non-Windows: a fixed `TZ=UTC+HH:MM` offset, else UTC.
+///
+/// POSIX defines `TZ=UTC+8` as *eight hours behind* UTC (the sign is the
+/// amount to add to local time to get UTC), so the returned offset is negated.
+/// A `TZ` the port cannot parse (an IANA name such as `Asia/Hong_Kong`, which
+/// would need the zoneinfo database) falls back to UTC; the demo file name is
+/// the only thing that depends on this, never a save format.
+#[cfg(not(windows))]
+pub fn local_utc_offset_seconds() -> i32 {
+    let Ok(tz) = std::env::var("TZ") else {
+        return 0;
+    };
+    let Some(rest) = tz.strip_prefix("UTC") else {
+        return 0;
+    };
+    let (sign, rest) = match rest.as_bytes().first() {
+        Some(b'+') => (-1, &rest[1..]),
+        Some(b'-') => (1, &rest[1..]),
+        _ => return 0,
+    };
+    let mut parts = rest.split(':');
+    let hours: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let minutes: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    sign * (hours * 3600 + minutes * 60)
 }
 
 /// List the directory entries (names only); a missing folder reads as empty,
@@ -249,6 +291,33 @@ mod tests {
         Options::default()
     }
 
+    #[test]
+    fn the_wall_clock_is_readable_and_moves_forward() {
+        // std::time only guarantees a monotonic *instant*; the wall clock must
+        // at least be past 2020 so a recording name cannot look like 1970.
+        let date = now_demo_date();
+        assert!(date.year >= 2020, "year {} looks unset", date.year);
+        assert!((1..=12).contains(&date.month));
+        assert!((1..=31).contains(&date.day));
+        assert!((0..=23).contains(&date.hour));
+        assert!((0..=59).contains(&date.minute));
+        assert!((0..=60).contains(&date.second));
+
+        // and the name it produces is a valid automatic name
+        let name = next_automatic_name(&[], date);
+        assert!(is_managed_name(&name), "{name} is not a stamped demo name");
+    }
+
+    #[test]
+    fn the_zone_offset_is_a_plausible_number_of_seconds() {
+        let offset = local_utc_offset_seconds();
+        // real zones sit within -12:00..=+14:00
+        assert!(
+            (-12 * 3600..=14 * 3600).contains(&offset),
+            "offset {offset}"
+        );
+        assert_eq!(offset % 60, 0, "offsets are whole minutes");
+    }
     #[test]
     fn no_switches_is_off() {
         let mode = resolve_mode(&options(), &[], Path::new("d"), date()).unwrap();

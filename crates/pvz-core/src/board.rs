@@ -9,8 +9,12 @@
 //! The per-entity Update loops (waves, mowers, sun) assemble here as the
 //! entity batches finish.
 
-use crate::constants::{BOARD_HEIGHT, BOARD_WIDTH, HIGH_GROUND_HEIGHT, LAWN_XMIN, LAWN_YMIN, LEVELS_PER_AREA};
-use crate::enums::{BackgroundType, GameMode, GridSquareType, NotRecommend, PlantRowType, RenderLayer, SeedType};
+use crate::constants::{
+    BOARD_HEIGHT, BOARD_WIDTH, HIGH_GROUND_HEIGHT, LAWN_XMIN, LAWN_YMIN, LEVELS_PER_AREA,
+};
+use crate::enums::{
+    BackgroundType, GameMode, GridSquareType, NotRecommend, PlantRowType, RenderLayer, SeedType,
+};
 use crate::rect::Rect;
 use crate::save::board_base::BoardBase;
 
@@ -235,7 +239,8 @@ impl Board {
 
     /// ref: LawnApp::IsSurvivalMode (LawnApp.cpp:1980-1983)
     pub fn is_survival_mode(&self) -> bool {
-        (GameMode::GamemodeSurvivalNormalStage1 as i32..=GameMode::GamemodeSurvivalEndlessStage5 as i32)
+        (GameMode::GamemodeSurvivalNormalStage1 as i32
+            ..=GameMode::GamemodeSurvivalEndlessStage5 as i32)
             .contains(&(self.game_mode as i32))
     }
 
@@ -420,7 +425,12 @@ impl Board {
     ///
     /// `player_id`/`finished_adventure` come from the profile;
     /// `survival_stage` from the challenge when not in adventure.
-    pub fn level_rand_seed(&self, player_id: i32, finished_adventure: i32, survival_stage: i32) -> i32 {
+    pub fn level_rand_seed(
+        &self,
+        player_id: i32,
+        finished_adventure: i32,
+        survival_stage: i32,
+    ) -> i32 {
         let mut seed = player_id + self.base.board_rand_seed;
         if self.is_adventure_mode() {
             seed += finished_adventure * 101 + self.level();
@@ -474,7 +484,9 @@ impl Board {
         if seed_type == SeedType::SeedFlowerpot && !self.stage.has_roof() {
             set(NotRecommend::NotRecommendedNeedsRoof);
         }
-        if self.stage.has_roof() && (seed_type == SeedType::SeedSpikeweed || seed_type == SeedType::SeedSpikerock) {
+        if self.stage.has_roof()
+            && (seed_type == SeedType::SeedSpikeweed || seed_type == SeedType::SeedSpikerock)
+        {
             set(NotRecommend::NotRecommendedOnRoof);
         }
         if !self.stage.has_pool() && is_aquatic(seed_type) {
@@ -594,7 +606,8 @@ mod tests {
     fn roof_has_slope_offset() {
         let b = roof_board();
         // ref: grid_x < 5 slopes up 20 px per column
-        assert_eq!(b.grid_to_pixel_y(0, 0), 0 * 85 + 100 + LAWN_YMIN - 10);
+        // grid_y 0 on the roof: 0 * 85 + slope(5 * 20) + LAWN_YMIN - 10
+        assert_eq!(b.grid_to_pixel_y(0, 0), 100 + LAWN_YMIN - 10);
         // left side of the roof is higher on screen (smaller y... actually
         // larger slope offset → larger y in C++ since it ADDS the offset)
         let col0 = b.grid_to_pixel_y(0, 1);
@@ -650,7 +663,11 @@ mod tests {
         assert!(at(40).is_stormy_night_level());
         assert!(at(45).is_bungee_blitz_level());
         assert!(at(50).is_final_boss_level());
-        assert!(at(10).is_mini_boss_level() && at(20).is_mini_boss_level() && at(30).is_mini_boss_level());
+        assert!(
+            at(10).is_mini_boss_level()
+                && at(20).is_mini_boss_level()
+                && at(30).is_mini_boss_level()
+        );
         assert!(!at(12).is_mini_boss_level());
         // conveyor-belt levels by adventure level — the C++ list does NOT
         // include Whack a Zombie (15) or Scary Potter (35); both are
@@ -669,7 +686,10 @@ mod tests {
         // ref: ChooseSeedsOnCurrentLevel (1611-1626)
         let mut b = lawn_board();
         b.base.level = 3;
-        assert!(!b.choose_seeds_on_current_level(false), "first-time level 3");
+        assert!(
+            !b.choose_seeds_on_current_level(false),
+            "first-time level 3"
+        );
         assert!(b.choose_seeds_on_current_level(true), "replay level 3");
         b.base.level = 8;
         assert!(b.choose_seeds_on_current_level(false), "first-time level 8");
@@ -701,24 +721,36 @@ mod tests {
         let b = lawn_board();
         // puffshroom on a day lawn: nocturnal
         assert_ne!(
-            b.seed_not_recommended_for_level(SeedType::SeedPuffshroom) & (1 << NotRecommend::NotRecommendedNocturnal as u32),
+            b.seed_not_recommended_for_level(SeedType::SeedPuffshroom)
+                & (1 << NotRecommend::NotRecommendedNocturnal as u32),
             0
         );
         // peashooter on a day lawn: nothing
-        assert_eq!(b.seed_not_recommended_for_level(SeedType::SeedPeashooter), 0);
+        assert_eq!(
+            b.seed_not_recommended_for_level(SeedType::SeedPeashooter),
+            0
+        );
         // lily pad needs a pool
         assert_ne!(
-            b.seed_not_recommended_for_level(SeedType::SeedLilypad) & (1 << NotRecommend::NotRecommendedNeedsPool as u32),
+            b.seed_not_recommended_for_level(SeedType::SeedLilypad)
+                & (1 << NotRecommend::NotRecommendedNeedsPool as u32),
             0
         );
         let pool = pool_board();
-        assert_eq!(pool.seed_not_recommended_for_level(SeedType::SeedLilypad), 0);
-        // flower pot needs a roof
-        assert_ne!(
-            b.seed_not_recommended_for_level(SeedType::SeedFlowerpot) & (1 << NotRecommend::NotRecommendedNeedsRoof as u32),
+        assert_eq!(
+            pool.seed_not_recommended_for_level(SeedType::SeedLilypad),
             0
         );
-        assert_eq!(roof_board().seed_not_recommended_for_level(SeedType::SeedFlowerpot), 0);
+        // flower pot needs a roof
+        assert_ne!(
+            b.seed_not_recommended_for_level(SeedType::SeedFlowerpot)
+                & (1 << NotRecommend::NotRecommendedNeedsRoof as u32),
+            0
+        );
+        assert_eq!(
+            roof_board().seed_not_recommended_for_level(SeedType::SeedFlowerpot),
+            0
+        );
     }
 
     #[test]
