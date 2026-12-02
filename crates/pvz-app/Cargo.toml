@@ -17,6 +17,7 @@ pvz-asset.workspace = true
 pvz-core = { path = "../pvz-core" }
 pvz-ui = { path = "../pvz-ui" }
 pvz-reanim.workspace = true
+pvz-render = { path = "../pvz-render" }
 anyhow.workspace = true
 thiserror.workspace = true
 bytemuck.workspace = true

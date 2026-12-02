@@ -6,7 +6,10 @@ use pvz_asset::PakInterface;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let pak_path = args.get(1).cloned().unwrap_or_else(|| "main.pak".into());
-    let entry = args.get(2).cloned().unwrap_or_else(|| "DATA/BRIANNETOD16.TXT".into());
+    let entry = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| "DATA/BRIANNETOD16.TXT".into());
     let mut pi = PakInterface::new();
     pi.add_pak_file(&pak_path).expect("pak");
     let bytes = pi.read(&entry).expect("entry");

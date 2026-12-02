@@ -5,3 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+pvz-reanim.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true

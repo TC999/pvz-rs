@@ -20,52 +20,13 @@ use winit::window::{Window, WindowId};
 const CANVAS_W: f32 = 800.0;
 const CANVAS_H: f32 = 600.0;
 
-/// CPU-side vertex with position and UV.
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Vertex {
-    pos: [f32; 2],
-    uv: [f32; 2],
-}
-
-const SHADER: &str = r#"
-struct VsOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f) -> VsOut {
-    var out: VsOut;
-    out.pos = vec4f(p, 0.0, 1.0);
-    out.uv = uv;
-    return out;
-}
-
-@group(0) @binding(0) var samp: sampler;
-@group(0) @binding(1) var tex: texture_2d<f32>;
-
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4f {
-    return textureSample(tex, samp, in.uv);
-}
-"#;
-
-/// One decoded texture plus its CPU-side size for pivot math.
-struct GpuImage {
-    bind_group: wgpu::BindGroup,
-    size: (f32, f32),
-}
-
 /// Runtime GPU state created once the window exists.
 struct AppWindow {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    vertex_buf: wgpu::Buffer,
-    sampler: wgpu::Sampler,
+    renderer: pvz_render::Renderer,
 }
 
 struct App {
@@ -73,8 +34,10 @@ struct App {
     /// pak-backed image cache: IMAGE_REANIM_* id -> decoded RGBA
     images: HashMap<String, (Vec<u8>, (u32, u32))>,
     window_state: Option<AppWindow>,
-    /// gpu image cache
-    gpu_images: HashMap<String, GpuImage>,
+    /// the sprite table handed to pvz-render, one entry per decoded image
+    sprites: Vec<pvz_render::Sprite>,
+    /// image id -> sprite index
+    sprite_index: HashMap<String, u32>,
     frame_counter: u64,
     /// the M5 scene machine (title -> selector -> intro -> chooser -> playing)
     scene: pvz_app::scene::AppSession,
@@ -114,6 +77,8 @@ impl App {
         demo_mode: pvz_app::demo::SessionMode,
     ) -> Result<Self> {
         let mut images = HashMap::new();
+        let mut sprites = Vec::new();
+        let mut sprite_index = HashMap::new();
         let mut reanim = None;
         if let Some(pak) = &pak_path {
             let mut pi = PakInterface::new();
@@ -140,6 +105,9 @@ impl App {
                     if let Some(path) = image_id_to_path(&id) {
                         if let Some(bytes) = pi.read(&path) {
                             if let Some(img) = decode_image(&bytes) {
+                                let (w, h) = img.1;
+                                sprite_index.insert(id.clone(), sprites.len() as u32);
+                                sprites.push(pvz_render::Sprite::new(&id, w, h));
                                 images.insert(id, img);
                             }
                         }
@@ -151,7 +119,8 @@ impl App {
             reanim,
             images,
             window_state: None,
-            gpu_images: HashMap::new(),
+            sprites,
+            sprite_index,
             frame_counter: 0,
             // ref: LawnApp::LawnApp -- the app boots to SCENE_LOADING (title);
             // the profile loads in M4's save layer (None keeps the new-game flow)
@@ -283,17 +252,17 @@ impl App {
     /// The click the title/selector/chooser routing understands.
     /// ref: the window_event MouseInput arm
     fn scene_click(&mut self) {
-        match self.scene.scene {
-            pvz_app::scene::Scene::Title => {
-                if let pvz_ui::title::TitleAction::Start = self.scene.title.click() {
-                    pvz_app::scene::apply_exit(
-                        &mut self.scene,
-                        pvz_app::scene::SceneExit::TitleDone,
-                        &mut Vec::new(),
-                    );
-                }
+        // Only the title reacts today; the selector and chooser arms arrive with
+        // the UI widget batch, so an `if` is the honest shape of the current
+        // routing table.
+        if self.scene.scene == pvz_app::scene::Scene::Title {
+            if let pvz_ui::title::TitleAction::Start = self.scene.title.click() {
+                pvz_app::scene::apply_exit(
+                    &mut self.scene,
+                    pvz_app::scene::SceneExit::TitleDone,
+                    &mut Vec::new(),
+                );
             }
-            _ => {}
         }
     }
 
@@ -359,97 +328,15 @@ impl ApplicationHandler for App {
         };
         surface.configure(&device, &config);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("pvz-shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bind-group-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pipeline-layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("pvz-pipeline"),
-            layout: Some(&pl_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            shader_location: 0,
-                            offset: 0,
-                            format: wgpu::VertexFormat::Float32x2,
-                        },
-                        wgpu::VertexAttribute {
-                            shader_location: 1,
-                            offset: 8,
-                            format: wgpu::VertexFormat::Float32x2,
-                        },
-                    ],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("quad-vertices"),
-            size: (std::mem::size_of::<Vertex>() * 6) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("pvz-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
+        // ref: SexyAppBase::Init -- the renderer owns the pipelines, the
+        // sampler and the vertex buffer; the app only keeps the surface.
+        let renderer = pvz_render::Renderer::new(&device, format);
         self.window_state = Some(AppWindow {
             surface,
             device,
             queue,
             config,
-            pipeline,
-            vertex_buf,
-            sampler,
+            renderer,
         });
     }
 
@@ -557,7 +444,7 @@ impl ApplicationHandler for App {
                         });
                 {
                     let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("clear+reanim"),
+                        label: Some("clear+sprites"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &view,
                             depth_slice: None,
@@ -573,136 +460,44 @@ impl ApplicationHandler for App {
                         multiview_mask: None,
                     });
 
-                    let Some(reanim) = &self.reanim else {
-                        return;
-                    };
-                    let cmds = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
-                    // pre-upload any textures first (separate borrows)
-                    for cmd in &cmds {
-                        if let Some(id) = &cmd.image {
-                            if !self.gpu_images.contains_key(id) && self.images.contains_key(id) {
-                                let (data, size) = self.images.get(id).unwrap().clone();
-                                let (iw, ih) = size;
-                                let tex = state.device.create_texture(&wgpu::TextureDescriptor {
-                                    label: Some(id),
-                                    size: wgpu::Extent3d {
-                                        width: iw,
-                                        height: ih,
-                                        depth_or_array_layers: 1,
-                                    },
-                                    mip_level_count: 1,
-                                    sample_count: 1,
-                                    dimension: wgpu::TextureDimension::D2,
-                                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                                        | wgpu::TextureUsages::COPY_DST,
-                                    view_formats: &[],
-                                });
-                                state.queue.write_texture(
-                                    wgpu::TexelCopyTextureInfo {
-                                        texture: &tex,
-                                        mip_level: 0,
-                                        origin: wgpu::Origin3d::ZERO,
-                                        aspect: wgpu::TextureAspect::All,
-                                    },
-                                    &data,
-                                    wgpu::TexelCopyBufferLayout {
-                                        offset: 0,
-                                        bytes_per_row: Some(4 * iw),
-                                        rows_per_image: Some(ih),
-                                    },
-                                    wgpu::Extent3d {
-                                        width: iw,
-                                        height: ih,
-                                        depth_or_array_layers: 1,
-                                    },
-                                );
-                                let tex_view =
-                                    tex.create_view(&wgpu::TextureViewDescriptor::default());
-                                let bind_group =
-                                    state.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                                        label: Some(id),
-                                        layout: &state.pipeline.get_bind_group_layout(0),
-                                        entries: &[
-                                            wgpu::BindGroupEntry {
-                                                binding: 0,
-                                                resource: wgpu::BindingResource::Sampler(
-                                                    &state.sampler,
-                                                ),
-                                            },
-                                            wgpu::BindGroupEntry {
-                                                binding: 1,
-                                                resource: wgpu::BindingResource::TextureView(
-                                                    &tex_view,
-                                                ),
-                                            },
-                                        ],
-                                    });
-                                self.gpu_images.insert(
-                                    id.clone(),
-                                    GpuImage {
-                                        bind_group,
-                                        size: (iw as f32, ih as f32),
-                                    },
+                    // ref: LawnApp::Draw -- the reanimation walk emits draw
+                    // commands, pvz-render batches them and the renderer submits.
+                    if let Some(reanim) = &self.reanim {
+                        let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+                        let canvas =
+                            pvz_render::Canvas::new(state.config.width, state.config.height);
+                        let mut list = pvz_render::RenderList::new();
+                        for sprite in &self.sprites {
+                            list.add_sprite(sprite.clone());
+                        }
+                        // lazy texture upload: a sprite uploads the first time a
+                        // command needs it
+                        for index in 0..list.sprites.len() as u32 {
+                            if state.renderer.has_texture(index) {
+                                continue;
+                            }
+                            let id = &list.sprites[index as usize].id;
+                            if let Some((rgba, (w, h))) = self.images.get(id) {
+                                state.renderer.upload_texture(
+                                    &state.device,
+                                    &state.queue,
+                                    index,
+                                    *w,
+                                    *h,
+                                    rgba,
                                 );
                             }
                         }
-                    }
-                    let canvas_scale_x = state.config.width as f32 / CANVAS_W;
-                    let canvas_scale_y = state.config.height as f32 / CANVAS_H;
-                    let origin_x = state.config.width as f32 * 0.5;
-                    let origin_y = state.config.height as f32 * 0.72; // sunflower sits low on the lawn
-
-                    for cmd in &cmds {
-                        let Some(image_id) = &cmd.image else {
-                            continue;
-                        };
-                        // upload+bind the texture (cached)
-                        let gpu = {
-                            // work around the two-borrow: cache lookup through a
-                            // scoped prepare that only touches state
-                            if !self.gpu_images.contains_key(image_id) {
-                                continue; // texture for this frame not decoded yet
-                            }
-                            self.gpu_images.get(image_id).unwrap()
-                        };
-                        let (w, h) = gpu.size;
-                        // pivot: center-bottom of the image in board units (1:1 px)
-                        let half_w = w * 0.5;
-                        // corners in board space: track matrix maps (±half_w, ±h) around pivot
-                        let m = &cmd.matrix;
-                        let corners = [(-half_w, 0.0), (half_w, 0.0), (half_w, -h), (-half_w, -h)];
-                        let mut screen = [(0.0f32, 0.0f32); 4];
-                        for (k, (x, y)) in corners.iter().enumerate() {
-                            let (bx, by) = m.apply(*x, *y);
-                            // board -> canvas: origin + scale
-                            screen[k] = (
-                                origin_x + bx * canvas_scale_x,
-                                origin_y + by * canvas_scale_y,
-                            );
-                        }
-                        let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-                        // two triangles: 0,1,2  0,2,3
-                        let idx = [0usize, 1, 2, 0, 2, 3];
-                        let verts: Vec<Vertex> = idx
-                            .iter()
-                            .map(|&k| Vertex {
-                                pos: [
-                                    screen[k].0 / state.config.width as f32 * 2.0 - 1.0,
-                                    1.0 - screen[k].1 / state.config.height as f32 * 2.0,
-                                ],
-                                uv: uv[k],
-                            })
-                            .collect();
-                        state.queue.write_buffer(
-                            &state.vertex_buf,
-                            0,
-                            bytemuck::cast_slice(&verts),
+                        pvz_render::build_reanim_list(
+                            &mut list,
+                            &commands,
+                            &|id| self.sprite_index.get(id).copied(),
+                            &canvas,
+                            pvz_render::DrawMode::Normal,
                         );
-                        rpass.set_pipeline(&state.pipeline);
-                        rpass.set_bind_group(0, &gpu.bind_group, &[]);
-                        rpass.set_vertex_buffer(0, state.vertex_buf.slice(..));
-                        rpass.draw(0..6, 0..1);
+                        state
+                            .renderer
+                            .draw(&state.device, &state.queue, &mut rpass, &list);
                     }
                 }
                 state.queue.submit([enc.finish()]);

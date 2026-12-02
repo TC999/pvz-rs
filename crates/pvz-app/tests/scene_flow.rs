@@ -25,13 +25,19 @@ fn adventure_click_builds_the_board_and_intro() {
     let mut s = session();
     let mut events = Vec::new();
     apply_exit(&mut s, SceneExit::TitleDone, &mut events);
-    assert!(selector_adventure_clicked(&mut s, &mut events), "the door is open");
+    assert!(
+        selector_adventure_clicked(&mut s, &mut events),
+        "the door is open"
+    );
     apply_exit(&mut s, SceneExit::AdventureSelected, &mut events);
     assert_eq!(s.scene, Scene::LevelIntro);
     assert!(s.board.is_some());
     assert!(s.cutscene.is_some());
     // ref: the level -> background map, level 1 = day
-    assert_eq!(s.board.as_ref().unwrap().base.background, pvz_core::enums::BackgroundType::Background1Day);
+    assert_eq!(
+        s.board.as_ref().unwrap().base.background,
+        pvz_core::enums::BackgroundType::Background1Day
+    );
 }
 
 #[test]
@@ -63,7 +69,12 @@ fn level_13_opens_the_seed_chooser_mid_intro() {
     assert!(selector_adventure_clicked(&mut s, &mut events));
     apply_exit(&mut s, SceneExit::AdventureSelected, &mut events);
 
-    let dave = s.cutscene.as_ref().map(|c| (c.durations.crazy_dave_time, c.durations.crazy_dave_dialog_start));
+    let dave = s.cutscene.as_ref().map(|c| {
+        (
+            c.durations.crazy_dave_time,
+            c.durations.crazy_dave_dialog_start,
+        )
+    });
     let mut ticks = 0;
     while s.scene != Scene::SeedChoosing && ticks < 2000 {
         tick(&mut s, 1.0, &mut events);
@@ -92,9 +103,24 @@ fn level_13_opens_the_seed_chooser_mid_intro() {
 #[test]
 fn the_background_map_follows_the_areas() {
     // ref: the level -> background map
-    assert_eq!(pvz_app::scene::background_for_level(1), pvz_core::enums::BackgroundType::Background1Day);
-    assert_eq!(pvz_app::scene::background_for_level(11), pvz_core::enums::BackgroundType::Background2Night);
-    assert_eq!(pvz_app::scene::background_for_level(21), pvz_core::enums::BackgroundType::Background3Pool);
-    assert_eq!(pvz_app::scene::background_for_level(31), pvz_core::enums::BackgroundType::Background4Fog);
-    assert_eq!(pvz_app::scene::background_for_level(41), pvz_core::enums::BackgroundType::Background5Roof);
+    assert_eq!(
+        pvz_app::scene::background_for_level(1),
+        pvz_core::enums::BackgroundType::Background1Day
+    );
+    assert_eq!(
+        pvz_app::scene::background_for_level(11),
+        pvz_core::enums::BackgroundType::Background2Night
+    );
+    assert_eq!(
+        pvz_app::scene::background_for_level(21),
+        pvz_core::enums::BackgroundType::Background3Pool
+    );
+    assert_eq!(
+        pvz_app::scene::background_for_level(31),
+        pvz_core::enums::BackgroundType::Background4Fog
+    );
+    assert_eq!(
+        pvz_app::scene::background_for_level(41),
+        pvz_core::enums::BackgroundType::Background5Roof
+    );
 }

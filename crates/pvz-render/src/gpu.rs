@@ -1,0 +1,403 @@
+//! The GPU half: wgpu pipelines, texture cache and batch submission.
+//!
+//! Split from `lib.rs` so the geometry/batching half stays dependency-free and
+//! testable headlessly. Nothing here makes decisions the pure half does not
+//! already encode: it uploads textures, binds them, and draws the triangles
+//! [`crate::quad_triangles`] produces.
+
+use std::collections::HashMap;
+
+use crate::{BlendFactor, DrawMode, RenderList};
+
+/// The vertex format the shader consumes.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuVertex {
+    pos: [f32; 2],
+    uv: [f32; 2],
+    alpha: f32,
+}
+
+/// `pos`, `uv` and a per-vertex alpha multiply.
+///
+/// The C++ multiplies the sprite by the draw colour's alpha (`DrawTrack`'s
+/// `theColor.mAlpha`), which the SWTri variants carry as a global-alpha flag.
+/// Here it is a per-vertex attribute so one batch can hold quads of different
+/// alphas without a uniform rebind.
+const SHADER: &str = r#"
+struct VsOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) alpha: f32,
+};
+
+@vertex
+fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f, @location(2) alpha: f32) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4f(p, 0.0, 1.0);
+    out.uv = uv;
+    out.alpha = alpha;
+    return out;
+}
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4f {
+    var rgba = textureSample(tex, samp, in.uv);
+    rgba.a = rgba.a * in.alpha;
+    return rgba;
+}
+"#;
+
+/// One uploaded texture plus the bind group that reads it.
+pub struct GpuTexture {
+    pub bind_group: wgpu::BindGroup,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The renderer: owns everything that needs a device.
+pub struct Renderer {
+    pipeline_normal: wgpu::RenderPipeline,
+    pipeline_additive: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    vertex_buf: wgpu::Buffer,
+    /// room for this many vertices before the buffer is reallocated
+    vertex_capacity: usize,
+    pub format: wgpu::TextureFormat,
+    textures: HashMap<u32, GpuTexture>,
+}
+
+/// Map a blend factor to the wgpu one.
+fn to_wgpu_factor(factor: BlendFactor) -> wgpu::BlendFactor {
+    match factor {
+        BlendFactor::Zero => wgpu::BlendFactor::Zero,
+        BlendFactor::One => wgpu::BlendFactor::One,
+        BlendFactor::SrcAlpha => wgpu::BlendFactor::SrcAlpha,
+        BlendFactor::OneMinusSrcAlpha => wgpu::BlendFactor::OneMinusSrcAlpha,
+    }
+}
+
+/// ref: GLInterface::SetDrawMode (1191-1197) — one pipeline per mode.
+fn blend_state(mode: DrawMode) -> wgpu::BlendState {
+    let ((src_c, dst_c), (src_a, dst_a)) = mode.blend_factors();
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: to_wgpu_factor(src_c),
+            dst_factor: to_wgpu_factor(dst_c),
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: to_wgpu_factor(src_a),
+            dst_factor: to_wgpu_factor(dst_a),
+            operation: wgpu::BlendOperation::Add,
+        },
+    }
+}
+
+impl Renderer {
+    /// Build the pipelines for one surface format.
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("pvz-sprite-shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("pvz-sprite-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pvz-sprite-layout"),
+            // wgpu 30 takes an Option per layout slot
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let make_pipeline = |mode: DrawMode, label: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<GpuVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[
+                            wgpu::VertexAttribute {
+                                shader_location: 0,
+                                offset: 0,
+                                format: wgpu::VertexFormat::Float32x2,
+                            },
+                            wgpu::VertexAttribute {
+                                shader_location: 1,
+                                offset: 8,
+                                format: wgpu::VertexFormat::Float32x2,
+                            },
+                            wgpu::VertexAttribute {
+                                shader_location: 2,
+                                offset: 16,
+                                format: wgpu::VertexFormat::Float32,
+                            },
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend_state(mode)),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                // wgpu 30 renamed the multiview selector
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let pipeline_normal = make_pipeline(DrawMode::Normal, "pvz-sprite-normal");
+        let pipeline_additive = make_pipeline(DrawMode::Additive, "pvz-sprite-additive");
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pvz-sprite-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let vertex_capacity = 4096;
+        let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pvz-sprite-vertices"),
+            size: (vertex_capacity * std::mem::size_of::<GpuVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Self {
+            pipeline_normal,
+            pipeline_additive,
+            bind_group_layout,
+            sampler,
+            vertex_buf,
+            vertex_capacity,
+            format,
+            textures: HashMap::new(),
+        }
+    }
+
+    /// Upload (or replace) a texture for a sprite index.
+    pub fn upload_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sprite: u32,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("pvz-sprite-texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pvz-sprite-bind-group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        self.textures.insert(
+            sprite,
+            GpuTexture {
+                bind_group,
+                width,
+                height,
+            },
+        );
+    }
+
+    pub fn has_texture(&self, sprite: u32) -> bool {
+        self.textures.contains_key(&sprite)
+    }
+
+    /// The vertices a batch expands into, with the per-quad alpha applied.
+    /// Kept public and GPU-free so the batching contract can be asserted in
+    /// tests without a device.
+    pub fn batch_vertices(batch: &crate::Batch) -> Vec<GpuVertex> {
+        let mut out = Vec::with_capacity(batch.quads.len() * 6);
+        for (quad, alpha) in &batch.quads {
+            for vertex in crate::quad_triangles(quad) {
+                out.push(GpuVertex {
+                    pos: vertex.pos,
+                    uv: vertex.uv,
+                    alpha: *alpha,
+                });
+            }
+        }
+        out
+    }
+
+    /// Draw one list into an existing render pass.
+    ///
+    /// Batches whose texture is missing are skipped: the app uploads lazily and
+    /// a sprite without a texture simply has nothing to sample.
+    pub fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'_>,
+        list: &RenderList,
+    ) {
+        let total_quads = list.quad_count();
+        if total_quads == 0 {
+            return;
+        }
+        let needed = total_quads * 6;
+        if needed > self.vertex_capacity {
+            self.vertex_capacity = needed.next_power_of_two();
+            self.vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("pvz-sprite-vertices"),
+                size: (self.vertex_capacity * std::mem::size_of::<GpuVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+
+        let mut scratch: Vec<GpuVertex> = Vec::with_capacity(needed);
+        for batch in &list.batches {
+            if !self.textures.contains_key(&batch.sprite) {
+                continue;
+            }
+            scratch.clear();
+            for (quad, alpha) in &batch.quads {
+                for vertex in crate::quad_triangles(quad) {
+                    scratch.push(GpuVertex {
+                        pos: vertex.pos,
+                        uv: vertex.uv,
+                        alpha: *alpha,
+                    });
+                }
+            }
+            if scratch.is_empty() {
+                continue;
+            }
+            queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&scratch));
+            let texture = &self.textures[&batch.sprite];
+            let pipeline = match batch.draw_mode {
+                DrawMode::Normal => &self.pipeline_normal,
+                DrawMode::Additive => &self.pipeline_additive,
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &texture.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+            pass.draw(0..(scratch.len() as u32), 0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{quad_from_matrix, CelUv, Matrix3};
+
+    #[test]
+    fn blend_state_maps_normal_and_additive() {
+        let normal = blend_state(DrawMode::Normal);
+        assert_eq!(normal.color.src_factor, wgpu::BlendFactor::SrcAlpha);
+        assert_eq!(normal.color.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
+
+        let additive = blend_state(DrawMode::Additive);
+        assert_eq!(additive.color.src_factor, wgpu::BlendFactor::SrcAlpha);
+        assert_eq!(additive.color.dst_factor, wgpu::BlendFactor::One);
+    }
+
+    #[test]
+    fn batch_vertices_apply_the_quad_alpha() {
+        let uv = CelUv {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 1.0,
+            v1: 1.0,
+        };
+        let quad = quad_from_matrix(&Matrix3::identity(), (10.0, 10.0), uv);
+        let batch = crate::Batch {
+            sprite: 0,
+            draw_mode: DrawMode::Normal,
+            quads: vec![(quad, 0.5), (quad, 1.0)],
+        };
+        let vertices = Renderer::batch_vertices(&batch);
+        assert_eq!(vertices.len(), 12, "two quads x six vertices");
+        for vertex in &vertices[..6] {
+            assert_eq!(vertex.alpha, 0.5);
+        }
+        for vertex in &vertices[6..] {
+            assert_eq!(vertex.alpha, 1.0);
+        }
+    }
+}

@@ -1426,6 +1426,7 @@ dependencies = [
  "pvz-asset",
  "pvz-core",
  "pvz-reanim",
+ "pvz-render",
  "pvz-ui",
  "thiserror 2.0.21",
  "tracing",
@@ -1464,6 +1465,11 @@ dependencies = [
 [[package]]
 name = "pvz-render"
 version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "pvz-reanim",
+ "wgpu",
+]
 
 [[package]]
 name = "pvz-ui"
