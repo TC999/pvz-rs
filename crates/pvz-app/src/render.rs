@@ -61,7 +61,16 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 pvz_ui::title::IMAGE_REANIM_SODROLLCAP,
             ]);
         }
-        Scene::Selector => {}
+        Scene::Selector => {
+            // the static buttons and the level numbers overlay
+            // // ref: GameSelector.cpp:563-577 / DrawOverlay 651-659
+            ids.extend([
+                "IMAGE_SELECTORSCREEN_OPTIONS1",
+                "IMAGE_SELECTORSCREEN_HELP1",
+                "IMAGE_SELECTORSCREEN_QUIT1",
+                "IMAGE_SELECTORSCREEN_LEVELNUMBERS",
+            ]);
+        }
         Scene::LevelIntro | Scene::SeedChoosing | Scene::Playing => {
             ids.extend([
                 "IMAGE_BACKGROUND1",
@@ -134,7 +143,7 @@ pub fn build_frame(session: &AppSession, store: &mut AssetStore, canvas: Canvas)
             let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
             draw_tree(&session.title, &mut rc, (0, 0));
         }
-        Scene::Selector => draw_selector(store, &mut list, canvas),
+        Scene::Selector => draw_selector(session, store, &mut list, canvas),
         Scene::LevelIntro | Scene::SeedChoosing | Scene::Playing => {
             draw_board(session, store, &mut list, canvas, background);
         }
@@ -146,18 +155,56 @@ pub fn build_frame(session: &AppSession, store: &mut AssetStore, canvas: Canvas)
     list
 }
 
-/// The selector backdrop reanimation. // ref: GameSelector.cpp:544-595
+/// The selector backdrop reanimation. // ref: GameSelector::Draw (544-595) +
+/// DrawOverlay (597-700)
 ///
 /// The C++ draws two render groups: group 1 is the "SelectorScreen_BG" layer
 /// (the sky, the hills and the lawn) and is painted first, then the normal group
-/// (the wooden signs, the buttons and the shadows) on top.
-fn draw_selector(store: &mut AssetStore, list: &mut RenderList, canvas: Canvas) {
-    let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) else {
-        return;
+/// (the wooden signs, the buttons and the shadows) on top. On top of that:
+///
+/// * the three static buttons (options/help/quit) ride the
+///   "SelectorScreen_BG_Right" track with fixed pixel offsets (524, 434) /
+///   (576, 458) / (644, 469), plus each button's own offset and the track's
+///   fractional slide (563-577);
+/// * the adventure level numbers overlay the adventure sign
+///   (DrawOverlay 626-661);
+/// * the welcome text attaches to "woodsign1" (580-594).
+fn draw_selector(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    // the track transforms the static buttons and the welcome text ride on.
+    // Collected up front so the reanimation borrow is released before the
+    // store is read again. // ref: 558-562 / 585
+    let (right, sign_overlay) = {
+        let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) else {
+            return;
+        };
+        let transform_of = |name: &str| {
+            let ft = reanim.frame_time();
+            reanim
+                .find_track_index(name)
+                .map(|idx| reanim.current_transform(idx, &ft))
+        };
+        let right = transform_of("SelectorScreen_BG_Right");
+        let sign = transform_of("woodsign1").map(|_| {
+            let idx = reanim.find_track_index("woodsign1").unwrap();
+            reanim.attachment_overlay_matrix(idx)
+        });
+        (right, sign)
     };
     // ref: 551 -- DrawRenderGroup(g, 1) before the normal group
-    let background = reanim.draw_commands(1);
-    let foreground = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+    let (background, foreground) = {
+        let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) else {
+            return;
+        };
+        (
+            reanim.draw_commands(1),
+            reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL),
+        )
+    };
     let sprite_of = |id: &str| store.sprite_of(id);
     pvz_render::build_reanim_list(
         list,
@@ -173,6 +220,192 @@ fn draw_selector(store: &mut AssetStore, list: &mut RenderList, canvas: Canvas) 
         &canvas,
         pvz_render::DrawMode::Normal,
     );
+
+    // the track transform the static buttons ride on // ref: 558-562
+    if let Some(right) = right {
+        // ref: 563-577 -- the whole-image button, its offset and the
+        // track's fractional slide; the offsets are the TrackButton calls
+        // (924-926) plus the button's own mButtonOffsetX/Y
+        draw_button_at(
+            store,
+            list,
+            &canvas,
+            "IMAGE_SELECTORSCREEN_OPTIONS1",
+            right.trans_x + 494.0,
+            right.trans_y + 434.0 + 15.0,
+        );
+        draw_button_at(
+            store,
+            list,
+            &canvas,
+            "IMAGE_SELECTORSCREEN_HELP1",
+            right.trans_x + 576.0,
+            right.trans_y + 458.0 + 30.0,
+        );
+        draw_button_at(
+            store,
+            list,
+            &canvas,
+            "IMAGE_SELECTORSCREEN_QUIT1",
+            right.trans_x + 644.0 + 5.0,
+            right.trans_y + 469.0 + 5.0,
+        );
+        // ref: DrawOverlay 626-661 -- the stage and sub numbers on the
+        // adventure sign, tinted with the adventure button colour
+        let level = session.selector.level;
+        let stage = ((level - 1) / 10 + 1).clamp(1, 6);
+        let sub = level - (stage - 1) * 10;
+        draw_level_number(
+            store,
+            list,
+            &canvas,
+            right.trans_x + 486.0,
+            right.trans_y + 47.0,
+            stage,
+        );
+        if sub < 10 {
+            draw_level_number(
+                store,
+                list,
+                &canvas,
+                right.trans_x + 509.0,
+                right.trans_y + 50.0,
+                sub,
+            );
+        } else if sub == 10 {
+            draw_level_number(
+                store,
+                list,
+                &canvas,
+                right.trans_x + 509.0,
+                right.trans_y + 50.0,
+                1,
+            );
+            draw_level_number(
+                store,
+                list,
+                &canvas,
+                right.trans_x + 518.0,
+                right.trans_y + 51.0,
+                0,
+            );
+        }
+    }
+
+    // ref: 580-594 -- the welcome name rides the woodsign1 attachment matrix
+    if let (Some(player), Some(overlay)) = (session.player.as_ref(), sign_overlay) {
+        let name = format!("{}!", player.name);
+        let width = store
+            .font(pvz_ui::title::FONT_START_BUTTON)
+            .map(|f| f.string_width(&name))
+            .unwrap_or(name.chars().count() as i32 * 8);
+        // ref: 591 -- 170.5 - width/2 + mX, 102.5 + mY (mX/mY are 0 here)
+        let local = pvz_reanim::Matrix3::translation(
+            170.5 - width as f32 * 0.5,
+            102.5,
+        );
+        let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
+        draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
+    }
+}
+
+/// One whole-image button at a floating position. // ref: g->DrawImageF (563)
+fn draw_button_at(
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: &pvz_render::Canvas,
+    id: &str,
+    x: f32,
+    y: f32,
+) {
+    let Some(sprite) = store.sprite_of(id) else {
+        return;
+    };
+    pvz_render::push_image(list, sprite, canvas, x, y, [1.0, 1.0, 1.0], 1.0);
+}
+
+/// One cel of IMAGE_SELECTORSCREEN_LEVELNUMBERS. // ref: PvzpDrawImageCelF (651)
+fn draw_level_number(
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: &pvz_render::Canvas,
+    x: f32,
+    y: f32,
+    cel: i32,
+) {
+    let Some(sprite) = store.sprite_of("IMAGE_SELECTORSCREEN_LEVELNUMBERS") else {
+        return;
+    };
+    pvz_render::push_image_cel(list, sprite, canvas, x, y, cel, [1.0, 1.0, 1.0], 1.0);
+}
+
+/// ref: PvzpDrawStringMatrix (PvzpCommon.cpp:427) -- draw text through a
+/// matrix, one glyph per quad, with the glyph origin on the baseline.
+fn draw_string_matrix(
+    list: &mut RenderList,
+    canvas: &pvz_render::Canvas,
+    store: &AssetStore,
+    matrix: &pvz_reanim::Matrix3,
+    text: &str,
+    tint: [f32; 3],
+) {
+    let Some(font) = store.font(pvz_ui::title::FONT_START_BUTTON) else {
+        return;
+    };
+    let Some(layer) = font.layers.first() else {
+        return;
+    };
+    let Some(sprite) = store.sprite_of(&layer.image) else {
+        return;
+    };
+    let mut pen = 0.0f32;
+    for ch in text.chars() {
+        let Some(data) = layer.chars.get(&ch) else {
+            pen += data_width(font, ch);
+            continue;
+        };
+        if let Some(rect) = data.image_rect {
+            // ref: ImageFont.cpp:1500-1502 -- the glyph sits on the baseline
+            let glyph = pvz_reanim::Matrix3::multiply(
+                matrix,
+                &pvz_reanim::Matrix3::translation(
+                    pen + data.offset[0] as f32,
+                    -layer.ascent as f32 + data.offset[1] as f32,
+                ),
+            );
+            let src = [
+                (rect[0] as f32, rect[1] as f32),
+                ((rect[0] + rect[2]) as f32, (rect[1] + rect[3]) as f32),
+            ];
+            let quad = pvz_render::quad_from_rects(
+                [(0.0, 0.0), (rect[2] as f32, rect[3] as f32)],
+                src,
+                {
+                    let s = &list.sprites[sprite as usize];
+                    (s.width, s.height)
+                },
+            );
+            let quad = pvz_render::Quad {
+                corners: quad.corners.map(|(cx, cy)| {
+                    let (tx, ty) = glyph.apply(cx, cy);
+                    let ndc = canvas.to_ndc(tx, ty);
+                    (ndc[0], ndc[1])
+                }),
+                uv: quad.uv,
+            };
+            list.push_tinted(sprite, quad, 1.0, tint, pvz_render::DrawMode::Normal);
+        }
+        pen += data.width as f32;
+    }
+}
+
+/// The advance of a character the font does not ship (best effort).
+fn data_width(font: &pvz_asset::font::ImageFontDef, ch: char) -> f32 {
+    font.layers
+        .first()
+        .and_then(|l| l.chars.get(&ch))
+        .map(|d| d.width as f32)
+        .unwrap_or(8.0)
 }
 
 /// The board backdrop plus the sod roll. // ref: Board.cpp:5850-5901
@@ -219,12 +452,51 @@ fn draw_board(
                 [0, 0, width, height as i32],
             );
         }
-        return;
     }
 
     if let Some(id) = background_image(background) {
         push_image_at(store, list, canvas, id, -BOARD_OFFSET, 0);
     }
+
+    draw_seed_bank_ui(session, store, list, canvas);
+}
+
+/// The seed bank strip rides the top-left of the board; the C++ slides it in
+/// during the intro (CutScene.cpp:1017), the port paints it at rest. It draws
+/// on every playing scene, the tutorial included.
+/// // ref: SeedBank::Draw (SeedPacket.cpp:929-993)
+fn draw_seed_bank_ui(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    let bank = pvz_core::seed_bank::SeedBank {
+        x: 0,
+        y: 0,
+        width: 446,
+        height: 87,
+        num_packets: 0,
+        cut_scene_darken: 255,
+        conveyor_belt_counter: 0,
+    };
+    pvz_ui::seed_bank_draw::draw_seed_bank(
+        &mut rc,
+        &bank,
+        &[],
+        board.base.sun_money,
+        0,
+        false,
+        false,
+        board.has_conveyor_belt_seed_bank(),
+    );
 }
 
 /// ref: PvzpAnimateCurve(0, 1000, sodPosition, 0, maxWidth, CURVE_LINEAR)

@@ -123,9 +123,22 @@ fn the_board_draws_the_level_backdrop() {
     session.scene = Scene::Playing;
 
     let list = render::build_frame(&session, &mut store, canvas());
-    assert_eq!(list.quad_count(), 1, "level 1 draws the unsodded lawn only");
-    let sprite = list.batch_sprite(&list.batches[0]).expect("a textured batch");
-    assert_eq!(sprite.id, "IMAGE_BACKGROUND1UNSODDED");
+    // level 1 draws the unsodded lawn and the seed bank strip on top
+    // (the C++ draws the bank from the UI layer after the backdrop)
+    let ids: Vec<&str> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
+        .collect();
+    let lawn = ids
+        .iter()
+        .position(|id| *id == "IMAGE_BACKGROUND1UNSODDED")
+        .expect("the unsodded lawn draws");
+    let bank = ids
+        .iter()
+        .position(|id| *id == "IMAGE_SEEDBANK")
+        .expect("the seed bank draws on top");
+    assert!(lawn < bank, "the bank paints after the backdrop");
 }
 
 #[test]

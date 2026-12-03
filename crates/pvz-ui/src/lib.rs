@@ -5,6 +5,8 @@
 //! any platform API, so the screens stay testable without a window.
 
 pub mod almanac;
+pub mod draw_packet;
+pub mod seed_bank_draw;
 pub mod event;
 pub mod seed_chooser;
 pub mod store;
