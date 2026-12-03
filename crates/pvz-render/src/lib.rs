@@ -267,8 +267,14 @@ pub struct RenderList {
 /// between batches.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Batch {
-    /// Index into [`RenderList::sprites`].
-    pub sprite: u32,
+    /// Index into [`RenderList::sprites`], or `None` for a solid-colour batch.
+    ///
+    /// ref: `Graphics::FillRect` -- the C++ fills a rectangle without sampling a
+    /// texture. Modelling that as its own batch keeps a flat fill independent of
+    /// whatever image happens to be registered (the `IMAGE_BLANK` placeholder
+    /// ships as a fully transparent alpha mask, so sampling it would draw
+    /// nothing).
+    pub sprite: Option<u32>,
     /// The blend state of this batch. The C++ can mix per-triangle modes
     /// (`DrawTrianglesTexMixed`), so a batch is cut whenever the mode changes.
     pub draw_mode: DrawMode,
@@ -305,6 +311,26 @@ impl RenderList {
         tint: [f32; 3],
         draw_mode: DrawMode,
     ) {
+        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode);
+    }
+
+    /// Append a solid-colour quad, the way `Graphics::FillRect` draws.
+    ///
+    /// A fill samples no texture at all, so it gets its own batch kind instead of
+    /// borrowing the `IMAGE_BLANK` placeholder -- that image ships as a fully
+    /// transparent alpha mask, and sampling it would paint nothing.
+    pub fn push_solid(&mut self, quad: Quad, alpha: f32, tint: [f32; 3]) {
+        self.push_batched(None, quad, alpha, tint, DrawMode::Normal);
+    }
+
+    fn push_batched(
+        &mut self,
+        sprite: Option<u32>,
+        quad: Quad,
+        alpha: f32,
+        tint: [f32; 3],
+        draw_mode: DrawMode,
+    ) {
         let batched = BatchedQuad { quad, alpha, tint };
         match self.batches.last_mut() {
             Some(batch) if batch.sprite == sprite && batch.draw_mode == draw_mode => {
@@ -316,6 +342,11 @@ impl RenderList {
                 quads: vec![batched],
             }),
         }
+    }
+
+    /// The sprite a batch samples, or `None` for a solid-colour batch.
+    pub fn batch_sprite(&self, batch: &Batch) -> Option<&Sprite> {
+        batch.sprite.map(|index| &self.sprites[index as usize])
     }
 
     pub fn quad_count(&self) -> usize {

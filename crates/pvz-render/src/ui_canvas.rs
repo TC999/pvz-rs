@@ -125,12 +125,9 @@ impl<'a> RenderCanvas<'a> {
 impl Canvas for RenderCanvas<'_> {
     fn fill_rect(&mut self, rect: Rect, color: u32) {
         self.last_color = color;
-        // A flat fill is a quad of the BLANK image tinted to the colour. The app
-        // registers IMAGE_BLANK as a one-pixel white texture, which is what the
-        // C++ uses for the same purpose (Graphics::FillRect).
-        let Some(sprite) = (self.sprite_of)("IMAGE_BLANK") else {
-            return;
-        };
+        // ref: Graphics::FillRect -- a fill samples no texture, so it becomes a
+        // solid batch. Borrowing IMAGE_BLANK for the purpose does not work: that
+        // image ships as a fully transparent alpha mask.
         let (r, g, b, a) = unpack_argb(color);
         let clip = self
             .clip
@@ -154,8 +151,7 @@ impl Canvas for RenderCanvas<'_> {
             }),
             uv: quad.uv,
         };
-        self.list
-            .push_tinted(sprite, quad, a, [r, g, b], crate::DrawMode::Normal);
+        self.list.push_solid(quad, a, [r, g, b]);
     }
 
     fn draw_text(&mut self, text: &str, x: i32, y: i32, color: u32) {
@@ -340,19 +336,21 @@ mod tests {
         let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
         rc.draw_image("IMAGE_TITLESCREEN", 0, 0);
         assert_eq!(list.quad_count(), 1);
-        assert_eq!(list.batches[0].sprite, 1);
+        assert_eq!(list.batches[0].sprite, Some(1));
     }
 
     #[test]
-    fn a_fill_rect_uses_the_blank_texture_and_the_colour() {
+    fn a_fill_rect_becomes_a_solid_batch_with_the_colour() {
         let mut list = setup();
         let canvas = Projection::new(800, 600);
-        let sprite_of = |id: &str| (id == "IMAGE_BLANK").then_some(0u32);
-        let sizes = |_: &str| Some((1, 1));
+        let sprite_of = |_: &str| None;
+        let sizes = |_: &str| None;
         let fonts = |_: &str| None;
         let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
         rc.fill_rect(Rect::new(10, 20, 100, 50), 0xFF_80_40_20);
         assert_eq!(list.quad_count(), 1);
+        // ref: Graphics::FillRect -- no texture is sampled at all
+        assert_eq!(list.batches[0].sprite, None, "a fill needs no texture");
         let quad = list.batches[0].quads[0];
         let (r, g, b, a) = unpack_argb(0xFF_80_40_20);
         assert!((quad.alpha - a).abs() < 1e-6);

@@ -51,7 +51,7 @@ fn the_title_screen_draws_its_backdrop_logo_bar_and_label() {
     let ids: Vec<&str> = list
         .batches
         .iter()
-        .map(|batch| list.sprites[batch.sprite as usize].id.as_str())
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
         .collect();
     assert_eq!(ids.first(), Some(&"IMAGE_TITLESCREEN"));
     assert!(ids.contains(&"IMAGE_PVZ_LOGO"));
@@ -62,20 +62,22 @@ fn the_title_screen_draws_its_backdrop_logo_bar_and_label() {
         .batches
         .iter()
         .filter(|batch| {
-            list.sprites[batch.sprite as usize]
-                .id
-                .starts_with("FONTIMAGE:FONT_BRIANNETOD16")
+            list.batch_sprite(batch)
+                .is_some_and(|sprite| sprite.id.starts_with("FONTIMAGE:FONT_BRIANNETOD16"))
         })
         .map(|batch| batch.quads.len())
         .sum();
     assert_eq!(glyph_quads, "[CLICK_TO_START]".chars().count());
 
-    // every sprite the list references has a texture the app can upload
+    // every textured batch has a texture the app can upload; a solid batch needs
+    // none (ref: Graphics::FillRect)
     for batch in &list.batches {
+        let Some(sprite) = batch.sprite else {
+            continue;
+        };
         assert!(
-            store.texture(batch.sprite).is_some(),
-            "batch sprite {} has no texture",
-            batch.sprite
+            store.texture(sprite).is_some(),
+            "batch sprite {sprite} has no texture"
         );
     }
 }
@@ -95,7 +97,7 @@ fn the_selector_draws_the_backdrop_animation_in_two_render_groups() {
     let ids: Vec<&str> = list
         .batches
         .iter()
-        .map(|batch| list.sprites[batch.sprite as usize].id.as_str())
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
         .collect();
     // ref: GameSelector.cpp:551/554 -- group 1 (the "SelectorScreen_BG" sky)
     // paints before the normal group (the signs)
@@ -122,14 +124,20 @@ fn the_board_draws_the_level_backdrop() {
 
     let list = render::build_frame(&session, &mut store, canvas());
     assert_eq!(list.quad_count(), 1, "level 1 draws the unsodded lawn only");
-    let id = &list.sprites[list.batches[0].sprite as usize].id;
-    assert_eq!(id, "IMAGE_BACKGROUND1UNSODDED");
+    let sprite = list.batch_sprite(&list.batches[0]).expect("a textured batch");
+    assert_eq!(sprite.id, "IMAGE_BACKGROUND1UNSODDED");
 }
 
 #[test]
-fn a_scene_with_no_pak_draws_nothing_and_does_not_panic() {
+fn a_scene_with_no_pak_draws_only_flat_fills_and_does_not_panic() {
     let mut store = AssetStore::empty();
     let session = AppSession::new(None, false, false);
     let list = render::build_frame(&session, &mut store, canvas());
-    assert!(list.is_empty());
+
+    // ref: TitleScreen.cpp:89-101 -- before the first paint the screen is a
+    // black fill, which needs no asset at all, so a pak-less build still draws
+    // something instead of crashing on a missing texture.
+    assert_eq!(list.batches.len(), 1);
+    assert_eq!(list.batches[0].sprite, None, "the backdrop is a flat fill");
+    assert_eq!(list.quad_count(), 1);
 }

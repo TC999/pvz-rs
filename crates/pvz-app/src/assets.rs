@@ -19,7 +19,7 @@ use std::path::Path;
 
 use pvz_asset::catalog::ImageCatalog;
 use pvz_asset::font::{load_font_from_bytes, ImageFontDef};
-use pvz_asset::{PakInterface, ResourceManifest};
+use pvz_asset::{ImageSource, PakInterface, ResourceManifest};
 use pvz_render::Sprite;
 
 /// One decoded texture: RGBA8 plus its pixel size.
@@ -33,6 +33,10 @@ pub struct Texture {
 /// The images, fonts and textures the app draws with.
 pub struct AssetStore {
     pak: Option<PakInterface>,
+    /// the read-only resource folder (where `main.pak` and `properties/` live);
+    /// a few manifest images only exist on disk
+    /// // ref: ImageLib::CheckSinglePath -- pak first, then the resource folder
+    res_dir: Option<std::path::PathBuf>,
     /// every image the manifest declared, resolved to a real file
     catalog: ImageCatalog,
     /// the sprite table handed to pvz-render; one entry per registered image
@@ -45,6 +49,8 @@ pub struct AssetStore {
     fonts: HashMap<String, ImageFontDef>,
     /// the id -> dimensions table the UI canvas measures with
     sizes: HashMap<String, (u32, u32)>,
+    /// sprite index -> the image only exists as an alpha mask (paint it white)
+    alpha_only: HashMap<u32, bool>,
     /// font glyph image id -> pak path
     font_images: HashMap<String, String>,
     /// parsed reanimations, keyed by their pak path
@@ -57,12 +63,14 @@ impl AssetStore {
     pub fn empty() -> Self {
         Self {
             pak: None,
+            res_dir: None,
             catalog: ImageCatalog::new(),
             sprites: Vec::new(),
             sprite_index: HashMap::new(),
             textures: HashMap::new(),
             fonts: HashMap::new(),
             sizes: HashMap::new(),
+            alpha_only: HashMap::new(),
             font_images: HashMap::new(),
             reanims: HashMap::new(),
         }
@@ -74,7 +82,18 @@ impl AssetStore {
     /// group. The port registers all groups up front because the sprite table is
     /// cheap (metadata only) and the pixels still load on demand.
     pub fn open(pak_path: Option<&Path>) -> Self {
+        Self::open_with_dir(pak_path, None)
+    }
+
+    /// Open the pak and also look for images in `res_dir`.
+    ///
+    /// ref: ImageLib::CheckSinglePath (1152-1194) -- the C++ consults the pak and
+    /// then the resource folder. A few manifest resources are disk-only (the
+    /// partner logo is `properties/partner_logo.jpg`), so both spellings have to
+    /// work or those screens stay blank.
+    pub fn open_with_dir(pak_path: Option<&Path>, res_dir: Option<&Path>) -> Self {
         let mut store = Self::empty();
+        store.res_dir = res_dir.map(Path::to_path_buf);
         let Some(path) = pak_path else {
             return store;
         };
@@ -88,27 +107,39 @@ impl AssetStore {
         let manifest = pak
             .read("properties/resources.xml")
             .and_then(|bytes| pvz_asset::resources::load_resources_from_bytes(&bytes).ok());
+
+        // the pak has to be installed before registering: `source()` reads
+        // through `self.pak`, so registering first would see an empty store
+        store.pak = Some(pak);
         let Some(manifest) = manifest else {
             tracing::warn!("no properties/resources.xml in the pak; no images registered");
-            store.pak = Some(pak);
             return store;
         };
-        store.register_manifest(&pak, &manifest);
-        store.register_fonts(&pak, &manifest);
-        store.pak = Some(pak);
+        store.register_manifest(&manifest);
+        store.register_fonts(&manifest);
         store
     }
 
+    /// The pak-plus-folder image source.
+    fn source(&self) -> pvz_asset::ResourceSource<'_> {
+        pvz_asset::ResourceSource {
+            pak: self.pak.as_ref(),
+            dir: self.res_dir.as_deref(),
+        }
+    }
+
     /// Register every declared image, keeping its `rows`/`cols`.
-    fn register_manifest(&mut self, pak: &PakInterface, manifest: &ResourceManifest) {
-        self.catalog = ImageCatalog::from_manifest(pak, manifest);
+    fn register_manifest(&mut self, manifest: &ResourceManifest) {
+        self.catalog = ImageCatalog::from_manifest(&self.source(), manifest);
         let entries: Vec<_> = self
             .catalog
             .entries()
-            .map(|e| (e.id.clone(), e.path.clone(), e.rows, e.cols))
+            .map(|e| (e.id.clone(), e.rows, e.cols, e.alpha_only))
             .collect();
-        for (id, _path, rows, cols) in entries {
-            self.register_sprite(&id, rows, cols);
+        for (id, rows, cols, alpha_only) in entries {
+            if let Some(index) = self.register_sprite(&id, rows, cols) {
+                self.alpha_only.insert(index, alpha_only);
+            }
         }
         tracing::info!(
             declared = manifest.defs.len(),
@@ -139,7 +170,7 @@ impl AssetStore {
     /// ref: ImageFont.cpp:570-602 -- `LayerSetImage Main 'HouseofTerror28'`
     /// resolves against the font file's own directory, so `data/Foo.txt` with
     /// image `Foo` means `data/Foo.png`.
-    fn register_fonts(&mut self, pak: &PakInterface, manifest: &ResourceManifest) {
+    fn register_fonts(&mut self, manifest: &ResourceManifest) {
         let defs: Vec<(String, String)> = manifest
             .defs
             .iter()
@@ -147,7 +178,8 @@ impl AssetStore {
             .map(|d| (d.id.clone(), d.path.clone()))
             .collect();
         for (id, path) in defs {
-            let Some(bytes) = pak.read(&path) else {
+            let source = self.source();
+            let Some(bytes) = source.image_bytes(&path) else {
                 continue;
             };
             let Ok(mut font) = load_font_from_bytes(&bytes) else {
@@ -165,7 +197,8 @@ impl AssetStore {
                 } else {
                     format!("{dir}/{}", layer.image)
                 };
-                let Some(resolved) = ImageCatalog::resolve_glyph_image(pak, &base) else {
+                let Some(resolved) = ImageCatalog::resolve_glyph_image(&self.source(), &base)
+                else {
                     continue;
                 };
                 // the glyph image gets its own id so the sprite table can hold
@@ -185,6 +218,31 @@ impl AssetStore {
     /// The sprite table the renderer resolves draw commands against.
     pub fn sprites(&self) -> &[Sprite] {
         &self.sprites
+    }
+
+    /// The title screen's loader art: the images the `LoaderBar` group declares.
+    ///
+    /// ref: LawnApp.cpp:1637-1651 -- `LoadingThreadProc` loads the `LoaderBar`
+    /// group first and only then sets `mLoaderScreenIsLoaded`, which is what
+    /// unlocks the title screen's own drawing. The port has every image
+    /// registered up front, so the equivalent signal is "the loader art decoded".
+    pub fn load_loader_bar(&mut self) -> bool {
+        const LOADER_BAR: [&str; 7] = [
+            pvz_ui::title::IMAGE_TITLESCREEN,
+            pvz_ui::title::IMAGE_PVZ_LOGO,
+            pvz_ui::title::IMAGE_POPCAP_LOGO,
+            pvz_ui::title::IMAGE_PARTNER_LOGO,
+            pvz_ui::title::IMAGE_LOADBAR_DIRT,
+            pvz_ui::title::IMAGE_LOADBAR_GRASS,
+            pvz_ui::title::IMAGE_REANIM_SODROLLCAP,
+        ];
+        let mut all = true;
+        for id in LOADER_BAR {
+            if self.ensure_resolved(id).is_none() {
+                all = false;
+            }
+        }
+        all
     }
 
     /// Image id -> sprite index.
@@ -210,9 +268,11 @@ impl AssetStore {
         if self.textures.contains_key(&index) {
             return Some(index);
         }
-        let pak = self.pak.as_ref()?;
         let path = self.path_of(id)?;
-        let (rgba, (width, height)) = ImageCatalog::load_rgba(pak, &path)?;
+        let alpha_only = self.alpha_only.get(&index).copied().unwrap_or(false);
+        // the source is pak-plus-folder: a manifest image may live on disk only
+        let (rgba, (width, height)) =
+            ImageCatalog::load_rgba_with(&self.source(), &path, alpha_only)?;
         self.sprites[index as usize].width = width;
         self.sprites[index as usize].height = height;
         self.sizes.insert(id.to_string(), (width, height));
@@ -235,9 +295,16 @@ impl AssetStore {
         if self.sprite_index.contains_key(id) {
             return self.ensure_decoded(id);
         }
-        let pak = self.pak.as_ref()?;
-        let entry = self.catalog.resolve(pak, id)?;
-        let (rows, cols) = (entry.rows, entry.cols);
+        // the source borrows self, so build it from raw fields to keep the
+        // catalog's &mut borrow independent
+        let source = pvz_asset::ResourceSource {
+            pak: self.pak.as_ref(),
+            dir: self.res_dir.as_deref(),
+        };
+        let (rows, cols) = {
+            let entry = self.catalog.resolve(&source, id)?;
+            (entry.rows, entry.cols)
+        };
         self.register_sprite(id, rows, cols);
         self.ensure_decoded(id)
     }

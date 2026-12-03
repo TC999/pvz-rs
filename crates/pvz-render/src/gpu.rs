@@ -79,6 +79,77 @@ pub struct Renderer {
     vertex_capacity: usize,
     pub format: wgpu::TextureFormat,
     textures: HashMap<u32, GpuTexture>,
+    /// A 1x1 opaque-white texture the solid-fill batches sample.
+    ///
+    /// ref: `Graphics::FillRect` -- a fill has no texture. Binding this white
+    /// pixel and letting the vertex tint supply the colour gives exactly that
+    /// result without a second pipeline.
+    white: GpuTexture,
+}
+
+/// Create a texture, write `rgba` into it and build its bind group.
+fn upload_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> GpuTexture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pvz-sprite-texture"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * width),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("pvz-sprite-bind-group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+        ],
+    });
+    GpuTexture {
+        bind_group,
+        width,
+        height,
+    }
 }
 
 /// Map a blend factor to the wgpu one.
@@ -110,7 +181,10 @@ fn blend_state(mode: DrawMode) -> wgpu::BlendState {
 
 impl Renderer {
     /// Build the pipelines for one surface format.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    ///
+    /// `queue` is needed up front for the 1x1 white texel the solid-fill
+    /// batches sample.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pvz-sprite-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -217,6 +291,17 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
+        // a 1x1 opaque white texel for the solid-fill batches
+        let white = upload_rgba(
+            device,
+            queue,
+            &bind_group_layout,
+            &sampler,
+            1,
+            1,
+            &[0xFF, 0xFF, 0xFF, 0xFF],
+        );
+
         Self {
             pipeline_normal,
             pipeline_additive,
@@ -226,6 +311,7 @@ impl Renderer {
             vertex_capacity,
             format,
             textures: HashMap::new(),
+            white,
         }
     }
 
@@ -239,62 +325,16 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
     ) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("pvz-sprite-texture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
+        let texture = upload_rgba(
+            device,
+            queue,
+            &self.bind_group_layout,
+            &self.sampler,
+            width,
+            height,
             rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
         );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pvz-sprite-bind-group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        });
-        self.textures.insert(
-            sprite,
-            GpuTexture {
-                bind_group,
-                width,
-                height,
-            },
-        );
+        self.textures.insert(sprite, texture);
     }
 
     pub fn has_texture(&self, sprite: u32) -> bool {
@@ -347,9 +387,15 @@ impl Renderer {
 
         let mut scratch: Vec<GpuVertex> = Vec::with_capacity(needed);
         for batch in &list.batches {
-            if !self.textures.contains_key(&batch.sprite) {
-                continue;
-            }
+            // a solid fill samples the 1x1 white texture; a sprite batch needs
+            // its texture uploaded or it has nothing to sample
+            let texture = match batch.sprite {
+                Some(sprite) => match self.textures.get(&sprite) {
+                    Some(texture) => texture,
+                    None => continue,
+                },
+                None => &self.white,
+            };
             scratch.clear();
             for batched in &batch.quads {
                 for vertex in crate::quad_triangles(&batched.quad) {
@@ -365,7 +411,6 @@ impl Renderer {
                 continue;
             }
             queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&scratch));
-            let texture = &self.textures[&batch.sprite];
             let pipeline = match batch.draw_mode {
                 DrawMode::Normal => &self.pipeline_normal,
                 DrawMode::Additive => &self.pipeline_additive,
@@ -404,7 +449,7 @@ mod tests {
         };
         let quad = quad_from_matrix(&Matrix3::identity(), (10.0, 10.0), uv);
         let batch = crate::Batch {
-            sprite: 0,
+            sprite: Some(0),
             draw_mode: DrawMode::Normal,
             quads: vec![
                 crate::BatchedQuad::new(quad, 0.5),

@@ -33,6 +33,8 @@ struct AppWindow {
 }
 
 struct App {
+    /// the window handle, kept so the redraw loop can request the next frame
+    window: Option<std::sync::Arc<Window>>,
     window_state: Option<AppWindow>,
     /// every image resources.xml declares, plus the decoded textures
     assets: AssetStore,
@@ -52,11 +54,14 @@ struct App {
     demo_recorder: Option<pvz_core::demo::DemoRecorder>,
     /// the live playback cursor
     demo_player: Option<pvz_core::demo::DemoPlayer>,
+    /// the scene observed on the previous tick, for one-shot change logging
+    last_scene: Option<pvz_app::scene::Scene>,
 }
 
 impl App {
     fn new(
         pak_path: Option<PathBuf>,
+        res_dir: PathBuf,
         settings: pvz_core::settings::Settings,
         data_dir: PathBuf,
         demo_mode: pvz_app::demo::SessionMode,
@@ -65,9 +70,13 @@ impl App {
         // resource manager load groups on demand. The port registers every
         // declared image up front (metadata only, with its rows/cols grid) and
         // decodes pixels lazily, which is the same split.
-        let assets = AssetStore::open(pak_path.as_deref());
+        //
+        // The resource folder is passed too: some manifest images live only on
+        // disk (properties/partner_logo.jpg is not a pak entry).
+        let assets = AssetStore::open_with_dir(pak_path.as_deref(), Some(res_dir.as_path()));
         tracing::info!(sprites = assets.sprites().len(), "sprite table registered");
         Ok(Self {
+            window: None,
             window_state: None,
             assets,
             frame_counter: 0,
@@ -85,6 +94,7 @@ impl App {
             },
             demo_mode,
             demo_player: None,
+            last_scene: None,
         })
     }
 
@@ -137,9 +147,36 @@ impl App {
             player.advance_tick();
         }
 
+        // ref: LawnApp.cpp:1637-1651 -- the loader art loads before the title
+        // screen starts drawing; once it is in, mLoaderScreenIsLoaded unlocks
+        // the backdrop, the logo drop and the loading bar.
+        if !self.scene.title.loader_screen_loaded && self.assets.load_loader_bar() {
+            self.scene.title.loader_screen_loaded = true;
+            tracing::info!("loader screen ready");
+        }
+
+        // ref: GetLoadingThreadProgress -- the C++ reports the background load
+        // thread's real progress. The port loads synchronously, so progress is
+        // 0 until the loader art is in and 1 afterwards; passing 1.0 up front
+        // would let the title screen skip its whole logo sequence.
+        let progress = if self.scene.title.loader_screen_loaded {
+            1.0
+        } else {
+            0.0
+        };
+
+        self.note_scene();
         let mut events = Vec::new();
-        pvz_app::scene::tick(&mut self.scene, 1.0, &mut events);
-        if events.contains(&pvz_app::scene::SceneEvent::StartPlaying) {
+        pvz_app::scene::tick(&mut self.scene, progress, &mut events);
+        self.note_scene();
+        // The title screen must not advance on its own: the C++ waits for the
+        // player to press start (TitleScreen.cpp:531-537). `tick` reports
+        // `StartPlaying` only once a cutscene is running, so the title never
+        // produces it -- but the intro's own end check does, and that is the
+        // one transition the shell applies.
+        if events.contains(&pvz_app::scene::SceneEvent::StartPlaying)
+            && self.scene.scene != pvz_app::scene::Scene::Title
+        {
             pvz_app::scene::apply_exit(
                 &mut self.scene,
                 pvz_app::scene::SceneExit::IntroFinished,
@@ -198,6 +235,14 @@ impl App {
         }
     }
 
+    /// Log a scene change once, so a headless trace can follow the flow.
+    fn note_scene(&mut self) {
+        if self.last_scene != Some(self.scene.scene) {
+            self.last_scene = Some(self.scene.scene);
+            tracing::info!(scene = ?self.scene.scene, "scene change");
+        }
+    }
+
     /// The click the title/selector/chooser routing understands.
     /// ref: the window_event MouseInput arm
     fn scene_click(&mut self) {
@@ -240,11 +285,15 @@ impl ApplicationHandler for App {
                 self.settings.preferred_y,
             ));
         }
-        let window = event_loop.create_window(attrs).expect("create window");
+        let window = std::sync::Arc::new(event_loop.create_window(attrs).expect("create window"));
 
         let size = window.inner_size();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let surface = instance.create_surface(window).expect("create surface");
+        // an Arc<Window> target lets the surface be 'static and the app keep a
+        // handle for requesting redraws (winit has no implicit render loop)
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("create surface");
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -279,7 +328,8 @@ impl ApplicationHandler for App {
 
         // ref: SexyAppBase::Init -- the renderer owns the pipelines, the
         // sampler and the vertex buffer; the app only keeps the surface.
-        let renderer = pvz_render::Renderer::new(&device, format);
+        let renderer = pvz_render::Renderer::new(&device, &queue, format);
+        self.window = Some(window);
         self.window_state = Some(AppWindow {
             surface,
             device,
@@ -308,6 +358,7 @@ impl ApplicationHandler for App {
                 state: winit::event::ElementState::Pressed,
                 ..
             } => {
+                tracing::debug!(scene = ?self.scene.scene, "mouse press");
                 // ref: the scene click routing (rewritten) -- the title's start
                 // button and the selector's adventure door advance the flow
                 match self.scene.scene {
@@ -375,6 +426,15 @@ impl ApplicationHandler for App {
                 let canvas = pvz_render::Canvas::new(surface_w, surface_h);
                 let list = pvz_app::render::build_frame(&self.scene, &mut self.assets, canvas);
                 let clear = clear_color_for(self.scene.scene);
+                if std::env::var_os("PVZ_TRACE_FRAMES").is_some() && self.frame_counter % 30 == 1 {
+                    tracing::debug!(
+                        frame = self.frame_counter,
+                        scene = ?self.scene.scene,
+                        title_state = ?self.scene.title.title_state,
+                        quads = list.quad_count(),
+                        "frame"
+                    );
+                }
 
                 let Some(state) = self.window_state.as_mut() else {
                     return;
@@ -440,6 +500,17 @@ impl ApplicationHandler for App {
                 state.queue.present(frame);
             }
             _ => {}
+        }
+    }
+
+    /// winit only redraws on demand, so the loop has to ask for the next frame.
+    ///
+    /// ref: SexyAppBase::UpdateFrames -- the C++ app runs a continuous frame
+    /// loop; the port gets the same behaviour by requesting a redraw once the
+    /// previous one finished.
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 }
@@ -550,7 +621,7 @@ fn main() -> Result<()> {
         tracing::info!(?demo_mode, "demo session");
     }
 
-    let mut app = App::new(pak, settings, data_dir.clone(), demo_mode)?;
+    let mut app = App::new(pak, res_dir, settings, data_dir.clone(), demo_mode)?;
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     // ref: SexyAppBase::PreTerminate + the exit path both call WriteToRegistry

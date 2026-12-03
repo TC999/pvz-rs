@@ -13,7 +13,7 @@ pub use catalog::{decode_rgba, ImageCatalog, ImageEntry};
 pub use font::{FontParseError, ImageFontDef};
 pub use pak::{
     alpha_image_candidates, probe_image_path, ImageSource, PakCollection, PakError, PakInterface,
-    PakRecord,
+    PakRecord, ResourceSource,
 };
 pub use reanim::{ReanimDefinition, ReanimParseError, ReanimTrack, ReanimTransform};
 pub use resources::{ResourceDef, ResourceKind, ResourceManifest, ResourceParseError};

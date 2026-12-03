@@ -130,24 +130,47 @@ fn apply_scene(session: &mut AppSession, which: &str) {
 fn rasterise(list: &RenderList, store: &AssetStore, pixels: &mut [u8]) -> usize {
     let mut drawn = 0;
     for batch in &list.batches {
-        let Some(texture) = store.texture(batch.sprite) else {
-            continue;
-        };
-        for quad in &batch.quads {
-            blend_quad(quad, texture, batch, pixels);
-            drawn += 1;
+        match batch.sprite {
+            Some(sprite) => {
+                let Some(texture) = store.texture(sprite) else {
+                    continue;
+                };
+                for quad in &batch.quads {
+                    blend_quad(quad, texture, pixels);
+                    drawn += 1;
+                }
+            }
+            // ref: Graphics::FillRect -- a flat fill with no texture at all
+            None => {
+                for quad in &batch.quads {
+                    blend_solid(quad, pixels);
+                    drawn += 1;
+                }
+            }
         }
     }
     drawn
 }
 
-fn blend_quad(
-    quad: &pvz_render::BatchedQuad,
-    texture: &pvz_app::assets::Texture,
-    _batch: &Batch,
-    pixels: &mut [u8],
-) {
-    let Quad { corners, uv } = quad.quad;
+/// Blend a solid-colour quad: the tint *is* the colour.
+fn blend_solid(quad: &pvz_render::BatchedQuad, pixels: &mut [u8]) {
+    let (left, top, right, bottom) = quad_pixel_bounds(&quad.quad);
+    for py in top.max(0)..bottom.min(HEIGHT as i32) {
+        for px in left.max(0)..right.min(WIDTH as i32) {
+            let di = ((py as u32 * WIDTH + px as u32) * 4) as usize;
+            let alpha = quad.alpha;
+            for c in 0..3 {
+                let src = quad.tint[c] * 255.0;
+                let dst = pixels[di + c] as f32;
+                pixels[di + c] = (src * alpha + dst * (1.0 - alpha)).clamp(0.0, 255.0) as u8;
+            }
+            pixels[di + 3] = 255;
+        }
+    }
+}
+
+/// The pixel bounds a canvas-space quad covers.
+fn quad_pixel_bounds(quad: &Quad) -> (i32, i32, i32, i32) {
     // NDC -> pixels, y down
     let to_px = |x: f32, y: f32| {
         (
@@ -155,12 +178,23 @@ fn blend_quad(
             ((1.0 - y) * 0.5 * HEIGHT as f32).clamp(0.0, HEIGHT as f32),
         )
     };
-    let (x0, y0) = to_px(corners[0].0, corners[0].1);
-    let (x1, y1) = to_px(corners[2].0, corners[2].1);
-    let left = x0.min(x1).floor() as i32;
-    let right = x0.max(x1).ceil() as i32;
-    let top = y0.min(y1).floor() as i32;
-    let bottom = y0.max(y1).ceil() as i32;
+    let (x0, y0) = to_px(quad.corners[0].0, quad.corners[0].1);
+    let (x1, y1) = to_px(quad.corners[2].0, quad.corners[2].1);
+    (
+        x0.min(x1).floor() as i32,
+        y0.min(y1).floor() as i32,
+        x0.max(x1).ceil() as i32,
+        y0.max(y1).ceil() as i32,
+    )
+}
+
+fn blend_quad(
+    quad: &pvz_render::BatchedQuad,
+    texture: &pvz_app::assets::Texture,
+    pixels: &mut [u8],
+) {
+    let Quad { uv, .. } = quad.quad;
+    let (left, top, right, bottom) = quad_pixel_bounds(&quad.quad);
     let width = (right - left).max(1) as f32;
     let height = (bottom - top).max(1) as f32;
 

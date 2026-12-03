@@ -36,6 +36,9 @@ pub struct ImageEntry {
     pub rows: u32,
     /// Sprite-sheet columns. // ref: ImageRes::mCols
     pub cols: u32,
+    /// The image exists only as an alpha mask (`<dir>/_<name>` or `<path>_`),
+    /// so it has to be painted white. // ref: ApplyAlphaAsImage
+    pub alpha_only: bool,
 }
 
 impl ImageEntry {
@@ -87,14 +90,23 @@ impl ImageCatalog {
     /// the C++ reports a load failure per resource, and a checkout without
     /// that file simply has one less sprite.
     pub fn declare(&mut self, source: &dyn ImageSource, def: &ResourceDef) -> bool {
-        let Some(path) = probe_image_path(source, &def.path) else {
-            return false;
+        // ref: ImageLib::GetImage (1254-1311) -- a resource whose colour file is
+        // missing but whose alpha companion exists is still loadable; it becomes
+        // opaque white. `IMAGE_BLANK` ships exactly like that (`images/BLANK_.GIF`),
+        // and the UI needs it as the flat-fill texture.
+        let (path, alpha_only) = match probe_image_path(source, &def.path) {
+            Some(path) => (path, false),
+            None => match Self::resolve_glyph_image(source, &def.path) {
+                Some(path) => (path, true),
+                None => return false,
+            },
         };
         self.insert(ImageEntry {
             id: def.id.clone(),
             path,
             rows: def.rows.max(1) as u32,
             cols: def.cols.max(1) as u32,
+            alpha_only,
         })
     }
 
@@ -133,6 +145,7 @@ impl ImageCatalog {
                     path,
                     rows: 1,
                     cols: 1,
+                    alpha_only: false,
                 });
             }
         }
@@ -183,6 +196,21 @@ impl ImageCatalog {
     /// one of them exists. An image that exists only as an alpha mask becomes
     /// white, which is how the bitmap fonts ship (ImageLib.cpp:1297-1307).
     pub fn load_rgba(source: &dyn ImageSource, path: &str) -> Option<(Vec<u8>, (u32, u32))> {
+        Self::load_rgba_with(source, path, false)
+    }
+
+    /// Decode one image, optionally treating the file itself as the alpha mask.
+    pub fn load_rgba_with(
+        source: &dyn ImageSource,
+        path: &str,
+        alpha_only: bool,
+    ) -> Option<(Vec<u8>, (u32, u32))> {
+        if alpha_only {
+            let (alpha, (width, height)) = source
+                .image_bytes(path)
+                .and_then(|bytes| decode_rgba(&bytes))?;
+            return Some((whiten(alpha), (width, height)));
+        }
         let Some((mut rgba, (width, height))) = source
             .image_bytes(path)
             .and_then(|bytes| decode_rgba(&bytes))
@@ -226,15 +254,7 @@ impl ImageCatalog {
             else {
                 continue;
             };
-            let mut rgba = alpha;
-            let (pixels, _) = rgba.as_chunks_mut::<4>();
-            for pixel in pixels.iter_mut() {
-                // ref: gAlphaComposeColor = 0xFFFFFF
-                pixel[0] = 0xFF;
-                pixel[1] = 0xFF;
-                pixel[2] = 0xFF;
-            }
-            return Some((rgba, (width, height)));
+            return Some((whiten(alpha), (width, height)));
         }
         None
     }
@@ -243,6 +263,18 @@ impl ImageCatalog {
     pub fn load_rgba_from_pak(pak: &PakInterface, path: &str) -> Option<(Vec<u8>, (u32, u32))> {
         Self::load_rgba(pak, path)
     }
+}
+
+/// Paint every pixel white, keeping its alpha.
+/// // ref: ApplyAlphaAsImage (ImageLib.cpp:1245-1252, gAlphaComposeColor = 0xFFFFFF)
+fn whiten(mut rgba: Vec<u8>) -> Vec<u8> {
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+    for pixel in pixels.iter_mut() {
+        pixel[0] = 0xFF;
+        pixel[1] = 0xFF;
+        pixel[2] = 0xFF;
+    }
+    rgba
 }
 
 /// Drop a known image extension, so the alpha probe works on the base name.

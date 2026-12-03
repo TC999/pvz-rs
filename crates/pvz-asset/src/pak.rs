@@ -323,6 +323,38 @@ impl ImageSource for PakInterface {
     }
 }
 
+/// The pak plus the resource folder on disk.
+///
+/// ref: ImageLib::CheckSinglePath (1152-1194) -- the C++ consults the pak first
+/// and then `GetResourcePath(path)`. Some shipped images live only on disk
+/// (`properties/partner_logo.jpg` is a manifest resource but not a pak entry),
+/// so the port has to look in both places too.
+pub struct ResourceSource<'a> {
+    pub pak: Option<&'a PakInterface>,
+    pub dir: Option<&'a std::path::Path>,
+}
+
+impl ResourceSource<'_> {
+    fn disk_path(&self, path: &str) -> Option<std::path::PathBuf> {
+        let dir = self.dir?;
+        let candidate = dir.join(path.replace('\\', "/"));
+        candidate.is_file().then_some(candidate)
+    }
+}
+
+impl ImageSource for ResourceSource<'_> {
+    fn image_exists(&self, path: &str) -> bool {
+        self.pak.is_some_and(|pak| pak.contains(path)) || self.disk_path(path).is_some()
+    }
+
+    fn image_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.pak.and_then(|pak| pak.read(path)) {
+            return Some(bytes);
+        }
+        std::fs::read(self.disk_path(path)?).ok()
+    }
+}
+
 /// The alpha companion candidates of an image, in the C++ probe order.
 ///
 /// ref: ImageLib::GetImage (1277-1293) -- first `<dir>/_<name>`, then
