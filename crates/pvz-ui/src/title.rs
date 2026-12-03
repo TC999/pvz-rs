@@ -473,10 +473,25 @@ impl TitleScreen {
                 0,
                 clip,
             );
-            canvas.draw_image(
+            // ref: TitleScreen.cpp:197-203 -- the sod roll rides the bar's right
+            // edge, rolling as the bar grows and shrinking from 1.0 to 0.5
+            let roll_len = self.bar.width * 0.94;
+            let rotation = -roll_len / 180.0 * std::f32::consts::PI * 2.0;
+            let scale = animate_curve_f32_time(
+                0.0,
+                TOTAL_BAR_WIDTH,
+                self.bar.width,
+                1.0,
+                0.5,
+                PvzpCurves::CurveLinear,
+            );
+            // ref: 201 -- aGrassX + 11 + rollLen, aGrassY - 3 - 35*scale + 35
+            canvas.draw_image_rotated(
                 IMAGE_REANIM_SODROLLCAP,
-                origin.0 + grass_x + self.bar.width as i32 - self.sodroll_size.0,
-                origin.1 + grass_y - 3,
+                origin.0 as f32 + grass_x as f32 + 11.0 + roll_len,
+                origin.1 as f32 + grass_y as f32 - 3.0 - 35.0 * scale + 35.0,
+                rotation,
+                scale,
             );
         }
 

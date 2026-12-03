@@ -266,6 +266,84 @@ impl Canvas for RenderCanvas<'_> {
         self.image_quad(image, x, y, Some(src), [1.0, 1.0, 1.0], 1.0);
     }
 
+    fn draw_image_cel_scaled(
+        &mut self,
+        image: &str,
+        x: f32,
+        y: f32,
+        cel: i32,
+        scale_x: f32,
+        scale_y: f32,
+        tint: [f32; 3],
+    ) {
+        let Some(sprite) = (self.sprite_of)(image) else {
+            return;
+        };
+        let s = &self.list.sprites[sprite as usize];
+        let Some(uv) = s.cel_uv(cel) else {
+            return;
+        };
+        let (cel_w, cel_h) = s.cel_size();
+        let dest = [(x, y), (x + cel_w * scale_x, y + cel_h * scale_y)];
+        let src = [
+            (uv.u0 * s.width as f32, uv.v0 * s.height as f32),
+            (uv.u1 * s.width as f32, uv.v1 * s.height as f32),
+        ];
+        let quad = crate::quad_from_rects(dest, src, (s.width, s.height));
+        let quad = crate::Quad {
+            corners: quad.corners.map(|(cx, cy)| {
+                let ndc = self.canvas.to_ndc(cx, cy);
+                (ndc[0], ndc[1])
+            }),
+            uv: quad.uv,
+        };
+        self.list.push_tinted(sprite, quad, 1.0, tint, crate::DrawMode::Normal);
+    }
+
+    fn draw_image_rotated(&mut self, image: &str, x: f32, y: f32, rotation: f32, scale: f32) {
+        let Some(sprite) = (self.sprite_of)(image) else {
+            return;
+        };
+        // The C++ blits through PvzpScaleRotateTransformMatrix + BltMatrix: the
+        // local cel corners start at (-w/2, -h/2), so the rotation pivots on
+        // the sprite centre (GLInterface.cpp:993-998 `center`). Build that
+        // matrix here and reuse the reanimation path's quad projection.
+        let (cos, sin) = rotation.sin_cos();
+        // ref: PvzpScaleRotateTransformMatrix (PvzpCommon.cpp:617-628) -- the
+        // rotation/scale about the origin, positioned at (x, y)
+        let rotate = pvz_reanim::Matrix3 {
+            m00: cos * scale,
+            m10: -sin * scale,
+            m20: 0.0,
+            m01: sin * scale,
+            m11: cos * scale,
+            m21: 0.0,
+            m02: x,
+            m12: y,
+            m22: 1.0,
+        };
+        let sprite_ref = &self.list.sprites[sprite as usize];
+        let uv = match sprite_ref.cel_uv(0) {
+            Some(uv) => uv,
+            None => return,
+        };
+        let (cel_w, cel_h) = sprite_ref.cel_size();
+        // quad_from_matrix walks the cel's corners from (0, 0) to (w, h); the
+        // rotated blit pivots on the sprite centre (GLInterface.cpp:993-998),
+        // so pre-translate the local corners by (-w/2, -h/2)
+        let centre = pvz_reanim::Matrix3::translation(-cel_w / 2.0, -cel_h / 2.0);
+        let matrix = pvz_reanim::Matrix3::multiply(&rotate, &centre);
+        let quad = crate::quad_from_matrix(&matrix, (cel_w, cel_h), uv);
+        let quad = crate::Quad {
+            corners: quad.corners.map(|(cx, cy)| {
+                let ndc = self.canvas.to_ndc(cx, cy);
+                (ndc[0], ndc[1])
+            }),
+            uv: quad.uv,
+        };
+        self.list.push_tinted(sprite, quad, 1.0, [1.0, 1.0, 1.0], crate::DrawMode::Normal);
+    }
+
     fn set_font(&mut self, font: Option<&str>) {
         self.font = font.map(|name| name.to_string());
     }

@@ -188,6 +188,11 @@ pub struct BatchedQuad {
     pub alpha: f32,
     /// RGB multiply, 0..=1 per channel (white = no tint).
     pub tint: [f32; 3],
+    /// 0 = sample the texture; 1 = sample its whitened variant
+    /// (RGB = white, alpha kept). // ref: FilterEffectGetImage(...,
+    /// FILTER_EFFECT_WHITE), Reanimator.cpp:779/803 -- the overlay pass draws a
+    /// white copy of the image so the tint fully replaces the sprite colour.
+    pub whiten: f32,
 }
 
 impl BatchedQuad {
@@ -197,6 +202,7 @@ impl BatchedQuad {
             quad,
             alpha,
             tint: [1.0, 1.0, 1.0],
+            whiten: 0.0,
         }
     }
 }
@@ -311,7 +317,24 @@ impl RenderList {
         tint: [f32; 3],
         draw_mode: DrawMode,
     ) {
-        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode);
+        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode, 0.0);
+    }
+
+    /// Append a quad that samples the whitened variant of its texture.
+    ///
+    /// The C++ overlay draw pass multiplies a `FILTER_EFFECT_WHITE` copy of
+    /// the image (RGB saturated, alpha kept) with the overlay colour, which
+    /// collapses to a flat fill of the overlay colour inside the sprite's
+    /// silhouette. The shader mixes the sample toward white per vertex.
+    pub fn push_white_tinted(
+        &mut self,
+        sprite: u32,
+        quad: Quad,
+        alpha: f32,
+        tint: [f32; 3],
+        draw_mode: DrawMode,
+    ) {
+        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode, 1.0);
     }
 
     /// Append a solid-colour quad, the way `Graphics::FillRect` draws.
@@ -320,7 +343,7 @@ impl RenderList {
     /// borrowing the `IMAGE_BLANK` placeholder -- that image ships as a fully
     /// transparent alpha mask, and sampling it would paint nothing.
     pub fn push_solid(&mut self, quad: Quad, alpha: f32, tint: [f32; 3]) {
-        self.push_batched(None, quad, alpha, tint, DrawMode::Normal);
+        self.push_batched(None, quad, alpha, tint, DrawMode::Normal, 0.0);
     }
 
     fn push_batched(
@@ -330,8 +353,14 @@ impl RenderList {
         alpha: f32,
         tint: [f32; 3],
         draw_mode: DrawMode,
+        whiten: f32,
     ) {
-        let batched = BatchedQuad { quad, alpha, tint };
+        let batched = BatchedQuad {
+            quad,
+            alpha,
+            tint,
+            whiten,
+        };
         match self.batches.last_mut() {
             Some(batch) if batch.sprite == sprite && batch.draw_mode == draw_mode => {
                 batch.quads.push(batched);
@@ -417,10 +446,35 @@ pub fn build_reanim_list(
     commands: &[pvz_reanim::DrawCommand],
     sprite_of: &dyn Fn(&str) -> Option<u32>,
     canvas: &Canvas,
-    draw_mode: DrawMode,
+    _default_mode: DrawMode,
 ) -> usize {
+    // the `_default_mode` parameter stays for call-site compatibility; the
+    // pass mode now rides on each command (the C++ DrawTrack switches modes per
+    // blit, not per reanimation).
+    let _ = _default_mode;
     let mut drawn = 0;
     for command in commands {
+        // the fullscreen track draws a screen-filling rectangle with the
+        // composed colour and no image // ref: DrawTrack 818-824
+        if command.image.is_none() {
+            if command.image_frame == -1 && command.track_name.eq_ignore_ascii_case("fullscreen") {
+                let quad = quad_from_rects(
+                    [(0.0, 0.0), (canvas.width, canvas.height)],
+                    [(0.0, 0.0), (1.0, 1.0)],
+                    (1, 1),
+                );
+                let quad = Quad {
+                    corners: quad.corners.map(|(x, y)| {
+                        let ndc = canvas.to_ndc(x, y);
+                        (ndc[0], ndc[1])
+                    }),
+                    uv: quad.uv,
+                };
+                list.push_solid(quad, command.alpha, command.tint);
+                drawn += 1;
+            }
+            continue;
+        }
         let Some(image_id) = &command.image else {
             continue;
         };
@@ -440,7 +494,18 @@ pub fn build_reanim_list(
             }),
             uv: quad.uv,
         };
-        list.push(sprite_index, quad, command.alpha, draw_mode);
+        // ref: DrawTrack 772-805 -- the additive/overlay passes carry their own
+        // mode; the overlay pass samples the whitened copy of the image, the
+        // shader does that per-vertex so no second texture is needed
+        let draw_mode = match command.draw_mode {
+            pvz_reanim::DrawPass::Normal => DrawMode::Normal,
+            pvz_reanim::DrawPass::Additive => DrawMode::Additive,
+        };
+        if command.whiten {
+            list.push_white_tinted(sprite_index, quad, command.alpha, command.tint, draw_mode);
+        } else {
+            list.push_tinted(sprite_index, quad, command.alpha, command.tint, draw_mode);
+        }
         drawn += 1;
     }
     drawn
@@ -706,6 +771,10 @@ mod tests {
         alpha: f32,
     ) -> pvz_reanim::DrawCommand {
         pvz_reanim::DrawCommand {
+        // test helper: the fields the old signature built
+        tint: [1.0, 1.0, 1.0],
+        draw_mode: pvz_reanim::DrawPass::Normal,
+        whiten: false,
             track_index: 0,
             track_name: "track".to_string(),
             render_group: pvz_reanim::RENDER_GROUP_NORMAL,
@@ -899,5 +968,85 @@ mod tests {
             1.0,
         );
         assert_eq!(list.quad_count(), before);
+    }
+
+    #[test]
+    fn a_fullscreen_command_becomes_a_solid_fill() {
+        let mut list = RenderList::new();
+        let sprite = list.add_sprite(Sprite::new("IMG", 10, 10));
+        let canvas = Canvas::new(800, 600);
+        // ref: DrawTrack 818-824 -- the fullscreen track fills the canvas with
+        // the composed colour and no texture
+        let command = pvz_reanim::DrawCommand {
+            track_index: 0,
+            track_name: "fullscreen".to_string(),
+            render_group: 0,
+            image: None,
+            image_frame: -1,
+            matrix: pvz_reanim::Matrix3::identity(),
+            alpha: 0.5,
+            tint: [0.2, 0.4, 0.6],
+            draw_mode: pvz_reanim::DrawPass::Normal,
+            whiten: false,
+        };
+        let sprite_of = |_: &str| Some(sprite);
+        let drawn = build_reanim_list(&mut list, &[command], &sprite_of, &canvas, DrawMode::Normal);
+        assert_eq!(drawn, 1);
+        assert_eq!(list.quad_count(), 1);
+        assert_eq!(list.batches[0].sprite, None, "a fill samples no texture");
+        assert_eq!(list.batches[0].quads[0].tint, [0.2, 0.4, 0.6]);
+        assert!((list.batches[0].quads[0].alpha - 0.5).abs() < 1e-6);
+        // the quad covers the whole canvas
+        assert_eq!(list.batches[0].quads[0].quad.corners[0], (-1.0, -1.0));
+        assert_eq!(list.batches[0].quads[0].quad.corners[2], (1.0, 1.0));
+    }
+
+    #[test]
+    fn the_overlay_pass_pushes_a_whitened_quad() {
+        let mut list = RenderList::new();
+        let sprite = list.add_sprite(Sprite::new("IMG", 10, 10));
+        let canvas = Canvas::new(800, 600);
+        let make = |whiten: bool| pvz_reanim::DrawCommand {
+            track_index: 0,
+            track_name: "body".to_string(),
+            render_group: 0,
+            image: Some("IMG".to_string()),
+            image_frame: 0,
+            matrix: pvz_reanim::Matrix3::translation(100.0, 100.0),
+            alpha: 0.7,
+            tint: [0.3, 0.6, 0.9],
+            draw_mode: pvz_reanim::DrawPass::Normal,
+            whiten,
+        };
+        let sprite_of = |_: &str| Some(sprite);
+        let normal = make(false);
+        let overlay = make(true);
+        let drawn = build_reanim_list(&mut list, &[normal, overlay], &sprite_of, &canvas, DrawMode::Normal);
+        assert_eq!(drawn, 2);
+        assert!((list.batches[0].quads[0].whiten - 0.0).abs() < 1e-6);
+        assert!((list.batches[0].quads[1].whiten - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_additive_pass_uses_the_additive_mode() {
+        let mut list = RenderList::new();
+        let sprite = list.add_sprite(Sprite::new("IMG", 10, 10));
+        let canvas = Canvas::new(800, 600);
+        let command = pvz_reanim::DrawCommand {
+            track_index: 0,
+            track_name: "body".to_string(),
+            render_group: 0,
+            image: Some("IMG".to_string()),
+            image_frame: 0,
+            matrix: pvz_reanim::Matrix3::translation(100.0, 100.0),
+            alpha: 0.7,
+            tint: [1.0, 1.0, 1.0],
+            draw_mode: pvz_reanim::DrawPass::Additive,
+            whiten: false,
+        };
+        let sprite_of = |_: &str| Some(sprite);
+        let drawn = build_reanim_list(&mut list, &[command], &sprite_of, &canvas, DrawMode::Normal);
+        assert_eq!(drawn, 1);
+        assert_eq!(list.batches[0].draw_mode, DrawMode::Additive);
     }
 }

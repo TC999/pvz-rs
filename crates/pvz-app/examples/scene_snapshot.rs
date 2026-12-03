@@ -15,7 +15,7 @@ use std::path::Path;
 use pvz_app::assets::AssetStore;
 use pvz_app::scene::{AppSession, Scene};
 use pvz_core::enums::BackgroundType;
-use pvz_render::{Batch, Quad, RenderList};
+use pvz_render::{Quad, RenderList};
 
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;

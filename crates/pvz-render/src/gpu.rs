@@ -17,6 +17,9 @@ pub struct GpuVertex {
     uv: [f32; 2],
     alpha: f32,
     tint: [f32; 3],
+    /// 0 = sample the texture, 1 = sample its whitened variant
+    /// (RGB -> white, alpha kept). // ref: FilterEffectDoWhite.
+    whiten: f32,
 }
 
 /// `pos`, `uv`, a per-vertex alpha multiply and a per-vertex RGB tint.
@@ -33,6 +36,7 @@ struct VsOut {
     @location(0) uv: vec2f,
     @location(1) alpha: f32,
     @location(2) tint: vec3f,
+    @location(3) whiten: f32,
 };
 
 @vertex
@@ -41,12 +45,14 @@ fn vs_main(
     @location(1) uv: vec2f,
     @location(2) alpha: f32,
     @location(3) tint: vec3f,
+    @location(4) whiten: f32,
 ) -> VsOut {
     var out: VsOut;
     out.pos = vec4f(p, 0.0, 1.0);
     out.uv = uv;
     out.alpha = alpha;
     out.tint = tint;
+    out.whiten = whiten;
     return out;
 }
 
@@ -56,8 +62,12 @@ fn vs_main(
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     let sampled = textureSample(tex, samp, in.uv);
+    // mix the sample toward white first: that is the FILTER_EFFECT_WHITE
+    // copy the C++ overlay pass samples, and the tint multiplies in after.
+    // ref: FilterEffectDoWhite (FilterEffect.cpp:140-146) keeps alpha.
+    let whitened = mix(sampled.rgb, vec3(1.0), in.whiten);
     // WGSL cannot assign to a swizzle, so build the result in one expression
-    return vec4f(sampled.rgb * in.tint, sampled.a * in.alpha);
+    return vec4f(whitened * in.tint, sampled.a * in.alpha);
 }
 "#;
 
@@ -353,6 +363,7 @@ impl Renderer {
                     uv: vertex.uv,
                     alpha: batched.alpha,
                     tint: batched.tint,
+                    whiten: batched.whiten,
                 });
             }
         }
@@ -404,6 +415,7 @@ impl Renderer {
                         uv: vertex.uv,
                         alpha: batched.alpha,
                         tint: batched.tint,
+                        whiten: batched.whiten,
                     });
                 }
             }
@@ -457,6 +469,7 @@ mod tests {
                     quad,
                     alpha: 1.0,
                     tint: [1.0, 0.5, 0.25],
+                    whiten: 0.0,
                 },
             ],
         };
@@ -474,18 +487,19 @@ mod tests {
 
     #[test]
     fn the_vertex_layout_matches_the_shader_locations() {
-        // 2 floats pos + 2 floats uv + 1 float alpha + 3 floats tint
-        assert_eq!(std::mem::size_of::<GpuVertex>(), 32);
+        // 2 floats pos + 2 floats uv + 1 float alpha + 3 floats tint + 1 float whiten
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 36);
         // and the field order is what the pipeline descriptor claims
         let vertex = GpuVertex {
             pos: [1.0, 2.0],
             uv: [3.0, 4.0],
             alpha: 5.0,
             tint: [6.0, 7.0, 8.0],
+            whiten: 9.0,
         };
         let bytes = bytemuck::bytes_of(&vertex);
         let (words, _) = bytes.as_chunks::<4>();
         let floats: Vec<f32> = words.iter().map(|c| f32::from_le_bytes(*c)).collect();
-        assert_eq!(floats, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        assert_eq!(floats, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
     }
 }

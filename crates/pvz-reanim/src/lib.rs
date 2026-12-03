@@ -44,10 +44,20 @@ pub struct TrackInstance {
     pub shake_y: f32,
     pub render_group: i32,
     pub truncate_disappearing_frames: bool,
+    /// Replacement image id for this track. // ref: mImageOverride
+    pub image_override: Option<String>,
+    /// Per-track colour multiply, RGBA in 0..1. // ref: mTrackColor (Color::White)
+    pub track_color: [f32; 4],
+    /// Draw without honouring any clip rect. // ref: mIgnoreClipRect
+    pub ignore_clip_rect: bool,
+    /// `true` leaves the reanimation's colour override out. // ref: mIgnoreColorOverride
+    pub ignore_color_override: bool,
+    /// `true` skips the extra additive pass for this track. // ref: mIgnoreExtraAdditiveColor
+    pub ignore_extra_additive_color: bool,
 }
 
 impl Default for TrackInstance {
-    // ref: ReanimatorTrackInstance::ReanimatorTrackInstance()
+    // ref: ReanimatorTrackInstance::ReanimatorTrackInstance() (Reanimator.cpp:292-307)
     fn default() -> Self {
         Self {
             blend_counter: 0,
@@ -57,6 +67,11 @@ impl Default for TrackInstance {
             shake_y: 0.0,
             render_group: RENDER_GROUP_NORMAL,
             truncate_disappearing_frames: true,
+            image_override: None,
+            track_color: [1.0, 1.0, 1.0, 1.0], // ref: 304 -- mTrackColor = Color::White
+            ignore_clip_rect: false,
+            ignore_color_override: false,
+            ignore_extra_additive_color: false,
         }
     }
 }
@@ -80,6 +95,22 @@ pub struct Reanimation {
     pub track_instances: Vec<TrackInstance>,
     /// Overlay transform applied on top of every track (identity = none).
     pub overlay_matrix: Matrix3,
+    /// Base-pose frame: -1 = the current animation start, -2 = none.
+    /// // ref: mFrameBasePose (NO_BASE_POSE = -2)
+    pub frame_base_pose: i32,
+    /// Whole-reanimation colour multiply, RGBA in 0..1. // ref: mColorOverride
+    pub color_override: [f32; 4],
+    /// Additive second pass colour. // ref: mExtraAdditiveColor
+    pub extra_additive_color: [f32; 4],
+    /// Draw the additive second pass. // ref: mEnableExtraAdditiveDraw
+    pub enable_extra_additive_draw: bool,
+    /// Overlay second pass colour (drawn over a white version of the image).
+    /// // ref: mExtraOverlayColor
+    pub extra_overlay_color: [f32; 4],
+    /// Draw the overlay second pass. // ref: mEnableExtraOverlayDraw
+    pub enable_extra_overlay_draw: bool,
+    /// Pixel filter applied to every track image. // ref: mFilterEffect
+    pub filter_effect: pvz_asset::filter::FilterEffect,
 }
 
 /// 3x3 row-major matrix. // ref: SexyMatrix3 layout (m00..m22)
@@ -135,6 +166,25 @@ impl Matrix3 {
             self.m10 * x + self.m11 * y + self.m12,
         )
     }
+
+    /// The full 3x3 inverse. // ref: SexyMatrix3Inverse (PvzpCommon.cpp:921-944)
+    pub fn inverse(&self) -> Matrix3 {
+        let det = (self.m22 * self.m11 - self.m21 * self.m12) * self.m00
+            - (self.m22 * self.m10 - self.m20 * self.m12) * self.m01
+            + (self.m21 * self.m10 - self.m20 * self.m11) * self.m02;
+        let inv_det = 1.0 / det;
+        Matrix3 {
+            m00: (self.m22 * self.m11 - self.m21 * self.m12) * inv_det,
+            m01: (self.m02 * self.m21 - self.m22 * self.m01) * inv_det,
+            m02: (self.m12 * self.m01 - self.m02 * self.m11) * inv_det,
+            m10: (self.m20 * self.m12 - self.m22 * self.m10) * inv_det,
+            m11: (self.m00 * self.m22 - self.m02 * self.m20) * inv_det,
+            m12: (self.m02 * self.m10 - self.m12 * self.m00) * inv_det,
+            m20: (self.m21 * self.m10 - self.m20 * self.m11) * inv_det,
+            m21: (self.m20 * self.m01 - self.m21 * self.m00) * inv_det,
+            m22: (self.m00 * self.m11 - self.m10 * self.m01) * inv_det,
+        }
+    }
 }
 
 // ref: FloatLerp (PvzpCommon.h:177)
@@ -169,6 +219,14 @@ impl Reanimation {
             last_frame_time: -1.0,
             track_instances,
             overlay_matrix: Matrix3::identity(),
+            // ref: Reanimation::Reanimation() (Reanimator.cpp:309-333)
+            frame_base_pose: -1,
+            color_override: [1.0, 1.0, 1.0, 1.0],
+            extra_additive_color: [1.0, 1.0, 1.0, 1.0],
+            enable_extra_additive_draw: false,
+            extra_overlay_color: [1.0, 1.0, 1.0, 1.0],
+            enable_extra_overlay_draw: false,
+            filter_effect: pvz_asset::filter::FilterEffect::None,
         }
     }
 
@@ -240,6 +298,49 @@ impl Reanimation {
             t = blend_transform(&t, &t, &inst.blend_transform, factor);
         }
         t
+    }
+
+    /// The matrix of a track's base-pose frame.
+    ///
+    /// An identity matrix when the reanimation has no base pose, or a matrix
+    /// built from the transform at the base-pose frame.
+    /// // ref: GetTrackBasePoseMatrix (Reanimator.cpp:996-1009)
+    pub fn get_track_base_pose_matrix(&self, track_index: usize) -> Matrix3 {
+        if self.frame_base_pose == -2 {
+            return Matrix3::identity();
+        }
+        let base_pos = if self.frame_base_pose == -1 {
+            self.frame_start
+        } else {
+            self.frame_base_pose
+        };
+        // clamp to the last frame: the C++ indexes mTransforms directly and the
+        // callers only ever pass valid frames, the hand-built frame time here
+        // stays defensive
+        let last = (self.frame_start + self.frame_count - 1).max(0);
+        let base_pos = base_pos.clamp(0, last);
+        let ft = FrameTime {
+            fraction: 0.0,
+            frame_before: base_pos,
+            frame_after: base_pos.min(last),
+        };
+        let transform = self.transform_at_time(track_index, &ft);
+        Self::matrix_from_transform(&transform)
+    }
+
+    /// The track's transform matrix relative to its base pose, with the
+    /// reanimation overlay applied. This is the matrix an attachment text or
+    /// particle uses to move with a sliding track.
+    /// // ref: GetAttachmentOverlayMatrix (Reanimator.cpp:1021-1034)
+    pub fn attachment_overlay_matrix(&self, track_index: usize) -> Matrix3 {
+        let ft = self.frame_time();
+        let t = self.current_transform(track_index, &ft);
+        let transform_matrix = Self::matrix_from_transform(&t);
+        // apply the overlay matrix on top // ref: 1027
+        let with_overlay = Matrix3::multiply(&transform_matrix, &self.overlay_matrix);
+        let base_pose = self.get_track_base_pose_matrix(track_index);
+        // the transform relative to the base pose: M * M_basepose^-1 // ref: 1033
+        Matrix3::multiply(&with_overlay, &base_pose.inverse())
     }
 
     /// ref: MatrixFromTransform (Reanimator.cpp:596-610)
@@ -443,9 +544,34 @@ pub fn blend_transform(
     out
 }
 
+/// The blend mode of one draw pass. // ref: Graphics::DRAWMODE_* (GLInterface)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawPass {
+    Normal,
+    Additive,
+}
+
+/// ref: ColorComponentMultiply (PvzpCommon.cpp:989-992) -- `a * b / 255` on
+/// the 0..255 scale, i.e. a plain product on 0..1.
+fn component_multiply(a: f32, b: f32) -> f32 {
+    (a * b).clamp(0.0, 1.0)
+}
+
+/// ref: ColorsMultiply (PvzpCommon.cpp:994-1002).
+#[allow(clippy::too_many_arguments)] // mirrors ColorsMultiply's eight components
+fn multiply_colors(ar: f32, ag: f32, ab: f32, aa: f32, br: f32, bg: f32, bb: f32, ba: f32) -> [f32; 4] {
+    [
+        component_multiply(ar, br),
+        component_multiply(ag, bg),
+        component_multiply(ab, bb),
+        component_multiply(aa, ba),
+    ]
+}
+
 /// Skew blend ignoring the second value when more than 180 degrees apart.
 /// ref: the while loops at Reanimator.cpp:533-543
 fn blend_skew(a: f32, mut b: f32, factor: f32) -> f32 {
+    #[allow(clippy::if_same_then_else)] // the C++ writes the two arms out
     if b > a + 180.0 {
         b = a;
     } else if b < a - 180.0 {
@@ -455,6 +581,12 @@ fn blend_skew(a: f32, mut b: f32, factor: f32) -> f32 {
 }
 
 /// One draw instruction emitted by the frame walker.
+///
+/// The C++ `DrawTrack` composes the track colour
+/// (`ColorsMultiply(track_color, color_override)`), then blits the image once
+/// normally, once additively (`mEnableExtraAdditiveDraw`) and once over a
+/// white version of the image (`mEnableExtraOverlayDraw`). Each of those
+/// passes is one command with its own `draw_mode` / `tint`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawCommand {
     pub track_index: usize,
@@ -467,6 +599,13 @@ pub struct DrawCommand {
     /// Composed matrix: overlay * track * pivot.
     pub matrix: Matrix3,
     pub alpha: f32,
+    /// RGB tint the image is multiplied by (the composed track colour).
+    pub tint: [f32; 3],
+    /// The blend mode of this pass. // ref: g->mDrawMode / DRAWMODE_ADDITIVE
+    pub draw_mode: DrawPass,
+    /// `true` draws the image recoloured white first (overlay pass source).
+    /// // ref: FilterEffectGetImage(aImage, FILTER_EFFECT_WHITE)
+    pub whiten: bool,
 }
 
 impl Reanimation {
@@ -487,26 +626,116 @@ impl Reanimation {
             }
             let t = self.current_transform(idx, &ft);
             let image_frame = float_round_to_int(t.frame);
-            if image_frame < 0 {
+
+            // the fullscreen track draws a screen-sized filled rectangle with
+            // no image at all. The C++ reaches that branch when the frame has
+            // neither image nor text and the track is named "fullscreen"
+            // (frame -1 means "no image") // ref: DrawTrack 747-752 / 818-824
+            let is_fullscreen =
+                t.image.is_none() && image_frame < 0 && track.name.eq_ignore_ascii_case("fullscreen");
+
+            if image_frame < 0 && !is_fullscreen {
                 continue; // no image to draw
             }
-            if t.alpha <= 0.0 {
+            if t.alpha <= 0.0 && !is_fullscreen {
                 continue;
             }
+
             // pivot = half cel size of the current image; cel size is resolved
             // at raster time by the renderer, so the command records the raw
             // track matrix and the renderer pre-multiplies the pivot.
             let track_matrix = Self::matrix_from_transform(&t);
             let matrix = Matrix3::multiply(&self.overlay_matrix, &track_matrix);
+
+            // ref: 655-659 -- aColor = track_color * color_override (unless the
+            // track ignores the override)
+            let (tr, tg, tb, ta) = (inst.track_color[0], inst.track_color[1], inst.track_color[2], inst.track_color[3]);
+            let (or_, og, ob, oa) = (self.color_override[0], self.color_override[1], self.color_override[2], self.color_override[3]);
+            let color = if inst.ignore_color_override {
+                [tr, tg, tb, ta]
+            } else {
+                multiply_colors(tr, tg, tb, ta, or_, og, ob, oa)
+            };
+            // ref: 664 -- aImageAlpha = clamp(round(alpha * color.a) * 255)
+            let image_alpha = (t.alpha * color[3]).clamp(0.0, 1.0);
+            if image_alpha <= 0.0 && !is_fullscreen {
+                continue;
+            }
+            let tint = [color[0], color[1], color[2]];
+
+            // the image override replaces the transform image // ref: 705-709/715-718
+            let image = inst
+                .image_override
+                .clone()
+                .or_else(|| t.image.clone());
+
+            if is_fullscreen {
+                // ref: 818-824 -- FillRect with the composed colour
+                out.push(DrawCommand {
+                    track_index: idx,
+                    track_name: track.name.clone(),
+                    render_group,
+                    image: None,
+                    image_frame: -1,
+                    matrix,
+                    alpha: image_alpha,
+                    tint,
+                    draw_mode: DrawPass::Normal,
+                    whiten: false,
+                });
+                continue;
+            }
+
+            // normal pass
             out.push(DrawCommand {
                 track_index: idx,
                 track_name: track.name.clone(),
                 render_group,
-                image: t.image.clone(),
+                image: image.clone(),
                 image_frame,
                 matrix,
-                alpha: t.alpha,
+                alpha: image_alpha,
+                tint,
+                draw_mode: DrawPass::Normal,
+                whiten: false,
             });
+            // ref: 772-775 / 797-799 -- additive second pass, unless this track
+            // ignores it
+            if self.enable_extra_additive_draw && !inst.ignore_extra_additive_color {
+                let (er, eg, eb, ea) = (self.extra_additive_color[0], self.extra_additive_color[1], self.extra_additive_color[2], self.extra_additive_color[3]);
+                // ref: 675 -- alpha *= image alpha (component multiply)
+                let pass_alpha = component_multiply(ea, image_alpha);
+                out.push(DrawCommand {
+                    track_index: idx,
+                    track_name: track.name.clone(),
+                    render_group,
+                    image: image.clone(),
+                    image_frame,
+                    matrix,
+                    alpha: pass_alpha,
+                    tint: [er, eg, eb],
+                    draw_mode: DrawPass::Additive,
+                    whiten: false,
+                });
+            }
+            // ref: 776-780 / 801-805 -- overlay second pass: the white version
+            // of the image multiplied by the overlay colour
+            if self.enable_extra_overlay_draw {
+                let (vr, vg, vb, va) = (self.extra_overlay_color[0], self.extra_overlay_color[1], self.extra_overlay_color[2], self.extra_overlay_color[3]);
+                let pass_alpha = component_multiply(va, image_alpha);
+                out.push(DrawCommand {
+                    track_index: idx,
+                    track_name: track.name.clone(),
+                    render_group,
+                    image,
+                    image_frame,
+                    matrix,
+                    alpha: pass_alpha,
+                    tint: [vr, vg, vb],
+                    draw_mode: DrawPass::Normal,
+                    whiten: true,
+                });
+            }
         }
         out
     }
@@ -662,5 +891,86 @@ mod tests {
         r.anim_time = 1.0; // frame 2 is blank
         let cmds2 = r.draw_commands(RENDER_GROUP_NORMAL);
         assert!(cmds2.is_empty());
+    }
+
+    #[test]
+    fn extra_additive_and_overlay_passes_follow_the_draw_flags() {
+        let def = parse_reanim(SAMPLE).unwrap();
+        let mut r = Reanimation::new(def);
+        r.frame_count = 3;
+        r.anim_time = 0.0;
+        // ref: Plant.cpp:2688 / Zombie.cpp:5761 -- the flags ride on the
+        // reanimation, the colours default to white
+        r.enable_extra_additive_draw = true;
+        r.enable_extra_overlay_draw = true;
+        r.extra_additive_color = [1.0, 0.5, 0.0, 0.8];
+        r.extra_overlay_color = [0.2, 0.4, 0.6, 0.9];
+        let cmds = r.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(cmds.len(), 3, "normal + additive + overlay");
+        assert_eq!(cmds[0].draw_mode, DrawPass::Normal);
+        assert!(!cmds[0].whiten);
+        assert_eq!(cmds[1].draw_mode, DrawPass::Additive);
+        assert_eq!(cmds[1].tint, [1.0, 0.5, 0.0]);
+        assert!((cmds[1].alpha - 0.8).abs() < 1e-5, "additive alpha = extra alpha * image alpha");
+        assert_eq!(cmds[2].draw_mode, DrawPass::Normal);
+        assert!(cmds[2].whiten, "the overlay pass samples the whitened image");
+        assert_eq!(cmds[2].tint, [0.2, 0.4, 0.6]);
+
+        // the track can opt out of the additive pass only // ref: 772
+        r.track_instances[0].ignore_extra_additive_color = true;
+        let cmds2 = r.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(cmds2.len(), 2, "additive skipped, overlay kept");
+        assert!(cmds2.iter().all(|c| c.draw_mode != DrawPass::Additive));
+    }
+
+    #[test]
+    fn color_override_multiplies_the_track_color() {
+        let def = parse_reanim(SAMPLE).unwrap();
+        let mut r = Reanimation::new(def);
+        r.frame_count = 3;
+        r.anim_time = 0.0;
+        // ref: 655-659 -- aColor = track_color * color_override
+        r.color_override = [1.0, 0.0, 0.5, 0.5];
+        r.track_instances[0].track_color = [0.5, 1.0, 0.5, 1.0];
+        let cmds = r.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(cmds[0].tint, [0.5, 0.0, 0.25]);
+        assert!((cmds[0].alpha - 0.5).abs() < 1e-5, "image alpha = transform alpha * colour alpha");
+
+        // ignore_color_override keeps the track colour // ref: 656
+        r.track_instances[0].ignore_color_override = true;
+        let cmds2 = r.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(cmds2[0].tint, [0.5, 1.0, 0.5]);
+        assert!((cmds2[0].alpha - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn image_override_replaces_the_transform_image() {
+        let def = parse_reanim(SAMPLE).unwrap();
+        let mut r = Reanimation::new(def);
+        r.frame_count = 3;
+        r.anim_time = 0.0;
+        // ref: 705-709/715-718 -- mImageOverride wins over the transform image
+        r.track_instances[0].image_override = Some("IMG_OVERRIDE".to_string());
+        let cmds = r.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(cmds[0].image.as_deref(), Some("IMG_OVERRIDE"));
+    }
+
+    #[test]
+    fn the_fullscreen_track_draws_a_solid_fill() {
+        // ref: DrawTrack 749-752 -- a track named "fullscreen" with no image
+        // fills the screen instead of being skipped
+        const S: &str = "<track><name>fullscreen</name>
+<t><x>0</x><y>0</y><sx>1</sx><sy>1</sy><f>-1</f><a>1</a></t>
+</track>";
+        let def = parse_reanim(S).unwrap();
+        let mut r = Reanimation::new(def);
+        r.frame_count = 1;
+        r.anim_time = 0.0;
+        let cmds = r.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].image, None);
+        assert_eq!(cmds[0].image_frame, -1);
+        // tint defaults to the composed white colour
+        assert_eq!(cmds[0].tint, [1.0, 1.0, 1.0]);
     }
 }

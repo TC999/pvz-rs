@@ -3,6 +3,7 @@
 //! Asset loading: `.pak` virtual filesystem, properties XML, definitions.
 
 pub mod catalog;
+pub mod filter;
 pub mod font;
 mod pak;
 pub mod properties;
