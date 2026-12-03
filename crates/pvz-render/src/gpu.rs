@@ -16,27 +16,37 @@ pub struct GpuVertex {
     pos: [f32; 2],
     uv: [f32; 2],
     alpha: f32,
+    tint: [f32; 3],
 }
 
-/// `pos`, `uv` and a per-vertex alpha multiply.
+/// `pos`, `uv`, a per-vertex alpha multiply and a per-vertex RGB tint.
 ///
-/// The C++ multiplies the sprite by the draw colour's alpha (`DrawTrack`'s
-/// `theColor.mAlpha`), which the SWTri variants carry as a global-alpha flag.
-/// Here it is a per-vertex attribute so one batch can hold quads of different
-/// alphas without a uniform rebind.
+/// The C++ multiplies the sprite by the draw colour (`DrawTrack`'s
+/// `theColor.mAlpha` for reanimations, `SetColorizeImages(true)` +
+/// `SetColor` for the title screen's logo fades), which the SWTri variants
+/// carry as global-alpha/colorize flags. Here both are per-vertex attributes,
+/// so one batch can hold quads of different alphas and tints without a uniform
+/// rebind.
 const SHADER: &str = r#"
 struct VsOut {
     @builtin(position) pos: vec4f,
     @location(0) uv: vec2f,
     @location(1) alpha: f32,
+    @location(2) tint: vec3f,
 };
 
 @vertex
-fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f, @location(2) alpha: f32) -> VsOut {
+fn vs_main(
+    @location(0) p: vec2f,
+    @location(1) uv: vec2f,
+    @location(2) alpha: f32,
+    @location(3) tint: vec3f,
+) -> VsOut {
     var out: VsOut;
     out.pos = vec4f(p, 0.0, 1.0);
     out.uv = uv;
     out.alpha = alpha;
+    out.tint = tint;
     return out;
 }
 
@@ -45,9 +55,9 @@ fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f, @location(2) alpha: f3
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
-    var rgba = textureSample(tex, samp, in.uv);
-    rgba.a = rgba.a * in.alpha;
-    return rgba;
+    let sampled = textureSample(tex, samp, in.uv);
+    // WGSL cannot assign to a swizzle, so build the result in one expression
+    return vec4f(sampled.rgb * in.tint, sampled.a * in.alpha);
 }
 "#;
 
@@ -161,6 +171,11 @@ impl Renderer {
                                 shader_location: 2,
                                 offset: 16,
                                 format: wgpu::VertexFormat::Float32,
+                            },
+                            wgpu::VertexAttribute {
+                                shader_location: 3,
+                                offset: 20,
+                                format: wgpu::VertexFormat::Float32x3,
                             },
                         ],
                     })],
@@ -291,12 +306,13 @@ impl Renderer {
     /// tests without a device.
     pub fn batch_vertices(batch: &crate::Batch) -> Vec<GpuVertex> {
         let mut out = Vec::with_capacity(batch.quads.len() * 6);
-        for (quad, alpha) in &batch.quads {
-            for vertex in crate::quad_triangles(quad) {
+        for batched in &batch.quads {
+            for vertex in crate::quad_triangles(&batched.quad) {
                 out.push(GpuVertex {
                     pos: vertex.pos,
                     uv: vertex.uv,
-                    alpha: *alpha,
+                    alpha: batched.alpha,
+                    tint: batched.tint,
                 });
             }
         }
@@ -335,12 +351,13 @@ impl Renderer {
                 continue;
             }
             scratch.clear();
-            for (quad, alpha) in &batch.quads {
-                for vertex in crate::quad_triangles(quad) {
+            for batched in &batch.quads {
+                for vertex in crate::quad_triangles(&batched.quad) {
                     scratch.push(GpuVertex {
                         pos: vertex.pos,
                         uv: vertex.uv,
-                        alpha: *alpha,
+                        alpha: batched.alpha,
+                        tint: batched.tint,
                     });
                 }
             }
@@ -389,15 +406,41 @@ mod tests {
         let batch = crate::Batch {
             sprite: 0,
             draw_mode: DrawMode::Normal,
-            quads: vec![(quad, 0.5), (quad, 1.0)],
+            quads: vec![
+                crate::BatchedQuad::new(quad, 0.5),
+                crate::BatchedQuad {
+                    quad,
+                    alpha: 1.0,
+                    tint: [1.0, 0.5, 0.25],
+                },
+            ],
         };
         let vertices = Renderer::batch_vertices(&batch);
         assert_eq!(vertices.len(), 12, "two quads x six vertices");
         for vertex in &vertices[..6] {
             assert_eq!(vertex.alpha, 0.5);
+            assert_eq!(vertex.tint, [1.0, 1.0, 1.0]);
         }
         for vertex in &vertices[6..] {
             assert_eq!(vertex.alpha, 1.0);
+            assert_eq!(vertex.tint, [1.0, 0.5, 0.25]);
         }
+    }
+
+    #[test]
+    fn the_vertex_layout_matches_the_shader_locations() {
+        // 2 floats pos + 2 floats uv + 1 float alpha + 3 floats tint
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 32);
+        // and the field order is what the pipeline descriptor claims
+        let vertex = GpuVertex {
+            pos: [1.0, 2.0],
+            uv: [3.0, 4.0],
+            alpha: 5.0,
+            tint: [6.0, 7.0, 8.0],
+        };
+        let bytes = bytemuck::bytes_of(&vertex);
+        let (words, _) = bytes.as_chunks::<4>();
+        let floats: Vec<f32> = words.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        assert_eq!(floats, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
     }
 }

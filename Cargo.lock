@@ -1467,7 +1467,10 @@ name = "pvz-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "pvz-asset",
+ "pvz-core",
  "pvz-reanim",
+ "pvz-ui",
  "wgpu",
 ]
 

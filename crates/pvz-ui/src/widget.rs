@@ -18,6 +18,9 @@ use crate::event::{Outcome, UiEvent};
 
 /// Draw target handed to widgets. The renderer supplies the real one; tests
 /// can pass a recording implementation.
+///
+/// The three image hooks mirror the C++ `Graphics` calls the screens actually
+/// make: `DrawImage`, `DrawImageCel` and `DrawImage` with a source rect.
 pub trait Canvas {
     /// Fill `rect` (already in absolute coordinates) with `color` (0xAARRGGBB).
     fn fill_rect(&mut self, rect: Rect, color: u32);
@@ -25,6 +28,32 @@ pub trait Canvas {
     fn draw_text(&mut self, text: &str, x: i32, y: i32, color: u32);
     /// Measure `text` in pixels for the canvas' current font.
     fn text_width(&self, text: &str) -> i32;
+
+    /// Draw a whole image with its top-left corner at (`x`, `y`).
+    /// // ref: Graphics::DrawImage
+    fn draw_image(&mut self, _image: &str, _x: i32, _y: i32) {}
+
+    /// Draw a whole image tinted and faded.
+    /// // ref: Graphics::SetColorizeImages + SetColor + DrawImage
+    fn draw_image_tinted(&mut self, image: &str, x: i32, y: i32, _tint: [f32; 3], _alpha: f32) {
+        self.draw_image(image, x, y);
+    }
+
+    /// Draw one cel of a sprite sheet.
+    /// // ref: Graphics::DrawImageCel
+    fn draw_image_cel(&mut self, _image: &str, _x: i32, _y: i32, _cel: i32) {}
+
+    /// Draw one cel of a sprite sheet, clipped to `clip` (absolute pixels).
+    /// // ref: Graphics::ClipRect + DrawImageCel
+    fn draw_image_cel_clipped(&mut self, _image: &str, _x: i32, _y: i32, _cel: i32, _clip: Rect) {}
+
+    /// Draw a sub-rectangle of an image.
+    /// // ref: Graphics::DrawImage(image, x, y, srcRect)
+    fn draw_image_rect(&mut self, _image: &str, _x: i32, _y: i32, _src: Rect) {}
+
+    /// Set the font later `draw_text` calls use. `None` = the canvas default.
+    /// // ref: Graphics::SetFont
+    fn set_font(&mut self, _font: Option<&str>) {}
 }
 
 /// A node in the widget tree.

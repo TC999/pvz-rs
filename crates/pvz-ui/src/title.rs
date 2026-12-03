@@ -38,6 +38,19 @@ pub const BAR_START_Y: i32 = 650;
 /// ref: the sprout trigger fractions (TitleScreen.cpp:445-451)
 pub const BAR_TRIGGER_POINTS: [f32; 5] = [0.11, 0.32, 0.54, 0.72, 0.91];
 
+/// The resource ids the title screen draws.
+/// // ref: the Sexy::IMAGE_* globals TitleScreen.cpp names
+pub const IMAGE_TITLESCREEN: &str = "IMAGE_TITLESCREEN";
+pub const IMAGE_PVZ_LOGO: &str = "IMAGE_PVZ_LOGO";
+pub const IMAGE_POPCAP_LOGO: &str = "IMAGE_POPCAP_LOGO";
+pub const IMAGE_PARTNER_LOGO: &str = "IMAGE_PARTNER_LOGO";
+pub const IMAGE_LOADBAR_DIRT: &str = "IMAGE_LOADBAR_DIRT";
+pub const IMAGE_LOADBAR_GRASS: &str = "IMAGE_LOADBAR_GRASS";
+pub const IMAGE_REANIM_SODROLLCAP: &str = "IMAGE_REANIM_SODROLLCAP";
+
+/// ref: the start button's font (TitleScreen.cpp:300)
+pub const FONT_START_BUTTON: &str = "FONT_BRIANNETOD16";
+
 /// What the screen wants the application to do after an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleAction {
@@ -230,6 +243,14 @@ pub struct TitleScreen {
     pub button_label: String,
     pub button_visible: bool,
     pub button_enabled: bool,
+    /// Measured image sizes, so the port can centre the logos and size the bar
+    /// the way the C++ reads `IMAGE_*->mWidth/mHeight`. The app fills these in
+    /// once the catalog is loaded; the defaults keep the headless tests honest.
+    pub popcap_logo_size: (i32, i32),
+    pub partner_logo_size: (i32, i32),
+    pub pvz_logo_size: (i32, i32),
+    pub loadbar_grass_size: (i32, i32),
+    pub sodroll_size: (i32, i32),
 }
 
 impl TitleScreen {
@@ -251,7 +272,30 @@ impl TitleScreen {
             button_label: "[LOADING]".to_string(),
             button_visible: false,
             button_enabled: false,
+            // ref: the sizes the C++ reads off the loaded images; the real
+            // numbers arrive from the image catalog at startup
+            popcap_logo_size: (0, 0),
+            partner_logo_size: (0, 0),
+            pvz_logo_size: (0, 0),
+            loadbar_grass_size: (0, 0),
+            sodroll_size: (0, 0),
         }
+    }
+
+    /// Record the measured image sizes the draw path centres and clips with.
+    pub fn set_image_sizes(
+        &mut self,
+        popcap: (i32, i32),
+        partner: (i32, i32),
+        pvz_logo: (i32, i32),
+        loadbar_grass: (i32, i32),
+        sodroll: (i32, i32),
+    ) {
+        self.popcap_logo_size = popcap;
+        self.partner_logo_size = partner;
+        self.pvz_logo_size = pvz_logo;
+        self.loadbar_grass_size = loadbar_grass;
+        self.sodroll_size = sodroll;
     }
 
     /// Called by the renderer the first time the screen is painted.
@@ -350,27 +394,155 @@ impl TitleScreen {
         }
     }
 
-    /// Draw the screen: logo backdrop and the loading bar track.
+    /// Draw the screen. // ref: TitleScreen::Draw (TitleScreen.cpp:85-210)
+    ///
+    /// The C++ paints five things: a black backdrop during the logo stages, the
+    /// title backdrop once the loader screen is in, the dropping PvZ logo, the
+    /// loading bar (dirt strip, grass strip, rolling sod cap) and the start
+    /// button label. The same order is kept here, and the images are named by
+    /// resource id so the app resolves them.
     pub fn draw(&self, canvas: &mut dyn Canvas, origin: (i32, i32)) {
         let full = Rect::new(origin.0, origin.1, self.bounds.width, self.bounds.height);
-        // the logo stages paint only a black backdrop
-        if self.title_state != TitleState::Screen || !self.loader_screen_loaded {
+        // ref: 89-126 -- the logo stages paint only black plus the fading logo
+        if self.title_state == TitleState::WaitingForFirstDraw {
             canvas.fill_rect(full, 0xFF_00_00_00);
             return;
         }
-        canvas.fill_rect(full, 0xFF_30_60_30);
-        // the bar track, filled to the current width
-        let track = Rect::new(origin.0 + self.button.x, origin.1 + 630, 314, 18);
-        canvas.fill_rect(track, 0xFF_50_40_20);
-        let filled = Rect::new(track.x, track.y, self.bar.width as i32, track.height);
-        if self.bar.width > 0.0 {
-            canvas.fill_rect(filled, 0xFF_40_A0_40);
+        if self.title_state == TitleState::PopcapLogo {
+            canvas.fill_rect(full, 0xFF_00_00_00);
+            canvas.draw_image_tinted(
+                IMAGE_POPCAP_LOGO,
+                origin.0 + (self.bounds.width - self.popcap_logo_size.0) / 2,
+                origin.1 + (self.bounds.height - self.popcap_logo_size.1) / 2,
+                [1.0, 1.0, 1.0],
+                self.popcap_logo_alpha(),
+            );
+            return;
         }
+        if self.title_state == TitleState::PartnerLogo {
+            canvas.fill_rect(full, 0xFF_00_00_00);
+            canvas.draw_image_tinted(
+                IMAGE_PARTNER_LOGO,
+                origin.0 + (self.bounds.width - self.partner_logo_size.0) / 2,
+                origin.1 + (self.bounds.height - self.partner_logo_size.1) / 2,
+                [1.0, 1.0, 1.0],
+                self.partner_logo_alpha(),
+            );
+            return;
+        }
+
+        // ref: 152-157 -- before the loader screen is in, only black
+        if !self.loader_screen_loaded {
+            canvas.fill_rect(full, 0xFF_00_00_00);
+            return;
+        }
+
+        // ref: 159 -- the title backdrop covers the canvas
+        canvas.draw_image(IMAGE_TITLESCREEN, origin.0, origin.1);
+        if self.need_to_init {
+            return;
+        }
+
+        // ref: 165-174 -- the logo drops in
+        let logo_y = logo_y(self.state_counter);
+        let logo_x = self.bounds.width / 2 - self.pvz_logo_size.0 / 2;
+        canvas.draw_image(IMAGE_PVZ_LOGO, origin.0 + logo_x, origin.1 + logo_y);
+
+        // ref: 176-204 -- the bar: dirt under the grass, the grass clipped to
+        // the current width, then the rolling sod cap at its right edge
+        let grass_x = self.button.x;
+        let grass_y = self.button.y - 17;
+        canvas.draw_image(
+            IMAGE_LOADBAR_DIRT,
+            origin.0 + grass_x,
+            origin.1 + grass_y + 18,
+        );
+        if self.bar.width >= self.bar.total_width {
+            canvas.draw_image(IMAGE_LOADBAR_GRASS, origin.0 + grass_x, origin.1 + grass_y);
+        } else if self.bar.width > 0.0 {
+            let clip = Rect::new(
+                origin.0 + grass_x,
+                origin.1 + grass_y,
+                self.bar.width as i32,
+                self.loadbar_grass_size.1,
+            );
+            canvas.draw_image_cel_clipped(
+                IMAGE_LOADBAR_GRASS,
+                origin.0 + grass_x,
+                origin.1 + grass_y,
+                0,
+                clip,
+            );
+            canvas.draw_image(
+                IMAGE_REANIM_SODROLLCAP,
+                origin.0 + grass_x + self.bar.width as i32 - self.sodroll_size.0,
+                origin.1 + grass_y - 3,
+            );
+        }
+
         if self.button_visible {
             let label_x = origin.0 + self.button.x + 8;
-            let label_y = origin.1 + self.button.y;
+            let label_y = origin.1 + self.button.y + 10;
+            canvas.set_font(Some(FONT_START_BUTTON));
             canvas.draw_text(&self.button_label, label_x, label_y, 0xFF_DA_B8_21);
+            canvas.set_font(None);
         }
+    }
+
+    /// The popcap logo fade. // ref: TitleScreen.cpp:108-119
+    pub fn popcap_logo_alpha(&self) -> f32 {
+        let duration = self.state_duration;
+        let counter = self.state_counter;
+        let value = if counter < duration - 50 {
+            if self.display_partner_logo {
+                255.0
+            } else {
+                animate_curve_f32_time(
+                    50.0,
+                    0.0,
+                    counter as f32,
+                    255.0,
+                    0.0,
+                    PvzpCurves::CurveLinear,
+                )
+            }
+        } else {
+            animate_curve_f32_time(
+                duration as f32,
+                (duration - 50) as f32,
+                counter as f32,
+                0.0,
+                255.0,
+                PvzpCurves::CurveLinear,
+            )
+        };
+        (value.clamp(0.0, 255.0)) / 255.0
+    }
+
+    /// The partner logo fade. // ref: TitleScreen.cpp:128-150
+    pub fn partner_logo_alpha(&self) -> f32 {
+        let duration = self.state_duration;
+        let counter = self.state_counter;
+        let value = if counter >= duration - 35 {
+            animate_curve_f32_time(
+                duration as f32,
+                (duration - 35) as f32,
+                counter as f32,
+                0.0,
+                255.0,
+                PvzpCurves::CurveLinear,
+            )
+        } else {
+            animate_curve_f32_time(
+                35.0,
+                0.0,
+                counter as f32,
+                255.0,
+                0.0,
+                PvzpCurves::CurveLinear,
+            )
+        };
+        (value.clamp(0.0, 255.0)) / 255.0
     }
 }
 

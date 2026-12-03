@@ -21,8 +21,10 @@
 //! the pair of states the SWTri variants exist to emulate.
 
 pub mod gpu;
+pub mod ui_canvas;
 
 pub use gpu::Renderer;
+pub use ui_canvas::RenderCanvas;
 
 use pvz_reanim::Matrix3;
 
@@ -145,9 +147,6 @@ pub struct CelUv {
 // =====================================================================
 
 /// A quad in canvas pixels: four corners plus the UV rect to sample.
-///
-/// The C++ `DrawTrack` maps `(±half_w, 0)` / `(±half_w, -h)` through the track
-/// matrix (Reanimator.cpp:646-826); `pivot` is the cel centre-bottom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quad {
     /// BL, BR, TR, TL in canvas pixels.
@@ -157,13 +156,17 @@ pub struct Quad {
 
 /// Build the quad a draw command describes.
 ///
-/// ref: DrawTrack's per-quad transform -- the four cel corners are
-/// `(-half_w, 0)`, `(half_w, 0)`, `(half_w, -h)`, `(-half_w, -h)` around the
-/// track pivot, then mapped through the composed matrix.
+/// ref: DrawTrack's per-quad transform (Reanimator.cpp:720-761) composed with
+/// `TextureData::BltTransformed`'s `center` handling (GLInterface.cpp:993-998,
+/// 1019-1027). The C++ builds `overlay * track * translate(celW/2, celH/2)` and
+/// then blits the cel with its local origin at `(-w/2, -h/2)`; the two half-cel
+/// shifts cancel, so a track's transform maps the cel's **top-left corner** to
+/// the track position. Getting this wrong shifts every reanimation by half a
+/// cel, which is very visible on the selector backdrop.
 pub fn quad_from_matrix(matrix: &Matrix3, cel: (f32, f32), uv: CelUv) -> Quad {
     let (w, h) = cel;
-    let half_w = w * 0.5;
-    let local = [(-half_w, 0.0), (half_w, 0.0), (half_w, -h), (-half_w, -h)];
+    // y grows downwards: (0, 0) is the cel's top-left, (w, h) its bottom-right
+    let local = [(0.0, h), (w, h), (w, 0.0), (0.0, 0.0)];
     let mut corners = [(0.0f32, 0.0f32); 4];
     for (index, (x, y)) in local.iter().enumerate() {
         let (tx, ty) = matrix.apply(*x, *y);
@@ -172,14 +175,30 @@ pub fn quad_from_matrix(matrix: &Matrix3, cel: (f32, f32), uv: CelUv) -> Quad {
     Quad { corners, uv }
 }
 
-/// One batched quad: the sprite it samples, the quad, the blend state and the
-/// alpha the fragment shader multiplies in.
-#[derive(Debug, Clone, PartialEq)]
+/// One batched quad: the quad, the alpha and the RGB tint the fragment shader
+/// multiplies in.
+///
+/// The C++ reaches the same place with `Graphics::SetColor` + `SetColorizeImages`
+/// before a `DrawImage`; here the tint rides on the vertex so one batch can mix
+/// a white sprite and a dimmed one.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BatchedQuad {
-    pub sprite: u32,
     pub quad: Quad,
+    /// Global alpha, 0..=1. // ref: Color::mAlpha in the draw colour
     pub alpha: f32,
-    pub draw_mode: DrawMode,
+    /// RGB multiply, 0..=1 per channel (white = no tint).
+    pub tint: [f32; 3],
+}
+
+impl BatchedQuad {
+    /// An untinted quad.
+    pub fn new(quad: Quad, alpha: f32) -> Self {
+        Self {
+            quad,
+            alpha,
+            tint: [1.0, 1.0, 1.0],
+        }
+    }
 }
 
 /// The vertices one quad turns into: two triangles, six vertices.
@@ -211,6 +230,27 @@ pub fn quad_triangles(quad: &Quad) -> [Vertex; 6] {
     out
 }
 
+/// The quad a source-pixel rectangle maps onto a destination rectangle.
+///
+/// This is the plain blit the C++ `Graphics::DrawImage(image, x, y, srcRect)`
+/// does: the destination rect is in canvas pixels, the source rect in the
+/// texture's own pixels. Both are converted to the normalised form the rest of
+/// this module speaks.
+pub fn quad_from_rects(dest: [(f32, f32); 2], src: [(f32, f32); 2], texture: (u32, u32)) -> Quad {
+    let ((left, top), (right, bottom)) = (dest[0], dest[1]);
+    let ((u0, v0), (u1, v1)) = (src[0], src[1]);
+    let (width, height) = (texture.0.max(1) as f32, texture.1.max(1) as f32);
+    Quad {
+        corners: [(left, bottom), (right, bottom), (right, top), (left, top)],
+        uv: CelUv {
+            u0: u0 / width,
+            v0: v0 / height,
+            u1: u1 / width,
+            v1: v1 / height,
+        },
+    }
+}
+
 // =====================================================================
 // Batching
 // =====================================================================
@@ -232,7 +272,7 @@ pub struct Batch {
     /// The blend state of this batch. The C++ can mix per-triangle modes
     /// (`DrawTrianglesTexMixed`), so a batch is cut whenever the mode changes.
     pub draw_mode: DrawMode,
-    pub quads: Vec<(Quad, f32)>,
+    pub quads: Vec<BatchedQuad>,
 }
 
 impl RenderList {
@@ -250,14 +290,30 @@ impl RenderList {
     /// Append a quad, merging it into the previous batch when the texture and
     /// the draw mode match.
     pub fn push(&mut self, sprite: u32, quad: Quad, alpha: f32, draw_mode: DrawMode) {
+        self.push_tinted(sprite, quad, alpha, [1.0, 1.0, 1.0], draw_mode);
+    }
+
+    /// Append a tinted quad.
+    ///
+    /// ref: `Graphics::DrawImage` with `SetColorizeImages(true)` -- the sprite is
+    /// multiplied by the draw colour's RGB (TitleScreen's logo fades use it).
+    pub fn push_tinted(
+        &mut self,
+        sprite: u32,
+        quad: Quad,
+        alpha: f32,
+        tint: [f32; 3],
+        draw_mode: DrawMode,
+    ) {
+        let batched = BatchedQuad { quad, alpha, tint };
         match self.batches.last_mut() {
             Some(batch) if batch.sprite == sprite && batch.draw_mode == draw_mode => {
-                batch.quads.push((quad, alpha));
+                batch.quads.push(batched);
             }
             _ => self.batches.push(Batch {
                 sprite,
                 draw_mode,
-                quads: vec![(quad, alpha)],
+                quads: vec![batched],
             }),
         }
     }
@@ -359,6 +415,118 @@ pub fn build_reanim_list(
     drawn
 }
 
+// =====================================================================
+// Static images and glyphs -> render list
+// =====================================================================
+
+/// Append one whole texture at a canvas position, the way DrawImage does.
+///
+/// The destination is in canvas pixels and is projected with the same
+/// [Canvas::to_ndc] the reanimation path uses, so a scene backdrop and a
+/// reanimation line up.
+pub fn push_image(
+    list: &mut RenderList,
+    sprite: u32,
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    let (width, height) = {
+        let s = &list.sprites[sprite as usize];
+        (s.width as f32, s.height as f32)
+    };
+    let dest = [(x, y), (x + width, y + height)];
+    let quad = quad_from_rects(
+        dest,
+        [(0.0, 0.0), (width, height)],
+        (width as u32, height as u32),
+    );
+    push_canvas_quad(list, sprite, quad, canvas, tint, alpha);
+}
+
+/// Append one cel of a sprite sheet at a canvas position.
+///
+/// ref: Graphics::DrawImageCel -- the cel index walks across the sheet
+/// (cel % cols, cel / cols) exactly like [Sprite::cel_uv].
+#[allow(clippy::too_many_arguments)]
+pub fn push_image_cel(
+    list: &mut RenderList,
+    sprite: u32,
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    cel: i32,
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    let quad = {
+        let s = &list.sprites[sprite as usize];
+        let Some(uv) = s.cel_uv(cel) else {
+            return;
+        };
+        let (cel_w, cel_h) = s.cel_size();
+        let dest = [(x, y), (x + cel_w, y + cel_h)];
+        let src = [
+            (uv.u0 * s.width as f32, uv.v0 * s.height as f32),
+            (uv.u1 * s.width as f32, uv.v1 * s.height as f32),
+        ];
+        quad_from_rects(dest, src, (s.width, s.height))
+    };
+    push_canvas_quad(list, sprite, quad, canvas, tint, alpha);
+}
+
+/// Append a sub-rectangle of a texture at a canvas position.
+///
+/// ref: Graphics::DrawImage(image, x, y, srcRect) -- used for bitmap-font
+/// glyphs and for clipped backdrops.
+#[allow(clippy::too_many_arguments)]
+pub fn push_image_rect(
+    list: &mut RenderList,
+    sprite: u32,
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    src: [i32; 4],
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    if src[2] <= 0 || src[3] <= 0 {
+        return;
+    }
+    let (texture_w, texture_h) = {
+        let s = &list.sprites[sprite as usize];
+        (s.width, s.height)
+    };
+    let dest = [(x, y), (x + src[2] as f32, y + src[3] as f32)];
+    let src_px = [
+        (src[0] as f32, src[1] as f32),
+        ((src[0] + src[2]) as f32, (src[1] + src[3]) as f32),
+    ];
+    let quad = quad_from_rects(dest, src_px, (texture_w, texture_h));
+    push_canvas_quad(list, sprite, quad, canvas, tint, alpha);
+}
+
+/// Project a canvas-space quad into NDC and append it.
+fn push_canvas_quad(
+    list: &mut RenderList,
+    sprite: u32,
+    quad: Quad,
+    canvas: &Canvas,
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    let quad = Quad {
+        corners: quad.corners.map(|(x, y)| {
+            let ndc = canvas.to_ndc(x, y);
+            (ndc[0], ndc[1])
+        }),
+        uv: quad.uv,
+    };
+    list.push_tinted(sprite, quad, alpha, tint, DrawMode::Normal);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,16 +587,17 @@ mod tests {
             v1: 1.0,
         };
         let quad = quad_from_matrix(&Matrix3::identity(), (100.0, 50.0), uv);
-        // identity: the four corners sit around the origin, bottom-left first
-        assert_eq!(quad.corners[0], (-50.0, 0.0));
-        assert_eq!(quad.corners[1], (50.0, 0.0));
-        assert_eq!(quad.corners[2], (50.0, -50.0));
-        assert_eq!(quad.corners[3], (-50.0, -50.0));
+        // ref: the cel's top-left lands on the track origin, so identity puts
+        // the corners at (0,0)..(w,h) in the canvas' y-down space
+        assert_eq!(quad.corners[0], (0.0, 50.0));
+        assert_eq!(quad.corners[1], (100.0, 50.0));
+        assert_eq!(quad.corners[2], (100.0, 0.0));
+        assert_eq!(quad.corners[3], (0.0, 0.0));
 
         // a translation shifts every corner
         let moved = quad_from_matrix(&Matrix3::translation(10.0, 20.0), (100.0, 50.0), uv);
-        assert_eq!(moved.corners[0], (-40.0, 20.0));
-        assert_eq!(moved.corners[2], (60.0, -30.0));
+        assert_eq!(moved.corners[0], (10.0, 70.0));
+        assert_eq!(moved.corners[2], (110.0, 20.0));
     }
 
     #[test]
@@ -566,11 +735,11 @@ mod tests {
         );
         assert_eq!(drawn, 1);
 
-        let quad = list.batches[0].quads[0].0;
-        // BL corner is 32px left of centre and on the centre line
+        let quad = list.batches[0].quads[0].quad;
+        // the cel's top-left sits on the track position (400, 300)
         let (x, y) = quad.corners[0];
-        assert!((x - (368.0f32 / 800.0 * 2.0 - 1.0)).abs() < 1e-6);
-        assert!((y - (1.0 - 300.0f32 / 600.0 * 2.0)).abs() < 1e-6);
+        assert!((x - (400.0f32 / 800.0 * 2.0 - 1.0)).abs() < 1e-6);
+        assert!((y - (1.0 - 332.0f32 / 600.0 * 2.0)).abs() < 1e-6);
     }
     #[test]
     fn a_list_merges_consecutive_quads_of_one_sprite() {
@@ -606,5 +775,98 @@ mod tests {
         assert_eq!(list.batches.len(), 2);
         assert_eq!(list.batches[0].draw_mode, DrawMode::Normal);
         assert_eq!(list.batches[1].draw_mode, DrawMode::Additive);
+    }
+
+    #[test]
+    fn a_tint_rides_along_with_the_quad() {
+        let mut list = RenderList::new();
+        let sprite = list.add_sprite(plain_sprite());
+        let uv = list.sprites[0].cel_uv(0).unwrap();
+        let quad = quad_from_matrix(&Matrix3::identity(), (10.0, 10.0), uv);
+
+        list.push(sprite, quad, 1.0, DrawMode::Normal);
+        list.push_tinted(sprite, quad, 1.0, [0.5, 0.25, 1.0], DrawMode::Normal);
+        // a tint does not cut a batch: it is a per-vertex attribute
+        assert_eq!(list.batches.len(), 1);
+        assert_eq!(list.batches[0].quads[0].tint, [1.0, 1.0, 1.0]);
+        assert_eq!(list.batches[0].quads[1].tint, [0.5, 0.25, 1.0]);
+    }
+
+    #[test]
+    fn push_image_covers_the_whole_texture_at_the_requested_position() {
+        let mut list = RenderList::new();
+        let sprite = list.add_sprite(Sprite::new("IMAGE_BLANK", 800, 600));
+        let canvas = Canvas::new(800, 600);
+
+        push_image(&mut list, sprite, &canvas, 0.0, 0.0, [1.0; 3], 1.0);
+        assert_eq!(list.quad_count(), 1);
+        let quad = list.batches[0].quads[0].quad;
+        // the whole canvas, y-down: the canvas bottom edge is NDC y = -1
+        assert_eq!(quad.corners[0], (-1.0, -1.0));
+        assert_eq!(quad.corners[2], (1.0, 1.0));
+        assert_eq!(
+            (quad.uv.u0, quad.uv.v0, quad.uv.u1, quad.uv.v1),
+            (0.0, 0.0, 1.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn push_image_cel_selects_the_cel_grid() {
+        let mut list = RenderList::new();
+        // 2 rows x 4 cols on a 400x200 texture -> 100x100 cels
+        let sprite = list.add_sprite(Sprite::new("SHEET", 400, 200).with_grid(2, 4));
+        let canvas = Canvas::new(800, 600);
+
+        push_image_cel(&mut list, sprite, &canvas, 100.0, 100.0, 5, [1.0; 3], 1.0);
+        let quad = list.batches[0].quads[0].quad;
+        // cel 5 is column 1, row 1 -> UV (0.25, 0.5)..(0.5, 1.0)
+        assert!((quad.uv.u0 - 0.25).abs() < 1e-6);
+        assert!((quad.uv.v0 - 0.5).abs() < 1e-6);
+        assert!((quad.uv.u1 - 0.5).abs() < 1e-6);
+        assert!((quad.uv.v1 - 1.0).abs() < 1e-6);
+        // and the destination is one cel in size (100x100 at 100,100)
+        let bottom_left = canvas.to_ndc(100.0, 200.0);
+        assert_eq!(quad.corners[0], (bottom_left[0], bottom_left[1]));
+
+        // an out-of-range cel draws nothing
+        let before = list.quad_count();
+        push_image_cel(&mut list, sprite, &canvas, 0.0, 0.0, 8, [1.0; 3], 1.0);
+        assert_eq!(list.quad_count(), before);
+    }
+
+    #[test]
+    fn push_image_rect_maps_a_glyph_sub_rectangle() {
+        let mut list = RenderList::new();
+        let sprite = list.add_sprite(Sprite::new("FONT", 100, 50));
+        let canvas = Canvas::new(800, 600);
+
+        push_image_rect(
+            &mut list,
+            sprite,
+            &canvas,
+            10.0,
+            20.0,
+            [25, 5, 20, 30],
+            [1.0; 3],
+            1.0,
+        );
+        let quad = list.batches[0].quads[0].quad;
+        assert!((quad.uv.u0 - 0.25).abs() < 1e-6);
+        assert!((quad.uv.v0 - 0.1).abs() < 1e-6);
+        assert!((quad.uv.u1 - 0.45).abs() < 1e-6);
+        assert!((quad.uv.v1 - 0.7).abs() < 1e-6);
+        // a zero-sized source rectangle is skipped
+        let before = list.quad_count();
+        push_image_rect(
+            &mut list,
+            sprite,
+            &canvas,
+            0.0,
+            0.0,
+            [0, 0, 0, 10],
+            [1.0; 3],
+            1.0,
+        );
+        assert_eq!(list.quad_count(), before);
     }
 }

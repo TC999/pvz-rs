@@ -2,13 +2,18 @@
 //!
 //! Asset loading: `.pak` virtual filesystem, properties XML, definitions.
 
+pub mod catalog;
 pub mod font;
 mod pak;
 pub mod properties;
 pub mod reanim;
 pub mod resources;
 
+pub use catalog::{decode_rgba, ImageCatalog, ImageEntry};
 pub use font::{FontParseError, ImageFontDef};
-pub use pak::{PakCollection, PakError, PakInterface, PakRecord};
+pub use pak::{
+    alpha_image_candidates, probe_image_path, ImageSource, PakCollection, PakError, PakInterface,
+    PakRecord,
+};
 pub use reanim::{ReanimDefinition, ReanimParseError, ReanimTrack, ReanimTransform};
 pub use resources::{ResourceDef, ResourceKind, ResourceManifest, ResourceParseError};

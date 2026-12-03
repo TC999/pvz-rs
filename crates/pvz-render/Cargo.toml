@@ -6,5 +6,8 @@ license.workspace = true
 
 [dependencies]
 pvz-reanim.workspace = true
+pvz-asset.workspace = true
+pvz-core = { path = "../pvz-core" }
+pvz-ui = { path = "../pvz-ui" }
 wgpu.workspace = true
 bytemuck.workspace = true

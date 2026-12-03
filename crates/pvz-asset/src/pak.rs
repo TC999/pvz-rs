@@ -67,7 +67,10 @@ impl PakCollection {
     /// Decode a pak from an in-memory buffer (also used by tests).
     pub fn from_vec(raw: Vec<u8>) -> Self {
         // ref: AddPakFile: "for (size_t i = 0; i < aFileSize; i++) *aDataPtr++ ^= 0xF7;"
-        let data = raw.into_iter().map(|b| b ^ PAK_XOR_KEY).collect::<Vec<u8>>();
+        let data = raw
+            .into_iter()
+            .map(|b| b ^ PAK_XOR_KEY)
+            .collect::<Vec<u8>>();
         Self { data }
     }
 }
@@ -140,8 +143,7 @@ impl PakCollectionParsed {
                 .map(|&b| if b == b'\\' { b'/' } else { b })
                 .collect();
             let name = String::from_utf8_lossy(&name).into_owned();
-            let size =
-                u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+            let size = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
             off += 4;
             let file_time = i64::from_le_bytes(data[off..off + 8].try_into().unwrap());
             off += 8;
@@ -234,9 +236,7 @@ impl PakInterface {
         self.collections.push(collection);
 
         // C++ std::map::emplace keeps the FIRST record on duplicate keys.
-        self.records
-            .entry(pak_key)
-            .or_insert((idx, self_record));
+        self.records.entry(pak_key).or_insert((idx, self_record));
         for r in entries {
             let key = r.file_name.clone();
             self.records.entry(key).or_insert((idx, r));
@@ -264,6 +264,75 @@ impl PakInterface {
     pub fn lookup(&self, name: &str) -> Option<&PakRecord> {
         self.records.get(&normalize_pak_path(name)).map(|(_, r)| r)
     }
+
+    /// Whether a record exists, without copying its bytes.
+    /// // ref: PakInterface::mPakRecordMap.contains(NormalizePakPath(path))
+    pub fn contains(&self, name: &str) -> bool {
+        self.records.contains_key(&normalize_pak_path(name))
+    }
+}
+
+/// The image extensions the C++ probes, in its probe order.
+/// // ref: ImageLib.cpp:1126-1131 kImageExts
+pub const IMAGE_EXTENSIONS: [&str; 4] = [".png", ".jpg", ".gif", ".tga"];
+
+/// Resolve an extension-less resource path to the first existing image entry.
+///
+/// ref: ImageLib::FastFileExists + TryLoadByExt -- a path that already carries
+/// an extension is taken as-is (case-insensitively), otherwise each known
+/// extension is appended and probed in order. The returned string is the path
+/// that actually exists, so the caller can read it straight out of the pak.
+pub fn probe_image_path(source: &dyn ImageSource, base: &str) -> Option<String> {
+    let slash = base.rfind('/');
+    let dot = base.rfind('.');
+    let has_ext = match (dot, slash) {
+        (Some(d), Some(s)) => d > s,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if has_ext {
+        return source.image_exists(base).then(|| base.to_string());
+    }
+    for ext in IMAGE_EXTENSIONS {
+        let candidate = format!("{base}{ext}");
+        if source.image_exists(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Where image bytes come from: the pak, or a resource folder on disk.
+///
+/// The C++ has a single FileExists that consults the pak first and then the
+/// resource folder (ImageLib.cpp:1152-1194); this trait is that pair.
+pub trait ImageSource {
+    /// True when the path resolves to a file (pak entry or on-disk file).
+    fn image_exists(&self, path: &str) -> bool;
+    /// Read the bytes of a path that image_exists accepted.
+    fn image_bytes(&self, path: &str) -> Option<Vec<u8>>;
+}
+
+impl ImageSource for PakInterface {
+    fn image_exists(&self, path: &str) -> bool {
+        self.contains(path)
+    }
+
+    fn image_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.read(path)
+    }
+}
+
+/// The alpha companion candidates of an image, in the C++ probe order.
+///
+/// ref: ImageLib::GetImage (1277-1293) -- first `<dir>/_<name>`, then
+/// `<path>_`. Both are built from the *extension-less* name: the C++ strips the
+/// extension before probing, so a manifest path `reanim/SodRollCap` looks for
+/// `reanim/_SodRollCap` and `reanim/SodRollCap_` and then appends `.png` etc.
+pub fn alpha_image_candidates(base: &str) -> [String; 2] {
+    let slash_end = base.rfind('/').map(|i| i + 1).unwrap_or(0);
+    let (dir, name) = base.split_at(slash_end);
+    [format!("{dir}_{name}"), format!("{base}_")]
 }
 
 #[cfg(test)]
@@ -310,7 +379,10 @@ mod tests {
 
         assert_eq!(pi.read("images/sun.png").unwrap(), vec![1, 2, 3, 4, 5]);
         assert_eq!(pi.read("IMAGES\\SUN.PNG").unwrap(), vec![1, 2, 3, 4, 5]);
-        assert_eq!(pi.read("./properties/lawnstrings.txt").unwrap(), b"hello\r\nworld");
+        assert_eq!(
+            pi.read("./properties/lawnstrings.txt").unwrap(),
+            b"hello\r\nworld"
+        );
         assert_eq!(pi.read("sounds/blank.ogg").unwrap(), Vec::<u8>::new());
         assert!(pi.read("missing.png").is_none());
     }
@@ -332,5 +404,54 @@ mod tests {
         let mut pi = PakInterface::new();
         pi.add_pak_bytes(pak, "D.PAK").unwrap();
         assert_eq!(pi.read("dupe.txt").unwrap(), b"first".to_vec());
+    }
+
+    #[test]
+    fn probe_walks_the_extension_table_in_order() {
+        let pak = build_test_pak(&[
+            ("images/titlescreen.jpg", b"jpg"),
+            ("images/blank.gif", b"gif"),
+            ("images/pvz_logo_.png", b"alpha"),
+            ("images/already.png", b"explicit"),
+        ]);
+        let mut pi = PakInterface::new();
+        pi.add_pak_bytes(pak, "MAIN.PAK").unwrap();
+
+        // .png is probed before .jpg, so an entry that only exists as .jpg is
+        // still found, and an explicit extension is taken as written.
+        assert_eq!(
+            probe_image_path(&pi, "images/titlescreen").as_deref(),
+            Some("images/titlescreen.jpg")
+        );
+        assert_eq!(
+            probe_image_path(&pi, "images/blank").as_deref(),
+            Some("images/blank.gif")
+        );
+        assert_eq!(
+            probe_image_path(&pi, "images/already.png").as_deref(),
+            Some("images/already.png")
+        );
+        // a dotted directory is not an extension
+        assert_eq!(
+            probe_image_path(&pi, "images/pvz_logo_").as_deref(),
+            Some("images/pvz_logo_.png")
+        );
+        assert!(probe_image_path(&pi, "images/missing").is_none());
+    }
+
+    #[test]
+    fn alpha_candidates_follow_the_cpp_probe_order() {
+        // ref: ImageLib.cpp:1281-1293 -- <dir>/_<name> first, then <path>_
+        assert_eq!(
+            alpha_image_candidates("data/BrianneTod16"),
+            [
+                "data/_BrianneTod16".to_string(),
+                "data/BrianneTod16_".to_string()
+            ]
+        );
+        assert_eq!(
+            alpha_image_candidates("SunFlower"),
+            ["_SunFlower".to_string(), "SunFlower_".to_string()]
+        );
     }
 }

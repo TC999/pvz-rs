@@ -3,7 +3,9 @@
 //! The scene machine lives here (pub for the integration tests); the wgpu
 //! shell stays in main.rs.
 
+pub mod assets;
 pub mod cli;
 pub mod demo;
 pub mod paths;
+pub mod render;
 pub mod scene;

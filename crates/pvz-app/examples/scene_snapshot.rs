@@ -1,0 +1,201 @@
+//! Offscreen scene snapshot: rasterise a scene's render list to a PNG.
+//!
+//! This is the visual check for the render batch -- it runs without a GPU and
+//! without a window, so CI and a headless shell can both produce the picture the
+//! window would show:
+//!
+//!   cargo run -p pvz-app --example scene_snapshot -- main.pak target/scene_title.png title
+//!
+//! The rasteriser is deliberately dumb: every quad this port emits is an
+//! axis-aligned rectangle, so a pixel-to-UV lerp is enough. It exists to prove
+//! the list is right (sizes, cels, tints, order), not to be the renderer.
+
+use std::path::Path;
+
+use pvz_app::assets::AssetStore;
+use pvz_app::scene::{AppSession, Scene};
+use pvz_core::enums::BackgroundType;
+use pvz_render::{Batch, Quad, RenderList};
+
+const WIDTH: u32 = 800;
+const HEIGHT: u32 = 600;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let pak = args.get(1).cloned().unwrap_or_else(|| "main.pak".into());
+    let out = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| "target/scene.png".into());
+    let which = args.get(3).cloned().unwrap_or_else(|| "title".into());
+
+    let mut store = AssetStore::open(Some(Path::new(&pak)));
+    let mut session = AppSession::new(None, false, false);
+    apply_scene(&mut session, &which);
+
+    // let a scene's reanimation settle before the snapshot: the selector's
+    // backdrop plays anim_open once and holds, so its last frame is the one the
+    // player sees
+    if which.starts_with("selector") {
+        if let Some(reanim) = store.reanim_mut_with(
+            pvz_app::render::SELECTOR_REANIM,
+            "anim_open",
+            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+            30.0,
+        ) {
+            for _ in 0..200 {
+                reanim.update();
+            }
+        }
+    }
+
+    let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
+    let list = pvz_app::render::build_frame(&session, &mut store, canvas);
+
+    let mut pixels = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
+    // the same backdrop the window clears to
+    let (chunks, _) = pixels.as_chunks_mut::<4>();
+    for chunk in chunks.iter_mut() {
+        chunk.copy_from_slice(&[13, 13, 26, 255]);
+    }
+    let drawn = rasterise(&list, &store, &mut pixels);
+    write_png(Path::new(&out), &pixels);
+    println!(
+        "{}: {} sprites, {} quads, {} batches -> {}",
+        which,
+        list.sprites.len(),
+        list.quad_count(),
+        list.batches.len(),
+        out
+    );
+    println!("rasterised {drawn} quads");
+}
+
+/// Put the session into the requested scene.
+fn apply_scene(session: &mut AppSession, which: &str) {
+    match which {
+        "title" => {
+            session.scene = Scene::Title;
+            // run the real state machine until the loading screen is up and the
+            // start button has dropped into place, then stop the bar part-way
+            let title = &mut session.title;
+            title.mark_drawn();
+            title.loader_screen_loaded = true;
+            for _ in 0..400 {
+                title.update(0.5);
+            }
+            // the bar keeps filling; freeze it at 55% so the grass strip and the
+            // rolling sod cap are both visible
+            title.bar.width = title.bar.total_width * 0.55;
+        }
+        "title_full" => {
+            session.scene = Scene::Title;
+            let title = &mut session.title;
+            title.mark_drawn();
+            title.loader_screen_loaded = true;
+            for _ in 0..400 {
+                title.update(1.0);
+            }
+            title.finish_loading();
+            for _ in 0..600 {
+                title.update(1.0);
+            }
+        }
+        "title_logo" => {
+            session.scene = Scene::Title;
+            session.title.mark_drawn();
+            session.title.title_state = pvz_ui::title::TitleState::PopcapLogo;
+            session.title.state_duration = 200;
+            session.title.state_counter = 150;
+        }
+        "selector" => {
+            session.scene = Scene::Selector;
+        }
+        "board" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+            }
+        }
+        other => {
+            eprintln!("unknown scene {other:?}; using title");
+            apply_scene(session, "title");
+        }
+    }
+}
+
+/// Blend every quad into the RGBA buffer.
+fn rasterise(list: &RenderList, store: &AssetStore, pixels: &mut [u8]) -> usize {
+    let mut drawn = 0;
+    for batch in &list.batches {
+        let Some(texture) = store.texture(batch.sprite) else {
+            continue;
+        };
+        for quad in &batch.quads {
+            blend_quad(quad, texture, batch, pixels);
+            drawn += 1;
+        }
+    }
+    drawn
+}
+
+fn blend_quad(
+    quad: &pvz_render::BatchedQuad,
+    texture: &pvz_app::assets::Texture,
+    _batch: &Batch,
+    pixels: &mut [u8],
+) {
+    let Quad { corners, uv } = quad.quad;
+    // NDC -> pixels, y down
+    let to_px = |x: f32, y: f32| {
+        (
+            ((x + 1.0) * 0.5 * WIDTH as f32).clamp(0.0, WIDTH as f32),
+            ((1.0 - y) * 0.5 * HEIGHT as f32).clamp(0.0, HEIGHT as f32),
+        )
+    };
+    let (x0, y0) = to_px(corners[0].0, corners[0].1);
+    let (x1, y1) = to_px(corners[2].0, corners[2].1);
+    let left = x0.min(x1).floor() as i32;
+    let right = x0.max(x1).ceil() as i32;
+    let top = y0.min(y1).floor() as i32;
+    let bottom = y0.max(y1).ceil() as i32;
+    let width = (right - left).max(1) as f32;
+    let height = (bottom - top).max(1) as f32;
+
+    for py in top.max(0)..bottom.min(HEIGHT as i32) {
+        for px in left.max(0)..right.min(WIDTH as i32) {
+            let fx = (px as f32 + 0.5 - left as f32) / width;
+            let fy = (py as f32 + 0.5 - top as f32) / height;
+            let u = uv.u0 + (uv.u1 - uv.u0) * fx;
+            let v = uv.v0 + (uv.v1 - uv.v0) * fy;
+            let tx = ((u * texture.width as f32) as i32).clamp(0, texture.width as i32 - 1);
+            let ty = ((v * texture.height as f32) as i32).clamp(0, texture.height as i32 - 1);
+            let si = ((ty * texture.width as i32 + tx) * 4) as usize;
+            let Some(sample) = texture.rgba.get(si..si + 4) else {
+                continue;
+            };
+            let src_a = (sample[3] as f32 / 255.0) * quad.alpha;
+            if src_a <= 0.0 {
+                continue;
+            }
+            let di = ((py as u32 * WIDTH + px as u32) * 4) as usize;
+            for c in 0..3 {
+                let src = sample[c] as f32 * quad.tint[c];
+                let dst = pixels[di + c] as f32;
+                pixels[di + c] = (src * src_a + dst * (1.0 - src_a)).clamp(0.0, 255.0) as u8;
+            }
+            pixels[di + 3] = 255;
+        }
+    }
+}
+
+/// Write an RGBA8 buffer as a PNG.
+fn write_png(path: &Path, pixels: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let img = image::RgbaImage::from_raw(WIDTH, HEIGHT, pixels.to_vec()).expect("buffer size");
+    img.save(path).expect("write png");
+}

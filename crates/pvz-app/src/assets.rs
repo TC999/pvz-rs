@@ -1,0 +1,343 @@
+//! The runtime asset store: pak + resources.xml + decoded textures.
+//!
+//! The C++ registers every `<Image>` in `properties/resources.xml` at parse
+//! time and decodes lazily per resource group (ResourceManager::StartLoadResources
+//! / LoadNextResource). This port keeps the same split:
+//!
+//! * [`AssetStore::new`] parses the manifest and registers **every** image the
+//!   manifest declares -- with its `rows`/`cols` grid -- plus the bitmap fonts,
+//!   so a draw command can be turned into a sprite index without touching the
+//!   archive;
+//! * [`AssetStore::texture`] decodes one image on first use and caches the
+//!   RGBA bytes, which is what the renderer uploads.
+//!
+//! Nothing here knows about wgpu: the store hands out sprite metadata and pixel
+//! data, and the app decides when to upload.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use pvz_asset::catalog::ImageCatalog;
+use pvz_asset::font::{load_font_from_bytes, ImageFontDef};
+use pvz_asset::{PakInterface, ResourceManifest};
+use pvz_render::Sprite;
+
+/// One decoded texture: RGBA8 plus its pixel size.
+#[derive(Debug, Clone)]
+pub struct Texture {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The images, fonts and textures the app draws with.
+pub struct AssetStore {
+    pak: Option<PakInterface>,
+    /// every image the manifest declared, resolved to a real file
+    catalog: ImageCatalog,
+    /// the sprite table handed to pvz-render; one entry per registered image
+    sprites: Vec<Sprite>,
+    /// image id -> index into `sprites`
+    sprite_index: HashMap<String, u32>,
+    /// decoded textures, keyed by sprite index
+    textures: HashMap<u32, Texture>,
+    /// parsed bitmap fonts, keyed by resource id (e.g. `FONT_BRIANNETOD16`)
+    fonts: HashMap<String, ImageFontDef>,
+    /// the id -> dimensions table the UI canvas measures with
+    sizes: HashMap<String, (u32, u32)>,
+    /// font glyph image id -> pak path
+    font_images: HashMap<String, String>,
+    /// parsed reanimations, keyed by their pak path
+    reanims: HashMap<String, pvz_reanim::Reanimation>,
+}
+
+impl AssetStore {
+    /// An empty store: no pak, no manifest. The app still runs (it just draws
+    /// the clear colour), which keeps `--help` and the headless tests honest.
+    pub fn empty() -> Self {
+        Self {
+            pak: None,
+            catalog: ImageCatalog::new(),
+            sprites: Vec::new(),
+            sprite_index: HashMap::new(),
+            textures: HashMap::new(),
+            fonts: HashMap::new(),
+            sizes: HashMap::new(),
+            font_images: HashMap::new(),
+            reanims: HashMap::new(),
+        }
+    }
+
+    /// Open the pak and register everything the manifest declares.
+    ///
+    /// ref: LawnApp::LawnApp (1177-1183) -- `ParseResourcesFile` then the `Init`
+    /// group. The port registers all groups up front because the sprite table is
+    /// cheap (metadata only) and the pixels still load on demand.
+    pub fn open(pak_path: Option<&Path>) -> Self {
+        let mut store = Self::empty();
+        let Some(path) = pak_path else {
+            return store;
+        };
+        let mut pak = PakInterface::new();
+        if let Err(err) = pak.add_pak_file(path) {
+            tracing::warn!(%err, pak = %path.display(), "could not open the pak");
+            return store;
+        }
+
+        // ref: ParseResourcesFile("properties/resources.xml")
+        let manifest = pak
+            .read("properties/resources.xml")
+            .and_then(|bytes| pvz_asset::resources::load_resources_from_bytes(&bytes).ok());
+        let Some(manifest) = manifest else {
+            tracing::warn!("no properties/resources.xml in the pak; no images registered");
+            store.pak = Some(pak);
+            return store;
+        };
+        store.register_manifest(&pak, &manifest);
+        store.register_fonts(&pak, &manifest);
+        store.pak = Some(pak);
+        store
+    }
+
+    /// Register every declared image, keeping its `rows`/`cols`.
+    fn register_manifest(&mut self, pak: &PakInterface, manifest: &ResourceManifest) {
+        self.catalog = ImageCatalog::from_manifest(pak, manifest);
+        let entries: Vec<_> = self
+            .catalog
+            .entries()
+            .map(|e| (e.id.clone(), e.path.clone(), e.rows, e.cols))
+            .collect();
+        for (id, _path, rows, cols) in entries {
+            self.register_sprite(&id, rows, cols);
+        }
+        tracing::info!(
+            declared = manifest.defs.len(),
+            registered = self.sprites.len(),
+            "image catalog registered"
+        );
+    }
+
+    /// Register one image id and return its sprite index.
+    ///
+    /// The pixel size is not known until the image is decoded, so the sprite
+    /// starts at zero and is filled in by [`AssetStore::ensure_decoded`]. A
+    /// draw of a not-yet-decoded image therefore has no quad, which is exactly
+    /// the "first frames have holes" behaviour the render list documents.
+    fn register_sprite(&mut self, id: &str, rows: u32, cols: u32) -> Option<u32> {
+        if let Some(index) = self.sprite_index.get(id) {
+            return Some(*index);
+        }
+        let index = self.sprites.len() as u32;
+        self.sprites
+            .push(Sprite::new(id, 0, 0).with_grid(rows, cols));
+        self.sprite_index.insert(id.to_string(), index);
+        Some(index)
+    }
+
+    /// Parse every `<Font>` and register the image its layer draws with.
+    ///
+    /// ref: ImageFont.cpp:570-602 -- `LayerSetImage Main 'HouseofTerror28'`
+    /// resolves against the font file's own directory, so `data/Foo.txt` with
+    /// image `Foo` means `data/Foo.png`.
+    fn register_fonts(&mut self, pak: &PakInterface, manifest: &ResourceManifest) {
+        let defs: Vec<(String, String)> = manifest
+            .defs
+            .iter()
+            .filter(|d| d.kind == pvz_asset::ResourceKind::Font)
+            .map(|d| (d.id.clone(), d.path.clone()))
+            .collect();
+        for (id, path) in defs {
+            let Some(bytes) = pak.read(&path) else {
+                continue;
+            };
+            let Ok(mut font) = load_font_from_bytes(&bytes) else {
+                tracing::warn!(font = %id, "font did not parse");
+                continue;
+            };
+            // resolve each layer's image next to the font file
+            let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            for layer in &mut font.layers {
+                if layer.image.is_empty() {
+                    continue;
+                }
+                let base = if dir.is_empty() {
+                    layer.image.clone()
+                } else {
+                    format!("{dir}/{}", layer.image)
+                };
+                let Some(resolved) = ImageCatalog::resolve_glyph_image(pak, &base) else {
+                    continue;
+                };
+                // the glyph image gets its own id so the sprite table can hold
+                // it without colliding with a manifest image of the same name
+                let image_id = format!("FONTIMAGE:{id}:{}", layer.image);
+                let index = self.sprites.len() as u32;
+                self.sprites.push(Sprite::new(&image_id, 0, 0));
+                self.sprite_index.insert(image_id.clone(), index);
+                self.font_images.insert(image_id.clone(), resolved);
+                layer.image = image_id;
+            }
+            self.fonts.insert(id, font);
+        }
+        tracing::info!(fonts = self.fonts.len(), "bitmap fonts registered");
+    }
+
+    /// The sprite table the renderer resolves draw commands against.
+    pub fn sprites(&self) -> &[Sprite] {
+        &self.sprites
+    }
+
+    /// Image id -> sprite index.
+    pub fn sprite_of(&self, id: &str) -> Option<u32> {
+        self.sprite_index.get(id).copied()
+    }
+
+    /// The pak path behind an id (manifest image or font glyph image).
+    fn path_of(&self, id: &str) -> Option<String> {
+        if let Some(path) = self.font_images.get(id) {
+            return Some(path.clone());
+        }
+        self.catalog.get(id).map(|entry| entry.path.clone())
+    }
+
+    /// Decode one image on first use. Returns the sprite index when the image is
+    /// available, so callers can upload it.
+    ///
+    /// ref: ResourceManager::LoadNextResource -- the pixels load the first time a
+    /// resource is needed, not at parse time.
+    pub fn ensure_decoded(&mut self, id: &str) -> Option<u32> {
+        let index = self.sprite_of(id)?;
+        if self.textures.contains_key(&index) {
+            return Some(index);
+        }
+        let pak = self.pak.as_ref()?;
+        let path = self.path_of(id)?;
+        let (rgba, (width, height)) = ImageCatalog::load_rgba(pak, &path)?;
+        self.sprites[index as usize].width = width;
+        self.sprites[index as usize].height = height;
+        self.sizes.insert(id.to_string(), (width, height));
+        self.textures.insert(
+            index,
+            Texture {
+                rgba,
+                width,
+                height,
+            },
+        );
+        Some(index)
+    }
+
+    /// Resolve an id through the definition search paths, then decode it.
+    ///
+    /// This is the path a reanimation's `IMAGE_REANIM_*` name takes when the
+    /// manifest never declared it (ref: Definition.cpp:332-364).
+    pub fn ensure_resolved(&mut self, id: &str) -> Option<u32> {
+        if self.sprite_index.contains_key(id) {
+            return self.ensure_decoded(id);
+        }
+        let pak = self.pak.as_ref()?;
+        let entry = self.catalog.resolve(pak, id)?;
+        let (rows, cols) = (entry.rows, entry.cols);
+        self.register_sprite(id, rows, cols);
+        self.ensure_decoded(id)
+    }
+
+    /// The decoded texture for a sprite index.
+    pub fn texture(&self, sprite: u32) -> Option<&Texture> {
+        self.textures.get(&sprite)
+    }
+
+    /// The parsed bitmap font behind a `FONT_*` id.
+    pub fn font(&self, id: &str) -> Option<&ImageFontDef> {
+        self.fonts.get(id)
+    }
+
+    /// The measured size of an image, for the UI's centring math.
+    pub fn size_of(&self, id: &str) -> Option<(u32, u32)> {
+        if let Some(size) = self.sizes.get(id) {
+            return Some(*size);
+        }
+        // a registered but not-yet-decoded sprite has no size
+        self.sprites
+            .get(self.sprite_of(id)? as usize)
+            .filter(|s| s.width > 0 && s.height > 0)
+            .map(|s| (s.width, s.height))
+    }
+
+    /// Decode every glyph image a font draws with.
+    ///
+    /// ref: ImageFont.cpp:583 -- `LayerSetImage` loads the layer image through
+    /// `GetSharedImage`, so the glyph atlas is a texture like any other.
+    pub fn ensure_font_decoded(&mut self, font_id: &str) -> bool {
+        let Some(font) = self.fonts.get(font_id) else {
+            return false;
+        };
+        let images: Vec<String> = font
+            .layers
+            .iter()
+            .map(|layer| layer.image.clone())
+            .filter(|image| !image.is_empty())
+            .collect();
+        let mut any = false;
+        for image in images {
+            if self.ensure_decoded(&image).is_some() {
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Load (or fetch) a reanimation by pak path.
+    ///
+    /// ref: DefinitionLoadXML -- a reanimation is parsed once and then shared.
+    /// Its image ids are resolved through the definition search paths when the
+    /// animation is first asked for, so the caller does not have to know them.
+    pub fn reanim_mut(&mut self, path: &str) -> Option<&mut pvz_reanim::Reanimation> {
+        self.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0)
+    }
+
+    /// Load (or fetch) a reanimation and start one named animation.
+    ///
+    /// ref: `Reanimation::PlayReanim` -- the caller picks the animation track and
+    /// its loop type, exactly like `GameSelector` plays `anim_open` once and
+    /// holds the last frame (GameSelector.cpp:295).
+    pub fn reanim_mut_with(
+        &mut self,
+        path: &str,
+        anim: &str,
+        loop_type: pvz_reanim::ReanimLoopType,
+        rate: f32,
+    ) -> Option<&mut pvz_reanim::Reanimation> {
+        if !self.reanims.contains_key(path) {
+            let pak = self.pak.as_ref()?;
+            let bytes = pak.read(path)?;
+            let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes).ok()?;
+            let mut reanim = pvz_reanim::Reanimation::new(def);
+            reanim.play_reanim(anim, loop_type, 0, rate);
+            // resolve every image the animation names
+            let ids: Vec<String> = reanim
+                .definition
+                .tracks
+                .iter()
+                .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+                .collect();
+            for id in ids {
+                self.ensure_resolved(&id);
+            }
+            self.reanims.insert(path.to_string(), reanim);
+        }
+        self.reanims.get_mut(path)
+    }
+
+    /// Decode a batch of ids up front (the loader bar's tick advances over this
+    /// list in the C++). Missing ids are skipped.
+    pub fn preload(&mut self, ids: &[&str]) -> usize {
+        let mut loaded = 0;
+        for id in ids {
+            if self.ensure_resolved(id).is_some() {
+                loaded += 1;
+            }
+        }
+        loaded
+    }
+}

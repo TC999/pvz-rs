@@ -1,15 +1,18 @@
 //! PvZ-Portable Rust rewrite — application entry.
 //!
-//! M1: loads reanim/SunFlower.reanim from main.pak, plays its idle animation
-//! and renders the frame draw-commands (one textured quad per visible track)
-//! with wgpu.
+//! The window shell only: it owns the wgpu surface and the event loop, and
+//! delegates everything else to the lib:
+//!
+//! * [pvz_app::assets] registers every image `properties/resources.xml`
+//!   declares (with its `rows`/`cols` grid) and decodes textures lazily,
+//! * [pvz_app::render] turns the active scene into a `pvz_render::RenderList`,
+//! * [pvz_app::scene] runs the title -> selector -> board flow.
+//!
+//! Nothing in this file decides what a scene looks like; it uploads the
+//! textures a finished list references and submits it.
 
-// the scene machine lives in the lib (tested headlessly); call sites use
-// the full pvz_app::scene:: path
-use anyhow::{Context, Result};
-use pvz_asset::PakInterface;
-use pvz_reanim::{ReanimLoopType, Reanimation};
-use std::collections::HashMap;
+use anyhow::Result;
+use pvz_app::assets::AssetStore;
 use std::path::PathBuf;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -30,14 +33,9 @@ struct AppWindow {
 }
 
 struct App {
-    reanim: Option<Reanimation>,
-    /// pak-backed image cache: IMAGE_REANIM_* id -> decoded RGBA
-    images: HashMap<String, (Vec<u8>, (u32, u32))>,
     window_state: Option<AppWindow>,
-    /// the sprite table handed to pvz-render, one entry per decoded image
-    sprites: Vec<pvz_render::Sprite>,
-    /// image id -> sprite index
-    sprite_index: HashMap<String, u32>,
+    /// every image resources.xml declares, plus the decoded textures
+    assets: AssetStore,
     frame_counter: u64,
     /// the M5 scene machine (title -> selector -> intro -> chooser -> playing)
     scene: pvz_app::scene::AppSession,
@@ -56,19 +54,6 @@ struct App {
     demo_player: Option<pvz_core::demo::DemoPlayer>,
 }
 
-fn decode_image(bytes: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let rgba = img.to_rgba8();
-    let (w, h) = (rgba.width(), rgba.height());
-    Some((rgba.into_raw(), (w, h)))
-}
-
-/// IMAGE_REANIM_FOO -> reanim/foo.png (ref: gDefLoadResPaths IMAGE_REANIM_ + reanim/)
-fn image_id_to_path(id: &str) -> Option<String> {
-    let stem = id.strip_prefix("IMAGE_REANIM_")?;
-    Some(format!("reanim/{}.png", stem.to_ascii_lowercase()))
-}
-
 impl App {
     fn new(
         pak_path: Option<PathBuf>,
@@ -76,51 +61,15 @@ impl App {
         data_dir: PathBuf,
         demo_mode: pvz_app::demo::SessionMode,
     ) -> Result<Self> {
-        let mut images = HashMap::new();
-        let mut sprites = Vec::new();
-        let mut sprite_index = HashMap::new();
-        let mut reanim = None;
-        if let Some(pak) = &pak_path {
-            let mut pi = PakInterface::new();
-            pi.add_pak_file(pak)
-                .with_context(|| format!("loading pak {}", pak.display()))?;
-            if let Some(bytes) = pi.read("reanim/SunFlower.reanim") {
-                let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes)
-                    .context("parsing SunFlower.reanim")?;
-                let mut r = Reanimation::new(def);
-                r.play_reanim("anim_idle", ReanimLoopType::Loop, 0, 12.0);
-                reanim = Some(r);
-            }
-            // pre-decode every reanim image the sunflower references
-            if let Some(r) = &reanim {
-                let mut ids: Vec<String> = r
-                    .definition
-                    .tracks
-                    .iter()
-                    .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
-                    .collect();
-                ids.sort();
-                ids.dedup();
-                for id in ids {
-                    if let Some(path) = image_id_to_path(&id) {
-                        if let Some(bytes) = pi.read(&path) {
-                            if let Some(img) = decode_image(&bytes) {
-                                let (w, h) = img.1;
-                                sprite_index.insert(id.clone(), sprites.len() as u32);
-                                sprites.push(pvz_render::Sprite::new(&id, w, h));
-                                images.insert(id, img);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // ref: LawnApp::LawnApp (1177-1183) -- parse resources.xml, then let the
+        // resource manager load groups on demand. The port registers every
+        // declared image up front (metadata only, with its rows/cols grid) and
+        // decodes pixels lazily, which is the same split.
+        let assets = AssetStore::open(pak_path.as_deref());
+        tracing::info!(sprites = assets.sprites().len(), "sprite table registered");
         Ok(Self {
-            reanim,
-            images,
             window_state: None,
-            sprites,
-            sprite_index,
+            assets,
             frame_counter: 0,
             // ref: LawnApp::LawnApp -- the app boots to SCENE_LOADING (title);
             // the profile loads in M4's save layer (None keeps the new-game flow)
@@ -410,17 +359,22 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.frame_counter += 1;
-                // advance the animation (~60 fps vs 10 ms logic tick: update on
-                // every 6th redraw approximates 10 Hz — good enough for a demo)
-                if let Some(r) = &mut self.reanim {
-                    if self.frame_counter % 6 == 0 {
-                        r.update();
-                    }
-                }
                 // ref: LawnApp::Update -- one 10 ms logic tick per 6 redraws
-                if self.frame_counter % 6 == 0 {
+                // (~60 fps against the 10 ms tick)
+                if self.frame_counter.is_multiple_of(6) {
                     self.logic_tick();
                 }
+
+                // ref: LawnApp::Draw -- the active scene assembles one render
+                // list; the window shell only uploads and submits it.
+                let (surface_w, surface_h) = self
+                    .window_state
+                    .as_ref()
+                    .map(|state| (state.config.width, state.config.height))
+                    .unwrap_or((CANVAS_W as u32, CANVAS_H as u32));
+                let canvas = pvz_render::Canvas::new(surface_w, surface_h);
+                let list = pvz_app::render::build_frame(&self.scene, &mut self.assets, canvas);
+                let clear = clear_color_for(self.scene.scene);
 
                 let Some(state) = self.window_state.as_mut() else {
                     return;
@@ -450,7 +404,7 @@ impl ApplicationHandler for App {
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(clear_color_for(self.scene.scene)),
+                                load: wgpu::LoadOp::Clear(clear),
                                 store: wgpu::StoreOp::Store,
                             },
                         })],
@@ -460,45 +414,27 @@ impl ApplicationHandler for App {
                         multiview_mask: None,
                     });
 
-                    // ref: LawnApp::Draw -- the reanimation walk emits draw
-                    // commands, pvz-render batches them and the renderer submits.
-                    if let Some(reanim) = &self.reanim {
-                        let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
-                        let canvas =
-                            pvz_render::Canvas::new(state.config.width, state.config.height);
-                        let mut list = pvz_render::RenderList::new();
-                        for sprite in &self.sprites {
-                            list.add_sprite(sprite.clone());
+                    // lazy texture upload: a sprite uploads the first time a
+                    // finished list references it
+                    for index in 0..list.sprites.len() as u32 {
+                        if state.renderer.has_texture(index) {
+                            continue;
                         }
-                        // lazy texture upload: a sprite uploads the first time a
-                        // command needs it
-                        for index in 0..list.sprites.len() as u32 {
-                            if state.renderer.has_texture(index) {
-                                continue;
-                            }
-                            let id = &list.sprites[index as usize].id;
-                            if let Some((rgba, (w, h))) = self.images.get(id) {
-                                state.renderer.upload_texture(
-                                    &state.device,
-                                    &state.queue,
-                                    index,
-                                    *w,
-                                    *h,
-                                    rgba,
-                                );
-                            }
-                        }
-                        pvz_render::build_reanim_list(
-                            &mut list,
-                            &commands,
-                            &|id| self.sprite_index.get(id).copied(),
-                            &canvas,
-                            pvz_render::DrawMode::Normal,
+                        let Some(texture) = self.assets.texture(index) else {
+                            continue;
+                        };
+                        state.renderer.upload_texture(
+                            &state.device,
+                            &state.queue,
+                            index,
+                            texture.width,
+                            texture.height,
+                            &texture.rgba,
                         );
-                        state
-                            .renderer
-                            .draw(&state.device, &state.queue, &mut rpass, &list);
                     }
+                    state
+                        .renderer
+                        .draw(&state.device, &state.queue, &mut rpass, &list);
                 }
                 state.queue.submit([enc.finish()]);
                 state.queue.present(frame);
