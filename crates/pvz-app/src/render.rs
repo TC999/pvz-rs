@@ -194,12 +194,25 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     if session.scene == Scene::Selector {
         // ref: GameSelector.cpp:295 -- the backdrop plays its open animation once
         // and holds the last frame, so the doors are in place
-        store.reanim_mut_with(
-            SELECTOR_REANIM,
-            "anim_open",
-            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-            30.0,
-        );
+        let sign_ready = store
+            .reanim_mut_with(
+                SELECTOR_REANIM,
+                pvz_ui::selector::SELECTOR_OPEN_ANIM,
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                30.0,
+            )
+            .map(|reanim| reanim.loop_count > 0)
+            .unwrap_or(false);
+        // ref: 846 -- once the doors have landed the signs slide in with
+        // `anim_sign`; without it woodsign1/2/3 never become visible
+        if sign_ready {
+            store.reanim_mut_with(
+                SELECTOR_REANIM,
+                pvz_ui::selector::SELECTOR_SIGN_ANIM,
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                30.0,
+            );
+        }
     }
 
     // the board's entities load their reanimations before the sprite table is
@@ -332,6 +345,20 @@ fn draw_selector(
         });
         (right, sign)
     };
+    // ref: 932-933 -- the wood-sign hover swaps in the pressed art through a
+    // track image override, so it has to be set before the draw commands are
+    // collected
+    if let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) {
+        for sign in pvz_ui::selector::WoodSign::ALL {
+            let override_image = session.wood_sign_override(sign);
+            if let Some(index) = reanim.find_track_index(sign.track()) {
+                if let Some(instance) = reanim.track_instances.get_mut(index) {
+                    instance.image_override = override_image.map(str::to_string);
+                }
+            }
+        }
+    }
+
     // ref: 551 -- DrawRenderGroup(g, 1) before the normal group
     let (background, foreground) = {
         let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) else {

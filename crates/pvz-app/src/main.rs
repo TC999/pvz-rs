@@ -254,6 +254,41 @@ impl App {
         }
     }
 
+    /// Which selector door sits under the point, using the same tracked
+    /// positions the click routing uses.
+    /// // ref: TrackButton (936-945) + the wood-sign track names (929-930)
+    fn selector_door_at(&mut self, mx: i32, my: i32) -> Option<pvz_ui::selector::SelectorButton> {
+        let (t2, t3, right) = {
+            let Some(reanim) = self.assets.reanim_mut_with(
+                pvz_app::render::SELECTOR_REANIM,
+                "anim_open",
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                30.0,
+            ) else {
+                return None;
+            };
+            let ft = reanim.frame_time();
+            let translation = |name: &str| {
+                reanim
+                    .find_track_index(name)
+                    .map(|idx| reanim.current_transform(idx, &ft))
+                    .map(|t| (t.trans_x, t.trans_y))
+                    .unwrap_or((0.0, 0.0))
+            };
+            (
+                translation("woodsign2"),
+                translation("woodsign3"),
+                translation("SelectorScreen_BG_Right"),
+            )
+        };
+        if let Some(door) =
+            pvz_ui::selector::hit_test_wood_sign(t2, t3, mx, my)
+        {
+            return Some(door);
+        }
+        pvz_ui::selector::hit_test_static_button(right.0, right.1, mx, my)
+    }
+
     /// The last cursor position mapped into the 800x600 game canvas.
     fn canvas_mouse(&self) -> (i32, i32) {
         let Some(state) = self.window_state.as_ref() else {
@@ -443,6 +478,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse = (position.x, position.y);
+                // ref: WidgetManager::MouseMove -- the selector's doors track
+                // mIsOver so the wood signs can swap in their pressed art
+                if self.scene.scene == pvz_app::scene::Scene::Selector {
+                    let (mx, my) = self.canvas_mouse();
+                    self.scene.selector_hover = self.selector_door_at(mx, my);
+                } else {
+                    self.scene.selector_hover = None;
+                }
             }
             WindowEvent::MouseInput {
                 button: winit::event::MouseButton::Left,

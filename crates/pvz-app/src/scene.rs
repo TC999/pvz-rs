@@ -105,6 +105,12 @@ pub struct AppSession {
     pub trial_locked: bool,
     /// ticks since scene entry (for the title's loading progress)
     pub scene_age: i32,
+    /// ref: the selector's live hover/down door (mIsOver / mIsDown). The C++
+    /// keeps it on the button; the port keeps the pair here because the draw
+    /// path needs it and the buttons are not widgets.
+    pub selector_hover: Option<pvz_ui::selector::SelectorButton>,
+    /// ref: mIsDown -- the door is held but not yet released
+    pub selector_down: Option<pvz_ui::selector::SelectorButton>,
 }
 
 impl AppSession {
@@ -140,6 +146,8 @@ impl AppSession {
             cheat_keys,
             trial_locked,
             scene_age: 0,
+            selector_hover: None,
+            selector_down: None,
         }
     }
 
@@ -191,6 +199,24 @@ impl AppSession {
         self.cutscene = Some(Cutscene::new(durations));
         self.scene = Scene::LevelIntro;
         self.scene_age = 0;
+    }
+
+    /// The image override a wood-sign track should use this frame.
+    /// // ref: GameSelector.cpp:932-933
+    pub fn wood_sign_override(
+        &self,
+        sign: pvz_ui::selector::WoodSign,
+    ) -> Option<&'static str> {
+        let button = match sign {
+            pvz_ui::selector::WoodSign::ChangeUser => {
+                pvz_ui::selector::SelectorButton::ChangeUser
+            }
+            pvz_ui::selector::WoodSign::Zombatar => pvz_ui::selector::SelectorButton::Zombatar,
+        };
+        sign.image_override(
+            self.selector_hover == Some(button),
+            self.selector_down == Some(button),
+        )
     }
 
     /// ref: LawnApp::StartPlaying -- the cutscene finished; play begins.

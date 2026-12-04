@@ -584,6 +584,111 @@ pub fn hit_test_static_button(tx: f32, ty: f32, x: i32, y: i32) -> Option<Select
         .map(|g| g.button)
 }
 
+// =====================================================================
+// The wood-sign doors (change user / zombatar)
+// =====================================================================
+//
+// Two of the selector's doors are not painted by the backdrop reanimation's
+// image set: the "change user" and "zombatar" signs have a pressed variant that
+// swaps in through a track image override
+// (GameSelector.cpp:929-933). The port models that as a small table instead of
+// mutating the reanimation, so the draw path can ask "which image should this
+// track use right now" without owning the reanimation.
+
+/// The track a sign is drawn on.
+/// // ref: 929-930 TrackButton's track names
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WoodSign {
+    /// ref: "woodsign2" -- the change-user door, offset (24, 10)
+    ChangeUser,
+    /// ref: "woodsign3" -- the zombatar door, offset (0, 0)
+    Zombatar,
+}
+
+impl WoodSign {
+    pub const ALL: [WoodSign; 2] = [WoodSign::ChangeUser, WoodSign::Zombatar];
+
+    /// ref: 929-930 — the track the sign lives on
+    pub fn track(self) -> &'static str {
+        match self {
+            WoodSign::ChangeUser => "woodsign2",
+            WoodSign::Zombatar => "woodsign3",
+        }
+    }
+
+    /// ref: 929-930 — the button offset TrackButton adds
+    pub fn offset(self) -> (f32, f32) {
+        match self {
+            WoodSign::ChangeUser => (24.0, 10.0),
+            WoodSign::Zombatar => (0.0, 0.0),
+        }
+    }
+
+    /// ref: 932-933 — the pressed image the hover swaps in
+    pub fn press_image(self) -> &'static str {
+        match self {
+            WoodSign::ChangeUser => "IMAGE_REANIM_SELECTORSCREEN_WOODSIGN2_PRESS",
+            WoodSign::Zombatar => "IMAGE_REANIM_SELECTORSCREEN_WOODSIGN3_PRESS",
+        }
+    }
+
+    /// ref: 932-933 — the image override for the track: the pressed art while
+    /// the door is hovered or held, `None` (the reanimation's own art)
+    /// otherwise.
+    pub fn image_override(self, is_over: bool, is_down: bool) -> Option<&'static str> {
+        if is_over || is_down {
+            Some(self.press_image())
+        } else {
+            None
+        }
+    }
+}
+
+/// The two wood-sign doors' click rects, positioned from their track
+/// translations. The sizes are the sign art's own.
+/// // ref: 929-930 TrackButton + the button Resize calls
+pub fn wood_sign_geoms(t2: (f32, f32), t3: (f32, f32)) -> [SelectorButtonGeom; 2] {
+    let (x2, y2) = WoodSign::ChangeUser.offset();
+    let (x3, y3) = WoodSign::Zombatar.offset();
+    [
+        geom(
+            SelectorButton::ChangeUser,
+            t2.0 + x2,
+            t2.1 + y2,
+            WOODSIGN2_SIZE.0 as f32,
+            WOODSIGN2_SIZE.1 as f32,
+        ),
+        geom(
+            SelectorButton::Zombatar,
+            t3.0 + x3,
+            t3.1 + y3,
+            WOODSIGN3_SIZE.0 as f32,
+            WOODSIGN3_SIZE.1 as f32,
+        ),
+    ]
+}
+
+/// The sign art sizes, from the pak's `SelectorScreen` sheet.
+///
+/// ref: GameSelector.cpp:163 -- the zombatar button is resized to the pressed
+/// art's size (279x83); ref: 250 -- the change-user button is a flat 250x30
+/// (its sign art is 291x68, so the click rect is the C++'s own, not the art).
+pub const WOODSIGN2_SIZE: (i32, i32) = (250, 30);
+pub const WOODSIGN3_SIZE: (i32, i32) = (279, 83);
+
+/// ref: 295 / 846 -- the backdrop plays `anim_open` once, then the signs slide
+/// in with `anim_sign`.
+pub const SELECTOR_OPEN_ANIM: &str = "anim_open";
+pub const SELECTOR_SIGN_ANIM: &str = "anim_sign";
+
+/// Which wood-sign door contains the point, if any.
+pub fn hit_test_wood_sign(t2: (f32, f32), t3: (f32, f32), x: i32, y: i32) -> Option<SelectorButton> {
+    wood_sign_geoms(t2, t3)
+        .iter()
+        .find(|g| crate::widget::rect_contains(g.rect, x, y))
+        .map(|g| g.button)
+}
+
 
 #[cfg(test)]
 mod button_geom_tests {
@@ -621,5 +726,98 @@ mod button_geom_tests {
     #[test]
     fn the_geoms_cover_seven_doors() {
         assert_eq!(static_button_geoms(0.0, 0.0).len(), 7);
+    }
+}
+
+#[cfg(test)]
+mod wood_sign_tests {
+    use super::*;
+
+    #[test]
+    fn the_two_signs_ride_their_own_tracks() {
+        // ref: 929-930
+        assert_eq!(WoodSign::ChangeUser.track(), "woodsign2");
+        assert_eq!(WoodSign::Zombatar.track(), "woodsign3");
+        assert_eq!(WoodSign::ChangeUser.offset(), (24.0, 10.0));
+        assert_eq!(WoodSign::Zombatar.offset(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_press_image_only_shows_while_hovered_or_held() {
+        // ref: 932-933
+        for sign in WoodSign::ALL {
+            assert_eq!(sign.image_override(false, false), None);
+            assert_eq!(sign.image_override(true, false), Some(sign.press_image()));
+            assert_eq!(sign.image_override(false, true), Some(sign.press_image()));
+            assert_eq!(sign.image_override(true, true), Some(sign.press_image()));
+        }
+        assert_eq!(
+            WoodSign::ChangeUser.press_image(),
+            "IMAGE_REANIM_SELECTORSCREEN_WOODSIGN2_PRESS"
+        );
+        assert_eq!(
+            WoodSign::Zombatar.press_image(),
+            "IMAGE_REANIM_SELECTORSCREEN_WOODSIGN3_PRESS"
+        );
+    }
+
+    #[test]
+    fn the_sign_hit_rects_follow_the_track_translation() {
+        // the signs move with the backdrop's slide-in, so a point inside the
+        // rect at one translation falls outside it at another
+        let (t2, t3) = ((300.0, 200.0), (420.0, 260.0));
+        let geoms = wood_sign_geoms(t2, t3);
+        assert_eq!(geoms[0].button, SelectorButton::ChangeUser);
+        assert_eq!(geoms[0].rect.x, 324);
+        assert_eq!(geoms[0].rect.y, 210);
+        assert_eq!(geoms[1].button, SelectorButton::Zombatar);
+        assert_eq!(geoms[1].rect.x, 420);
+        assert_eq!(geoms[1].rect.y, 260);
+
+        assert_eq!(
+            hit_test_wood_sign(t2, t3, 324 + 10, 210 + 10),
+            Some(SelectorButton::ChangeUser)
+        );
+        assert_eq!(
+            hit_test_wood_sign(t2, t3, 420 + 10, 260 + 10),
+            Some(SelectorButton::Zombatar)
+        );
+        // a shifted translation moves both signs off the old point
+        assert_eq!(
+            hit_test_wood_sign((0.0, 0.0), (0.0, 0.0), 324 + 10, 210 + 10),
+            None
+        );
+    }
+
+    #[test]
+    fn the_sign_click_rects_use_the_cpp_sizes() {
+        // ref: 163 (zombatar = the pressed art size) / 250 (change user = 250x30)
+        assert_eq!(WOODSIGN3_SIZE, (279, 83));
+        assert_eq!(WOODSIGN2_SIZE, (250, 30));
+        let geoms = wood_sign_geoms((0.0, 0.0), (0.0, 0.0));
+        assert_eq!((geoms[0].rect.width, geoms[0].rect.height), WOODSIGN2_SIZE);
+        assert_eq!((geoms[1].rect.width, geoms[1].rect.height), WOODSIGN3_SIZE);
+    }
+
+    #[test]
+    fn the_signs_do_not_overlap_each_other() {
+        // at the held anim_sign pose (ref: GameSelector.cpp:846): woodsign2 at
+        // (25, 126), woodsign3 at (32, 180)
+        let geoms = wood_sign_geoms((25.0, 126.0), (32.0, 180.0));
+        let a = geoms[0].rect;
+        let b = geoms[1].rect;
+        let overlap = a.x < b.x + b.width
+            && b.x < a.x + a.width
+            && a.y < b.y + b.height
+            && b.y < a.y + a.height;
+        assert!(!overlap, "the two signs must not share a hit area");
+    }
+
+    #[test]
+    fn the_signs_slide_in_after_the_backdrop_opens() {
+        // ref: 295 + 846 -- anim_open first, anim_sign second
+        assert_eq!(SELECTOR_OPEN_ANIM, "anim_open");
+        assert_eq!(SELECTOR_SIGN_ANIM, "anim_sign");
+        assert_ne!(SELECTOR_OPEN_ANIM, SELECTOR_SIGN_ANIM);
     }
 }
