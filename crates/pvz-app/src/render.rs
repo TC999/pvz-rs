@@ -18,6 +18,7 @@
 
 use pvz_core::enums::BackgroundType;
 use pvz_ui::seed_chooser::ChooserContext;
+use pvz_ui::store::StoreContext;
 use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::widget::draw_tree;
 
@@ -246,8 +247,14 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 });
             }
         }
+        Scene::Overlay(OverlayKind::Store) => {
+            // ref: StoreScreen::Draw -- the fullscreen store
+            if session.store.is_some() {
+                draw_store_over(session, store, &mut list, canvas);
+            }
+        }
         Scene::Overlay(_) => {
-            // store / options / zen garden overlays land with their batches
+            // options / zen garden overlays land with their batches
         }
     }
     list
@@ -462,6 +469,63 @@ fn draw_selector(
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
     }
+}
+
+/// The store drawn through the render canvas bridge.
+fn draw_store_over(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(screen) = session.store.as_ref() else {
+        return;
+    };
+    // the almanac-style lazy decode: every image the store draw names
+    for id in [
+        pvz_ui::store_draw::IMAGE_STORE_BACKGROUND,
+        pvz_ui::store_draw::IMAGE_STORE_BACKGROUNDNIGHT,
+        pvz_ui::store_draw::IMAGE_STORE_CAR,
+        pvz_ui::store_draw::IMAGE_STORE_CARCLOSED,
+        pvz_ui::store_draw::IMAGE_STORE_HATCHBACKOPEN,
+        pvz_ui::store_draw::IMAGE_STORE_SIGN,
+        pvz_ui::store_draw::IMAGE_STORE_PRICETAG,
+        pvz_ui::store_draw::IMAGE_COINBANK,
+        pvz_ui::draw_packet::IMAGE_SEEDS,
+        pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+    ] {
+        store.ensure_resolved(id);
+    }
+    for font in [
+        pvz_ui::store_draw::FONT_BRIANNETOD12,
+        pvz_ui::store_draw::FONT_CONTINUUMBOLD14,
+        pvz_ui::store_draw::FONT_HOUSEOFTERROR16,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+    // the item icons (DrawItemIcon's table)
+    for item in pvz_core::enums::StoreItem::ALL {
+        if let Some((image, _, _)) = pvz_ui::store_draw::item_icon(item) {
+            store.ensure_resolved(image);
+        }
+    }
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    let mut items = [pvz_core::enums::StoreItem::StoreItemInvalid; 8];
+    for slot in 0..8i32 {
+        items[slot as usize] = screen.get_store_item_type(session, slot);
+    }
+    pvz_ui::store_draw::draw_store(
+        &mut rc,
+        screen,
+        session,
+        items,
+        session.coins(),
+        "[STORE_PAGE]",
+        session.is_night(),
+    );
 }
 
 /// The almanac drawn through the render canvas bridge.

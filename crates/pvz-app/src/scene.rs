@@ -87,6 +87,8 @@ pub struct AppSession {
     pub chooser: Option<SeedChooserScreen>,
     /// the almanac dialog (built when the selector's almanac door opens)
     pub almanac: Option<pvz_ui::almanac::AlmanacDialog>,
+    /// the store screen (built when the selector's store door opens)
+    pub store: Option<pvz_ui::store::StoreScreen>,
     /// the running cutscene (None until LevelIntro)
     pub cutscene: Option<Cutscene>,
     /// the current scene
@@ -127,6 +129,7 @@ impl AppSession {
             board: None,
         chooser: None,
         almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
+        store: None,
             cutscene: None,
             scene: Scene::Title,
             game_mode: GameMode::GamemodeAdventure,
@@ -345,6 +348,12 @@ pub fn selector_button_clicked(
         // ref: 1227-1240 -- the store overlay (the tree-of-wisdom shortcut
         // needs the store batch)
         SelectorButton::Store => {
+            if session.store.is_none() {
+                session.store = Some(pvz_ui::store::StoreScreen::new(
+                    session,
+                    pvz_ui::store::StoreIntro::None,
+                ));
+            }
             session.scene = Scene::Overlay(OverlayKind::Store);
             true
         }
@@ -719,5 +728,131 @@ impl ChooserContext for AppSession {
             .as_ref()
             .map(|c| c.is_before_preloading())
             .unwrap_or(false)
+    }
+}
+
+
+// =====================================================================
+// The store context: reads the session the way StoreScreen touches
+// mApp-> / mPlayerInfo->
+// =====================================================================
+
+impl pvz_ui::store::StoreContext for AppSession {
+    fn is_trial_stage_locked(&self) -> bool {
+        self.trial_locked
+    }
+
+    fn has_finished_adventure(&self) -> bool {
+        self.player
+            .as_ref()
+            .map(|p| p.finished_adventure > 0)
+            .unwrap_or(false)
+    }
+
+    fn player_level(&self) -> i32 {
+        self.player.as_ref().map(|p| p.level).unwrap_or(0)
+    }
+
+    fn coins(&self) -> i32 {
+        self.player.as_ref().map(|p| p.coins).unwrap_or(0)
+    }
+
+    fn purchase(&self, item: pvz_core::enums::StoreItem) -> u32 {
+        self.player
+            .as_ref()
+            .and_then(|p| p.purchases.get(item as usize))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn needs_magic_taco_reward(&self) -> bool {
+        self.player
+            .as_ref()
+            .map(|p| p.needs_magic_taco_reward != 0)
+            .unwrap_or(false)
+    }
+
+    fn is_night(&self) -> bool {
+        self.board
+            .as_ref()
+            .map(|b| b.base.background == pvz_core::enums::BackgroundType::Background2Night)
+            .unwrap_or(false)
+    }
+
+    fn cheat_keys(&self) -> bool {
+        self.cheat_keys
+    }
+
+    fn is_in_demo_mode(&self) -> bool {
+        false
+    }
+
+    fn updates_since_open(&self) -> u32 {
+        self.scene_age.max(0) as u32
+    }
+
+    fn potted_plants(&self) -> &[pvz_core::save::player::PottedPlant] {
+        match self.player.as_ref() {
+            Some(p) => &p.potted_plants,
+            None => &[],
+        }
+    }
+
+    fn zen_garden_full(&self) -> bool {
+        self.potted_plants().len() >= 32
+    }
+
+    fn add_potted_plant(&mut self, plant: pvz_core::save::player::PottedPlant) {
+        if let Some(p) = self.player.as_mut() {
+            p.potted_plants.push(plant);
+        }
+    }
+
+    fn has_seed_type(&self, seed: pvz_core::enums::SeedType) -> bool {
+        pvz_ui::seed_chooser::ChooserContext::has_seed_type(self, seed)
+    }
+
+    fn rand(&mut self, _bound: i32) -> i32 {
+        0
+    }
+
+    fn days_since_2000(&self) -> i32 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        ((now.as_secs() / 86_400) as i64 - 10_957) as i32
+    }
+
+    fn crazy_dave_state(&self) -> pvz_core::enums::CrazyDaveState {
+        pvz_core::enums::CrazyDaveState::CrazyDaveOff
+    }
+
+    fn crazy_dave_message_index(&self) -> i32 {
+        -1
+    }
+
+    fn dave_voice_playing(&self) -> bool {
+        false
+    }
+
+    fn last_mouse_local(&self) -> (i32, i32) {
+        (0, 0)
+    }
+
+    fn set_purchase(&mut self, item: pvz_core::enums::StoreItem, value: u32) {
+        if let Some(p) = self.player.as_mut() {
+            let idx = item as usize;
+            if idx < p.purchases.len() {
+                p.purchases[idx] = value;
+            }
+        }
+    }
+
+    fn set_challenge_record(&mut self, index: usize, value: u32) {
+        if let Some(p) = self.player.as_mut() {
+            if index < p.challenge_records.len() {
+                p.challenge_records[index] = value;
+            }
+        }
     }
 }

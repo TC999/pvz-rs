@@ -12,6 +12,7 @@ pub mod event;
 pub mod seed_chooser;
 pub mod seed_chooser_draw;
 pub mod store;
+pub mod store_draw;
 pub mod selector;
 pub mod title;
 pub mod tooltip;

@@ -53,6 +53,8 @@ fn main() {
     }
 
 
+
+    }
     let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
     let list = pvz_app::render::build_frame(&mut session, &mut store, canvas);
 
@@ -122,6 +124,14 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             if let Some(board) = session.board.as_mut() {
                 board.base.background = BackgroundType::Background1Day;
             }
+        }
+        "store" => {
+            session.pre_new_game();
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Store);
+            session.store = Some(pvz_ui::store::StoreScreen::new(
+                session,
+                pvz_ui::store::StoreIntro::None,
+            ));
         }
         "almanac" => {
             session.pre_new_game();
