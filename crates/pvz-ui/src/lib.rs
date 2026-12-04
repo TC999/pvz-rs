@@ -4,7 +4,9 @@
 //! (AGENTS.md §6). Layout/data model only: nothing here touches winit, wgpu or
 //! any platform API, so the screens stay testable without a window.
 
+pub mod achievements;
 pub mod almanac;
+pub mod award;
 pub mod board_hud;
 pub mod options_draw;
 pub mod zen_draw;
