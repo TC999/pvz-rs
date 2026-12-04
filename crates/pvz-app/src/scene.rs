@@ -85,6 +85,8 @@ pub struct AppSession {
     pub board: Option<Board>,
     /// the seed chooser (built when the cutscene reaches SeedChoosing)
     pub chooser: Option<SeedChooserScreen>,
+    /// the almanac dialog (built when the selector's almanac door opens)
+    pub almanac: Option<pvz_ui::almanac::AlmanacDialog>,
     /// the running cutscene (None until LevelIntro)
     pub cutscene: Option<Cutscene>,
     /// the current scene
@@ -124,6 +126,7 @@ impl AppSession {
             selector,
             board: None,
         chooser: None,
+        almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
             cutscene: None,
             scene: Scene::Title,
             game_mode: GameMode::GamemodeAdventure,

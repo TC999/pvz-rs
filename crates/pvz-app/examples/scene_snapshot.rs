@@ -123,6 +123,17 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 board.base.background = BackgroundType::Background1Day;
             }
         }
+        "almanac" => {
+            session.pre_new_game();
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Almanac {
+                seed: pvz_core::enums::SeedType::SeedNone,
+                zombie: -1,
+            });
+            // the plants page shows the grid
+            if let Some(dialog) = session.almanac.as_mut() {
+                dialog.show_plant(pvz_core::enums::SeedType::SeedPeashooter);
+            }
+        }
         "chooser" => {
             session.pre_new_game();
             // hold the cutscene at the seed-choosing point (past preload) and

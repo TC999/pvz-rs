@@ -22,7 +22,7 @@ use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::widget::draw_tree;
 
 use crate::assets::AssetStore;
-use crate::scene::{AppSession, Scene};
+use crate::scene::{AppSession, OverlayKind, Scene};
 
 /// ref: GameConstants.h:31 -- the board sits 220 px right of the canvas origin.
 pub const BOARD_OFFSET: i32 = 220;
@@ -105,6 +105,24 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 pvz_ui::draw_packet::IMAGE_SEEDS,
             ]);
         }
+        Scene::Overlay(OverlayKind::Almanac { .. }) => {
+            // ref: AlmanacDialog::Draw -- the three page backdrops + card art
+            ids.extend([
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_INDEXBACK,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_PLANTBACK,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIEBACK,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_GROUNDDAY,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_GROUNDNIGHT,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_GROUNDROOF,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_GROUNDPOOL,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_GROUNDNIGHTPOOL,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_PLANTCARD,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIECARD,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIEBLANK,
+                pvz_ui::draw_packet::IMAGE_SEEDS,
+                pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+            ]);
+        }
         Scene::Overlay(_) => {}
     }
     ids
@@ -131,6 +149,21 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         store.ensure_resolved(id);
     }
 
+    // the almanac's text fonts decode with the scene
+    if matches!(
+        session.scene,
+        Scene::Overlay(OverlayKind::Almanac { .. })
+    ) {
+        for font in [
+            pvz_ui::almanac_draw::FONT_HOUSEOFTERROR28,
+            pvz_ui::almanac_draw::FONT_HOUSEOFTERROR20,
+            pvz_ui::almanac_draw::FONT_DWARVENTODCRAFT24,
+            pvz_ui::almanac_draw::FONT_DWARVENTODCRAFT18YELLOW,
+            pvz_ui::almanac_draw::FONT_BRIANNETOD12,
+        ] {
+            store.ensure_font_decoded(font);
+        }
+    }
     // the screens that draw text need their glyph atlas decoded too
     if matches!(session.scene, Scene::SeedChoosing) {
         store.ensure_font_decoded(pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW);
@@ -198,9 +231,23 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 draw_chooser_over(store, &mut list, canvas, chooser, &draws, has_imitater);
             }
         }
+        Scene::Overlay(OverlayKind::Almanac { .. }) => {
+            // ref: AlmanacDialog::Draw -- the almanac paints fullscreen
+            if let Some(dialog) = session.almanac.as_ref() {
+                // ref: 286 -- the grid shows the player's owned seeds
+                let seeds_available = ChooserContext::seeds_available(session);
+                let trial = session.trial_locked;
+                draw_almanac_over(store, &mut list, canvas, dialog, &|seed| {
+                    // ref: LawnApp::HasSeedType (2266-2299)
+                    if trial && (seed as i32) >= pvz_core::enums::SeedType::SeedJalapeno as i32 {
+                        return false;
+                    }
+                    (seed as i32) < seeds_available
+                });
+            }
+        }
         Scene::Overlay(_) => {
-            // an overlay paints over the frozen scene; until those screens are
-            // wired the backdrop stays as it was
+            // store / options / zen garden overlays land with their batches
         }
     }
     list
@@ -415,6 +462,21 @@ fn draw_selector(
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
     }
+}
+
+/// The almanac drawn through the render canvas bridge.
+fn draw_almanac_over(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    dialog: &pvz_ui::almanac::AlmanacDialog,
+    has_seed_type: &dyn Fn(pvz_core::enums::SeedType) -> bool,
+) {
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    pvz_ui::almanac_draw::draw_almanac(&mut rc, dialog, has_seed_type);
 }
 
 /// The chooser screen drawn through the render canvas bridge.

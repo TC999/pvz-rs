@@ -14,7 +14,8 @@
 //!
 //! Every method cites its C++ line range.
 
-use pvz_core::enums::{AlmanacPage, SeedType, ZombieType};
+pub use pvz_core::enums::AlmanacPage;
+use pvz_core::enums::{SeedType, ZombieType};
 use pvz_core::plant_table::{is_nocturnal, plant_def};
 use pvz_core::zombie_defs::{is_zombie_type_spawned_only, zombie_def, ZOMBIE_DEFS};
 
