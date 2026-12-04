@@ -134,6 +134,8 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         target_col: tail.target_col,
         width: object.width,
         height: object.height,
+        // ref: mRenderOrder is a GameObject base field, not a tail field
+        render_order: object.render_order,
     }
 }
 
@@ -204,6 +206,8 @@ pub fn projectile_from_tail(tail: &ProjectileTail, object: &GameObject) -> Proje
         height: object.height,
         x: object.x,
         y: object.y,
+        // ref: mRenderOrder is a GameObject base field
+        render_order: object.render_order,
     }
 }
 
@@ -258,6 +262,8 @@ pub fn coin_from_tail(tail: &CoinTail, object: &GameObject) -> Coin {
         has_bouncy_arrow: tail.has_bouncy_arrow,
         hit_ground: tail.hit_ground,
         times_dropped: tail.times_dropped,
+        // ref: mRenderOrder is a GameObject base field
+        render_order: object.render_order,
     }
 }
 

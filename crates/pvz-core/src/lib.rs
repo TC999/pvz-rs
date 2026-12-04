@@ -15,6 +15,7 @@ pub mod plant;
 pub mod plant_table;
 pub mod projectile;
 pub mod rect;
+pub mod reanim_defs;
 pub mod replay;
 pub mod save;
 pub mod rng;

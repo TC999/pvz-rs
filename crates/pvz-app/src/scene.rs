@@ -185,6 +185,8 @@ impl AppSession {
             tree_food_owned: false,
         };
         let durations = compute_durations(&facts);
+        // ref: Board::BoardInitialize -- the mowers spawn with the board
+        board.init_lawn_mowers(false, false);
         self.board = Some(board);
         self.cutscene = Some(Cutscene::new(durations));
         self.scene = Scene::LevelIntro;

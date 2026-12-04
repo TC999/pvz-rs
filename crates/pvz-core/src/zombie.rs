@@ -101,6 +101,8 @@ pub struct Zombie {
     /// width/height for GetZombieRect
     pub width: i32,
     pub height: i32,
+    /// ref: GameObject::mRenderOrder (Zombie.cpp:893)
+    pub render_order: i32,
 }
 
 impl Zombie {
@@ -532,6 +534,7 @@ mod tests {
             ice_trap_counter: 0,
             blowing_away: false,
             target_col: -1,
+            render_order: 0,
             width: 40,
             height: 80,
         }

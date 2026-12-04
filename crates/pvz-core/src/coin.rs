@@ -37,6 +37,8 @@ pub struct Coin {
     pub has_bouncy_arrow: bool,
     pub hit_ground: bool,
     pub times_dropped: i32,
+    /// ref: GameObject::mRenderOrder (Coin.cpp:65)
+    pub render_order: i32,
 }
 
 impl Default for Coin {
@@ -65,6 +67,8 @@ impl Default for Coin {
             has_bouncy_arrow: false,
             hit_ground: false,
             times_dropped: 0,
+            // ref: Coin.cpp:65 -- the coin bank layer until it drops
+            render_order: 600001,
         }
     }
 }

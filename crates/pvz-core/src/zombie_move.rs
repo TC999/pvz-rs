@@ -258,6 +258,7 @@ mod tests {
             ice_trap_counter: 0,
             blowing_away: false,
             target_col: -1,
+            render_order: 0,
             width: 40,
             height: 80,
         }

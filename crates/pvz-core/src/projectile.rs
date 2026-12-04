@@ -124,6 +124,8 @@ pub struct Projectile {
     pub height: i32,
     pub x: i32,
     pub y: i32,
+    /// ref: GameObject::mRenderOrder (Projectile.cpp:91)
+    pub render_order: i32,
 }
 
 impl Projectile {
@@ -153,6 +155,7 @@ impl Projectile {
             height: 40,
             x: pos_x as i32,
             y: pos_y as i32,
+            render_order: 0,
         }
     }
 

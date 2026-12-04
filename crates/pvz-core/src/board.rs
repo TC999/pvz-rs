@@ -15,8 +15,15 @@ use crate::constants::{
 use crate::enums::{
     BackgroundType, GameMode, GridSquareType, NotRecommend, PlantRowType, RenderLayer, SeedType,
 };
+use crate::coin::Coin;
+use crate::data_array::{DataArray, DataArrayError, DataArrayId};
+use crate::grid_item::GridItem;
+use crate::lawn_mower::LawnMower;
+use crate::plant::Plant;
+use crate::projectile::Projectile;
 use crate::rect::Rect;
 use crate::save::board_base::BoardBase;
+use crate::zombie::Zombie;
 
 /// ref: MAX_GRID_SIZE_X (Board.h:42)
 pub const MAX_GRID_SIZE_X: usize = 9;
@@ -28,6 +35,19 @@ pub const MAX_ZOMBIES_IN_WAVE: i32 = 50;
 pub const MAX_ZOMBIE_WAVES: i32 = 100;
 /// ref: MAX_GRAVE_STONES (Board.h:46)
 pub const MAX_GRAVE_STONES: usize = MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y;
+
+/// ref: enum PLANT_ORDER (Plant.h:113-120) — the intra-row draw class a plant
+/// sorts into. Lily pads and flower pots sit under everything else, pumpkins
+/// wrap around a plant and flyers float above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum PlantOrder {
+    Lilypad = 0,
+    Normal = 1,
+    Pumpkin = 2,
+    Flyer = 3,
+    Cherrybomb = 4,
+}
 
 /// Stage layout flags derived from the background (drives grid math).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,9 +107,27 @@ pub struct Board {
     pub game_mode: GameMode,
     /// ref: the `gBoardBaseFields` half of `Board` (SaveGame.cpp:1488-1750)
     pub base: BoardBase,
-    /// entity arrays (ids are the save-visible handles)
-    pub zombie_ids: Vec<u32>,
+    /// ref: mPlants (Board.cpp:78) — capacity 1024
+    pub plants: DataArray<Plant>,
+    /// ref: mZombies (Board.cpp:77) — capacity 1024
+    pub zombies: DataArray<Zombie>,
+    /// ref: mProjectiles (Board.cpp:79) — capacity 1024
+    pub projectiles: DataArray<Projectile>,
+    /// ref: mCoins (Board.cpp:80) — capacity 1024
+    pub coins: DataArray<Coin>,
+    /// ref: mLawnMowers (Board.cpp:81) — capacity 32
+    pub lawn_mowers: DataArray<LawnMower>,
+    /// ref: mGridItems (Board.cpp:82) — capacity 128
+    pub grid_items: DataArray<GridItem>,
 }
+
+/// ref: the six `DataArrayInitialize` capacities (Board.cpp:77-82)
+pub const MAX_PLANTS: u32 = 1024;
+pub const MAX_ZOMBIES: u32 = 1024;
+pub const MAX_PROJECTILES: u32 = 1024;
+pub const MAX_COINS: u32 = 1024;
+pub const MAX_LAWN_MOWERS: u32 = 32;
+pub const MAX_GRID_ITEMS: u32 = 128;
 
 impl Board {
     /// ref: Board::BoardInitialize — the array capacity contract lives in the
@@ -101,7 +139,12 @@ impl Board {
             stage: StageFlags::from_background(background),
             game_mode,
             base,
-            zombie_ids: Vec::new(),
+            plants: DataArray::new(MAX_PLANTS, "plants"),
+            zombies: DataArray::new(MAX_ZOMBIES, "zombies"),
+            projectiles: DataArray::new(MAX_PROJECTILES, "projectiles"),
+            coins: DataArray::new(MAX_COINS, "coins"),
+            lawn_mowers: DataArray::new(MAX_LAWN_MOWERS, "lawnmowers"),
+            grid_items: DataArray::new(MAX_GRID_ITEMS, "griditems"),
         }
     }
 
@@ -200,6 +243,72 @@ impl Board {
         Rect::new(0, 0, BOARD_WIDTH, BOARD_HEIGHT)
     }
 
+    /// ref: Board::InitLawnMowers (Board.cpp:1588-1609)
+    ///
+    /// One mower per playable row, at x = -160, parked off-screen until the
+    /// first zombie crosses it. The modes that never get mowers are skipped
+    /// here; the store's roof/pool cleaner purchases switch the mower type in
+    /// `LawnMower::LawnMowerInitialize`.
+    pub fn init_lawn_mowers(&mut self, purchase_roof_cleaner: bool, purchase_pool_cleaner: bool) {
+        use GameMode::*;
+        if matches!(
+            self.game_mode,
+            GamemodeChallengeBeghouled
+                | GamemodeChallengeBeghouledTwist
+                | GamemodeChallengeZenGarden
+                | GamemodeTreeOfWisdom
+                | GamemodeChallengeLastStand
+                | GamemodeChallengeZombiquarium
+        ) || self.is_squirrel_level()
+            || self.is_izombie_level()
+            || (self.stage.has_roof() && !purchase_roof_cleaner)
+        {
+            return;
+        }
+
+        for row in 0..MAX_GRID_SIZE_Y as i32 {
+            let has_mower = (self.game_mode == GamemodeChallengeResodded && row <= 4)
+                || (self.is_adventure_mode() && self.level() == 35)
+                || (!self.is_scary_potter_level()
+                    && self.plant_row(row) != PlantRowType::PlantrowDirt);
+            if !has_mower {
+                continue;
+            }
+
+            // ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:30-61)
+            let pos_x = -160.0f32;
+            let pos_y = self.pos_y_based_on_row(pos_x + 40.0, row) + 23.0;
+            let mower_type = if self.stage.has_roof() {
+                crate::enums::LawnMowerType::LawnmowerRoof
+            } else if self.plant_row(row) == PlantRowType::PlantrowPool && purchase_pool_cleaner {
+                crate::enums::LawnMowerType::LawnmowerPool
+            } else {
+                crate::enums::LawnMowerType::LawnmowerLawn
+            };
+            let mower = LawnMower {
+                pos_x,
+                pos_y,
+                render_order: Self::mower_render_order(row),
+                row,
+                visible: false,
+                mower_type,
+                last_portal_x: -1,
+                ..Default::default()
+            };
+            let _ = self.lawn_mowers.alloc(mower);
+        }
+    }
+
+    /// ref: Board::IsPoolSquare (Board.cpp:2009-2017)
+    pub fn is_pool_square(&self, grid_x: i32, grid_y: i32) -> bool {
+        if grid_x >= 0 && grid_y >= 0 && (grid_x as usize) < MAX_GRID_SIZE_X && (grid_y as usize) < MAX_GRID_SIZE_Y
+        {
+            return self.base.grid_square_type[grid_x as usize][grid_y as usize]
+                == GridSquareType::GridsquarePool;
+        }
+        false
+    }
+
     /// ref: mPlantRow[row] read
     pub fn plant_row(&self, row: i32) -> PlantRowType {
         self.base.plant_row[row as usize]
@@ -213,6 +322,148 @@ impl Board {
     /// ref: mLevel read — the board's copy, set at InitLevel
     pub fn level(&self) -> i32 {
         self.base.level
+    }
+
+    // =================================================================
+    // Entity arrays
+    // =================================================================
+
+    /// Allocate a plant slot. // ref: mPlants.DataArrayAlloc()
+    pub fn add_plant(&mut self, plant: Plant) -> Result<DataArrayId, DataArrayError> {
+        self.plants.alloc(plant)
+    }
+
+    /// Allocate a zombie slot. // ref: mZombies.DataArrayAlloc()
+    pub fn add_zombie(&mut self, zombie: Zombie) -> Result<DataArrayId, DataArrayError> {
+        self.zombies.alloc(zombie)
+    }
+
+    /// Allocate a projectile slot.
+    pub fn add_projectile(&mut self, p: Projectile) -> Result<DataArrayId, DataArrayError> {
+        self.projectiles.alloc(p)
+    }
+
+    /// Allocate a coin slot. // ref: Board::AddCoin (Coin.cpp)
+    pub fn add_coin(&mut self, coin: Coin) -> Result<DataArrayId, DataArrayError> {
+        self.coins.alloc(coin)
+    }
+
+    /// Allocate a mower slot. // ref: the mower loop in BoardInitialize
+    pub fn add_lawn_mower(&mut self, mower: LawnMower) -> Result<DataArrayId, DataArrayError> {
+        self.lawn_mowers.alloc(mower)
+    }
+
+    /// Allocate a grid-item slot. // ref: Board::AddGridItem
+    pub fn add_grid_item(&mut self, item: GridItem) -> Result<DataArrayId, DataArrayError> {
+        self.grid_items.alloc(item)
+    }
+
+    /// ref: DataArrayFree on each array — the caller frees by handle.
+    pub fn free_plant(&mut self, id: DataArrayId) -> Option<Plant> {
+        self.plants.free(id)
+    }
+    pub fn free_zombie(&mut self, id: DataArrayId) -> Option<Zombie> {
+        self.zombies.free(id)
+    }
+    pub fn free_projectile(&mut self, id: DataArrayId) -> Option<Projectile> {
+        self.projectiles.free(id)
+    }
+    pub fn free_coin(&mut self, id: DataArrayId) -> Option<Coin> {
+        self.coins.free(id)
+    }
+    pub fn free_lawn_mower(&mut self, id: DataArrayId) -> Option<LawnMower> {
+        self.lawn_mowers.free(id)
+    }
+    pub fn free_grid_item(&mut self, id: DataArrayId) -> Option<GridItem> {
+        self.grid_items.free(id)
+    }
+
+    /// ref: Plant::CalcRenderOrder (Plant.cpp:503-530)
+    ///
+    /// The plant's layer is `RENDER_LAYER_PLANT` except in wall-nut bowling,
+    /// where plants ride the projectile layer. Within the row, the
+    /// `PLANT_ORDER` class separates lilipad/flower-pot (lowest), normal,
+    /// pumpkin, flyers; the tail term `order * 5 - x + 800` makes a plant
+    /// further left draw in front of its neighbour.
+    pub fn plant_render_order(&self, plant: &Plant) -> i32 {
+        let mut seed = plant.seed_type;
+        if seed == SeedType::SeedImitater && plant.imitater_type != SeedType::SeedNone {
+            seed = plant.imitater_type;
+        }
+
+        let mut layer = RenderLayer::RenderLayerPlant;
+        let mut order = PlantOrder::Normal;
+        if self.is_wallnut_bowling_level() {
+            layer = RenderLayer::RenderLayerProjectile;
+        } else if seed == SeedType::SeedPumpkinshell {
+            order = PlantOrder::Pumpkin;
+        } else if crate::plant_table::is_flying(seed) {
+            order = PlantOrder::Flyer;
+        } else if seed == SeedType::SeedFlowerpot
+            || (seed == SeedType::SeedLilypad
+                && self.game_mode != GameMode::GamemodeChallengeZenGarden)
+        {
+            order = PlantOrder::Lilypad;
+        }
+
+        // ref: 529 -- anOrder * 5 - mX + 800
+        Self::make_render_order(layer, plant.row, order as i32 * 5 - plant.x + 800)
+    }
+
+    /// ref: the zombie `mRenderOrder` default (Zombie.cpp:241-242)
+    /// `RENDER_LAYER_ZOMBIE`, row, offset 4.
+    pub fn zombie_render_order(row: i32, offset: i32) -> i32 {
+        Self::make_render_order(RenderLayer::RenderLayerZombie, row, offset)
+    }
+
+    /// ref: Projectile.cpp:962 — `RENDER_LAYER_PROJECTILE`, row, 0
+    pub fn projectile_render_order(row: i32) -> i32 {
+        Self::make_render_order(RenderLayer::RenderLayerProjectile, row, 0)
+    }
+
+    /// ref: LawnMower.cpp:36 — `RENDER_LAYER_LAWN_MOWER`, row, 0
+    pub fn mower_render_order(row: i32) -> i32 {
+        Self::make_render_order(RenderLayer::RenderLayerLawnMower, row, 0)
+    }
+
+    /// ref: Coin.cpp:65 — the coin bank layer until the coin drops
+    pub fn coin_render_order_in_bank() -> i32 {
+        Self::make_render_order(RenderLayer::RenderLayerCoinBank, 0, 1)
+    }
+
+    /// ref: Coin.cpp:129-190 — a dropped coin draws above the UI
+    pub fn coin_render_order_dropped() -> i32 {
+        Self::make_render_order(RenderLayer::RenderLayerAboveUi, 0, 0)
+    }
+
+    /// ref: `CoinInitialize`'s render-order table (Coin.cpp:127-260).
+    ///
+    /// Suns, silver and gold coins keep the coin-bank order they were given at
+    /// line 65. The award pickups (seed packet, trophy, shovel, almanac, note,
+    /// …) move above the UI so they can be collected over the seed bank, and
+    /// the usable seed packet sits on the fog layer instead.
+    pub fn coin_render_order(coin_type: crate::enums::CoinType) -> i32 {
+        use crate::enums::CoinType::*;
+        match coin_type {
+            CoinFinalSeedPacket
+            | CoinTrophy
+            | CoinAwardSilverSunflower
+            | CoinAwardGoldSunflower
+            | CoinShovel
+            | CoinCarkeys
+            | CoinAlmanac
+            | CoinVase
+            | CoinWateringCan
+            | CoinTaco
+            | CoinNote => Self::make_render_order(RenderLayer::RenderLayerAboveUi, 0, 0),
+            CoinUsableSeedPacket => Self::make_render_order(RenderLayer::RenderLayerFog, 0, 2),
+            _ => Self::coin_render_order_in_bank(),
+        }
+    }
+
+    /// ref: GridItem.cpp:52 — the grid item's own order, set by its spawn
+    pub fn grid_item_render_order(layer: RenderLayer, row: i32, offset: i32) -> i32 {
+        Self::make_render_order(layer, row, offset)
     }
 
     /// ref: mZombieAllowed[ZOMBIE_BUNGEE] style reads

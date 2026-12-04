@@ -10,7 +10,7 @@
 //! started (`mProgressMeterWidth > 0`), except zen/tree/scary-potter.
 
 use crate::widget::Canvas;
-use pvz_core::enums::{BackgroundType, GameMode};
+use pvz_core::enums::GameMode;
 
 /// ref: IMAGE_FLAGMETER (6532) — two cels: the pole, then the fill strip
 pub const IMAGE_FLAGMETER: &str = "IMAGE_FLAGMETER";

@@ -202,6 +202,13 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         );
     }
 
+    // the board's entities load their reanimations before the sprite table is
+    // copied: loading a definition registers the image ids it draws with, and
+    // an id registered after the copy would index past the list's sprite table
+    if session.board.is_some() {
+        preload_board_entities(session, store);
+    }
+
     // 2. mirror the store's sprite table into the list, so an id resolves to the
     //    same index the texture cache uses
     let mut list = RenderList::new();
@@ -793,7 +800,113 @@ fn draw_board(
         push_image_at(store, list, canvas, id, -BOARD_OFFSET, 0);
     }
 
+    // ref: Board::Draw -- DrawGameObjects paints the entities over the
+    // backdrop, under the HUD
+    draw_board_entities(session, store, list, canvas);
+
     draw_seed_bank_ui(session, store, list, canvas);
+}
+
+/// The board's entities, in the C++ z-order.
+///
+/// `pvz-ui::entity_draw` collects and sorts the render items (the clean-room
+/// `Board::DrawGameObjects`); this function resolves each item to a reanimation
+/// path + position and appends the quads. Entities draw in board space, so the
+/// board offset is subtracted here exactly as the backdrop does it.
+fn draw_board_entities(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    let facts = pvz_ui::entity_draw::RenderFacts {
+        playing: session.scene == Scene::Playing,
+        after_seed_chooser: session.chooser.is_some(),
+        click_to_continue: false,
+        time_stopped: false,
+        has_fog: board.stage_has_fog(),
+        has_storm: board.is_stormy_night_level()
+            || board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeRainingSeeds,
+        zombies_won: false,
+        has_roof: board.stage.has_roof(),
+    };
+    let items = pvz_ui::entity_draw::collect_render_items(board, &facts);
+    if items.is_empty() {
+        return;
+    }
+
+    for item in &items {
+        let Some(place) =
+            pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
+        else {
+            continue;
+        };
+        let Some(path) = place.reanim else {
+            continue;
+        };
+        // the borrow of the reanimation ends before the sprite table is read
+        let commands = {
+            let Some(reanim) = store.reanim_mut(path) else {
+                continue;
+            };
+            // ref: the C++ sets the position through the overlay matrix on the
+            // body reanimation (AddReanimation(x, y, z, type))
+            reanim.overlay_matrix =
+                pvz_reanim::Matrix3::translation(place.x - BOARD_OFFSET as f32, place.y);
+            reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+        };
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &commands,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
+    }
+}
+
+/// Load every reanimation the board's entities draw with.
+///
+/// Called before the sprite table is copied into the render list: a reanimation
+/// definition registers its image ids when it loads, and a sprite registered
+/// after the copy has no index inside the list.
+fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    let facts = pvz_ui::entity_draw::RenderFacts {
+        playing: session.scene == Scene::Playing,
+        after_seed_chooser: session.chooser.is_some(),
+        click_to_continue: false,
+        time_stopped: false,
+        has_fog: board.stage_has_fog(),
+        has_storm: board.is_stormy_night_level()
+            || board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeRainingSeeds,
+        zombies_won: false,
+        has_roof: board.stage.has_roof(),
+    };
+    let items = pvz_ui::entity_draw::collect_render_items(board, &facts);
+    let mut wanted: Vec<&'static str> = Vec::new();
+    for item in &items {
+        if let Some(place) =
+            pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
+        {
+            if let Some(path) = place.reanim {
+                wanted.push(path);
+            }
+        }
+    }
+    wanted.sort_unstable();
+    wanted.dedup();
+    for path in wanted {
+        // ref: Plant.cpp:165-167 / Zombie.cpp:905 -- the body reanimation
+        // idles at 12 fps until the entity's own state machine drives it
+        store.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0);
+    }
 }
 
 /// The seed bank strip rides the top-left of the board; the C++ slides it in
