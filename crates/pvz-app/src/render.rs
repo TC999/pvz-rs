@@ -69,6 +69,10 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 "IMAGE_SELECTORSCREEN_HELP1",
                 "IMAGE_SELECTORSCREEN_QUIT1",
                 "IMAGE_SELECTORSCREEN_LEVELNUMBERS",
+                "IMAGE_SELECTORSCREEN_STORE",
+                "IMAGE_SELECTORSCREEN_ALMANAC",
+                "IMAGE_SELECTORSCREEN_ZENGARDEN",
+                "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
             ]);
         }
         Scene::LevelIntro | Scene::SeedChoosing | Scene::Playing => {
@@ -200,7 +204,7 @@ fn draw_selector(
                 .find_track_index(name)
                 .map(|idx| reanim.current_transform(idx, &ft))
         };
-        let right = transform_of("SelectorScreen_BG_Right");
+        let right = transform_of("SelectorScreen_BG_Right").map(|t| (t.trans_x, t.trans_y));
         let sign = transform_of("woodsign1").map(|_| {
             let idx = reanim.find_track_index("woodsign1").unwrap();
             reanim.attachment_overlay_matrix(idx)
@@ -217,10 +221,30 @@ fn draw_selector(
             reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL),
         )
     };
+    // the six clouds play their own instances between the two groups
+    // // ref: 552-553 -- mCloudReanimID[i]->Draw()
+    let cloud_commands: Vec<pvz_reanim::DrawCommand> = {
+        let clouds = ["anim_cloud1", "anim_cloud2", "anim_cloud4", "anim_cloud5", "anim_cloud6", "anim_cloud7"];
+        for anim in clouds {
+            // ref: 305-320 -- PLAY_ONCE_AND_HOLD at 0.5, the instance loops with
+            // a random rest; the port keeps them looping continuously
+            store.reanim_instance(SELECTOR_REANIM, anim, anim, pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.5);
+        }
+        // clouds live in screen space: AddReanimation(0.5, 0.5) puts them at
+        // the origin, so the overlay stays identity
+        store.instance_draw_commands(SELECTOR_REANIM, &|_| pvz_reanim::Matrix3::identity())
+    };
     let sprite_of = |id: &str| store.sprite_of(id);
     pvz_render::build_reanim_list(
         list,
         &background,
+        &sprite_of,
+        &canvas,
+        pvz_render::DrawMode::Normal,
+    );
+    pvz_render::build_reanim_list(
+        list,
+        &cloud_commands,
         &sprite_of,
         &canvas,
         pvz_render::DrawMode::Normal,
@@ -233,8 +257,45 @@ fn draw_selector(
         pvz_render::DrawMode::Normal,
     );
 
+    // the leaves on the tree crown and the three flowers attach to the
+    // BG_Right track // ref: DrawOverlay 677-679 + 900-911 + 322-331
+    {
+        store.reanim_instance(SELECTOR_REANIM, "leaf", "anim_grass", pvz_reanim::ReanimLoopType::Loop, 6.0);
+        store.reanim_instance(SELECTOR_REANIM, "flower1", "anim_flower1", pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.0);
+        store.reanim_instance(SELECTOR_REANIM, "flower2", "anim_flower2", pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.0);
+        store.reanim_instance(SELECTOR_REANIM, "flower3", "anim_flower3", pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.0);
+        // the leaf rides the BG_Right track minus (71, 41); the flowers attach
+        // to the same track with no offset // ref: 905 / 328
+        let leaf_overlay = right
+            .map(|(tx, ty)| pvz_reanim::Matrix3::translation(tx - 71.0, ty - 41.0))
+            .unwrap_or(pvz_reanim::Matrix3::identity());
+        let flower_overlay = right
+            .map(|(tx, ty)| pvz_reanim::Matrix3::translation(tx, ty))
+            .unwrap_or(pvz_reanim::Matrix3::identity());
+        let cmds = store.instance_draw_commands(SELECTOR_REANIM, &|tag| {
+            if tag == "leaf" {
+                leaf_overlay
+            } else {
+                flower_overlay
+            }
+        });
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(list, &cmds, &sprite_of, &canvas, pvz_render::DrawMode::Normal);
+    }
+
+    // the store / almanac / zen garden buttons and the achievements pedestal
+    // // ref: 266-279 (Resize positions) + TrackButton 923 / 931
+    if let Some((rx, ry)) = right {
+        draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_STORE", rx + 334.0, ry + 441.0);
+        draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_ALMANAC", rx + 256.0, ry + 387.0);
+        draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_ZENGARDEN", rx + 100.0, ry + 360.0);
+    }
+    // ref: 177 -- Resize(20, mHeight - pedestal height - 35); the pedestal is
+    // 83 px tall, the app canvas is 600
+    draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL", 20.0, 600.0 - 83.0 - 35.0);
+
     // the track transform the static buttons ride on // ref: 558-562
-    if let Some(right) = right {
+    if let Some((rx, ry)) = right {
         // ref: 563-577 -- the whole-image button, its offset and the
         // track's fractional slide; the offsets are the TrackButton calls
         // (924-926) plus the button's own mButtonOffsetX/Y
@@ -243,24 +304,24 @@ fn draw_selector(
             list,
             &canvas,
             "IMAGE_SELECTORSCREEN_OPTIONS1",
-            right.trans_x + 494.0,
-            right.trans_y + 434.0 + 15.0,
+            rx + 494.0,
+            ry + 434.0 + 15.0,
         );
         draw_button_at(
             store,
             list,
             &canvas,
             "IMAGE_SELECTORSCREEN_HELP1",
-            right.trans_x + 576.0,
-            right.trans_y + 458.0 + 30.0,
+            rx + 576.0,
+            ry + 458.0 + 30.0,
         );
         draw_button_at(
             store,
             list,
             &canvas,
             "IMAGE_SELECTORSCREEN_QUIT1",
-            right.trans_x + 644.0 + 5.0,
-            right.trans_y + 469.0 + 5.0,
+            rx + 644.0 + 5.0,
+            ry + 469.0 + 5.0,
         );
         // ref: DrawOverlay 626-661 -- the stage and sub numbers on the
         // adventure sign, tinted with the adventure button colour
@@ -271,8 +332,8 @@ fn draw_selector(
             store,
             list,
             &canvas,
-            right.trans_x + 486.0,
-            right.trans_y + 47.0,
+            rx + 486.0,
+            ry + 47.0,
             stage,
         );
         if sub < 10 {
@@ -280,8 +341,8 @@ fn draw_selector(
                 store,
                 list,
                 &canvas,
-                right.trans_x + 509.0,
-                right.trans_y + 50.0,
+                rx + 509.0,
+                ry + 50.0,
                 sub,
             );
         } else if sub == 10 {
@@ -289,16 +350,16 @@ fn draw_selector(
                 store,
                 list,
                 &canvas,
-                right.trans_x + 509.0,
-                right.trans_y + 50.0,
+                rx + 509.0,
+                ry + 50.0,
                 1,
             );
             draw_level_number(
                 store,
                 list,
                 &canvas,
-                right.trans_x + 518.0,
-                right.trans_y + 51.0,
+                rx + 518.0,
+                ry + 51.0,
                 0,
             );
         }

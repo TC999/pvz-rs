@@ -43,11 +43,15 @@ fn main() {
             pvz_reanim::ReanimLoopType::PlayOnceAndHold,
             30.0,
         ) {
-            for _ in 0..200 {
+            // anim_open runs at rate 30 over 706 frames: full playback needs
+            // 706 / 30 / 0.01 = ~2353 logic ticks; fewer leaves the clouds
+            // mid-flight on the tombstone
+            for _ in 0..2400 {
                 reanim.update();
             }
         }
     }
+
 
     let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
     let list = pvz_app::render::build_frame(&mut session, &mut store, canvas);

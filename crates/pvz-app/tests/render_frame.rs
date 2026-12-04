@@ -154,3 +154,68 @@ fn a_scene_with_no_pak_draws_only_flat_fills_and_does_not_panic() {
     assert_eq!(list.batches[0].sprite, None, "the backdrop is a flat fill");
     assert_eq!(list.quad_count(), 1);
 }
+
+#[test]
+fn the_selector_draws_its_decorations_and_buttons() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    // let the backdrop animation finish so the clouds sit at their anchors
+    if let Some(reanim) = store.reanim_mut_with(
+        pvz_app::render::SELECTOR_REANIM,
+        "anim_open",
+        pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+        30.0,
+    ) {
+        for _ in 0..2400 {
+            reanim.update();
+        }
+    }
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    let ids: Vec<&str> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
+        .collect();
+    // the four static buttons ride the screen: store / almanac / zen garden /
+    // achievements pedestal (GameSelector.cpp 266-279 + TrackButton 923)
+    for id in [
+        "IMAGE_SELECTORSCREEN_STORE",
+        "IMAGE_SELECTORSCREEN_ALMANAC",
+        "IMAGE_SELECTORSCREEN_ZENGARDEN",
+        "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
+        "IMAGE_SELECTORSCREEN_OPTIONS1",
+        "IMAGE_SELECTORSCREEN_HELP1",
+        "IMAGE_SELECTORSCREEN_QUIT1",
+    ] {
+        assert!(
+            ids.contains(&id),
+            "{id} must draw on the selector (got {:?})",
+            ids
+        );
+    }
+}
+
+#[test]
+fn the_selector_spawns_its_cloud_leaf_and_flower_instances() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    render::build_frame(&mut session, &mut store, canvas());
+
+    // six clouds + one leaf + three flowers // ref: 305-336
+    let keys = store.reanim_instance_keys(pvz_app::render::SELECTOR_REANIM);
+    let clouds = keys.iter().filter(|k| k.contains("anim_cloud")).count();
+    assert_eq!(clouds, 6, "six cloud instances");
+    assert!(keys.iter().any(|k| k.ends_with("#leaf")), "the leaf");
+    let flowers = keys.iter().filter(|k| k.contains("flower")).count();
+    assert_eq!(flowers, 3, "three flower instances");
+}

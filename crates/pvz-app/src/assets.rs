@@ -55,6 +55,10 @@ pub struct AssetStore {
     font_images: HashMap<String, String>,
     /// parsed reanimations, keyed by their pak path
     reanims: HashMap<String, pvz_reanim::Reanimation>,
+    /// named reanimation instances (clouds / leaves / flowers): the C++ spawns
+    /// several live reanimations from one definition
+    /// // ref: GameSelector::GameSelector 305-336
+    reanim_instances: HashMap<String, pvz_reanim::Reanimation>,
 }
 
 impl AssetStore {
@@ -73,6 +77,7 @@ impl AssetStore {
             alpha_only: HashMap::new(),
             font_images: HashMap::new(),
             reanims: HashMap::new(),
+            reanim_instances: HashMap::new(),
         }
     }
 
@@ -361,6 +366,87 @@ impl AssetStore {
     /// animation is first asked for, so the caller does not have to know them.
     pub fn reanim_mut(&mut self, path: &str) -> Option<&mut pvz_reanim::Reanimation> {
         self.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0)
+    }
+
+    /// Load (or fetch) a **named instance** of a reanimation definition, so
+    /// several live copies (the six selector clouds, the leaves, the flowers)
+    /// can play different animations at once. The first call seeds the shared
+    /// definition through [`Self::reanim_mut_with`]; later calls clone it.
+    pub fn reanim_instance(
+        &mut self,
+        path: &str,
+        tag: &str,
+        anim: &str,
+        loop_type: pvz_reanim::ReanimLoopType,
+        rate: f32,
+    ) -> Option<&mut pvz_reanim::Reanimation> {
+        let key = format!("{}#{}", path, tag);
+        if !self.reanim_instances.contains_key(&key) {
+            // seed (or fetch) the shared definition and copy its current state
+            let seed = self.reanim_mut_with(path, anim, loop_type, rate)?.clone();
+            let mut inst = seed;
+            inst.play_reanim(anim, loop_type, 0, rate);
+            // register the instance's image ids so the sprite table resolves them
+            let ids: Vec<String> = inst
+                .definition
+                .tracks
+                .iter()
+                .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+                .collect();
+            for id in ids {
+                let _ = self.ensure_resolved(&id);
+            }
+            self.reanim_instances.insert(key.clone(), inst);
+        }
+        self.reanim_instances.get_mut(&key)
+    }
+
+    /// Advance every named instance by one logic tick.
+    pub fn update_reanim_instances(&mut self) {
+        for inst in self.reanim_instances.values_mut() {
+            inst.update();
+        }
+    }
+
+    /// The keys of every instance of one definition path.
+    pub fn reanim_instance_keys(&self, path: &str) -> Vec<String> {
+        let prefix = format!("{}#", path);
+        self.reanim_instances
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect()
+    }
+
+    /// One named instance by its full key.
+    pub fn reanim_instance_by_key(
+        &mut self,
+        key: &str,
+    ) -> Option<&mut pvz_reanim::Reanimation> {
+        self.reanim_instances.get_mut(key)
+    }
+
+    /// Set each named instance's overlay matrix (the attach offset), then
+    /// return its draw commands for one frame.
+    ///
+    /// `overlay_for` receives the instance's tag (the part after `path#`),
+    /// so the caller can give the leaf its track offset while the clouds stay
+    /// in screen space.
+    pub fn instance_draw_commands(
+        &mut self,
+        path: &str,
+        overlay_for: &dyn Fn(&str) -> pvz_reanim::Matrix3,
+    ) -> Vec<pvz_reanim::DrawCommand> {
+        let prefix = format!("{}#", path);
+        let mut out = Vec::new();
+        for (key, inst) in self.reanim_instances.iter_mut() {
+            if key.starts_with(&prefix) {
+                let tag = &key[prefix.len()..];
+                inst.overlay_matrix = overlay_for(tag);
+                out.extend(inst.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+            }
+        }
+        out
     }
 
     /// Load (or fetch) a reanimation and start one named animation.

@@ -167,6 +167,7 @@ impl App {
 
         self.note_scene();
         let mut events = Vec::new();
+        self.assets.update_reanim_instances();
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
         self.note_scene();
         // The title screen must not advance on its own: the C++ waits for the
