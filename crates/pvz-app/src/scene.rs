@@ -333,6 +333,53 @@ pub enum SceneEvent {
     PersistProfile,
 }
 
+/// ref: ButtonDepress (GameSelector.cpp:1176-1258) -- the non-adventure
+/// doors. Returns `true` when the click changed the scene.
+pub fn selector_button_clicked(
+    session: &mut AppSession,
+    button: pvz_ui::selector::SelectorButton,
+    _events: &mut Vec<SceneEvent>,
+) -> bool {
+    use pvz_ui::selector::SelectorButton;
+    match button {
+        // ref: 1227-1240 -- the store overlay (the tree-of-wisdom shortcut
+        // needs the store batch)
+        SelectorButton::Store => {
+            session.scene = Scene::Overlay(OverlayKind::Store);
+            true
+        }
+        // ref: 1241-1244 -- the almanac dialog
+        SelectorButton::Almanac => {
+            session.scene = Scene::Overlay(OverlayKind::Almanac {
+                seed: pvz_core::enums::SeedType::SeedNone,
+                zombie: -1,
+            });
+            true
+        }
+        // ref: 1245-1250 -- the zen garden
+        SelectorButton::ZenGarden => {
+            session.scene = Scene::Overlay(OverlayKind::ZenGarden);
+            true
+        }
+        // ref: 1221-1223 -- options
+        SelectorButton::Options => {
+            session.scene = Scene::Overlay(OverlayKind::Options);
+            true
+        }
+        // ref: 1214-1216 / 1217-1220 / 1224-1226 / 1251-1256 -- quit confirm /
+        // help / user dialog / zombatar / achievements screens land with their
+        // batches; the click is logged and consumed
+        SelectorButton::Quit => {
+            tracing::debug!("quit confirm (dialog batch pending)");
+            true
+        }
+        other => {
+            tracing::debug!(?other, "selector door (batch pending)");
+            false
+        }
+    }
+}
+
 /// ref: GameSelector::ClickedAdventure (rewritten) -- the selector's
 /// adventure click with the trial-reset + zen-tutorial gates.
 pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<SceneEvent>) -> bool {

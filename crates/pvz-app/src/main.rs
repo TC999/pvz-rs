@@ -171,6 +171,13 @@ impl App {
         self.note_scene();
         let mut events = Vec::new();
         self.assets.update_reanim_instances();
+        // ref: GameSelector::Update 898 -- the backdrop reanimation advances
+        // every tick (the slide-in animation + the held doors)
+        if self.scene.scene == pvz_app::scene::Scene::Selector {
+            if let Some(reanim) = self.assets.reanim_mut(pvz_app::render::SELECTOR_REANIM) {
+                reanim.update();
+            }
+        }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
         self.note_scene();
         // The title screen must not advance on its own: the C++ waits for the
@@ -393,14 +400,42 @@ impl ApplicationHandler for App {
                         }
                     }
                     pvz_app::scene::Scene::Selector => {
-                        let mut events = Vec::new();
-                        if pvz_app::scene::selector_adventure_clicked(&mut self.scene, &mut events)
-                        {
-                            pvz_app::scene::apply_exit(
-                                &mut self.scene,
-                                pvz_app::scene::SceneExit::AdventureSelected,
-                                &mut Vec::new(),
-                            );
+                        // ref: TrackButton (919-931) -- the static doors ride the
+                        // BG_Right track; its live translation positions them
+                        let (tx, ty) = self
+                            .assets
+                            .reanim_mut_with(
+                                pvz_app::render::SELECTOR_REANIM,
+                                "anim_open",
+                                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                                30.0,
+                            )
+                            .and_then(|reanim| {
+                                let ft = reanim.frame_time();
+                                reanim
+                                    .find_track_index("SelectorScreen_BG_Right")
+                                    .map(|idx| reanim.current_transform(idx, &ft))
+                            })
+                            .map(|t| (t.trans_x, t.trans_y))
+                            .unwrap_or((0.0, 0.0));
+                        let door =
+                            pvz_ui::selector::hit_test_static_button(tx, ty, mx, my);
+                        tracing::debug!(mx, my, tx, ty, ?door, "selector click");
+                        if let Some(door) = door {
+                            let mut events = Vec::new();
+                            if door == pvz_ui::selector::SelectorButton::Adventure
+                                || pvz_app::scene::selector_button_clicked(
+                                    &mut self.scene,
+                                    door,
+                                    &mut events,
+                                )
+                            {
+                                pvz_app::scene::apply_exit(
+                                    &mut self.scene,
+                                    pvz_app::scene::SceneExit::AdventureSelected,
+                                    &mut Vec::new(),
+                                );
+                            }
                         }
                     }
                     _ => {}

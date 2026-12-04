@@ -12,6 +12,7 @@
 //! below cites its line.
 
 use pvz_core::enums::GameMode;
+use pvz_core::rect::Rect;
 use pvz_core::save::player::PlayerInfo;
 
 /// ref: the GameSelector ids (GameSelector.h:55-68), which run 100..=112
@@ -530,5 +531,95 @@ mod tests {
     #[test]
     fn adventure_starts_the_adventure_mode() {
         assert_eq!(SelectorState::adventure_mode(), GameMode::GamemodeAdventure);
+    }
+}
+
+
+// =====================================================================
+// Button geometry -- the hit-test rectangles the window routes clicks with.
+// The C++ tracks each button to a reanimation track (TrackButton 919-931);
+// the port takes the BG_Right track's live translation plus the same offsets.
+// =====================================================================
+
+/// ref: TrackButton offsets (GameSelector.cpp:923-931) + the button's own
+/// mButtonOffsetX/Y (204/219/223/238-239) and Resize sizes.
+pub struct SelectorButtonGeom {
+    pub rect: Rect,
+    pub button: SelectorButton,
+}
+
+/// The static doors, positioned relative to the BG_Right track translation
+/// `(tx, ty)`. The achievements pedestal is screen-fixed (ref: 177).
+pub fn static_button_geoms(tx: f32, ty: f32) -> [SelectorButtonGeom; 7] {
+    [
+        // ref: 924 -- options, mButtonOffsetY 15
+        geom(SelectorButton::Options, tx + 494.0, ty + 434.0 + 15.0, 81.0, 53.0),
+        // ref: 925 -- quit, mButtonOffset (5, 5)
+        geom(SelectorButton::Quit, tx + 644.0 + 5.0, ty + 469.0 + 5.0, 70.0, 47.0),
+        // ref: 926 -- help, mButtonOffsetY 30
+        geom(SelectorButton::Help, tx + 576.0, ty + 458.0 + 30.0, 71.0, 51.0),
+        // ref: 927 -- almanac
+        geom(SelectorButton::Almanac, tx + 256.0, ty + 387.0, 82.0, 99.0),
+        // ref: 928 -- store
+        geom(SelectorButton::Store, tx + 334.0, ty + 441.0, 83.0, 71.0),
+        // ref: 923 -- zen garden
+        geom(SelectorButton::ZenGarden, tx + 100.0, ty + 360.0, 130.0, 130.0),
+        // ref: 931 -- achievements pedestal (20, height-83-35), screen-fixed
+        geom(SelectorButton::Achievements, 20.0, 482.0, 117.0, 83.0),
+    ]
+}
+
+fn geom(button: SelectorButton, x: f32, y: f32, w: f32, h: f32) -> SelectorButtonGeom {
+    SelectorButtonGeom {
+        rect: Rect::new(x as i32, y as i32, w as i32, h as i32),
+        button,
+    }
+}
+
+/// Which static door contains the point, if any.
+pub fn hit_test_static_button(tx: f32, ty: f32, x: i32, y: i32) -> Option<SelectorButton> {
+    static_button_geoms(tx, ty)
+        .iter()
+        .find(|g| crate::widget::rect_contains(g.rect, x, y))
+        .map(|g| g.button)
+}
+
+
+#[cfg(test)]
+mod button_geom_tests {
+    use super::*;
+
+    #[test]
+    fn the_static_doors_hit_test_at_their_tracked_positions() {
+        // ref: TrackButton offsets with the BG_Right translation at (71, 41)
+        // (the held anim_open pose) -- the almanac book lands at (327, 428)
+        let (tx, ty) = (71.0, 41.0);
+        // almanac: (256, 387) + size (82, 99) -> point inside
+        assert_eq!(
+            hit_test_static_button(tx, ty, 327 + 20, 428 + 30),
+            Some(SelectorButton::Almanac)
+        );
+        // store: BG_Right (71,41) + (334, 441) = (405, 482), size (83, 71)
+        assert_eq!(
+            hit_test_static_button(tx, ty, 405 + 40, 482 + 30),
+            Some(SelectorButton::Store)
+        );
+        // zen garden: BG_Right (71,41) + (100, 360) = (171, 401), size (130, 130)
+        assert_eq!(
+            hit_test_static_button(tx, ty, 171 + 65, 401 + 65),
+            Some(SelectorButton::ZenGarden)
+        );
+        // options: BG_Right (71,41) + (494, 449) = (565, 490), size (81, 53)
+        assert_eq!(
+            hit_test_static_button(tx, ty, 565 + 40, 490 + 26),
+            Some(SelectorButton::Options)
+        );
+        // a point outside every door
+        assert_eq!(hit_test_static_button(tx, ty, 5, 5), None);
+    }
+
+    #[test]
+    fn the_geoms_cover_seven_doors() {
+        assert_eq!(static_button_geoms(0.0, 0.0).len(), 7);
     }
 }
