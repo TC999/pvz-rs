@@ -5,6 +5,7 @@
 //! any platform API, so the screens stay testable without a window.
 
 pub mod almanac;
+pub mod board_hud;
 pub mod options_draw;
 pub mod zen_draw;
 pub mod almanac_draw;

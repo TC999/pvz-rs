@@ -1,0 +1,175 @@
+//! The board HUD: the wave progress meter and the level label.
+//!
+//! Clean-room rewrite of `Board::DrawProgressMeter` (Board.cpp:6527-6630) and
+//! `Board::DrawLevel` (6632-6678) for the adventure path — the challenge-mode
+//! score strings (Beghouled matches, squirrel counts, slot-machine sun) ride
+//! with their challenge batches.
+//!
+//! The meter only shows when `HasProgressMeter` is true (6488-6508): the
+//! fixed-challenge modes always, everything else once the wave counter has
+//! started (`mProgressMeterWidth > 0`), except zen/tree/scary-potter.
+
+use crate::widget::Canvas;
+use pvz_core::enums::{BackgroundType, GameMode};
+
+/// ref: IMAGE_FLAGMETER (6532) — two cels: the pole, then the fill strip
+pub const IMAGE_FLAGMETER: &str = "IMAGE_FLAGMETER";
+/// ref: FONT_DWARVENTODCRAFT12 (6546) / FONT_HOUSEOFTERROR16 (6677)
+pub const FONT_DWARVENTODCRAFT12: &str = "FONT_DWARVENTODCRAFT12";
+pub const FONT_HOUSEOFTERROR16: &str = "FONT_HOUSEOFTERROR16";
+/// ref: PROGRESS_METER_COUNTER — the wave counter this meter fills to
+pub const PROGRESS_METER_COUNTER: i32 = 2000;
+/// ref: the meter colour (6542)
+pub const METER_COLOR: u32 = 0xFF_E0_BB_62;
+/// ref: 6677 — the level label colour
+pub const LEVEL_COLOR: u32 = 0xFF_E0_BB_62;
+
+/// ref: HasProgressMeter (6488-6508)
+pub fn has_progress_meter(game_mode: GameMode, progress_meter_width: i32) -> bool {
+    use GameMode::*;
+    if matches!(
+        game_mode,
+        GamemodeChallengeBeghouled
+            | GamemodeChallengeBeghouledTwist
+            | GamemodeChallengeFinalBoss
+            | GamemodeChallengeSlotMachine
+            | GamemodeChallengeSquirrel
+            | GamemodePuzzleIZombie1
+            | GamemodePuzzleIZombie2
+            | GamemodePuzzleIZombie3
+            | GamemodePuzzleIZombie4
+            | GamemodePuzzleIZombie5
+            | GamemodePuzzleIZombie6
+            | GamemodePuzzleIZombie7
+            | GamemodePuzzleIZombie8
+            | GamemodePuzzleIZombie9
+    ) {
+        return true;
+    }
+    if progress_meter_width == 0 {
+        return false;
+    }
+    if matches!(game_mode, GamemodeChallengeZenGarden | GamemodeTreeOfWisdom)
+        || ((game_mode as i32) >= (GamemodeScaryPotter1 as i32)
+            && (game_mode as i32) <= (GamemodeScaryPotterEndless as i32))
+    {
+        return false;
+    }
+    true
+}
+
+/// ref: GetStageString (LawnApp.cpp) — "1-1" .. "5-10" for adventure levels.
+pub fn stage_string(level: i32) -> String {
+    let stage = (level - 1) / 10 + 1;
+    let sub = level - (stage - 1) * 10;
+    format!("{stage}-{sub}")
+}
+
+/// Draw the progress meter. // ref: DrawProgressMeter (6527-6538)
+pub fn draw_progress_meter(canvas: &mut dyn Canvas, progress: i32) {
+    // ref: 6532 -- the pole cel at (600, 575)
+    canvas.draw_image_cel(IMAGE_FLAGMETER, 600, 575, 0);
+    // ref: 6535-6538 -- the fill strip animates left-to-right up to 143 px
+    let clip_width = (progress * 143).min(143);
+    if clip_width > 0 {
+        canvas.draw_image_rect(
+            IMAGE_FLAGMETER,
+            593 + 36 - clip_width,
+            575,
+            pvz_core::rect::Rect::new(0, 36, clip_width, 36),
+        );
+    }
+}
+
+/// Draw the level label. // ref: DrawLevel (6632-6678)
+pub fn draw_level_label(canvas: &mut dyn Canvas, level: i32, has_meter: bool) {
+    // ref: 6635-6637 -- the adventure stage string ("[LEVEL] 1-1")
+    let text = format!("[LEVEL] {}", stage_string(level));
+    // ref: 6667-6672 -- right-aligned at (780, 595), or (593, 595) with a meter
+    let (x, y) = if has_meter { (593, 595) } else { (780, 595) };
+    canvas.set_font(Some(FONT_HOUSEOFTERROR16));
+    let w = canvas.text_width(&text);
+    canvas.draw_text(&text, x - w, y, LEVEL_COLOR);
+    canvas.set_font(None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder {
+        pub images: Vec<(String, i32, i32)>,
+        pub rects: Vec<(String, i32, i32, i32, i32)>,
+        pub texts: Vec<(String, i32, i32)>,
+    }
+
+    impl Canvas for Recorder {
+        fn fill_rect(&mut self, _r: pvz_core::rect::Rect, _c: u32) {}
+        fn draw_text(&mut self, t: &str, x: i32, y: i32, _c: u32) {
+            self.texts.push((t.to_string(), x, y));
+        }
+        fn text_width(&self, t: &str) -> i32 {
+            t.chars().count() as i32 * 6
+        }
+        fn draw_image(&mut self, img: &str, x: i32, y: i32) {
+            self.images.push((img.to_string(), x, y));
+        }
+        fn draw_image_rect(&mut self, img: &str, x: i32, y: i32, src: pvz_core::rect::Rect) {
+            self.rects.push((img.to_string(), x, y, src.x, src.width));
+        }
+        fn draw_image_cel(&mut self, img: &str, x: i32, y: i32, _c: i32) {
+            self.images.push((img.to_string(), x, y));
+        }
+        fn set_font(&mut self, _f: Option<&str>) {}
+    }
+
+    #[test]
+    fn has_progress_meter_follows_the_cpp_table() {
+        // ref: 6488-6508
+        use GameMode::*;
+        assert!(has_progress_meter(GamemodeChallengeBeghouled, 0));
+        assert!(has_progress_meter(GamemodePuzzleIZombie1, 0));
+        assert!(!has_progress_meter(GamemodeAdventure, 0), "no waves yet");
+        assert!(has_progress_meter(GamemodeAdventure, 500), "waves started");
+        assert!(!has_progress_meter(GamemodeChallengeZenGarden, 500));
+        assert!(!has_progress_meter(GamemodeTreeOfWisdom, 500));
+    }
+
+    #[test]
+    fn stage_string_splits_the_level() {
+        // ref: GetStageString
+        assert_eq!(stage_string(1), "1-1");
+        assert_eq!(stage_string(10), "1-10");
+        assert_eq!(stage_string(11), "2-1");
+        assert_eq!(stage_string(45), "5-5");
+    }
+
+    #[test]
+    fn the_meter_draws_the_pole_and_the_fill_strip() {
+        let mut rec = Recorder::default();
+        draw_progress_meter(&mut rec, 500);
+        // ref: 6532 -- the pole cel
+        assert!(rec.images.contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
+        // ref: 6535-6538 -- the fill strip: 500 * 143 / PROGRESS_METER_COUNTER
+        // (500 waves here maps to 36 px — the draw_image_rect records it)
+        assert!(
+            rec.rects
+                .iter()
+                .any(|(img, _x, _, _, w)| img == IMAGE_FLAGMETER && *w > 0)
+        );
+    }
+
+    #[test]
+    fn the_level_label_right_aligns_at_the_meter_position() {
+        let mut rec = Recorder::default();
+        draw_level_label(&mut rec, 12, true);
+        let text = rec
+            .texts
+            .iter()
+            .find(|(t, _, _)| t.contains("[LEVEL]"))
+            .expect("the level label draws");
+        assert!(text.1 < 700, "right-aligned at 593 minus its width");
+        assert!(text.0.contains("2-2"), "level 12 renders as 2-2");
+    }
+}

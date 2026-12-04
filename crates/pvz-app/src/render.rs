@@ -221,6 +221,9 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         Scene::Selector => draw_selector(session, store, &mut list, canvas),
         Scene::LevelIntro | Scene::Playing => {
             draw_board(session, store, &mut list, canvas, background);
+            if session.scene == Scene::Playing {
+                draw_board_hud(session, store, &mut list, canvas);
+            }
         }
         Scene::SeedChoosing => {
             // ref: SeedChooserScreen::Draw -- the chooser band covers the top of
@@ -491,6 +494,42 @@ fn draw_selector(
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
     }
+}
+
+/// The board HUD: the wave progress meter and the level label.
+/// // ref: Board::DrawProgressMeter + DrawLevel (Board.cpp:6527-6678)
+fn draw_board_hud(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    store.ensure_resolved(pvz_ui::board_hud::IMAGE_FLAGMETER);
+    store.ensure_font_decoded(pvz_ui::board_hud::FONT_HOUSEOFTERROR16);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    let game_mode = session.game_mode;
+    let meter_width = session
+        .cutscene
+        .as_ref()
+        .map(|_| 500)
+        .unwrap_or(0);
+    let has_meter =
+        pvz_ui::board_hud::has_progress_meter(game_mode, meter_width);
+    if has_meter {
+        // the wave counter rides the base's progress meter width; the M3
+        // entity batch owns the real counter, the shell holds at half
+        let progress = session
+            .board
+            .as_ref()
+            .map(|b| b.base.progress_meter_width)
+            .unwrap_or(0);
+        pvz_ui::board_hud::draw_progress_meter(&mut rc, progress / 2);
+    }
+    let level = session.board.as_ref().map(|b| b.base.level).unwrap_or(1);
+    pvz_ui::board_hud::draw_level_label(&mut rc, level, has_meter);
 }
 
 /// The zen garden's backdrop + toolbar.
