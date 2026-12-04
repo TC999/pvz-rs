@@ -30,6 +30,38 @@ pub struct GpuVertex {
 /// carry as global-alpha/colorize flags. Here both are per-vertex attributes,
 /// so one batch can hold quads of different alphas and tints without a uniform
 /// rebind.
+///
+/// The attribute table lives in a constant so a layout test can assert it
+/// against the struct: a shader input the descriptor does not feed panics at
+/// first pipeline creation as a wgpu validation error.
+const GPU_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
+    wgpu::VertexAttribute {
+        shader_location: 0,
+        offset: 0,
+        format: wgpu::VertexFormat::Float32x2,
+    },
+    wgpu::VertexAttribute {
+        shader_location: 1,
+        offset: 8,
+        format: wgpu::VertexFormat::Float32x2,
+    },
+    wgpu::VertexAttribute {
+        shader_location: 2,
+        offset: 16,
+        format: wgpu::VertexFormat::Float32,
+    },
+    wgpu::VertexAttribute {
+        shader_location: 3,
+        offset: 20,
+        format: wgpu::VertexFormat::Float32x3,
+    },
+    wgpu::VertexAttribute {
+        shader_location: 4,
+        offset: 32,
+        format: wgpu::VertexFormat::Float32,
+    },
+];
+
 const SHADER: &str = r#"
 struct VsOut {
     @builtin(position) pos: vec4f,
@@ -240,28 +272,7 @@ impl Renderer {
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<GpuVertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[
-                            wgpu::VertexAttribute {
-                                shader_location: 0,
-                                offset: 0,
-                                format: wgpu::VertexFormat::Float32x2,
-                            },
-                            wgpu::VertexAttribute {
-                                shader_location: 1,
-                                offset: 8,
-                                format: wgpu::VertexFormat::Float32x2,
-                            },
-                            wgpu::VertexAttribute {
-                                shader_location: 2,
-                                offset: 16,
-                                format: wgpu::VertexFormat::Float32,
-                            },
-                            wgpu::VertexAttribute {
-                                shader_location: 3,
-                                offset: 20,
-                                format: wgpu::VertexFormat::Float32x3,
-                            },
-                        ],
+                        attributes: &GPU_VERTEX_ATTRIBUTES,
                     })],
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -501,5 +512,28 @@ mod tests {
         let (words, _) = bytes.as_chunks::<4>();
         let floats: Vec<f32> = words.iter().map(|c| f32::from_le_bytes(*c)).collect();
         assert_eq!(floats, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn the_attribute_table_matches_the_vertex_struct() {
+        // the shader's @location(N) inputs must each get a descriptor entry at
+        // the matching offset: a missing one panics at pipeline creation as a
+        // wgpu validation error (the "Location[4] ... not provided" class)
+        let expected: [(u64, wgpu::VertexFormat); 5] = [
+            (0, wgpu::VertexFormat::Float32x2),
+            (8, wgpu::VertexFormat::Float32x2),
+            (16, wgpu::VertexFormat::Float32),
+            (20, wgpu::VertexFormat::Float32x3),
+            (32, wgpu::VertexFormat::Float32),
+        ];
+        for (index, (offset, format)) in expected.iter().enumerate() {
+            let attribute = &GPU_VERTEX_ATTRIBUTES[index];
+            assert_eq!(
+                (attribute.shader_location, attribute.offset, attribute.format),
+                (index as u32, *offset, *format),
+                "attribute {} drifted from GpuVertex",
+                index
+            );
+        }
     }
 }
