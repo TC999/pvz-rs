@@ -24,5 +24,6 @@ pub mod title;
 pub mod tooltip;
 pub mod widget;
 pub mod widgets;
+pub mod zombatar_screen;
 
 pub use event::{MouseButton, Outcome, UiEvent};
