@@ -573,8 +573,8 @@ pub fn draw_zombatar(
     strings: &dyn Fn(&str, &str) -> String,
 ) {
     canvas.draw_image(IMAGE_ZOMBATAR_MAIN_BG, 0, 0);
-    draw_avatar_box(canvas);
-
+    draw_avatar_box(canvas, screen, heads);
+    // ref: 981-982 -- the editor also draws the draft in the portrait window
     if screen.state != ZombatarState::List {
         draw_avatar(canvas, &screen.draft, PREVIEW_X, PREVIEW_Y);
     }
@@ -589,12 +589,26 @@ pub fn draw_zombatar(
     canvas.draw_image(IMAGE_ZOMBATAR_DISPLAY_WINDOW, 5, 0);
 }
 
-/// ref: `DrawAvatarBox` (932-972) — the ground the preview zombie stands on.
+/// ref: `DrawAvatarBox` (932-972) — the ground plus the preview zombie.
 ///
-/// The C++ also draws a live `Zombie` here; the port draws the flat avatar
-/// instead because the preview needs the board entity stack.
-fn draw_avatar_box(canvas: &mut dyn Canvas) {
+/// The C++ spawns a live `Zombie` and calls `ApplyZombatarHead`; the port draws
+/// the flat avatar (the same composition `DrawAvatar` uses for the portraits)
+/// at the same anchor, because the live preview needs the board entity stack.
+fn draw_avatar_box(canvas: &mut dyn Canvas, screen: &ZombatarScreen, heads: &[u8]) {
     canvas.draw_image(IMAGE_ALMANAC_GROUNDDAY, AVATAR_GROUND_X, AVATAR_GROUND_Y);
+    // ref: 937-950 -- the list shows the saved head, the editor the draft
+    let draft = if screen.state == ZombatarState::List {
+        let count = (heads.len() / RECORD_SIZE) as i32;
+        if count <= 0 {
+            return;
+        }
+        let index = screen.current_index.clamp(0, count - 1) as usize;
+        let start = index * RECORD_SIZE;
+        ZombatarDraft::decode(&heads[start..start + RECORD_SIZE])
+    } else {
+        screen.draft
+    };
+    draw_avatar(canvas, &draft, AVATAR_GROUND_X + 40, AVATAR_GROUND_Y + 50);
 }
 
 /// ref: `DrawAvatar` (837-878) — the backdrop, the blank zombie, then the parts
@@ -1040,6 +1054,53 @@ fn draw_wrapped(
     }
     canvas.set_font(None);
 }
+/// The images a zombatar screen needs decoded.
+pub fn scene_images() -> Vec<&'static str> {
+    let mut ids: Vec<&'static str> = vec![
+        IMAGE_ZOMBATAR_MAIN_BG,
+        IMAGE_ZOMBATAR_DISPLAY_WINDOW,
+        IMAGE_ZOMBATAR_WIDGET_BG,
+        IMAGE_ZOMBATAR_WIDGET_INNER_BG,
+        IMAGE_ZOMBATAR_ACCESSORY_BG,
+        IMAGE_ZOMBATAR_ACCESSORY_BG_HIGHLIGHT,
+        IMAGE_ZOMBATAR_ACCESSORY_BG_NONE,
+        IMAGE_ZOMBATAR_COLORS_BG,
+        IMAGE_ZOMBATAR_COLORPICKER,
+        IMAGE_ZOMBATAR_COLORPICKER_NONE,
+        IMAGE_ZOMBATAR_ZOMBIE_BLANK,
+        IMAGE_ZOMBATAR_ZOMBIE_BLANK_SKIN,
+        IMAGE_ZOMBATAR_BACKGROUND_BLANK,
+        IMAGE_ZOMBATAR_PREV_BUTTON,
+        IMAGE_ZOMBATAR_NEXT_BUTTON,
+        IMAGE_ALMANAC_GROUNDDAY,
+    ];
+    ids.extend(BACKGROUNDS);
+    for tab in CATEGORY_IMAGES {
+        ids.extend(tab);
+    }
+    ids
+}
+
+/// The part art ids for one page, so the app can preload a tab's cells.
+pub fn page_part_images(page: ZombatarPage) -> Vec<String> {
+    let mut ids = Vec::new();
+    let total = page.item_count();
+    for index in 0..total {
+        // ref: 1064-1066 -- the display index skips every 17th entry
+        let mut display = index;
+        if display > 16 {
+            display += display / 17;
+        }
+        if let Some(image) = part_image(page, display) {
+            ids.push(image);
+        }
+        if let Some(mask) = part_mask_image(page, display) {
+            ids.push(mask);
+        }
+    }
+    ids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -165,6 +165,20 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             session.scene = Scene::SeedChoosing;
             session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
         }
+        "help" => {
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Help);
+        }
+        "achievements" => {
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Achievements);
+            session.achievements = Some(pvz_ui::achievements::AchievementsList::default());
+        }
+        "zombatar" => {
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Zombatar);
+            session.zombatar = Some(pvz_ui::zombatar_screen::ZombatarScreen::default());
+        }
+        "award" => {
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Help);
+        }
         other => {
             eprintln!("unknown scene {other:?}; using title");
             apply_scene(session, "title");

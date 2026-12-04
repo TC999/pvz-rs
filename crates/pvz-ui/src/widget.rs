@@ -84,6 +84,37 @@ pub trait Canvas {
     /// Set the font later `draw_text` calls use. `None` = the canvas default.
     /// // ref: Graphics::SetFont
     fn set_font(&mut self, _font: Option<&str>) {}
+
+    /// The current font's ascent: the distance from the top of a text box to
+    /// the first baseline.
+    ///
+    /// `draw_text` takes a *baseline* y, but the wrapped-text helpers take the
+    /// box's *top*; `WriteWordWrapped` bridges the two with
+    /// `aYOffset = ascent - ascentPadding` (Graphics.cpp:1206).
+    /// // ref: Font::GetAscent
+    fn font_ascent(&self) -> i32 {
+        0
+    }
+
+    /// The current font's ascent padding: how much of the ascent is blank space
+    /// above the average uppercase glyph.
+    /// // ref: Font::GetAscentPadding
+    fn font_ascent_padding(&self) -> i32 {
+        0
+    }
+
+    /// The distance between two wrapped lines.
+    /// // ref: Font::GetLineSpacing -- `mHeight + mLineSpacingOffset`, where
+    /// `mHeight` is the layer's default height
+    fn font_line_height(&self) -> i32 {
+        (self.font_ascent() + 4).max(12)
+    }
+
+    /// The baseline offset a wrapped-text box adds to its top.
+    /// // ref: Graphics.cpp:1206 -- `ascent - ascentPadding`
+    fn wrapped_text_offset(&self) -> i32 {
+        self.font_ascent() - self.font_ascent_padding()
+    }
 }
 
 /// A node in the widget tree.

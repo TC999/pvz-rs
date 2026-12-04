@@ -57,6 +57,12 @@ impl<'a> RenderCanvas<'a> {
     }
 
     /// Push one image quad, honouring the active clip.
+    /// The current font's first layer, if a font is set and known.
+    fn font_layer(&self) -> Option<&pvz_asset::font::FontLayer> {
+        let font_name = self.font.as_ref()?;
+        (self.fonts)(font_name)?.layers.first()
+    }
+
     fn image_quad(
         &mut self,
         id: &str,
@@ -346,6 +352,26 @@ impl Canvas for RenderCanvas<'_> {
 
     fn set_font(&mut self, font: Option<&str>) {
         self.font = font.map(|name| name.to_string());
+    }
+
+    /// ref: Font::GetAscent -- the wrapped-text helpers add this to a box's
+    /// top to reach the first baseline (Graphics.cpp:1206).
+    fn font_ascent(&self) -> i32 {
+        self.font_layer().map(|layer| layer.ascent).unwrap_or(0)
+    }
+
+    /// ref: Font::GetAscentPadding
+    fn font_ascent_padding(&self) -> i32 {
+        self.font_layer()
+            .map(|layer| layer.ascent_padding)
+            .unwrap_or(0)
+    }
+
+    /// ref: Font::GetLineSpacing -- `mHeight + mLineSpacingOffset`
+    fn font_line_height(&self) -> i32 {
+        self.font_layer()
+            .map(|layer| layer.default_height)
+            .unwrap_or(12)
     }
 }
 

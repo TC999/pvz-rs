@@ -746,9 +746,12 @@ fn draw_wrapped_centered(
 ) {
     canvas.set_font(Some(font));
     let lines = crate::award::wrap_text(canvas, text, rect.2);
-    let line_height = 16;
+    // ref: Graphics.cpp:1206 -- the box top plus `ascent - ascentPadding` is
+    // the first baseline; `GetLineSpacing` is the gap to the next one
+    let offset = canvas.wrapped_text_offset();
+    let line_height = canvas.font_line_height();
     let total = lines.len() as i32 * line_height;
-    let mut y = rect.1 + (rect.3 - total) / 2;
+    let mut y = rect.1 + (rect.3 - total) / 2 + offset;
     for line in &lines {
         let width = canvas.text_width(line);
         canvas.draw_text(line, rect.0 + (rect.2 - width) / 2, y, color);

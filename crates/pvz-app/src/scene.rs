@@ -49,6 +49,12 @@ pub enum OverlayKind {
     Almanac { seed: SeedType, zombie: i32 },
     Options,
     ZenGarden,
+    /// ref: GameSelector.cpp:1217-1220 -- the help note over the day lawn
+    Help,
+    /// ref: the selector's trophy pedestal opens the achievement list
+    Achievements,
+    /// ref: GameSelector.cpp:929-930 -- the zombatar door
+    Zombatar,
 }
 
 /// Why the previous scene ended -- drives the transition table.
@@ -111,6 +117,10 @@ pub struct AppSession {
     pub selector_hover: Option<pvz_ui::selector::SelectorButton>,
     /// ref: mIsDown -- the door is held but not yet released
     pub selector_down: Option<pvz_ui::selector::SelectorButton>,
+    /// the achievement list (built when the pedestal opens)
+    pub achievements: Option<pvz_ui::achievements::AchievementsList>,
+    /// the zombatar editor (built when the wood-sign door opens)
+    pub zombatar: Option<pvz_ui::zombatar_screen::ZombatarScreen>,
     /// ref: mCrazyDaveState and friends (LawnApp.cpp:2452-2940)
     pub crazy_dave: pvz_ui::crazy_dave::CrazyDave,
     /// ref: the Dave reanimation's mLoopCount, fed by the app layer
@@ -152,6 +162,8 @@ impl AppSession {
             scene_age: 0,
             selector_hover: None,
             selector_down: None,
+            achievements: None,
+            zombatar: None,
             crazy_dave: pvz_ui::crazy_dave::CrazyDave::default(),
             dave_loop_count: 0,
         }
@@ -438,9 +450,24 @@ pub fn selector_button_clicked(
             session.scene = Scene::Overlay(OverlayKind::Options);
             true
         }
-        // ref: 1214-1216 / 1217-1220 / 1224-1226 / 1251-1256 -- quit confirm /
-        // help / user dialog / zombatar / achievements screens land with their
-        // batches; the click is logged and consumed
+        // ref: 1217-1220 -- the help note (ShowAwardScreen(AWARD_HELP_ZOMBIENOTE))
+        SelectorButton::Help => {
+            session.scene = Scene::Overlay(OverlayKind::Help);
+            true
+        }
+        // ref: the trophy pedestal's achievement list
+        SelectorButton::Achievements => {
+            session.achievements = Some(pvz_ui::achievements::AchievementsList::default());
+            session.scene = Scene::Overlay(OverlayKind::Achievements);
+            true
+        }
+        // ref: 929-930 / 1251-1256 -- the zombatar editor
+        SelectorButton::Zombatar => {
+            session.zombatar = Some(pvz_ui::zombatar_screen::ZombatarScreen::default());
+            session.scene = Scene::Overlay(OverlayKind::Zombatar);
+            true
+        }
+        // ref: 1214-1216 -- the quit confirm dialog lands with its batch
         SelectorButton::Quit => {
             tracing::debug!("quit confirm (dialog batch pending)");
             true

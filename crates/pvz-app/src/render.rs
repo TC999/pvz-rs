@@ -222,6 +222,10 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         preload_board_entities(session, store);
     }
 
+    // the overlay screens register their art the same way: every id the draw
+    // path names has to exist before the sprite table is copied
+    preload_overlay(session, store);
+
     // 2. mirror the store's sprite table into the list, so an id resolves to the
     //    same index the texture cache uses
     let mut list = RenderList::new();
@@ -299,6 +303,16 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             // ref: Board::DrawBackdrop + DrawZenButtons -- the zen garden runs
             // as a board scene; the port paints the backdrop + toolbar
             draw_zen_garden(store, &mut list, canvas);
+        }
+        Scene::Overlay(OverlayKind::Help) => {
+            // ref: AwardScreen AWARD_HELP_ZOMBIENOTE -- the note over the day lawn
+            draw_award_over(session, store, &mut list, canvas, pvz_core::enums::AwardType::AwardHelpZombienote);
+        }
+        Scene::Overlay(OverlayKind::Achievements) => {
+            draw_achievements_over(session, store, &mut list, canvas);
+        }
+        Scene::Overlay(OverlayKind::Zombatar) => {
+            draw_zombatar_over(session, store, &mut list, canvas);
         }
 
     }
@@ -838,6 +852,86 @@ fn draw_board(
     draw_seed_bank_ui(session, store, list, canvas);
 }
 
+/// The award/help screen drawn through the render canvas bridge.
+/// // ref: AwardScreen::Draw (AwardScreen.cpp:290-423)
+fn draw_award_over(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    award: pvz_core::enums::AwardType,
+) {
+    let level = session.player.as_ref().map(|p| p.level).unwrap_or(1);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    // the fade has finished by the time the player sees the note; the port
+    // hands the counter the "done" value
+    let strings = |key: &str, default: &str| {
+        if default.is_empty() {
+            key.to_string()
+        } else {
+            default.to_string()
+        }
+    };
+    pvz_ui::award::draw_award(&mut rc, award, level, 0, &strings);
+}
+
+/// The achievement list through the render canvas bridge.
+/// // ref: AchievementsWidget::Draw (AchievementsScreen.cpp:108-174)
+fn draw_achievements_over(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(screen) = session.achievements.as_ref() else {
+        return;
+    };
+    let earned = session
+        .player
+        .as_ref()
+        .map(|p| p.earned_achievements)
+        .unwrap_or([false; pvz_ui::achievements::MAX_ACHIEVEMENTS]);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    let strings = |key: &str| key.to_string();
+    pvz_ui::achievements::draw_list(&mut rc, screen, &earned, (0, 0), &strings);
+}
+
+/// The zombatar editor through the render canvas bridge.
+/// // ref: ZombatarWidget::Draw (ZombatarWidget.cpp:974-994)
+fn draw_zombatar_over(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(screen) = session.zombatar.as_ref() else {
+        return;
+    };
+    let heads = session
+        .player
+        .as_ref()
+        .map(|p| p.zombatar_data.clone())
+        .unwrap_or_default();
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    let strings = |key: &str, default: &str| {
+        if default.is_empty() {
+            key.to_string()
+        } else {
+            default.to_string()
+        }
+    };
+    pvz_ui::zombatar_screen::draw_zombatar(&mut rc, screen, &heads, &strings);
+}
+
 /// The board's entities, in the C++ z-order.
 ///
 /// `pvz-ui::entity_draw` collects and sorts the render items (the clean-room
@@ -897,6 +991,75 @@ fn draw_board_entities(
             &canvas,
             pvz_render::DrawMode::Normal,
         );
+    }
+}
+
+/// Decode everything the current overlay screen draws with.
+///
+/// The sprite table is copied into the render list before the scene draws, so
+/// an image registered later would resolve to an index the list does not have.
+/// // ref: PvzpLoadResources -- the C++ loads a screen's group on entry
+fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
+    match session.scene {
+        Scene::Overlay(OverlayKind::Help) => {
+            let level = session.player.as_ref().map(|p| p.level).unwrap_or(1);
+            let award = pvz_core::enums::AwardType::AwardHelpZombienote;
+            let paper = pvz_ui::award::is_paper_note(award, level);
+            for id in pvz_ui::award::scene_images(award, level, paper) {
+                store.ensure_resolved(id);
+            }
+            for font in [
+                pvz_ui::award::FONT_DWARVENTODCRAFT24,
+                pvz_ui::award::FONT_DWARVENTODCRAFT18YELLOW,
+                pvz_ui::award::FONT_BRIANNETOD16,
+            ] {
+                store.ensure_font_decoded(font);
+            }
+        }
+        Scene::Overlay(OverlayKind::Achievements) => {
+            for id in [
+                pvz_ui::achievements::IMAGE_SELECTORSCREEN_ACHIEVEMENTS_BG,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_HOLE_TILE,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_ICONS,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_MORE_ROCK,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_MORE_BUTTON,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_MORE_BUTTON_HIGHLIGHT,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_TOP_BUTTON,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_TOP_BUTTON_HIGHLIGHT,
+                pvz_ui::achievements::IMAGE_ACHEESEMENTS_BACK_HIGHLIGHT,
+            ] {
+                store.ensure_resolved(id);
+            }
+            for (image, _) in pvz_ui::achievements::SCROLL_LOGOS {
+                store.ensure_resolved(image);
+            }
+            for font in [
+                pvz_ui::achievements::FONT_DWARVENTODCRAFT15,
+                pvz_ui::achievements::FONT_DWARVENTODCRAFT12,
+            ] {
+                store.ensure_font_decoded(font);
+            }
+        }
+        Scene::Overlay(OverlayKind::Zombatar) => {
+            for id in pvz_ui::zombatar_screen::scene_images() {
+                store.ensure_resolved(id);
+            }
+            for page in pvz_core::zombatar::ZombatarPage::ALL {
+                for image in pvz_ui::zombatar_screen::page_part_images(page) {
+                    store.ensure_resolved(&image);
+                }
+            }
+            for font in [
+                pvz_ui::zombatar_screen::FONT_BRIANNETOD12,
+                pvz_ui::zombatar_screen::FONT_DWARVENTODCRAFT12,
+                pvz_ui::zombatar_screen::FONT_DWARVENTODCRAFT15,
+                pvz_ui::zombatar_screen::FONT_HOUSEOFTERROR28,
+                pvz_ui::zombatar_screen::FONT_CONTINUUMBOLD14,
+            ] {
+                store.ensure_font_decoded(font);
+            }
+        }
+        _ => {}
     }
 }
 

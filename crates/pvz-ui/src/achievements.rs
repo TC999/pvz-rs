@@ -282,12 +282,13 @@ fn contains(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
     x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 && y < rect.1 + rect.3
 }
 
-/// The card rect for achievement `i`. // ref: 132-136
+/// The icon destination rect for achievement `i`.
+/// // ref: 133-140 -- the icon cell is 56x56 even though its source cel is 70x70
 pub fn card_rect(i: usize) -> (i32, i32, i32, i32) {
     let row_offset = 57 * (i as i32 / 2);
     let x = if i % 2 == 0 { 120 } else { 410 };
     let y = 178 + row_offset;
-    (x, y, 70, 56)
+    (x, y, 56, 56)
 }
 
 /// The icon source rect for achievement `i`. // ref: 139
@@ -357,7 +358,10 @@ pub fn draw_list(
         // ref: 156-162 -- the description wraps under it
         canvas.set_font(Some(FONT_DWARVENTODCRAFT12));
         let lines = crate::award::wrap_text(canvas, &strings(item.description), 212);
-        let mut y = dest_y + 19;
+        // ref: 156-162 -- `WriteWordWrapped(aPos, aDesc, 12)`; the box top plus
+        // `ascent - ascentPadding` is the first baseline
+        let offset = canvas.wrapped_text_offset();
+        let mut y = dest_y + 19 + offset;
         for line in lines {
             canvas.draw_text(&line, image_x + 70, y, 0xFFFF_FFFF);
             y += 12;
@@ -504,12 +508,14 @@ pub fn draw_reel(
         // ref: 622 -- the description wraps in a 300x60 box
         canvas.set_font(Some(FONT_DWARVENTODCRAFT12));
         let lines = crate::award::wrap_text(canvas, achievement.description, 300);
-        let total = lines.len() as i32 * 12;
-        let mut y = item.y + 20 + (60 - total) / 2;
+        let offset = canvas.wrapped_text_offset();
+        let line_height = 12;
+        let total = lines.len() as i32 * line_height;
+        let mut y = item.y + 20 + (60 - total) / 2 + offset;
         for line in lines {
             let width = canvas.text_width(&line);
             canvas.draw_text(&line, 300 + (300 - width) / 2, y, 0xFFFF_FFFF);
-            y += 12;
+            y += line_height;
         }
         canvas.set_font(None);
     }
@@ -614,10 +620,11 @@ mod tests {
     #[test]
     fn cards_alternate_between_two_columns_fifty_seven_pixels_apart() {
         // ref: 132-136
-        assert_eq!(card_rect(0), (120, 178, 70, 56));
-        assert_eq!(card_rect(1), (410, 178, 70, 56));
-        assert_eq!(card_rect(2), (120, 178 + 57, 70, 56));
-        assert_eq!(card_rect(19), (410, 178 + 57 * 9, 70, 56));
+        // ref: 134 -- the destination is 56x56 (the source cel is 70x70)
+        assert_eq!(card_rect(0), (120, 178, 56, 56));
+        assert_eq!(card_rect(1), (410, 178, 56, 56));
+        assert_eq!(card_rect(2), (120, 178 + 57, 56, 56));
+        assert_eq!(card_rect(19), (410, 178 + 57 * 9, 56, 56));
     }
 
     #[test]
