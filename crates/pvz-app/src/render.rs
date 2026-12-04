@@ -831,6 +831,10 @@ fn draw_board(
     // backdrop, under the HUD
     draw_board_entities(session, store, list, canvas);
 
+    // ref: Board.cpp:7419 -- mApp->DrawCrazyDave rides the bottom-UI layer,
+    // above the entities and below the seed bank
+    draw_crazy_dave_over(session, store, list, canvas);
+
     draw_seed_bank_ui(session, store, list, canvas);
 }
 
@@ -894,6 +898,89 @@ fn draw_board_entities(
             pvz_render::DrawMode::Normal,
         );
     }
+}
+
+/// Crazy Dave and his speech bubble.
+/// // ref: LawnApp::DrawCrazyDave (LawnApp.cpp:2885-2938)
+fn draw_crazy_dave_over(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    if !session.crazy_dave.is_on_screen() {
+        return;
+    }
+    for id in pvz_ui::crazy_dave::scene_images() {
+        store.ensure_resolved(id);
+    }
+    for font in [
+        pvz_ui::crazy_dave::FONT_BRIANNETOD16,
+        pvz_ui::crazy_dave::FONT_PICO129,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+
+    // ref: 2937 -- Dave himself, drawn under the bubble
+    let dave_path = pvz_core::reanim_defs::reanim_file(
+        pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave,
+    );
+    if let Some(path) = dave_path {
+        let anim = session.crazy_dave.anim;
+        let loop_type = match anim.loop_type {
+            pvz_ui::crazy_dave::DaveLoop::Loop => pvz_reanim::ReanimLoopType::Loop,
+            pvz_ui::crazy_dave::DaveLoop::PlayOnceAndHold => {
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold
+            }
+        };
+        let mouth = session.crazy_dave.mouth_override;
+        let color = session.crazy_dave.color_override;
+        let commands = {
+            let Some(reanim) = store.reanim_mut_with(path, anim.name, loop_type, anim.rate) else {
+                return;
+            };
+            // ref: 2578 / 2840 -- the mouth override swaps one track's art
+            if let Some(index) = reanim.find_track_index(pvz_ui::crazy_dave::TRACK_DAVE_MOUTHS) {
+                if let Some(instance) = reanim.track_instances.get_mut(index) {
+                    instance.image_override = mouth.map(str::to_string);
+                }
+            }
+            // ref: 2468-2471 -- the storm colour override
+            if let Some(rgba) = color {
+                reanim.color_override = rgba;
+            }
+            reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+        };
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &commands,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
+    }
+
+    // ref: 2891-2934 -- the bubble and its text over Dave
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    let mut jitter = |bound: i32| (session.scene_age % bound.max(1)).min(1);
+    let strings = |key: &str, default: &str| {
+        if key == "CLICK_TO_CONTINUE" {
+            default.to_string()
+        } else {
+            key.to_string()
+        }
+    };
+    pvz_ui::crazy_dave::draw_crazy_dave(
+        &mut rc,
+        &session.crazy_dave,
+        pvz_ui::crazy_dave::DaveContext::Board,
+        &mut jitter,
+        &strings,
+    );
 }
 
 /// Load every reanimation the board's entities draw with.

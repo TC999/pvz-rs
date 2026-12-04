@@ -11,6 +11,7 @@ pub mod board_hud;
 pub mod options_draw;
 pub mod zen_draw;
 pub mod almanac_draw;
+pub mod crazy_dave;
 pub mod draw_packet;
 pub mod entity_draw;
 pub mod seed_bank_draw;

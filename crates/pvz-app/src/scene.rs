@@ -111,6 +111,10 @@ pub struct AppSession {
     pub selector_hover: Option<pvz_ui::selector::SelectorButton>,
     /// ref: mIsDown -- the door is held but not yet released
     pub selector_down: Option<pvz_ui::selector::SelectorButton>,
+    /// ref: mCrazyDaveState and friends (LawnApp.cpp:2452-2940)
+    pub crazy_dave: pvz_ui::crazy_dave::CrazyDave,
+    /// ref: the Dave reanimation's mLoopCount, fed by the app layer
+    pub dave_loop_count: i32,
 }
 
 impl AppSession {
@@ -148,6 +152,8 @@ impl AppSession {
             scene_age: 0,
             selector_hover: None,
             selector_down: None,
+            crazy_dave: pvz_ui::crazy_dave::CrazyDave::default(),
+            dave_loop_count: 0,
         }
     }
 
@@ -274,6 +280,24 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 return;
             };
             cutscene.board_update_counter += 1;
+            // ref: CutScene.cpp:1686-1687 -- the intro waves Dave in
+            if cutscene.durations.crazy_dave_time > 0
+                && session.crazy_dave.state == pvz_core::enums::CrazyDaveState::CrazyDaveOff
+                && cutscene.cutscene_time >= pvz_core::cutscene::TIME_INTRO_END
+            {
+                let stormy = board.is_stormy_night_level();
+                let mut rand = |min: i32, max: i32| {
+                    let span = (max - min).max(1);
+                    min + (session.scene_age * 37) % span
+                };
+                session.crazy_dave.enter(stormy, &mut rand);
+            }
+            let loop_count = session.dave_loop_count;
+            let mut rand = |min: i32, max: i32| {
+                let span = (max - min).max(1);
+                min + (session.scene_age * 37) % span
+            };
+            session.crazy_dave.update(loop_count, &mut rand);
             let finished = session
                 .player
                 .as_ref()
@@ -305,7 +329,15 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::Playing => {
-            // the board update batch (M3) runs here once assembled
+            // ref: Board::Update 5709 -- mApp->UpdateCrazyDave() every tick
+            let loop_count = session.dave_loop_count;
+            let mut rand = |min: i32, max: i32| {
+                // the port keeps the blink interval deterministic per tick so a
+                // replay of the same input yields the same sequence
+                let span = (max - min).max(1);
+                min + (session.scene_age * 37) % span
+            };
+            session.crazy_dave.update(loop_count, &mut rand);
         }
         Scene::Overlay(_) => {
             // overlays tick their own shells
@@ -855,15 +887,15 @@ impl pvz_ui::store::StoreContext for AppSession {
     }
 
     fn crazy_dave_state(&self) -> pvz_core::enums::CrazyDaveState {
-        pvz_core::enums::CrazyDaveState::CrazyDaveOff
+        self.crazy_dave.state
     }
 
     fn crazy_dave_message_index(&self) -> i32 {
-        -1
+        self.crazy_dave.message_index
     }
 
     fn dave_voice_playing(&self) -> bool {
-        false
+        self.crazy_dave.pending_foley != pvz_ui::crazy_dave::DaveFoley::None
     }
 
     fn last_mouse_local(&self) -> (i32, i32) {
