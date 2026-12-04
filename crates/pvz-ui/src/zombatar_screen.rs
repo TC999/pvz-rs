@@ -11,10 +11,9 @@
 
 use crate::widget::Canvas;
 use pvz_core::zombatar::{
-    color_base_for_mode as core_color_base, get_part_color_mode, get_part_layout,
-    page_allows_none, zombatar_draw_parts, zombatar_get_color, ColorMode, ZombatarDraft,
-    ZombatarPage, NUM_ZOMBATAR_PAGES, PART_COLOR_COUNT, PART_COLOR_NONE_1,
-    PART_COLOR_NONE_2, SKIN_COLOR_COUNT,
+    color_base_for_mode as core_color_base, get_part_color_mode, get_part_layout, page_allows_none,
+    zombatar_draw_parts, zombatar_get_color, ColorMode, ZombatarDraft, ZombatarPage,
+    NUM_ZOMBATAR_PAGES, PART_COLOR_COUNT, PART_COLOR_NONE_1, PART_COLOR_NONE_2, SKIN_COLOR_COUNT,
 };
 
 /// ref: RECORD_SIZE — one saved head is 0x48 bytes
@@ -141,15 +140,51 @@ pub const BACKGROUNDS: [&str; 5] = [
 ];
 /// ref: the nine category tab images, each with normal/highlight/over
 pub const CATEGORY_IMAGES: [[&str; 3]; NUM_ZOMBATAR_PAGES] = [
-    ["IMAGE_ZOMBATAR_SKIN_BUTTON", "IMAGE_ZOMBATAR_SKIN_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_SKIN_BUTTON_HIGHLIGHT"],
-    ["IMAGE_ZOMBATAR_HAIR_BUTTON", "IMAGE_ZOMBATAR_HAIR_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_HAIR_BUTTON_OVER"],
-    ["IMAGE_ZOMBATAR_FACIAL_HAIR_BUTTON", "IMAGE_ZOMBATAR_FACIAL_HAIR_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_FACIAL_HAIR_BUTTON_OVER"],
-    ["IMAGE_ZOMBATAR_TIDBITS_BUTTON", "IMAGE_ZOMBATAR_TIDBITS_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_TIDBITS_BUTTON_OVER"],
-    ["IMAGE_ZOMBATAR_EYEWEAR_BUTTON", "IMAGE_ZOMBATAR_EYEWEAR_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_EYEWEAR_BUTTON_OVER"],
-    ["IMAGE_ZOMBATAR_CLOTHES_BUTTON", "IMAGE_ZOMBATAR_CLOTHES_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_CLOTHES_BUTTON_OVER"],
-    ["IMAGE_ZOMBATAR_ACCESSORY_BUTTON", "IMAGE_ZOMBATAR_ACCESSORY_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_ACCESSORY_BUTTON_OVER"],
-    ["IMAGE_ZOMBATAR_HATS_BUTTON", "IMAGE_ZOMBATAR_HATS_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_HATS_BUTTON_OVER"],
-    ["IMAGE_ZOMBATAR_BACKDROPS_BUTTON", "IMAGE_ZOMBATAR_BACKDROPS_BUTTON_HIGHLIGHT", "IMAGE_ZOMBATAR_BACKDROPS_BUTTON_OVER"],
+    [
+        "IMAGE_ZOMBATAR_SKIN_BUTTON",
+        "IMAGE_ZOMBATAR_SKIN_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_SKIN_BUTTON_HIGHLIGHT",
+    ],
+    [
+        "IMAGE_ZOMBATAR_HAIR_BUTTON",
+        "IMAGE_ZOMBATAR_HAIR_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_HAIR_BUTTON_OVER",
+    ],
+    [
+        "IMAGE_ZOMBATAR_FACIAL_HAIR_BUTTON",
+        "IMAGE_ZOMBATAR_FACIAL_HAIR_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_FACIAL_HAIR_BUTTON_OVER",
+    ],
+    [
+        "IMAGE_ZOMBATAR_TIDBITS_BUTTON",
+        "IMAGE_ZOMBATAR_TIDBITS_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_TIDBITS_BUTTON_OVER",
+    ],
+    [
+        "IMAGE_ZOMBATAR_EYEWEAR_BUTTON",
+        "IMAGE_ZOMBATAR_EYEWEAR_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_EYEWEAR_BUTTON_OVER",
+    ],
+    [
+        "IMAGE_ZOMBATAR_CLOTHES_BUTTON",
+        "IMAGE_ZOMBATAR_CLOTHES_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_CLOTHES_BUTTON_OVER",
+    ],
+    [
+        "IMAGE_ZOMBATAR_ACCESSORY_BUTTON",
+        "IMAGE_ZOMBATAR_ACCESSORY_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_ACCESSORY_BUTTON_OVER",
+    ],
+    [
+        "IMAGE_ZOMBATAR_HATS_BUTTON",
+        "IMAGE_ZOMBATAR_HATS_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_HATS_BUTTON_OVER",
+    ],
+    [
+        "IMAGE_ZOMBATAR_BACKDROPS_BUTTON",
+        "IMAGE_ZOMBATAR_BACKDROPS_BUTTON_HIGHLIGHT",
+        "IMAGE_ZOMBATAR_BACKDROPS_BUTTON_OVER",
+    ],
 ];
 
 /// The part art id for one page + index. `None` when the page has no art at
@@ -173,7 +208,10 @@ pub fn part_image(page: ZombatarPage, index: i32) -> Option<String> {
                 idx -= idx / 17;
             }
             return if idx < 24 {
-                Some(format!("IMAGE_ZOMBATAR_FACIALHAIR_{}", facial_hair_art(idx)))
+                Some(format!(
+                    "IMAGE_ZOMBATAR_FACIALHAIR_{}",
+                    facial_hair_art(idx)
+                ))
             } else {
                 None
             };
@@ -220,7 +258,10 @@ pub fn part_mask_image(page: ZombatarPage, index: i32) -> Option<String> {
             if idx < 0 || idx as usize >= FACIAL_MASKS.len() || !FACIAL_MASKS[idx as usize] {
                 return None;
             }
-            return Some(format!("IMAGE_ZOMBATAR_FACIALHAIR_{}_MASK", facial_hair_art(idx)));
+            return Some(format!(
+                "IMAGE_ZOMBATAR_FACIALHAIR_{}_MASK",
+                facial_hair_art(idx)
+            ));
         }
         _ => return None,
     };
@@ -342,13 +383,23 @@ pub fn item_rect(index: i32, metrics: &ZombatarMetrics) -> (i32, i32, i32, i32) 
     let origin_y = PANEL_Y + 2 * GRID_GAP + 120;
     let col = index % GRID_COLS;
     let row = index / GRID_COLS;
-    (origin_x + col * step_x, origin_y + row * step_y, cell_w, cell_h)
+    (
+        origin_x + col * step_x,
+        origin_y + row * step_y,
+        cell_w,
+        cell_h,
+    )
 }
 
 /// ref: `GetItemHitRect` (613-618) — the clickable inset of a grid cell.
 pub fn item_hit_rect(index: i32, metrics: &ZombatarMetrics) -> (i32, i32, i32, i32) {
     let (x, y, w, h) = item_rect(index, metrics);
-    (x + CELL_INSET, y + CELL_INSET, w - 2 * CELL_INSET, h - 2 * CELL_INSET)
+    (
+        x + CELL_INSET,
+        y + CELL_INSET,
+        w - 2 * CELL_INSET,
+        h - 2 * CELL_INSET,
+    )
 }
 
 /// ref: `GetColorRect` (633-642) — the swatch grid, nine across.
@@ -359,11 +410,20 @@ pub fn color_rect(index: i32, metrics: &ZombatarMetrics) -> (i32, i32, i32, i32)
     let step_y = swatch_h + COLOR_GAP;
     let col = index % COLOR_COLS;
     let row = index / COLOR_COLS;
-    (COLOR_X + col * step_x, COLOR_Y + row * step_y, swatch_w, swatch_h)
+    (
+        COLOR_X + col * step_x,
+        COLOR_Y + row * step_y,
+        swatch_w,
+        swatch_h,
+    )
 }
 
 /// ref: `FitIconRect` (243-270) — scale the art into the cell, then align it.
-pub fn fit_icon_rect(image: (i32, i32), cell: (i32, i32, i32, i32), align: i32) -> (i32, i32, i32, i32) {
+pub fn fit_icon_rect(
+    image: (i32, i32),
+    cell: (i32, i32, i32, i32),
+    align: i32,
+) -> (i32, i32, i32, i32) {
     let (cell_x, cell_y, cell_w, cell_h) = cell;
     let avail_w = cell_w - 2 * CELL_INSET;
     let avail_h = cell_h - 2 * CELL_INSET;
@@ -480,7 +540,11 @@ impl ZombatarScreen {
         self.page = page;
         self.sub_page = 0;
         let total = page.item_count();
-        self.max_sub_pages = if total > GRID_PAGE { (total - 1) / GRID_PAGE } else { 0 };
+        self.max_sub_pages = if total > GRID_PAGE {
+            (total - 1) / GRID_PAGE
+        } else {
+            0
+        };
     }
 
     /// ref: `ChangeState` (1223-1237) — the transition states freeze the hover
@@ -499,7 +563,10 @@ impl ZombatarScreen {
     /// ref: `Update` (371-410) — the transition timer runs down, then the state
     /// settles.
     pub fn update(&mut self) -> Option<ZombatarState> {
-        if !matches!(self.state, ZombatarState::ToConfirm | ZombatarState::FromConfirm) {
+        if !matches!(
+            self.state,
+            ZombatarState::ToConfirm | ZombatarState::FromConfirm
+        ) {
             return None;
         }
         self.transition_timer = (self.transition_timer - 1).max(0);
@@ -555,8 +622,16 @@ pub fn veil_alpha(state: ZombatarState, timer: i32) -> i32 {
         TRANSITION_TICKS,
         0,
         timer,
-        if state == ZombatarState::ToConfirm { 0 } else { 255 },
-        if state == ZombatarState::ToConfirm { 255 } else { 0 },
+        if state == ZombatarState::ToConfirm {
+            0
+        } else {
+            255
+        },
+        if state == ZombatarState::ToConfirm {
+            255
+        } else {
+            0
+        },
         pvz_core::enums::PvzpCurves::CurveLinear,
     )
 }
@@ -733,7 +808,11 @@ fn draw_create(
         // ref: 1078-1101 -- the clothes page previews the art over a blank zombie
         if screen.page == ZombatarPage::Clothes {
             let (r, g, b) = zombatar_get_color(screen.draft.color[ZombatarPage::Skin as usize]);
-            let alpha = if dim { CELL_DIM_ALPHA as f32 / 255.0 } else { 1.0 };
+            let alpha = if dim {
+                CELL_DIM_ALPHA as f32 / 255.0
+            } else {
+                1.0
+            };
             canvas.draw_image_tinted(
                 IMAGE_ZOMBATAR_ZOMBIE_BLANK_SKIN,
                 rect.0 - CELL_ZOMBIE_MARGIN,
@@ -763,8 +842,14 @@ fn draw_create(
             let layout = get_part_layout(screen.page, part_index);
             let scale_x = icon.2 as f32 / screen.metrics.part_size.0 as f32;
             let scale_y = icon.3 as f32 / screen.metrics.part_size.1 as f32;
-            let mask_x = icon.0 + layout.map(|l| (l.extra_x as f32 * scale_x) as i32).unwrap_or(0);
-            let mask_y = icon.1 + layout.map(|l| (l.extra_y as f32 * scale_y) as i32).unwrap_or(0);
+            let mask_x = icon.0
+                + layout
+                    .map(|l| (l.extra_x as f32 * scale_x) as i32)
+                    .unwrap_or(0);
+            let mask_y = icon.1
+                + layout
+                    .map(|l| (l.extra_y as f32 * scale_y) as i32)
+                    .unwrap_or(0);
             canvas.draw_image(&mask, mask_x, mask_y);
         }
         canvas.draw_image(&image, icon.0, icon.1);
@@ -829,7 +914,11 @@ fn draw_create(
     if screen.max_sub_pages > 0 {
         let text = strings(
             "ZOMBATAR_PAGE",
-            &format!("Page {} / {}", screen.sub_page + 1, screen.max_sub_pages + 1),
+            &format!(
+                "Page {} / {}",
+                screen.sub_page + 1,
+                screen.max_sub_pages + 1
+            ),
         );
         canvas.set_font(Some(FONT_BRIANNETOD12));
         canvas.draw_text(&text, 321, 441, 0xFFFF_FFFF);
@@ -922,7 +1011,12 @@ fn draw_confirm(canvas: &mut dyn Canvas, strings: &dyn Fn(&str, &str) -> String)
         "[ZOMBATAR_FINISHED_WARNING_HEADER]",
     );
     let width = canvas.text_width(&header);
-    canvas.draw_text(&header, CONFIRM_HEADER_X - width / 2, CONFIRM_HEADER_Y, 0xFF_FE_E3_00);
+    canvas.draw_text(
+        &header,
+        CONFIRM_HEADER_X - width / 2,
+        CONFIRM_HEADER_Y,
+        0xFF_FE_E3_00,
+    );
     canvas.set_font(None);
 
     // ref: 1211-1213 -- the warning body
@@ -933,7 +1027,12 @@ fn draw_confirm(canvas: &mut dyn Canvas, strings: &dyn Fn(&str, &str) -> String)
     draw_wrapped(
         canvas,
         &text,
-        (CONFIRM_TEXT_X, CONFIRM_TEXT_Y, CONFIRM_TEXT_WIDTH, CONFIRM_TEXT_HEIGHT),
+        (
+            CONFIRM_TEXT_X,
+            CONFIRM_TEXT_Y,
+            CONFIRM_TEXT_WIDTH,
+            CONFIRM_TEXT_HEIGHT,
+        ),
         FONT_CONTINUUMBOLD14,
         0xFFFF_FFFF,
     );
@@ -1032,7 +1131,12 @@ fn draw_list(
     } else {
         0xFFFF_FFFF
     };
-    canvas.draw_text(&strings("Delete?", "Delete?"), LIST_DELETE_X, LIST_DELETE_Y, color);
+    canvas.draw_text(
+        &strings("Delete?", "Delete?"),
+        LIST_DELETE_X,
+        LIST_DELETE_Y,
+        color,
+    );
     canvas.set_font(None);
 }
 
@@ -1134,7 +1238,11 @@ mod tests {
     }
 
     fn pass(key: &str, default: &str) -> String {
-        if default.is_empty() { key.to_string() } else { default.to_string() }
+        if default.is_empty() {
+            key.to_string()
+        } else {
+            default.to_string()
+        }
     }
 
     #[test]
@@ -1210,20 +1318,41 @@ mod tests {
     #[test]
     fn the_tab_image_follows_the_selection_and_hover() {
         // ref: 671-699
-        assert_eq!(category_image(ZombatarPage::Skin, true, false), CATEGORY_IMAGES[0][1]);
-        assert_eq!(category_image(ZombatarPage::Hair, false, true), CATEGORY_IMAGES[1][2]);
-        assert_eq!(category_image(ZombatarPage::Hats, false, false), CATEGORY_IMAGES[7][0]);
+        assert_eq!(
+            category_image(ZombatarPage::Skin, true, false),
+            CATEGORY_IMAGES[0][1]
+        );
+        assert_eq!(
+            category_image(ZombatarPage::Hair, false, true),
+            CATEGORY_IMAGES[1][2]
+        );
+        assert_eq!(
+            category_image(ZombatarPage::Hats, false, false),
+            CATEGORY_IMAGES[7][0]
+        );
     }
 
     #[test]
     fn the_part_art_tables_skip_their_gaps() {
         // ref: 714-743
-        assert_eq!(part_image(ZombatarPage::Hair, 0).as_deref(), Some("IMAGE_ZOMBATAR_HAIR_1"));
-        assert_eq!(part_image(ZombatarPage::Hair, 15).as_deref(), Some("IMAGE_ZOMBATAR_HAIR_16"));
+        assert_eq!(
+            part_image(ZombatarPage::Hair, 0).as_deref(),
+            Some("IMAGE_ZOMBATAR_HAIR_1")
+        );
+        assert_eq!(
+            part_image(ZombatarPage::Hair, 15).as_deref(),
+            Some("IMAGE_ZOMBATAR_HAIR_16")
+        );
         assert_eq!(part_image(ZombatarPage::Hair, 16), None);
         // the accessory table skips art 7: index 6 is art 8
-        assert_eq!(part_image(ZombatarPage::Accessory, 6).as_deref(), Some("IMAGE_ZOMBATAR_ACCESSORY_8"));
-        assert_eq!(part_image(ZombatarPage::Accessory, 14).as_deref(), Some("IMAGE_ZOMBATAR_ACCESSORY_16"));
+        assert_eq!(
+            part_image(ZombatarPage::Accessory, 6).as_deref(),
+            Some("IMAGE_ZOMBATAR_ACCESSORY_8")
+        );
+        assert_eq!(
+            part_image(ZombatarPage::Accessory, 14).as_deref(),
+            Some("IMAGE_ZOMBATAR_ACCESSORY_16")
+        );
         // the skin page has no art
         assert_eq!(part_image(ZombatarPage::Skin, 0), None);
     }
@@ -1231,17 +1360,29 @@ mod tests {
     #[test]
     fn the_facial_hair_page_maps_display_indexes_to_art() {
         // ref: 732-738 -- indexes above 16 are shifted by index/17
-        assert_eq!(part_image(ZombatarPage::FacialHair, 0).as_deref(), Some("IMAGE_ZOMBATAR_FACIALHAIR_1"));
+        assert_eq!(
+            part_image(ZombatarPage::FacialHair, 0).as_deref(),
+            Some("IMAGE_ZOMBATAR_FACIALHAIR_1")
+        );
         // index 17 -> 17 - 1 = 16 -> art 18
-        assert_eq!(part_image(ZombatarPage::FacialHair, 17).as_deref(), Some("IMAGE_ZOMBATAR_FACIALHAIR_18"));
+        assert_eq!(
+            part_image(ZombatarPage::FacialHair, 17).as_deref(),
+            Some("IMAGE_ZOMBATAR_FACIALHAIR_18")
+        );
     }
 
     #[test]
     fn the_mask_tables_only_cover_the_art_that_has_one() {
         // ref: 745-793
-        assert_eq!(part_mask_image(ZombatarPage::Hats, 0).as_deref(), Some("IMAGE_ZOMBATAR_HATS_1_MASK"));
+        assert_eq!(
+            part_mask_image(ZombatarPage::Hats, 0).as_deref(),
+            Some("IMAGE_ZOMBATAR_HATS_1_MASK")
+        );
         assert_eq!(part_mask_image(ZombatarPage::Hats, 1), None);
-        assert_eq!(part_mask_image(ZombatarPage::Hair, 0).as_deref(), Some("IMAGE_ZOMBATAR_HAIR_1_MASK"));
+        assert_eq!(
+            part_mask_image(ZombatarPage::Hair, 0).as_deref(),
+            Some("IMAGE_ZOMBATAR_HAIR_1_MASK")
+        );
         assert_eq!(part_mask_image(ZombatarPage::Hair, 2), None);
         assert_eq!(part_mask_image(ZombatarPage::Eyewear, 12), None);
         // the clothes and tidbits pages have no masks at all
@@ -1251,7 +1392,10 @@ mod tests {
     #[test]
     fn grid_alignment_matches_the_cpp_special_cases() {
         // ref: 216-226
-        assert_eq!(grid_align(ZombatarPage::Clothes, 0), ALIGN_RIGHT | ALIGN_BOTTOM);
+        assert_eq!(
+            grid_align(ZombatarPage::Clothes, 0),
+            ALIGN_RIGHT | ALIGN_BOTTOM
+        );
         assert_eq!(grid_align(ZombatarPage::Clothes, 5), 0);
         assert_eq!(grid_align(ZombatarPage::Hair, 11), ALIGN_TOP);
         assert_eq!(grid_align(ZombatarPage::Hats, 7), ALIGN_TOP);
@@ -1308,7 +1452,10 @@ mod tests {
         // ref: 1193-1198
         assert_eq!(veil_alpha(ZombatarState::ToConfirm, TRANSITION_TICKS), 0);
         assert_eq!(veil_alpha(ZombatarState::ToConfirm, 0), 255);
-        assert_eq!(veil_alpha(ZombatarState::FromConfirm, TRANSITION_TICKS), 255);
+        assert_eq!(
+            veil_alpha(ZombatarState::FromConfirm, TRANSITION_TICKS),
+            255
+        );
         assert_eq!(veil_alpha(ZombatarState::FromConfirm, 0), 0);
     }
 
@@ -1331,7 +1478,10 @@ mod tests {
         }
         // the hair page has no part selected, so the "not chosen" hint draws
         // instead of the part-colour swatches
-        assert!(!canvas.tinted.iter().any(|(i, _, _, _)| i == IMAGE_ZOMBATAR_COLORPICKER));
+        assert!(!canvas
+            .tinted
+            .iter()
+            .any(|(i, _, _, _)| i == IMAGE_ZOMBATAR_COLORPICKER));
         assert!(canvas
             .texts
             .iter()

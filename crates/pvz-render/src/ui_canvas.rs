@@ -303,7 +303,8 @@ impl Canvas for RenderCanvas<'_> {
             }),
             uv: quad.uv,
         };
-        self.list.push_tinted(sprite, quad, 1.0, tint, crate::DrawMode::Normal);
+        self.list
+            .push_tinted(sprite, quad, 1.0, tint, crate::DrawMode::Normal);
     }
 
     fn draw_image_rotated(&mut self, image: &str, x: f32, y: f32, rotation: f32, scale: f32) {
@@ -347,7 +348,8 @@ impl Canvas for RenderCanvas<'_> {
             }),
             uv: quad.uv,
         };
-        self.list.push_tinted(sprite, quad, 1.0, [1.0, 1.0, 1.0], crate::DrawMode::Normal);
+        self.list
+            .push_tinted(sprite, quad, 1.0, [1.0, 1.0, 1.0], crate::DrawMode::Normal);
     }
 
     fn set_font(&mut self, font: Option<&str>) {

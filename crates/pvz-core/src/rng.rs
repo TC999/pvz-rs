@@ -54,7 +54,8 @@ impl MTRand {
             let prev = self.mt[i - 1];
             self.mt[i] = (1812433253u32
                 .wrapping_mul(prev ^ (prev >> 30))
-                .wrapping_add(i as u32)) & 0xFFFF_FFFF;
+                .wrapping_add(i as u32))
+                & 0xFFFF_FFFF;
         }
         self.mti = MTRAND_N as i32;
     }
@@ -68,12 +69,7 @@ impl MTRand {
                 self.mt[i] = u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
             }
             let o = MTRAND_N * 4;
-            let mti = u32::from_le_bytes([
-                data[o],
-                data[o + 1],
-                data[o + 2],
-                data[o + 3],
-            ]) as i32;
+            let mti = u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as i32;
             if (1..=MTRAND_N as i32).contains(&mti) {
                 self.mti = mti;
                 return;
@@ -100,9 +96,8 @@ impl MTRand {
             let mut kk = 0usize;
             while kk < MTRAND_N - MTRAND_M {
                 y = (self.mt[kk] & UPPER_MASK) | (self.mt[kk + 1] & LOWER_MASK);
-                self.mt[kk] = self.mt[kk + MTRAND_M]
-                    ^ (y >> 1)
-                    ^ if y & 1 != 0 { MATRIX_A } else { 0 };
+                self.mt[kk] =
+                    self.mt[kk + MTRAND_M] ^ (y >> 1) ^ if y & 1 != 0 { MATRIX_A } else { 0 };
                 kk += 1;
             }
             while kk < MTRAND_N - 1 {
@@ -113,9 +108,8 @@ impl MTRand {
                 kk += 1;
             }
             y = (self.mt[MTRAND_N - 1] & UPPER_MASK) | (self.mt[0] & LOWER_MASK);
-            self.mt[MTRAND_N - 1] = self.mt[MTRAND_M - 1]
-                ^ (y >> 1)
-                ^ if y & 1 != 0 { MATRIX_A } else { 0 };
+            self.mt[MTRAND_N - 1] =
+                self.mt[MTRAND_M - 1] ^ (y >> 1) ^ if y & 1 != 0 { MATRIX_A } else { 0 };
             self.mti = 0;
         }
 
@@ -164,13 +158,13 @@ mod tests {
 
     #[test]
     fn default_seed_matches_reference_sequence() {
-    // MT19937 with seed 4357 is the classic reference; the game masks to 31 bits.
-    // Reference values computed from the same algorithm (self-consistent).
-    let mut a = MTRand::default();
-    let mut b = MTRand::with_seed(4357);
-    for _ in 0..100 {
-        assert_eq!(a.next_u31(), b.next_u31());
-    }
+        // MT19937 with seed 4357 is the classic reference; the game masks to 31 bits.
+        // Reference values computed from the same algorithm (self-consistent).
+        let mut a = MTRand::default();
+        let mut b = MTRand::with_seed(4357);
+        for _ in 0..100 {
+            assert_eq!(a.next_u31(), b.next_u31());
+        }
     }
 
     #[test]

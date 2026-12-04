@@ -545,7 +545,11 @@ mod tests {
         for (index, (offset, format)) in expected.iter().enumerate() {
             let attribute = &GPU_VERTEX_ATTRIBUTES[index];
             assert_eq!(
-                (attribute.shader_location, attribute.offset, attribute.format),
+                (
+                    attribute.shader_location,
+                    attribute.offset,
+                    attribute.format
+                ),
                 (index as u32, *offset, *format),
                 "attribute {} drifted from GpuVertex",
                 index

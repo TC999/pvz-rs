@@ -6,8 +6,8 @@
 //! filesystem access — `pvz-core` must run headless (AGENTS.md §3).
 
 pub mod board_base;
-pub mod convert;
 pub mod board_save;
+pub mod convert;
 pub mod datasync;
 pub mod entity;
 pub mod player;

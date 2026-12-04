@@ -200,7 +200,7 @@ impl ToolTipWidget {
     /// running line exceeds the wrap width.
     /// // ref: ToolTipWidget::GetLines (ToolTipWidget.cpp:46-124)
     #[allow(unused_assignments)] // the C++ keeps assigning break_* past the
-    // last read; the translation preserves that shape on purpose
+                                 // last read; the translation preserves that shape on purpose
     pub fn get_lines(&self, m: &dyn FontMetrics) -> Vec<String> {
         let mut lines = Vec::new();
         let mut line_width = 0;
@@ -340,9 +340,15 @@ impl ToolTipWidget {
         // DrawRect is also just a hollow rect)
         let border = 0xFF_00_00_00;
         canvas.fill_rect(Rect::new(pos_x, pos_y, self.width, 1), border);
-        canvas.fill_rect(Rect::new(pos_x, pos_y + self.height - 1, self.width, 1), border);
+        canvas.fill_rect(
+            Rect::new(pos_x, pos_y + self.height - 1, self.width, 1),
+            border,
+        );
         canvas.fill_rect(Rect::new(pos_x, pos_y, 1, self.height), border);
-        canvas.fill_rect(Rect::new(pos_x + self.width - 1, pos_y, 1, self.height), border);
+        canvas.fill_rect(
+            Rect::new(pos_x + self.width - 1, pos_y, 1, self.height),
+            border,
+        );
         let mut text_y = pos_y + 1;
 
         if !self.title.is_empty() {

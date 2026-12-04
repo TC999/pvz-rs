@@ -236,7 +236,7 @@ impl Coin {
             self.has_bouncy_arrow = true; // (arrow particle is a view effect)
             self.hit_ground = true;
             self.pos_y = self.ground_y as f32;
-                        // ref: mPosX = FloatRoundToInt(mPosX)
+            // ref: mPosX = FloatRoundToInt(mPosX)
             self.pos_x = float_round_to_int(self.pos_x) as f32;
 
             // Last Stand pre-onslaught coins never fade
@@ -307,9 +307,30 @@ impl Coin {
 
         if self.is_level_award() {
             // zoom/flight animation // ref: lines 659-665
-            self.scale = animate_curve_f32(0, 400, self.disappear_counter, 1.01, 2.0, PvzpCurves::CurveEaseInOut);
-            self.pos_x = animate_curve_f32(0, 350, self.disappear_counter, self.collect_x, dest_x, PvzpCurves::CurveEaseOut);
-            self.pos_y = animate_curve_f32(0, 350, self.disappear_counter, self.collect_y, dest_y, PvzpCurves::CurveEaseOut);
+            self.scale = animate_curve_f32(
+                0,
+                400,
+                self.disappear_counter,
+                1.01,
+                2.0,
+                PvzpCurves::CurveEaseInOut,
+            );
+            self.pos_x = animate_curve_f32(
+                0,
+                350,
+                self.disappear_counter,
+                self.collect_x,
+                dest_x,
+                PvzpCurves::CurveEaseOut,
+            );
+            self.pos_y = animate_curve_f32(
+                0,
+                350,
+                self.disappear_counter,
+                self.collect_y,
+                dest_y,
+                PvzpCurves::CurveEaseOut,
+            );
             return None;
         }
 
@@ -355,7 +376,12 @@ impl Coin {
 
     /// Collision rect for mouse hit test.
     pub fn rect(&self) -> Rect {
-        Rect::new(self.pos_x as i32, self.pos_y as i32, self.width, self.height)
+        Rect::new(
+            self.pos_x as i32,
+            self.pos_y as i32,
+            self.width,
+            self.height,
+        )
     }
 
     /// ref: Coin::ScoreCoin (Coin.cpp:433-462) — kill the coin and bank its
@@ -376,7 +402,11 @@ impl Coin {
 // FloatRoundToInt port (PvzpCommon.h:178) — C-style half away from zero
 #[allow(dead_code)]
 fn float_round_to_int(v: f32) -> i32 {
-    if v > 0.0 { (v + 0.5) as i32 } else { (v - 0.5) as i32 }
+    if v > 0.0 {
+        (v + 0.5) as i32
+    } else {
+        (v - 0.5) as i32
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -391,7 +421,12 @@ mod tests {
 
     impl TestBoard {
         fn new() -> Self {
-            Self { mode: GameMode::GamemodeAdventure, sun: 0, money: 0, diamonds: 0 }
+            Self {
+                mode: GameMode::GamemodeAdventure,
+                sun: 0,
+                money: 0,
+                diamonds: 0,
+            }
         }
     }
 
@@ -424,7 +459,12 @@ mod tests {
 
     fn sun_coin() -> Coin {
         let mut c = Coin::default();
-        c.initialize(100.0, 100.0, CoinType::CoinSun, CoinMotion::CoinMotionFromPlant);
+        c.initialize(
+            100.0,
+            100.0,
+            CoinType::CoinSun,
+            CoinMotion::CoinMotionFromPlant,
+        );
         c.ground_y = 500;
         c
     }
@@ -472,8 +512,7 @@ mod tests {
         for _ in 0..50 {
             c.update(&mut board, true);
             assert!(
-                (0.0..=(crate::constants::BOARD_WIDTH - c.width) as f32)
-                    .contains(&c.pos_x),
+                (0.0..=(crate::constants::BOARD_WIDTH - c.width) as f32).contains(&c.pos_x),
                 "pos_x {} out of board",
                 c.pos_x
             );
@@ -486,7 +525,7 @@ mod tests {
         let mut c = sun_coin();
         c.vel_y = 5.0;
         c.update(&mut board, true); // lands
-        // 720 ticks → fade starts; one more tick chain kills it
+                                    // 720 ticks → fade starts; one more tick chain kills it
         let mut faded = false;
         for _ in 0..800 {
             c.update(&mut board, true);
@@ -575,7 +614,12 @@ mod tests {
     fn from_present_motion_collects_at_age_80() {
         let mut board = TestBoard::new();
         let mut c = Coin::default();
-        c.initialize(100.0, 100.0, CoinType::CoinSilver, CoinMotion::CoinMotionFromPresent);
+        c.initialize(
+            100.0,
+            100.0,
+            CoinType::CoinSilver,
+            CoinMotion::CoinMotionFromPresent,
+        );
         c.vel_x = 3.0;
         c.vel_y = 2.0;
         let mut died = false;

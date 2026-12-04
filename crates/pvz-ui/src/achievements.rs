@@ -31,26 +31,86 @@ pub struct AchievementItem {
 /// `AchievementId`. The names double as localization keys, exactly as the C++
 /// passes them to `GetString`.
 pub const ACHIEVEMENT_LIST: [AchievementItem; MAX_ACHIEVEMENTS] = [
-    AchievementItem { name: "Home Lawn Security", description: "Complete Adventure Mode." },
-    AchievementItem { name: "Nobel Peas Prize", description: "Get the golden sunflower trophy." },
-    AchievementItem { name: "Better Off Dead", description: "Get to a streak of 10 in I, Zombie Endless" },
-    AchievementItem { name: "China Shop", description: "Get to a streak of 15 in Vasebreaker Endless" },
-    AchievementItem { name: "SPUDOW!", description: "Blow up a zombie using a Potato Mine." },
-    AchievementItem { name: "Explodonator", description: "Take out 10 full-sized zombies with a single Cherry Bomb." },
-    AchievementItem { name: "Morticulturalist", description: "Collect all 49 plants (including plants from Crazy Dave's shop)." },
-    AchievementItem { name: "Don't Pea in the Pool", description: "Complete a daytime pool level without using pea shooters of any kind." },
-    AchievementItem { name: "Roll Some Heads", description: "Bowl over 5 zombies with a single Wall-Nut." },
-    AchievementItem { name: "Grounded", description: "Defeat a normal roof level without using any catapult plants." },
-    AchievementItem { name: "Zombologist", description: "Discover the Yeti zombie." },
-    AchievementItem { name: "Penny Pincher", description: "Pick up 30 coins in a row on a single level without letting any disappear." },
-    AchievementItem { name: "Sunny Days", description: "Get 8000 sun during a single level." },
-    AchievementItem { name: "Popcorn Party", description: "Defeat 2 Gargantuars with Corn Cob missiles in a single level." },
-    AchievementItem { name: "Good Morning", description: "Complete a daytime level by planting only Mushrooms and Coffee Beans." },
-    AchievementItem { name: "No Fungus Among Us", description: "Complete a nighttime level without planting any Mushrooms." },
-    AchievementItem { name: "Beyond the Grave", description: "Beat all 20 mini games." },
-    AchievementItem { name: "Immortal", description: "Survive 20 waves of pure zombie ferocity." },
-    AchievementItem { name: "Towering Wisdom", description: "Grow the Tree of Wisdom to 100 feet." },
-    AchievementItem { name: "Mustache Mode", description: "Enable Mustache Mode" },
+    AchievementItem {
+        name: "Home Lawn Security",
+        description: "Complete Adventure Mode.",
+    },
+    AchievementItem {
+        name: "Nobel Peas Prize",
+        description: "Get the golden sunflower trophy.",
+    },
+    AchievementItem {
+        name: "Better Off Dead",
+        description: "Get to a streak of 10 in I, Zombie Endless",
+    },
+    AchievementItem {
+        name: "China Shop",
+        description: "Get to a streak of 15 in Vasebreaker Endless",
+    },
+    AchievementItem {
+        name: "SPUDOW!",
+        description: "Blow up a zombie using a Potato Mine.",
+    },
+    AchievementItem {
+        name: "Explodonator",
+        description: "Take out 10 full-sized zombies with a single Cherry Bomb.",
+    },
+    AchievementItem {
+        name: "Morticulturalist",
+        description: "Collect all 49 plants (including plants from Crazy Dave's shop).",
+    },
+    AchievementItem {
+        name: "Don't Pea in the Pool",
+        description: "Complete a daytime pool level without using pea shooters of any kind.",
+    },
+    AchievementItem {
+        name: "Roll Some Heads",
+        description: "Bowl over 5 zombies with a single Wall-Nut.",
+    },
+    AchievementItem {
+        name: "Grounded",
+        description: "Defeat a normal roof level without using any catapult plants.",
+    },
+    AchievementItem {
+        name: "Zombologist",
+        description: "Discover the Yeti zombie.",
+    },
+    AchievementItem {
+        name: "Penny Pincher",
+        description: "Pick up 30 coins in a row on a single level without letting any disappear.",
+    },
+    AchievementItem {
+        name: "Sunny Days",
+        description: "Get 8000 sun during a single level.",
+    },
+    AchievementItem {
+        name: "Popcorn Party",
+        description: "Defeat 2 Gargantuars with Corn Cob missiles in a single level.",
+    },
+    AchievementItem {
+        name: "Good Morning",
+        description: "Complete a daytime level by planting only Mushrooms and Coffee Beans.",
+    },
+    AchievementItem {
+        name: "No Fungus Among Us",
+        description: "Complete a nighttime level without planting any Mushrooms.",
+    },
+    AchievementItem {
+        name: "Beyond the Grave",
+        description: "Beat all 20 mini games.",
+    },
+    AchievementItem {
+        name: "Immortal",
+        description: "Survive 20 waves of pure zombie ferocity.",
+    },
+    AchievementItem {
+        name: "Towering Wisdom",
+        description: "Grow the Tree of Wisdom to 100 feet.",
+    },
+    AchievementItem {
+        name: "Mustache Mode",
+        description: "Enable Mustache Mode",
+    },
 ];
 
 /// ref: enum AchievementId (AchievementsScreen.h:33-55)
@@ -97,7 +157,8 @@ pub const IMAGE_ACHEESEMENTS_ICONS: &str = "IMAGE_ACHEESEMENTS_ICONS";
 pub const IMAGE_ACHEESEMENTS_BACK_HIGHLIGHT: &str = "IMAGE_ACHEESEMENTS_BACK_HIGHLIGHT";
 pub const IMAGE_ACHEESEMENTS_MORE_ROCK: &str = "IMAGE_ACHEESEMENTS_MORE_ROCK";
 pub const IMAGE_ACHEESEMENTS_MORE_BUTTON: &str = "IMAGE_ACHEESEMENTS_MORE_BUTTON";
-pub const IMAGE_ACHEESEMENTS_MORE_BUTTON_HIGHLIGHT: &str = "IMAGE_ACHEESEMENTS_MORE_BUTTON_HIGHLIGHT";
+pub const IMAGE_ACHEESEMENTS_MORE_BUTTON_HIGHLIGHT: &str =
+    "IMAGE_ACHEESEMENTS_MORE_BUTTON_HIGHLIGHT";
 pub const IMAGE_ACHEESEMENTS_TOP_BUTTON: &str = "IMAGE_ACHEESEMENTS_TOP_BUTTON";
 pub const IMAGE_ACHEESEMENTS_TOP_BUTTON_HIGHLIGHT: &str = "IMAGE_ACHEESEMENTS_TOP_BUTTON_HIGHLIGHT";
 
@@ -160,12 +221,7 @@ impl Default for AchievementsList {
             // ref: 69 -- the background + china art + a 15700 px scroll tail
             height: 1000 + 15700,
             // ref: 75 -- overwritten by `with_image_heights` once the art loads
-            more_rock: (
-                MORE_ROCK_POS.0,
-                MORE_ROCK_POS.1,
-                120,
-                120,
-            ),
+            more_rock: (MORE_ROCK_POS.0, MORE_ROCK_POS.1, 120, 120),
         }
     }
 }
@@ -323,7 +379,12 @@ pub fn draw_list(
     }
 
     // ref: 124-125 -- the back arrow highlights under the cursor
-    let back = (BACK_BUTTON.0, BACK_BUTTON.1 + panel_y, BACK_BUTTON.2, BACK_BUTTON.3);
+    let back = (
+        BACK_BUTTON.0,
+        BACK_BUTTON.1 + panel_y,
+        BACK_BUTTON.2,
+        BACK_BUTTON.3,
+    );
     if contains(back, mouse.0, mouse.1) {
         canvas.draw_image(IMAGE_ACHEESEMENTS_BACK_HIGHLIGHT, 128, panel_y + 55);
     }
@@ -413,7 +474,10 @@ pub struct ReelItem {
 
 /// Build the reel from the profile's unshown achievements.
 /// // ref: AwardScreen.cpp:57-85
-pub fn build_reel(earned: &[bool; MAX_ACHIEVEMENTS], shown: &mut [bool; MAX_ACHIEVEMENTS]) -> Vec<ReelItem> {
+pub fn build_reel(
+    earned: &[bool; MAX_ACHIEVEMENTS],
+    shown: &mut [bool; MAX_ACHIEVEMENTS],
+) -> Vec<ReelItem> {
     let mut items = Vec::new();
     for i in 0..MAX_ACHIEVEMENTS {
         if earned[i] && !shown[i] {
@@ -473,10 +537,7 @@ pub fn draw_reel(
     items: &[ReelItem],
     strings: &dyn Fn(&str, &str) -> String,
 ) {
-    canvas.fill_rect(
-        pvz_core::rect::Rect::new(0, 0, 800, 600),
-        0xFFFF_FFFF,
-    );
+    canvas.fill_rect(pvz_core::rect::Rect::new(0, 0, 800, 600), 0xFFFF_FFFF);
     canvas.draw_image(IMAGE_CHALLENGE_BACKGROUND, 0, 0);
 
     // ref: 608 -- the title
@@ -551,7 +612,10 @@ pub struct AchievementFacts {
 
 /// ref: `ReportAchievement::AchievementInitForPlayer` (244-274) — the five
 /// achievements that can be derived from the profile alone.
-pub fn init_for_player(earned: &mut [bool; MAX_ACHIEVEMENTS], facts: &AchievementFacts) -> Vec<usize> {
+pub fn init_for_player(
+    earned: &mut [bool; MAX_ACHIEVEMENTS],
+    facts: &AchievementFacts,
+) -> Vec<usize> {
     let mut given = Vec::new();
     if facts.finished_adventure && give_achievement(earned, achievement_id::HOME_SECURITY) {
         given.push(achievement_id::HOME_SECURITY);
@@ -797,7 +861,10 @@ mod tests {
         assert!(!given.contains(&achievement_id::ZOMBOLOGIST));
         // a tree below 100 ft does not qualify
         let mut earned = [false; MAX_ACHIEVEMENTS];
-        let low = AchievementFacts { tree_size: 99, ..Default::default() };
+        let low = AchievementFacts {
+            tree_size: 99,
+            ..Default::default()
+        };
         let given = init_for_player(&mut earned, &low);
         assert!(!given.contains(&achievement_id::TOWERING_WISDOM));
     }

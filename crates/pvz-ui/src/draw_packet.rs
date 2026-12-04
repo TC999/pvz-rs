@@ -11,9 +11,9 @@
 
 use crate::widget::Canvas;
 use pvz_core::constants::SEED_PACKET_WIDTH;
-use pvz_core::rect::Rect;
 use pvz_core::enums::SeedType;
 use pvz_core::plant_table::{is_upgrade, plant_cost};
+use pvz_core::rect::Rect;
 
 /// The images the packet drawing names. // ref: the Sexy::IMAGE_* globals
 pub const IMAGE_SEEDS: &str = "IMAGE_SEEDS";
@@ -48,16 +48,8 @@ pub fn seed_portrait(seed_type: SeedType) -> (f32, f32, f32) {
         SeedCactus => value = (0.5, 9.0, 13.0),
         SeedPotatomine => value = (0.4, 8.0, 12.0),
         SeedMagnetshroom => value = (0.5, 5.0, 12.0),
-        SeedFumeshroom
-        | SeedPumpkinshell
-        | SeedChomper
-        | SeedDoomshroom
-        | SeedSquash
-        | SeedHypnoshroom
-        | SeedSpikeweed
-        | SeedSpikerock
-        | SeedPlantern
-        | SeedTorchwood
+        SeedFumeshroom | SeedPumpkinshell | SeedChomper | SeedDoomshroom | SeedSquash
+        | SeedHypnoshroom | SeedSpikeweed | SeedSpikerock | SeedPlantern | SeedTorchwood
         | SeedTanglekelp => value = (0.4, 8.0, 12.0),
         SeedTwinsunflower | SeedGloomshroom => value = (0.45, 7.0, 14.0),
         SeedCattail => value = (0.45, 8.0, 13.0),
@@ -185,15 +177,7 @@ pub fn draw_seed_packet(
     // dedicated portrait strip, everything else draws scaled
     let portrait_drawn = if scale <= 1.0 {
         if let Some(cel) = packet_plants_cel(resolved) {
-            canvas.draw_image_cel_scaled(
-                IMAGE_PACKET_PLANTS,
-                x,
-                y,
-                cel,
-                scale,
-                scale,
-                tint,
-            );
+            canvas.draw_image_cel_scaled(IMAGE_PACKET_PLANTS, x, y, cel, scale, scale, tint);
             true
         } else if draws_portrait {
             canvas.draw_image_cel_scaled(
@@ -278,7 +262,6 @@ mod tests {
         assert_eq!((scale, x, y), (0.5, 5.0, 8.0), "the default");
         // the challenge buttons draw no portrait at all
         assert_eq!(seed_portrait(SeedType::SeedBeghouledButtonShuffle).0, 0.0);
-
     }
 
     #[test]

@@ -10,8 +10,8 @@
 
 use crate::constants::WIDE_BOARD_WIDTH;
 use crate::enums::{
-    DamageFlags as CppDamageFlag, DamageRangeFlags, HelmType, ShieldType, ZombiePhase, ZombieType,
-    ZombieHeight,
+    DamageFlags as CppDamageFlag, DamageRangeFlags, HelmType, ShieldType, ZombieHeight,
+    ZombiePhase, ZombieType,
 };
 use crate::rect::Rect;
 
@@ -121,7 +121,12 @@ impl Zombie {
 
     /// ref: GetZombieRect — the plain body rect used in damage scans
     pub fn rect(&self) -> Rect {
-        Rect::new(self.pos_x as i32, self.pos_y as i32, self.width, self.height)
+        Rect::new(
+            self.pos_x as i32,
+            self.pos_y as i32,
+            self.width,
+            self.height,
+        )
     }
 
     /// ref: GetHelmDamageIndex (5797-5810)
@@ -234,9 +239,8 @@ impl Zombie {
             return false;
         }
 
-        let submerged = self.zombie_type == ZombieType::ZombieSnorkel
-            && self.in_pool
-            && !self.is_eating;
+        let submerged =
+            self.zombie_type == ZombieType::ZombieSnorkel && self.in_pool && !self.is_eating;
         if range_flags.has(DamageRangeFlags::DamagesSubmerged) && submerged {
             return true;
         }
@@ -342,7 +346,10 @@ impl Zombie {
         if self.is_flying() {
             remaining = self.take_flying_damage(remaining, flags, &mut events);
         }
-        if remaining > 0 && self.shield_type != ShieldType::ShieldtypeNone && !flags.has(CppDamageFlag::DamageBypassesShield) {
+        if remaining > 0
+            && self.shield_type != ShieldType::ShieldtypeNone
+            && !flags.has(CppDamageFlag::DamageBypassesShield)
+        {
             remaining = self.take_shield_damage(remaining, flags, &mut events);
             // ref: 7984-7987 — HITS_SHIELD_AND_BODY also applies the full
             // damage to the body again
@@ -609,7 +616,9 @@ mod tests {
         z.helm_max_health = 30;
         let events = z.take_damage(30, ZombieDamageFlags::default());
         assert_eq!(z.helm_type, HelmType::HelmtypeNone);
-        assert!(events.contains(&ZombieDamageEvent::HelmDropped(HelmType::HelmtypeTrafficCone)));
+        assert!(events.contains(&ZombieDamageEvent::HelmDropped(
+            HelmType::HelmtypeTrafficCone
+        )));
         assert_eq!(z.body_health, 200);
 
         // next hit reaches the body

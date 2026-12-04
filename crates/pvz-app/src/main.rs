@@ -281,9 +281,7 @@ impl App {
                 translation("SelectorScreen_BG_Right"),
             )
         };
-        if let Some(door) =
-            pvz_ui::selector::hit_test_wood_sign(t2, t3, mx, my)
-        {
+        if let Some(door) = pvz_ui::selector::hit_test_wood_sign(t2, t3, mx, my) {
             return Some(door);
         }
         pvz_ui::selector::hit_test_static_button(right.0, right.1, mx, my)
@@ -453,8 +451,7 @@ impl ApplicationHandler for App {
                             })
                             .map(|t| (t.trans_x, t.trans_y))
                             .unwrap_or((0.0, 0.0));
-                        let door =
-                            pvz_ui::selector::hit_test_static_button(tx, ty, mx, my);
+                        let door = pvz_ui::selector::hit_test_static_button(tx, ty, mx, my);
                         tracing::debug!(mx, my, tx, ty, ?door, "selector click");
                         if let Some(door) = door {
                             let mut events = Vec::new();

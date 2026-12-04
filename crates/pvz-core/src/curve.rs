@@ -107,7 +107,9 @@ pub fn curve_evaluate(t: f32, position_start: f32, position_end: f32, curve: Pvz
         PvzpCurves::CurveBounceFastMiddle => curve_quad(curve_bounce(t)),
         PvzpCurves::CurveBounceSlowMiddle => curve_inv_quad(curve_bounce(t)),
         PvzpCurves::CurveSinWave => (2.0 * std::f64::consts::PI * t as f64).sin() as f32,
-        PvzpCurves::CurveEaseSinWave => (2.0 * std::f64::consts::PI * curve_s(t) as f64).sin() as f32,
+        PvzpCurves::CurveEaseSinWave => {
+            (2.0 * std::f64::consts::PI * curve_s(t) as f64).sin() as f32
+        }
         // ref: default: PVZP_ASSERT(false) — treat as constant in release
         _ => 0.0,
     };

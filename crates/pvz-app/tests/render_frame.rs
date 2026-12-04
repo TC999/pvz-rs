@@ -118,14 +118,20 @@ fn the_selector_signs_slide_in_and_swap_on_hover() {
     let list = render::build_frame(&mut session, &mut store, canvas());
     let used: Vec<u32> = list.batches.iter().filter_map(|b| b.sprite).collect();
     assert!(used.contains(&press2.expect("pressed sign art")));
-    assert!(!used.contains(&plain2.unwrap()), "the plain art is replaced");
+    assert!(
+        !used.contains(&plain2.unwrap()),
+        "the plain art is replaced"
+    );
 
     let press3 = store.sprite_of("IMAGE_REANIM_SELECTORSCREEN_WOODSIGN3_PRESS");
     session.selector_hover = Some(pvz_ui::selector::SelectorButton::Zombatar);
     let list = render::build_frame(&mut session, &mut store, canvas());
     let used: Vec<u32> = list.batches.iter().filter_map(|b| b.sprite).collect();
     assert!(used.contains(&press3.expect("pressed zombatar art")));
-    assert!(!used.contains(&plain3.unwrap()), "the plain art is replaced");
+    assert!(
+        !used.contains(&plain3.unwrap()),
+        "the plain art is replaced"
+    );
 }
 
 #[test]

@@ -55,7 +55,15 @@ pub struct AlmanacButtonState {
 
 impl AlmanacButtonState {
     fn new(x: i32, y: i32, width: i32, height: i32, label: &'static str) -> Self {
-        Self { x, y, width, height, no_draw: false, is_over: false, label }
+        Self {
+            x,
+            y,
+            width,
+            height,
+            no_draw: false,
+            is_over: false,
+            label,
+        }
     }
 
     fn contains(&self, x: i32, y: i32) -> bool {
@@ -102,7 +110,9 @@ pub struct AlmanacState {
 
 impl Default for AlmanacState {
     fn default() -> Self {
-        Self { zombie_defeated: [false; 33] }
+        Self {
+            zombie_defeated: [false; 33],
+        }
     }
 }
 
@@ -150,7 +160,10 @@ pub fn zombie_has_silhouette(ctx: &dyn AlmanacContext, zombie: ZombieType) -> bo
         return false;
     }
     ctx.has_finished_adventure()
-        || ctx.player_level() > zombie_def(ZombieType::ZombieYeti).map(|d| d.starting_level).unwrap_or(99)
+        || ctx.player_level()
+            > zombie_def(ZombieType::ZombieYeti)
+                .map(|d| d.starting_level)
+                .unwrap_or(99)
 }
 
 /// ref: ZombieIsShown (561-585)
@@ -234,7 +247,11 @@ pub fn seed_hit_test(
             let seed = SeedType::try_from(v).unwrap_or(SeedType::SeedNone);
             if ctx.has_seed_type(seed) {
                 let (sx, sy) = seed_position(seed);
-                let (w, h) = if seed == SeedType::SeedImitater { (34, 46) } else { (50, 70) };
+                let (w, h) = if seed == SeedType::SeedImitater {
+                    (34, 46)
+                } else {
+                    (50, 70)
+                };
                 if x >= sx && x < sx + w && y >= sy && y < sy + h {
                     return seed;
                 }
@@ -370,12 +387,7 @@ impl AlmanacDialog {
     }
 
     /// ref: MouseDown (647-668)
-    pub fn mouse_down(
-        &mut self,
-        ctx: &dyn AlmanacContext,
-        x: i32,
-        y: i32,
-    ) -> AlmanacMouseDown {
+    pub fn mouse_down(&mut self, ctx: &dyn AlmanacContext, x: i32, y: i32) -> AlmanacMouseDown {
         self.refresh_hover(x, y);
         // ref: 649-652 -- button sounds
         let mut result = AlmanacMouseDown::Ignored;
@@ -434,10 +446,18 @@ impl AlmanacDialog {
 
     /// ref: Update (220-250) -- the cursor refresh half. The showcase entity
     /// ticking is the renderer's.
-    pub fn update(&mut self, ctx: &dyn AlmanacContext, mouse: (i32, i32), hand: &mut dyn FnMut(bool)) {
+    pub fn update(
+        &mut self,
+        ctx: &dyn AlmanacContext,
+        mouse: (i32, i32),
+        hand: &mut dyn FnMut(bool),
+    ) {
         self.refresh_hover(mouse.0, mouse.1);
-        let over_seed = seed_hit_test(ctx, self.open_page, self.mouse_visible, mouse.0, mouse.1) != SeedType::SeedNone;
-        let over_zombie = zombie_hit_test(ctx, self.open_page, self.mouse_visible, mouse.0, mouse.1) != ZombieType::ZombieInvalid;
+        let over_seed = seed_hit_test(ctx, self.open_page, self.mouse_visible, mouse.0, mouse.1)
+            != SeedType::SeedNone;
+        let over_zombie =
+            zombie_hit_test(ctx, self.open_page, self.mouse_visible, mouse.0, mouse.1)
+                != ZombieType::ZombieInvalid;
         let hand_cursor = over_seed
             || over_zombie
             || self.close_button.is_mouse_over()
@@ -511,10 +531,15 @@ pub enum PlantGround {
 
 pub fn plant_ground_for(seed: SeedType) -> PlantGround {
     match seed {
-        SeedType::SeedLilypad | SeedType::SeedTanglekelp | SeedType::SeedCattail => PlantGround::Pool { night: false },
+        SeedType::SeedLilypad | SeedType::SeedTanglekelp | SeedType::SeedCattail => {
+            PlantGround::Pool { night: false }
+        }
         SeedType::SeedSeashroom => PlantGround::Pool { night: true },
         _ => {
-            if is_nocturnal(seed) || seed == SeedType::SeedGravebuster || seed == SeedType::SeedPlantern {
+            if is_nocturnal(seed)
+                || seed == SeedType::SeedGravebuster
+                || seed == SeedType::SeedPlantern
+            {
                 PlantGround::Night
             } else if seed == SeedType::SeedFlowerpot {
                 PlantGround::Roof
@@ -528,7 +553,10 @@ pub fn plant_ground_for(seed: SeedType) -> PlantGround {
 /// ref: DrawZombies 436-437 -- the zombie page's ground: ice for the
 /// Zamboni/bobsled pair, day otherwise.
 pub fn zombie_ground_for(zombie: ZombieType) -> bool {
-    matches!(zombie, ZombieType::ZombieZamboni | ZombieType::ZombieBobsled)
+    matches!(
+        zombie,
+        ZombieType::ZombieZamboni | ZombieType::ZombieBobsled
+    )
 }
 
 /// ref: DrawZombies 462 -- the card title: "???" while silhouette.

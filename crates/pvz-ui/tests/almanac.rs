@@ -33,7 +33,6 @@ impl FakeApp {
             full_seeds: true,
         }
     }
-
 }
 
 impl AlmanacContext for FakeApp {
@@ -85,7 +84,10 @@ fn zombie_grid_positions_match_the_cpp_table() {
     // ref: GetZombiePosition 609-618
     assert_eq!(zombie_position(ZombieType::ZombieNormal), (22, 86));
     assert_eq!(zombie_position(ZombieType::ZombieFlag), (22 + 85, 86));
-    assert_eq!(zombie_position(ZombieType::ZombieSnorkel), (22 + 85, 86 + 2 * 80));
+    assert_eq!(
+        zombie_position(ZombieType::ZombieSnorkel),
+        (22 + 85, 86 + 2 * 80)
+    );
     // the boss window sits alone at the bottom
     assert_eq!(zombie_position(ZombieType::ZombieBoss), (192, 486));
 }
@@ -148,19 +150,40 @@ fn zombie_is_shown_follows_the_debut_level_rule() {
     // ref: ZombieIsShown 572-582
     let mut app = FakeApp::new();
     app.level = 10;
-    assert!(zombie_is_shown(&app, ZombieType::ZombieNormal), "debut 1 <= 10");
-    assert!(zombie_is_shown(&app, ZombieType::ZombiePail), "debut 8 <= 10");
-    assert!(!zombie_is_shown(&app, ZombieType::ZombieNewspaper), "debut 11 > 10");
-    assert!(!zombie_is_shown(&app, ZombieType::ZombieBoss), "debut 50 > 10");
+    assert!(
+        zombie_is_shown(&app, ZombieType::ZombieNormal),
+        "debut 1 <= 10"
+    );
+    assert!(
+        zombie_is_shown(&app, ZombieType::ZombiePail),
+        "debut 8 <= 10"
+    );
+    assert!(
+        !zombie_is_shown(&app, ZombieType::ZombieNewspaper),
+        "debut 11 > 10"
+    );
+    assert!(
+        !zombie_is_shown(&app, ZombieType::ZombieBoss),
+        "debut 50 > 10"
+    );
 
     // spawn-only zombie at exactly its debut level: hidden until defeated
     app.level = 48;
-    assert!(!zombie_is_shown(&app, ZombieType::ZombieImp), "imp is spawn-only");
+    assert!(
+        !zombie_is_shown(&app, ZombieType::ZombieImp),
+        "imp is spawn-only"
+    );
     app.defeats.player_defeated_zombie(ZombieType::ZombieImp);
-    assert!(zombie_is_shown(&app, ZombieType::ZombieImp), "defeated once -> shown");
+    assert!(
+        zombie_is_shown(&app, ZombieType::ZombieImp),
+        "defeated once -> shown"
+    );
 
     // non-spawn-only zombie at exactly its debut level shows immediately
-    assert!(zombie_is_shown(&app, ZombieType::ZombieGargantuar), "debut 48 == 48");
+    assert!(
+        zombie_is_shown(&app, ZombieType::ZombieGargantuar),
+        "debut 48 == 48"
+    );
 }
 
 #[test]
@@ -173,16 +196,25 @@ fn finished_adventure_shows_everything_except_yeti_gates() {
         ZombieType::ZombieBoss,
         ZombieType::ZombieBungee,
     ] {
-        assert!(zombie_is_shown(&app, zombie), "{zombie:?} shown after finishing");
+        assert!(
+            zombie_is_shown(&app, zombie),
+            "{zombie:?} shown after finishing"
+        );
     }
     // the yeti: finished once shows the silhouette (557-558: finished OR
     // level > 40), even though it cannot spawn yet
     app.level = 20;
-    assert!(zombie_is_shown(&app, ZombieType::ZombieYeti), "silhouette after finishing");
+    assert!(
+        zombie_is_shown(&app, ZombieType::ZombieYeti),
+        "silhouette after finishing"
+    );
     assert_eq!(zombie_card_title(&app, ZombieType::ZombieYeti), "???");
     // unfinished and below the debut: truly hidden
     app.finished_adventure = 0;
-    assert!(!zombie_is_shown(&app, ZombieType::ZombieYeti), "hidden before any reveal rule");
+    assert!(
+        !zombie_is_shown(&app, ZombieType::ZombieYeti),
+        "hidden before any reveal rule"
+    );
 }
 
 #[test]
@@ -190,8 +222,15 @@ fn yeti_silhouette_and_spawn_rules() {
     // ref: ZombieHasSilhouette 551-559 + CanSpawnYetis 2414-2418
     let mut app = FakeApp::new();
     app.level = 41; // past the yeti's debut 40, first playthrough
-    assert!(zombie_is_shown(&app, ZombieType::ZombieYeti), "shown as a silhouette");
-    assert_eq!(zombie_card_title(&app, ZombieType::ZombieYeti), "???", "silhouette hides the name");
+    assert!(
+        zombie_is_shown(&app, ZombieType::ZombieYeti),
+        "shown as a silhouette"
+    );
+    assert_eq!(
+        zombie_card_title(&app, ZombieType::ZombieYeti),
+        "???",
+        "silhouette hides the name"
+    );
 
     // second playthrough spawns yetis: full reveal
     app.finished_adventure = 2;
@@ -205,8 +244,14 @@ fn trial_hides_everything_past_the_snorkel() {
     // ref: 563-565
     let mut app = FakeApp::new();
     app.trial_locked = true;
-    assert!(zombie_is_shown(&app, ZombieType::ZombieSnorkel), "debut 23 <= 50 and <= snorkel cap");
-    assert!(!zombie_is_shown(&app, ZombieType::ZombieZamboni), "debut 26 past the trial cap");
+    assert!(
+        zombie_is_shown(&app, ZombieType::ZombieSnorkel),
+        "debut 23 <= 50 and <= snorkel cap"
+    );
+    assert!(
+        !zombie_is_shown(&app, ZombieType::ZombieZamboni),
+        "debut 26 past the trial cap"
+    );
 }
 
 #[test]
@@ -231,11 +276,17 @@ fn zombie_description_gating() {
         ZombieDescription::NotEncounteredYet
     );
     app.defeats.player_defeated_zombie(ZombieType::ZombieDoor);
-    assert_eq!(zombie_description_kind(&app, ZombieType::ZombieDoor), ZombieDescription::Body);
+    assert_eq!(
+        zombie_description_kind(&app, ZombieType::ZombieDoor),
+        ZombieDescription::Body
+    );
 
     // finishing shows every description
     app.finished_adventure = 1;
-    assert_eq!(zombie_description_kind(&app, ZombieType::ZombieNewspaper), ZombieDescription::Body);
+    assert_eq!(
+        zombie_description_kind(&app, ZombieType::ZombieNewspaper),
+        ZombieDescription::Body
+    );
 
     // yeti: no description until it can spawn, then always from run 3
     app.finished_adventure = 0;
@@ -246,7 +297,10 @@ fn zombie_description_gating() {
     );
     app.can_spawn_yetis = true;
     app.finished_adventure = 2;
-    assert_eq!(zombie_description_kind(&app, ZombieType::ZombieYeti), ZombieDescription::Body);
+    assert_eq!(
+        zombie_description_kind(&app, ZombieType::ZombieYeti),
+        ZombieDescription::Body
+    );
 }
 
 // =====================================================================
@@ -286,7 +340,10 @@ fn mouse_down_selects_a_plant_thumbnail() {
 
     let (px, py) = seed_position(SeedType::SeedPeashooter);
     let result = d.mouse_down(&app, px + 5, py + 5);
-    assert_eq!(result, AlmanacMouseDown::PlantSelected(SeedType::SeedPeashooter));
+    assert_eq!(
+        result,
+        AlmanacMouseDown::PlantSelected(SeedType::SeedPeashooter)
+    );
     assert_eq!(d.selected_seed, SeedType::SeedPeashooter);
 }
 
@@ -300,7 +357,11 @@ fn mouse_down_on_the_same_seed_is_a_no_op() {
 
     let (px, py) = seed_position(SeedType::SeedPeashooter);
     let result = d.mouse_down(&app, px + 5, py + 5);
-    assert_eq!(result, AlmanacMouseDown::Ignored, "same seed: only the generic click");
+    assert_eq!(
+        result,
+        AlmanacMouseDown::Ignored,
+        "same seed: only the generic click"
+    );
 }
 
 #[test]
@@ -338,8 +399,16 @@ fn escape_goes_back_on_sub_pages_and_closes_from_the_index() {
     let mut d = AlmanacDialog::new();
     d.set_page(AlmanacPage::AlmanacPagePlants);
     assert_eq!(d.key_down(0x1B), AlmanacMouseUp::None);
-    assert_eq!(d.open_page, AlmanacPage::AlmanacPageIndex, "ESC returns to the index");
-    assert_eq!(d.key_down(0x1B), AlmanacMouseUp::Close, "ESC on the index closes");
+    assert_eq!(
+        d.open_page,
+        AlmanacPage::AlmanacPageIndex,
+        "ESC returns to the index"
+    );
+    assert_eq!(
+        d.key_down(0x1B),
+        AlmanacMouseUp::Close,
+        "ESC on the index closes"
+    );
 }
 
 #[test]
@@ -349,10 +418,19 @@ fn zombie_windows_list_blank_state() {
     app.level = 10;
     let windows = zombie_windows(&app);
     assert_eq!(windows.len(), NUM_ALMANAC_ZOMBIES as usize);
-    let normal = windows.iter().find(|(z, _)| *z == ZombieType::ZombieNormal).unwrap();
+    let normal = windows
+        .iter()
+        .find(|(z, _)| *z == ZombieType::ZombieNormal)
+        .unwrap();
     assert!(normal.1);
-    let snorkel = windows.iter().find(|(z, _)| *z == ZombieType::ZombieSnorkel).unwrap();
-    assert!(!snorkel.1, "level 10 has not reached the snorkel's debut 23");
+    let snorkel = windows
+        .iter()
+        .find(|(z, _)| *z == ZombieType::ZombieSnorkel)
+        .unwrap();
+    assert!(
+        !snorkel.1,
+        "level 10 has not reached the snorkel's debut 23"
+    );
 }
 
 #[test]

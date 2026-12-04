@@ -122,9 +122,15 @@ pub struct Reanimation {
 /// 3x3 row-major matrix. // ref: SexyMatrix3 layout (m00..m22)
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Matrix3 {
-    pub m00: f32, pub m01: f32, pub m02: f32,
-    pub m10: f32, pub m11: f32, pub m12: f32,
-    pub m20: f32, pub m21: f32, pub m22: f32,
+    pub m00: f32,
+    pub m01: f32,
+    pub m02: f32,
+    pub m10: f32,
+    pub m11: f32,
+    pub m12: f32,
+    pub m20: f32,
+    pub m21: f32,
+    pub m22: f32,
 }
 
 impl Default for Matrix3 {
@@ -136,9 +142,15 @@ impl Default for Matrix3 {
 impl Matrix3 {
     pub fn identity() -> Self {
         Self {
-            m00: 1.0, m01: 0.0, m02: 0.0,
-            m10: 0.0, m11: 1.0, m12: 0.0,
-            m20: 0.0, m21: 0.0, m22: 1.0,
+            m00: 1.0,
+            m01: 0.0,
+            m02: 0.0,
+            m10: 0.0,
+            m11: 1.0,
+            m12: 0.0,
+            m20: 0.0,
+            m21: 0.0,
+            m22: 1.0,
         }
     }
 
@@ -200,7 +212,11 @@ fn float_lerp(start: f32, end: f32, factor: f32) -> f32 {
 
 // ref: FloatRoundToInt (PvzpCommon.h:178) — C-style round half away from zero
 pub fn float_round_to_int(v: f32) -> i32 {
-    if v > 0.0 { (v + 0.5) as i32 } else { (v - 0.5) as i32 }
+    if v > 0.0 {
+        (v + 0.5) as i32
+    } else {
+        (v - 0.5) as i32
+    }
 }
 
 impl Reanimation {
@@ -245,7 +261,11 @@ impl Reanimation {
                 | ReanimLoopType::LoopFullLastFrame
                 | ReanimLoopType::PlayOnceFullLastFrameAndHold
         );
-        let frame_count = if full_last { self.frame_count } else { self.frame_count - 1 };
+        let frame_count = if full_last {
+            self.frame_count
+        } else {
+            self.frame_count - 1
+        };
         let anim_position = self.frame_start as f32 + self.anim_time * frame_count as f32;
         let anim_frame_before = anim_position.floor();
         let fraction = anim_position - anim_frame_before;
@@ -253,7 +273,11 @@ impl Reanimation {
         if before >= self.frame_start + self.frame_count - 1 {
             before = self.frame_start + self.frame_count - 1;
             let after = before;
-            return FrameTime { fraction, frame_before: before, frame_after: after };
+            return FrameTime {
+                fraction,
+                frame_before: before,
+                frame_after: after,
+            };
         }
         FrameTime {
             fraction,
@@ -391,8 +415,7 @@ impl Reanimation {
                         self.dead = true;
                     }
                 }
-                ReanimLoopType::PlayOnceAndHold
-                | ReanimLoopType::PlayOnceFullLastFrameAndHold => {
+                ReanimLoopType::PlayOnceAndHold | ReanimLoopType::PlayOnceFullLastFrameAndHold => {
                     if self.anim_time >= 1.0 {
                         self.loop_count = 1;
                         self.anim_time = 1.0;
@@ -414,8 +437,7 @@ impl Reanimation {
                         self.dead = true;
                     }
                 }
-                ReanimLoopType::PlayOnceAndHold
-                | ReanimLoopType::PlayOnceFullLastFrameAndHold => {
+                ReanimLoopType::PlayOnceAndHold | ReanimLoopType::PlayOnceFullLastFrameAndHold => {
                     if self.anim_time < 0.0 {
                         self.loop_count = 1;
                         self.anim_time = 0.0;
@@ -443,7 +465,12 @@ impl Reanimation {
                 break;
             }
         }
-        for (j, t) in track.transforms.iter().enumerate().skip(frame_start as usize) {
+        for (j, t) in track
+            .transforms
+            .iter()
+            .enumerate()
+            .skip(frame_start as usize)
+        {
             if t.frame >= 0.0 {
                 frame_count = j as i32 - frame_start + 1;
             }
@@ -471,7 +498,13 @@ impl Reanimation {
     }
 
     /// ref: PlayReanim (Reanimator.cpp:1308-1318)
-    pub fn play_reanim(&mut self, track_name: &str, loop_type: ReanimLoopType, blend_time: i32, anim_rate: f32) {
+    pub fn play_reanim(
+        &mut self,
+        track_name: &str,
+        loop_type: ReanimLoopType,
+        blend_time: i32,
+        anim_rate: f32,
+    ) {
         if blend_time > 0 {
             self.start_blend(blend_time);
         }
@@ -572,7 +605,16 @@ fn component_multiply(a: f32, b: f32) -> f32 {
 
 /// ref: ColorsMultiply (PvzpCommon.cpp:994-1002).
 #[allow(clippy::too_many_arguments)] // mirrors ColorsMultiply's eight components
-fn multiply_colors(ar: f32, ag: f32, ab: f32, aa: f32, br: f32, bg: f32, bb: f32, ba: f32) -> [f32; 4] {
+fn multiply_colors(
+    ar: f32,
+    ag: f32,
+    ab: f32,
+    aa: f32,
+    br: f32,
+    bg: f32,
+    bb: f32,
+    ba: f32,
+) -> [f32; 4] {
     [
         component_multiply(ar, br),
         component_multiply(ag, bg),
@@ -644,8 +686,9 @@ impl Reanimation {
             // no image at all. The C++ reaches that branch when the frame has
             // neither image nor text and the track is named "fullscreen"
             // (frame -1 means "no image") // ref: DrawTrack 747-752 / 818-824
-            let is_fullscreen =
-                t.image.is_none() && image_frame < 0 && track.name.eq_ignore_ascii_case("fullscreen");
+            let is_fullscreen = t.image.is_none()
+                && image_frame < 0
+                && track.name.eq_ignore_ascii_case("fullscreen");
 
             if image_frame < 0 && !is_fullscreen {
                 continue; // no image to draw
@@ -662,8 +705,18 @@ impl Reanimation {
 
             // ref: 655-659 -- aColor = track_color * color_override (unless the
             // track ignores the override)
-            let (tr, tg, tb, ta) = (inst.track_color[0], inst.track_color[1], inst.track_color[2], inst.track_color[3]);
-            let (or_, og, ob, oa) = (self.color_override[0], self.color_override[1], self.color_override[2], self.color_override[3]);
+            let (tr, tg, tb, ta) = (
+                inst.track_color[0],
+                inst.track_color[1],
+                inst.track_color[2],
+                inst.track_color[3],
+            );
+            let (or_, og, ob, oa) = (
+                self.color_override[0],
+                self.color_override[1],
+                self.color_override[2],
+                self.color_override[3],
+            );
             let color = if inst.ignore_color_override {
                 [tr, tg, tb, ta]
             } else {
@@ -677,10 +730,7 @@ impl Reanimation {
             let tint = [color[0], color[1], color[2]];
 
             // the image override replaces the transform image // ref: 705-709/715-718
-            let image = inst
-                .image_override
-                .clone()
-                .or_else(|| t.image.clone());
+            let image = inst.image_override.clone().or_else(|| t.image.clone());
 
             if is_fullscreen {
                 // ref: 818-824 -- FillRect with the composed colour
@@ -715,7 +765,12 @@ impl Reanimation {
             // ref: 772-775 / 797-799 -- additive second pass, unless this track
             // ignores it
             if self.enable_extra_additive_draw && !inst.ignore_extra_additive_color {
-                let (er, eg, eb, ea) = (self.extra_additive_color[0], self.extra_additive_color[1], self.extra_additive_color[2], self.extra_additive_color[3]);
+                let (er, eg, eb, ea) = (
+                    self.extra_additive_color[0],
+                    self.extra_additive_color[1],
+                    self.extra_additive_color[2],
+                    self.extra_additive_color[3],
+                );
                 // ref: 675 -- alpha *= image alpha (component multiply)
                 let pass_alpha = component_multiply(ea, image_alpha);
                 out.push(DrawCommand {
@@ -734,7 +789,12 @@ impl Reanimation {
             // ref: 776-780 / 801-805 -- overlay second pass: the white version
             // of the image multiplied by the overlay colour
             if self.enable_extra_overlay_draw {
-                let (vr, vg, vb, va) = (self.extra_overlay_color[0], self.extra_overlay_color[1], self.extra_overlay_color[2], self.extra_overlay_color[3]);
+                let (vr, vg, vb, va) = (
+                    self.extra_overlay_color[0],
+                    self.extra_overlay_color[1],
+                    self.extra_overlay_color[2],
+                    self.extra_overlay_color[3],
+                );
                 let pass_alpha = component_multiply(va, image_alpha);
                 out.push(DrawCommand {
                     track_index: idx,
@@ -828,7 +888,11 @@ mod tests {
 
     #[test]
     fn matrix_from_transform_identity_and_rotation() {
-        let t = ReanimTransform { trans_x: 5.0, trans_y: 7.0, ..Default::default() };
+        let t = ReanimTransform {
+            trans_x: 5.0,
+            trans_y: 7.0,
+            ..Default::default()
+        };
         // note: Default leaves placeholder values; fill them explicitly
         let t = ReanimTransform {
             scale_x: 1.0,
@@ -843,10 +907,23 @@ mod tests {
 
         // skew_y = 90° rotates +x into +y
         // skew_y = 90 rotates the +y basis axis (C++ uses -DEG_TO_RAD)
-        let t2 = ReanimTransform { scale_x: 1.0, scale_y: 1.0, skew_x: 0.0, skew_y: 90.0, trans_x: 0.0, trans_y: 0.0, ..Default::default() };
+        let t2 = ReanimTransform {
+            scale_x: 1.0,
+            scale_y: 1.0,
+            skew_x: 0.0,
+            skew_y: 90.0,
+            trans_x: 0.0,
+            trans_y: 0.0,
+            ..Default::default()
+        };
         let m2 = Reanimation::matrix_from_transform(&t2);
         let (x, y) = m2.apply(0.0, 1.0);
-        assert!((x + 1.0).abs() < 1e-5 && y.abs() < 1e-5, "got ({}, {})", x, y);
+        assert!(
+            (x + 1.0).abs() < 1e-5 && y.abs() < 1e-5,
+            "got ({}, {})",
+            x,
+            y
+        );
     }
 
     #[test]
@@ -924,9 +1001,15 @@ mod tests {
         assert!(!cmds[0].whiten);
         assert_eq!(cmds[1].draw_mode, DrawPass::Additive);
         assert_eq!(cmds[1].tint, [1.0, 0.5, 0.0]);
-        assert!((cmds[1].alpha - 0.8).abs() < 1e-5, "additive alpha = extra alpha * image alpha");
+        assert!(
+            (cmds[1].alpha - 0.8).abs() < 1e-5,
+            "additive alpha = extra alpha * image alpha"
+        );
         assert_eq!(cmds[2].draw_mode, DrawPass::Normal);
-        assert!(cmds[2].whiten, "the overlay pass samples the whitened image");
+        assert!(
+            cmds[2].whiten,
+            "the overlay pass samples the whitened image"
+        );
         assert_eq!(cmds[2].tint, [0.2, 0.4, 0.6]);
 
         // the track can opt out of the additive pass only // ref: 772
@@ -947,7 +1030,10 @@ mod tests {
         r.track_instances[0].track_color = [0.5, 1.0, 0.5, 1.0];
         let cmds = r.draw_commands(RENDER_GROUP_NORMAL);
         assert_eq!(cmds[0].tint, [0.5, 0.0, 0.25]);
-        assert!((cmds[0].alpha - 0.5).abs() < 1e-5, "image alpha = transform alpha * colour alpha");
+        assert!(
+            (cmds[0].alpha - 0.5).abs() < 1e-5,
+            "image alpha = transform alpha * colour alpha"
+        );
 
         // ignore_color_override keeps the track colour // ref: 656
         r.track_instances[0].ignore_color_override = true;

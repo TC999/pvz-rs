@@ -35,16 +35,32 @@ impl OptionsLayout {
     }
 
     fn music_offset(&self) -> i32 {
-        if self.from_game_selector { 5 } else { 0 }
+        if self.from_game_selector {
+            5
+        } else {
+            0
+        }
     }
     fn sfx_offset(&self) -> i32 {
-        if self.from_game_selector { 10 } else { 0 }
+        if self.from_game_selector {
+            10
+        } else {
+            0
+        }
     }
     fn accel_offset(&self) -> i32 {
-        if self.from_game_selector { 15 } else { 0 }
+        if self.from_game_selector {
+            15
+        } else {
+            0
+        }
     }
     fn fullscreen_offset(&self) -> i32 {
-        if self.from_game_selector { 20 } else { 0 }
+        if self.from_game_selector {
+            20
+        } else {
+            0
+        }
     }
 }
 
@@ -68,26 +84,61 @@ pub fn draw_options(
     // ref: 195 -- Music, right-aligned at the slider labels column
     let label = "Music";
     let w = canvas.text_width(label);
-    canvas.draw_text(label, SLIDER_LABELS_X - w, 140 + layout.music_offset(), LABEL_COLOR);
+    canvas.draw_text(
+        label,
+        SLIDER_LABELS_X - w,
+        140 + layout.music_offset(),
+        LABEL_COLOR,
+    );
     // ref: 196 -- Sound FX
     let label = "Sound FX";
     let w = canvas.text_width(label);
-    canvas.draw_text(label, SLIDER_LABELS_X - w, 167 + layout.sfx_offset(), LABEL_COLOR);
+    canvas.draw_text(
+        label,
+        SLIDER_LABELS_X - w,
+        167 + layout.sfx_offset(),
+        LABEL_COLOR,
+    );
     // ref: 197 -- 3D Acceleration
     let label = "3D Acceleration";
     let w = canvas.text_width(label);
-    canvas.draw_text(label, CHECKBOX_LABELS_X - w, 197 + layout.accel_offset(), LABEL_COLOR);
+    canvas.draw_text(
+        label,
+        CHECKBOX_LABELS_X - w,
+        197 + layout.accel_offset(),
+        LABEL_COLOR,
+    );
     // ref: 198 -- Full Screen
     let label = "Full Screen";
     let w = canvas.text_width(label);
-    canvas.draw_text(label, CHECKBOX_LABELS_X - w, 229 + layout.fullscreen_offset(), LABEL_COLOR);
+    canvas.draw_text(
+        label,
+        CHECKBOX_LABELS_X - w,
+        229 + layout.fullscreen_offset(),
+        LABEL_COLOR,
+    );
     canvas.set_font(None);
 
     // the slider tracks + checkbox boxes: Sexy controls the C++ adds as
     // widgets; the port paints their geometry in place
-    draw_slider(canvas, SLIDER_LABELS_X + 10, 146 + layout.music_offset(), music_volume);
-    draw_slider(canvas, SLIDER_LABELS_X + 10, 173 + layout.sfx_offset(), sfx_volume);
-    draw_checkbox(canvas, CHECKBOX_LABELS_X + 10, 201 + layout.accel_offset(), true);
+    draw_slider(
+        canvas,
+        SLIDER_LABELS_X + 10,
+        146 + layout.music_offset(),
+        music_volume,
+    );
+    draw_slider(
+        canvas,
+        SLIDER_LABELS_X + 10,
+        173 + layout.sfx_offset(),
+        sfx_volume,
+    );
+    draw_checkbox(
+        canvas,
+        CHECKBOX_LABELS_X + 10,
+        201 + layout.accel_offset(),
+        true,
+    );
     draw_checkbox(
         canvas,
         CHECKBOX_LABELS_X + 10,
@@ -99,10 +150,7 @@ pub fn draw_options(
 /// One slider track with its thumb at `value` (0..1).
 fn draw_slider(canvas: &mut dyn Canvas, x: i32, y: i32, value: f64) {
     // track
-    canvas.fill_rect(
-        Rect::new(x, y + 6, 180, 6),
-        0xFF_2E_30_48,
-    );
+    canvas.fill_rect(Rect::new(x, y + 6, 180, 6), 0xFF_2E_30_48);
     // thumb
     let thumb_x = x + ((value.clamp(0.0, 1.0) * 172.0) as i32);
     canvas.fill_rect(Rect::new(thumb_x, y, 8, 18), 0xFF_6B_6D_91);
@@ -148,12 +196,23 @@ mod tests {
         let layout = OptionsLayout::new(true);
         let mut rec = Recorder::default();
         draw_options(&mut rec, &layout, 0.85, 0.85, true, true);
-        assert!(rec.images.contains(&(IMAGE_OPTIONS_MENUBACK.to_string(), 0, 0)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_OPTIONS_MENUBACK.to_string(), 0, 0)));
         // the four labels, right-aligned
         assert!(rec.texts.iter().any(|(t, _, y)| t == "Music" && *y == 145));
-        assert!(rec.texts.iter().any(|(t, _, y)| t == "Sound FX" && *y == 177));
-        assert!(rec.texts.iter().any(|(t, _, y)| t == "3D Acceleration" && *y == 212));
-        assert!(rec.texts.iter().any(|(t, _, y)| t == "Full Screen" && *y == 249));
+        assert!(rec
+            .texts
+            .iter()
+            .any(|(t, _, y)| t == "Sound FX" && *y == 177));
+        assert!(rec
+            .texts
+            .iter()
+            .any(|(t, _, y)| t == "3D Acceleration" && *y == 212));
+        assert!(rec
+            .texts
+            .iter()
+            .any(|(t, _, y)| t == "Full Screen" && *y == 249));
     }
 
     #[test]

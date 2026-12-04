@@ -68,7 +68,9 @@ pub struct ImageFontDef {
 impl ImageFontDef {
     /// First layer lookup by name (case-insensitive).
     pub fn layer(&self, name: &str) -> Option<&FontLayer> {
-        self.layers.iter().find(|l| l.name.eq_ignore_ascii_case(name))
+        self.layers
+            .iter()
+            .find(|l| l.name.eq_ignore_ascii_case(name))
     }
 
     /// ref: _Font::StringWidth — sum of char widths over all layers uses the
@@ -133,7 +135,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, FontParseError> {
             }
             toks.push(Tok::Char(b[start..i].iter().collect()));
             i += 1; // closing quote
-            // a stray empty literal '' means the quote char itself
+                    // a stray empty literal '' means the quote char itself
             let last = toks.len().checked_sub(1);
             if quote == '\'' {
                 if let Some(li) = last {
@@ -149,10 +151,14 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, FontParseError> {
                 i += 1;
             }
             let s: String = b[start..i].iter().collect();
-            toks.push(Tok::Int(s.parse().map_err(|_| FontParseError::BadToken(s.clone()))?));
+            toks.push(Tok::Int(
+                s.parse().map_err(|_| FontParseError::BadToken(s.clone()))?,
+            ));
         } else {
             let start = i;
-            while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_' || b[i] == '.' || b[i] == '!') {
+            while i < b.len()
+                && (b[i].is_alphanumeric() || b[i] == '_' || b[i] == '.' || b[i] == '!')
+            {
                 i += 1;
             }
             if start == i {
@@ -319,8 +325,14 @@ fn vals_to_int_pairs(label: &str, vals: &[Val]) -> Result<Vec<[i32; 2]>, FontPar
     vals.iter()
         .map(|v| match v {
             Val::List(inner) if inner.len() == 2 => {
-                let a = match inner[0] { Val::Int(a) => a, _ => return Err(FontParseError::BadToken(label.into())) };
-                let b = match inner[1] { Val::Int(b) => b, _ => return Err(FontParseError::BadToken(label.into())) };
+                let a = match inner[0] {
+                    Val::Int(a) => a,
+                    _ => return Err(FontParseError::BadToken(label.into())),
+                };
+                let b = match inner[1] {
+                    Val::Int(b) => b,
+                    _ => return Err(FontParseError::BadToken(label.into())),
+                };
                 Ok([a, b])
             }
             _ => Err(FontParseError::BadToken(label.to_string())),
@@ -334,7 +346,10 @@ fn vals_to_int_quads(label: &str, vals: &[Val]) -> Result<Vec<[i32; 4]>, FontPar
             Val::List(inner) if inner.len() == 4 => {
                 let mut q = [0i32; 4];
                 for (k, item) in inner.iter().enumerate() {
-                    q[k] = match item { Val::Int(a) => *a, _ => return Err(FontParseError::BadToken(label.into())) };
+                    q[k] = match item {
+                        Val::Int(a) => *a,
+                        _ => return Err(FontParseError::BadToken(label.into())),
+                    };
                 }
                 Ok(q)
             }
@@ -346,7 +361,11 @@ fn vals_to_int_quads(label: &str, vals: &[Val]) -> Result<Vec<[i32; 4]>, FontPar
 /// Parse a font definition from its text form.
 pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
     let toks = tokenize(src)?;
-    let mut p = Parser { toks: &toks, pos: 0, defines: HashMap::new() };
+    let mut p = Parser {
+        toks: &toks,
+        pos: 0,
+        defines: HashMap::new(),
+    };
 
     let mut font = ImageFontDef::default();
     // index of the active layer for Layer* commands
@@ -400,7 +419,11 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                 let img = match p.next() {
                     Some(Tok::Word(w)) => w,
                     Some(Tok::Char(c)) => c,
-                    _ => return Err(FontParseError::BadToken("LayerSetImage needs an image".into())),
+                    _ => {
+                        return Err(FontParseError::BadToken(
+                            "LayerSetImage needs an image".into(),
+                        ))
+                    }
                 };
                 p.next(); // ';'
                 if let Some(li) = cur_layer {
@@ -448,8 +471,14 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                 let chars = p.parse_arg(0)?.unwrap_or(Val::List(Vec::new()));
                 let widths = p.parse_arg(0)?.unwrap_or(Val::List(Vec::new()));
                 p.skip_semi();
-                let chars = match chars { Val::List(v) => v, v => vec![v] };
-                let widths = match widths { Val::List(v) => v, v => vec![v] };
+                let chars = match chars {
+                    Val::List(v) => v,
+                    v => vec![v],
+                };
+                let widths = match widths {
+                    Val::List(v) => v,
+                    v => vec![v],
+                };
                 let chars = vals_to_strs("LayerSetCharWidths chars", &chars)?;
                 let widths = vals_to_ints("LayerSetCharWidths widths", &widths)?;
                 if chars.len() != widths.len() {
@@ -458,11 +487,7 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                 if let Some(li) = cur_layer {
                     for (c, w) in chars.iter().zip(widths.iter()) {
                         if let Some(ch) = c.chars().next() {
-                            font.layers[li]
-                                .chars
-                                .entry(ch)
-                                .or_default()
-                                .width = *w;
+                            font.layers[li].chars.entry(ch).or_default().width = *w;
                         }
                     }
                 }
@@ -472,8 +497,14 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                 let chars = p.parse_arg(0)?.unwrap_or(Val::List(Vec::new()));
                 let rects = p.parse_arg(0)?.unwrap_or(Val::List(Vec::new()));
                 p.skip_semi();
-                let chars = match chars { Val::List(v) => v, v => vec![v] };
-                let rects = match rects { Val::List(v) => v, v => vec![v] };
+                let chars = match chars {
+                    Val::List(v) => v,
+                    v => vec![v],
+                };
+                let rects = match rects {
+                    Val::List(v) => v,
+                    v => vec![v],
+                };
                 let rects = vals_to_int_quads("LayerSetImageMap rects", &rects)?;
                 if chars.len() != rects.len() {
                     return Err(FontParseError::SizeMismatch("LayerSetImageMap".into()));
@@ -482,7 +513,9 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                     let mut default_height = 0;
                     for (c, r) in chars.iter().zip(rects.iter()) {
                         if let Some(name) = val_to_str(c) {
-                            let Some(ch) = name.chars().next() else { continue };
+                            let Some(ch) = name.chars().next() else {
+                                continue;
+                            };
                             let cd = font.layers[li].chars.entry(ch).or_default();
                             cd.image_rect = Some(*r);
                             default_height = default_height.max(r[3] + cd.offset[1]);
@@ -496,8 +529,14 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                 let chars = p.parse_arg(0)?.unwrap_or(Val::List(Vec::new()));
                 let offsets = p.parse_arg(0)?.unwrap_or(Val::List(Vec::new()));
                 p.skip_semi();
-                let chars = match chars { Val::List(v) => v, v => vec![v] };
-                let offsets = match offsets { Val::List(v) => v, v => vec![v] };
+                let chars = match chars {
+                    Val::List(v) => v,
+                    v => vec![v],
+                };
+                let offsets = match offsets {
+                    Val::List(v) => v,
+                    v => vec![v],
+                };
                 let offsets = vals_to_int_pairs("LayerSetCharOffsets offsets", &offsets)?;
                 if chars.len() != offsets.len() {
                     return Err(FontParseError::SizeMismatch("LayerSetCharOffsets".into()));
@@ -505,7 +544,9 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                 if let Some(li) = cur_layer {
                     for (c, o) in chars.iter().zip(offsets.iter()) {
                         if let Some(name) = val_to_str(c) {
-                            let Some(ch) = name.chars().next() else { continue };
+                            let Some(ch) = name.chars().next() else {
+                                continue;
+                            };
                             let cd = font.layers[li].chars.entry(ch).or_default();
                             cd.offset = *o;
                             // ref: LayerSetImageMap recompute of default_height
@@ -614,7 +655,8 @@ SetDefaultPointSize  16;"#;
 
     #[test]
     fn unknown_command_skipped() {
-        let src = "CreateLayer Main;LayerSetAscent Main 5;SomeUnknownCmd 1 2 3;LayerSetPointSize Main 8;";
+        let src =
+            "CreateLayer Main;LayerSetAscent Main 5;SomeUnknownCmd 1 2 3;LayerSetPointSize Main 8;";
         let f = parse_font(src).unwrap();
         let m = f.layer("Main").unwrap();
         assert_eq!(m.ascent, 5);

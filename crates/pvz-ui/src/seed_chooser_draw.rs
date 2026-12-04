@@ -143,39 +143,105 @@ mod tests {
         use crate::seed_chooser::ChooserContext;
         use pvz_core::enums::ZombieType;
         impl ChooserContext for Ctx {
-            fn has_seed_type(&self, _s: SeedType) -> bool { false }
-            fn seeds_available(&self) -> i32 { 6 }
-            fn num_packets(&self) -> i32 { 0 }
-            fn packet_position_x(&self, _i: i32) -> i32 { 0 }
-            fn bank_origin(&self) -> (i32, i32) { (0, 0) }
-            fn screen_origin(&self) -> (i32, i32) { (0, 0) }
-            fn seed_not_recommended_for_level(&self, _s: SeedType) -> u32 { 0 }
-            fn zombie_allowed(&self, _z: ZombieType) -> bool { false }
-            fn stage_has_fog(&self) -> bool { false }
-            fn stage_has_roof(&self) -> bool { false }
-            fn stage_has_pool(&self) -> bool { false }
-            fn level(&self) -> i32 { 1 }
-            fn level_rand_seed(&self) -> i32 { 0 }
-            fn num_waves(&self) -> i32 { 0 }
-            fn zombie_in_wave(&self, _w: i32, _i: i32) -> Option<ZombieType> { None }
-            fn fly_protection_planted(&self) -> bool { false }
-            fn is_survival_repick(&self) -> bool { false }
-            fn is_seed_choosing(&self) -> bool { false }
-            fn purchase(&self, _i: usize) -> u32 { 0 }
-            fn has_finished_adventure(&self) -> bool { false }
-            fn is_first_time_adventure_mode(&self) -> bool { true }
-            fn can_show_almanac(&self) -> bool { true }
-            fn can_show_store(&self) -> bool { true }
-            fn cheat_keys(&self) -> bool { false }
-            fn app_width(&self) -> i32 { 800 }
-            fn packet_info(&self, _i: i32) -> Option<(SeedType, bool, i32)> { None }
-            fn rand_below(&mut self, _b: i32) -> i32 { 0 }
-            fn game_mode(&self) -> pvz_core::enums::GameMode { pvz_core::enums::GameMode::GamemodeAdventure }
-            fn is_adventure_mode(&self) -> bool { true }
-            fn is_trial_stage_locked(&self) -> bool { false }
-            fn is_survival_mode(&self) -> bool { false }
-            fn choose_seeds_on_current_level(&self) -> bool { true }
-            fn is_before_preloading(&self) -> bool { false }
+            fn has_seed_type(&self, _s: SeedType) -> bool {
+                false
+            }
+            fn seeds_available(&self) -> i32 {
+                6
+            }
+            fn num_packets(&self) -> i32 {
+                0
+            }
+            fn packet_position_x(&self, _i: i32) -> i32 {
+                0
+            }
+            fn bank_origin(&self) -> (i32, i32) {
+                (0, 0)
+            }
+            fn screen_origin(&self) -> (i32, i32) {
+                (0, 0)
+            }
+            fn seed_not_recommended_for_level(&self, _s: SeedType) -> u32 {
+                0
+            }
+            fn zombie_allowed(&self, _z: ZombieType) -> bool {
+                false
+            }
+            fn stage_has_fog(&self) -> bool {
+                false
+            }
+            fn stage_has_roof(&self) -> bool {
+                false
+            }
+            fn stage_has_pool(&self) -> bool {
+                false
+            }
+            fn level(&self) -> i32 {
+                1
+            }
+            fn level_rand_seed(&self) -> i32 {
+                0
+            }
+            fn num_waves(&self) -> i32 {
+                0
+            }
+            fn zombie_in_wave(&self, _w: i32, _i: i32) -> Option<ZombieType> {
+                None
+            }
+            fn fly_protection_planted(&self) -> bool {
+                false
+            }
+            fn is_survival_repick(&self) -> bool {
+                false
+            }
+            fn is_seed_choosing(&self) -> bool {
+                false
+            }
+            fn purchase(&self, _i: usize) -> u32 {
+                0
+            }
+            fn has_finished_adventure(&self) -> bool {
+                false
+            }
+            fn is_first_time_adventure_mode(&self) -> bool {
+                true
+            }
+            fn can_show_almanac(&self) -> bool {
+                true
+            }
+            fn can_show_store(&self) -> bool {
+                true
+            }
+            fn cheat_keys(&self) -> bool {
+                false
+            }
+            fn app_width(&self) -> i32 {
+                800
+            }
+            fn packet_info(&self, _i: i32) -> Option<(SeedType, bool, i32)> {
+                None
+            }
+            fn rand_below(&mut self, _b: i32) -> i32 {
+                0
+            }
+            fn game_mode(&self) -> pvz_core::enums::GameMode {
+                pvz_core::enums::GameMode::GamemodeAdventure
+            }
+            fn is_adventure_mode(&self) -> bool {
+                true
+            }
+            fn is_trial_stage_locked(&self) -> bool {
+                false
+            }
+            fn is_survival_mode(&self) -> bool {
+                false
+            }
+            fn choose_seeds_on_current_level(&self) -> bool {
+                true
+            }
+            fn is_before_preloading(&self) -> bool {
+                false
+            }
         }
         let mut ctx = Ctx;
         let chooser = SeedChooserScreen::new(&mut ctx);
@@ -185,7 +251,9 @@ mod tests {
         draw_seed_chooser(&mut rec, &chooser, &draws, false);
 
         // the backdrop, the header, and the level-1 silhouettes
-        assert!(rec.images.contains(&(IMAGE_SEEDCHOOSER_BACKGROUND.to_string(), 0, 87)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_SEEDCHOOSER_BACKGROUND.to_string(), 0, 87)));
         assert!(
             rec.images
                 .iter()
@@ -193,7 +261,11 @@ mod tests {
             "no imitater add-on without the seed"
         );
         // the header is centred at 229
-        let header = rec.texts.iter().find(|(t, _, _)| t == CHOOSE_HEADER).unwrap();
+        let header = rec
+            .texts
+            .iter()
+            .find(|(t, _, _)| t == CHOOSE_HEADER)
+            .unwrap();
         assert_eq!(header.1, 229 - CHOOSE_HEADER.chars().count() as i32 * 3);
     }
 }

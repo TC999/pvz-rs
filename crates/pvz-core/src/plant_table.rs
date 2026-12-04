@@ -527,11 +527,7 @@ pub fn plant_def(seed_type: SeedType) -> Option<&'static PlantDefinition> {
 }
 /// ref: Plant::GetCost (Plant.cpp:4974-5035)
 /// `imitater_type` resolves SEED_IMITATER to the mimicked seed's cost.
-pub fn plant_cost(
-    seed_type: SeedType,
-    imitater_type: SeedType,
-    beghouled: bool,
-) -> Option<i32> {
+pub fn plant_cost(seed_type: SeedType, imitater_type: SeedType, beghouled: bool) -> Option<i32> {
     if beghouled {
         // ref: GAMEMODE_CHALLENGE_BEGHOULED(_TWIST) override table
         match seed_type {
@@ -738,8 +734,14 @@ mod tests {
         assert_eq!(plant_def(SeedType::SeedPuffshroom).unwrap().seed_cost, 0);
         assert_eq!(plant_def(SeedType::SeedThreepeater).unwrap().seed_cost, 325);
         // refresh times (centiseconds)
-        assert_eq!(plant_def(SeedType::SeedCherrybomb).unwrap().refresh_time, 5000);
-        assert_eq!(plant_def(SeedType::SeedPeashooter).unwrap().refresh_time, 750);
+        assert_eq!(
+            plant_def(SeedType::SeedCherrybomb).unwrap().refresh_time,
+            5000
+        );
+        assert_eq!(
+            plant_def(SeedType::SeedPeashooter).unwrap().refresh_time,
+            750
+        );
     }
 
     #[test]
@@ -751,34 +753,85 @@ mod tests {
 
     #[test]
     fn beghouled_overrides_costs() {
-        assert_eq!(plant_cost(SeedType::SeedRepeater, SeedType::SeedNone, true), Some(1000));
-        assert_eq!(plant_cost(SeedType::SeedFumeshroom, SeedType::SeedNone, true), Some(500));
-        assert_eq!(plant_cost(SeedType::SeedTallnut, SeedType::SeedNone, true), Some(250));
+        assert_eq!(
+            plant_cost(SeedType::SeedRepeater, SeedType::SeedNone, true),
+            Some(1000)
+        );
+        assert_eq!(
+            plant_cost(SeedType::SeedFumeshroom, SeedType::SeedNone, true),
+            Some(500)
+        );
+        assert_eq!(
+            plant_cost(SeedType::SeedTallnut, SeedType::SeedNone, true),
+            Some(250)
+        );
         // normal path unaffected
-        assert_eq!(plant_cost(SeedType::SeedRepeater, SeedType::SeedNone, false), Some(200));
+        assert_eq!(
+            plant_cost(SeedType::SeedRepeater, SeedType::SeedNone, false),
+            Some(200)
+        );
     }
 
     #[test]
     fn izombie_seed_costs() {
         // ref: the zombie-as-seed table (5004-5020)
-        assert_eq!(plant_cost(SeedType::SeedZombieNormal, SeedType::SeedNone, false), Some(50));
-        assert_eq!(plant_cost(SeedType::SeedZombieFootball, SeedType::SeedNone, false), Some(175));
-        assert_eq!(plant_cost(SeedType::SeedZombieDancer, SeedType::SeedNone, false), Some(350));
+        assert_eq!(
+            plant_cost(SeedType::SeedZombieNormal, SeedType::SeedNone, false),
+            Some(50)
+        );
+        assert_eq!(
+            plant_cost(SeedType::SeedZombieFootball, SeedType::SeedNone, false),
+            Some(175)
+        );
+        assert_eq!(
+            plant_cost(SeedType::SeedZombieDancer, SeedType::SeedNone, false),
+            Some(350)
+        );
     }
 
     #[test]
     fn damage_range_flags_match_cpp() {
         // ref: GetDamageRangeFlags (604-639)
-        assert_eq!(plant_damage_range_flags(SeedType::SeedPeashooter, PlantWeapon::Primary), 1);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedCactus, PlantWeapon::Primary), 2);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedCactus, PlantWeapon::Secondary), 1);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedCherrybomb, PlantWeapon::Primary), 127);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedMelonpult, PlantWeapon::Primary), 13);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedPotatomine, PlantWeapon::Primary), 77);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedPuffshroom, PlantWeapon::Primary), 9);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedCattail, PlantWeapon::Primary), 11);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedTanglekelp, PlantWeapon::Primary), 5);
-        assert_eq!(plant_damage_range_flags(SeedType::SeedGiantWallnut, PlantWeapon::Primary), 17);
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedPeashooter, PlantWeapon::Primary),
+            1
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedCactus, PlantWeapon::Primary),
+            2
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedCactus, PlantWeapon::Secondary),
+            1
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedCherrybomb, PlantWeapon::Primary),
+            127
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedMelonpult, PlantWeapon::Primary),
+            13
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedPotatomine, PlantWeapon::Primary),
+            77
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedPuffshroom, PlantWeapon::Primary),
+            9
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedCattail, PlantWeapon::Primary),
+            11
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedTanglekelp, PlantWeapon::Primary),
+            5
+        );
+        assert_eq!(
+            plant_damage_range_flags(SeedType::SeedGiantWallnut, PlantWeapon::Primary),
+            17
+        );
     }
 
     #[test]
@@ -795,8 +848,17 @@ mod tests {
     #[test]
     fn subclass_split() {
         // shooters vs normal
-        assert_eq!(plant_def(SeedType::SeedPeashooter).unwrap().sub_class, PlantSubClass::Shooter);
-        assert_eq!(plant_def(SeedType::SeedSunflower).unwrap().sub_class, PlantSubClass::Normal);
-        assert_eq!(plant_def(SeedType::SeedSnowpea).unwrap().sub_class, PlantSubClass::Shooter);
+        assert_eq!(
+            plant_def(SeedType::SeedPeashooter).unwrap().sub_class,
+            PlantSubClass::Shooter
+        );
+        assert_eq!(
+            plant_def(SeedType::SeedSunflower).unwrap().sub_class,
+            PlantSubClass::Normal
+        );
+        assert_eq!(
+            plant_def(SeedType::SeedSnowpea).unwrap().sub_class,
+            PlantSubClass::Shooter
+        );
     }
 }

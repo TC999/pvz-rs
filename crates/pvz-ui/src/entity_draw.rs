@@ -132,8 +132,7 @@ pub fn collect_render_items(board: &Board, facts: &RenderFacts) -> Vec<RenderIte
         // ref: 6097-6104 — magnet-shroom draws the items it holds on top
         if matches!(
             plant.seed_type,
-            pvz_core::enums::SeedType::SeedMagnetshroom
-                | pvz_core::enums::SeedType::SeedGoldMagnet
+            pvz_core::enums::SeedType::SeedMagnetshroom | pvz_core::enums::SeedType::SeedGoldMagnet
         ) {
             items.push(RenderItem::new(
                 Board::make_render_order(RenderLayer::RenderLayerTop, 0, -1),
@@ -450,7 +449,11 @@ pub struct EntityPlacement {
 /// Returns `None` for the items the port does not draw yet (particles,
 /// cursor preview, UI pseudo-items) so the caller can skip them cleanly.
 /// // ref: the `switch (aRenderItem.mRenderObjectType)` at Board.cpp:6290-6520
-pub fn placement_for(board: &Board, item: &RenderItem, main_counter: i32) -> Option<EntityPlacement> {
+pub fn placement_for(
+    board: &Board,
+    item: &RenderItem,
+    main_counter: i32,
+) -> Option<EntityPlacement> {
     use pvz_core::reanim_defs as rd;
     match item.kind {
         RenderItemKind::Plant => {
@@ -612,9 +615,7 @@ mod tests {
     fn items_sort_back_to_front_by_z() {
         // ref: 6285 std::sort by mZPos
         let mut board = lawn_board();
-        board
-            .add_zombie(zombie(2, 700.0))
-            .expect("zombie slot");
+        board.add_zombie(zombie(2, 700.0)).expect("zombie slot");
         board
             .add_plant(plant(SeedType::SeedPeashooter, 0, 1))
             .expect("plant slot");
@@ -632,11 +633,12 @@ mod tests {
         board
             .add_plant(plant(SeedType::SeedPeashooter, 0, 1))
             .expect("plant slot");
-        board
-            .add_zombie(zombie(3, 700.0))
-            .expect("zombie slot");
+        board.add_zombie(zombie(3, 700.0)).expect("zombie slot");
         let items = collect_render_items(&board, &RenderFacts::default());
-        let plant_at = items.iter().position(|i| i.kind == RenderItemKind::Plant).unwrap();
+        let plant_at = items
+            .iter()
+            .position(|i| i.kind == RenderItemKind::Plant)
+            .unwrap();
         let zombie_at = items
             .iter()
             .position(|i| i.kind == RenderItemKind::Zombie)
@@ -659,18 +661,14 @@ mod tests {
         let mut board = lawn_board();
         board.add_zombie(zombie(0, 700.0)).expect("slot");
         let items = collect_render_items(&board, &RenderFacts::default());
-        assert!(items
-            .iter()
-            .any(|i| i.kind == RenderItemKind::ZombieShadow));
+        assert!(items.iter().any(|i| i.kind == RenderItemKind::ZombieShadow));
 
         let mut boss = zombie(0, 700.0);
         boss.zombie_type = ZombieType::ZombieBoss;
         let mut board = lawn_board();
         board.add_zombie(boss).expect("slot");
         let items = collect_render_items(&board, &RenderFacts::default());
-        assert!(!items
-            .iter()
-            .any(|i| i.kind == RenderItemKind::ZombieShadow));
+        assert!(!items.iter().any(|i| i.kind == RenderItemKind::ZombieShadow));
     }
 
     #[test]
@@ -715,7 +713,10 @@ mod tests {
         coin.render_order = Board::coin_render_order(CoinType::CoinSun);
         board.add_coin(coin).expect("slot");
         let items = collect_render_items(&board, &RenderFacts::default());
-        let coin_at = items.iter().position(|i| i.kind == RenderItemKind::Coin).unwrap();
+        let coin_at = items
+            .iter()
+            .position(|i| i.kind == RenderItemKind::Coin)
+            .unwrap();
         let bank_at = items
             .iter()
             .position(|i| i.kind == RenderItemKind::CoinBank)
@@ -732,7 +733,10 @@ mod tests {
         coin.render_order = Board::coin_render_order(CoinType::CoinTrophy);
         board.add_coin(coin).expect("slot");
         let items = collect_render_items(&board, &RenderFacts::default());
-        let coin_at = items.iter().position(|i| i.kind == RenderItemKind::Coin).unwrap();
+        let coin_at = items
+            .iter()
+            .position(|i| i.kind == RenderItemKind::Coin)
+            .unwrap();
         let top_at = items
             .iter()
             .position(|i| i.kind == RenderItemKind::TopUi)
@@ -775,12 +779,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let z_of = |items: &[RenderItem], kind| {
-            items.iter().find(|i| i.kind == kind).unwrap().z
-        };
-        assert!(
-            z_of(&stopped, RenderItemKind::BottomUi) > z_of(&normal, RenderItemKind::BottomUi)
-        );
+        let z_of = |items: &[RenderItem], kind| items.iter().find(|i| i.kind == kind).unwrap().z;
+        assert!(z_of(&stopped, RenderItemKind::BottomUi) > z_of(&normal, RenderItemKind::BottomUi));
     }
 
     #[test]

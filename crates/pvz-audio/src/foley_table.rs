@@ -75,19 +75,46 @@ pub fn lawn_foley_params() -> Vec<FoleyParams> {
         FoleyParams {
             foley_type: FoleyType::Groan,
             pitch_range: 0.0,
-            sfx_ids: vec!["SOUND_GROAN", "SOUND_GROAN2", "SOUND_GROAN3", "SOUND_GROAN4", "SOUND_GROAN5", "SOUND_GROAN6"],
+            sfx_ids: vec![
+                "SOUND_GROAN",
+                "SOUND_GROAN2",
+                "SOUND_GROAN3",
+                "SOUND_GROAN4",
+                "SOUND_GROAN5",
+                "SOUND_GROAN6",
+            ],
             flags: FoleyFlags::default(),
         },
         FoleyParams {
             foley_type: FoleyType::Brains,
             pitch_range: 0.0,
-            sfx_ids: vec!["SOUND_GROAN", "SOUND_GROAN2", "SOUND_GROAN3", "SOUND_GROAN4", "SOUND_GROAN5", "SOUND_GROAN6", "SOUND_SUKHBIR4", "SOUND_SUKHBIR5", "SOUND_SUKHBIR6"],
+            sfx_ids: vec![
+                "SOUND_GROAN",
+                "SOUND_GROAN2",
+                "SOUND_GROAN3",
+                "SOUND_GROAN4",
+                "SOUND_GROAN5",
+                "SOUND_GROAN6",
+                "SOUND_SUKHBIR4",
+                "SOUND_SUKHBIR5",
+                "SOUND_SUKHBIR6",
+            ],
             flags: FoleyFlags::default(),
         },
         FoleyParams {
             foley_type: FoleyType::Sukhbir,
             pitch_range: 0.0,
-            sfx_ids: vec!["SOUND_GROAN", "SOUND_GROAN2", "SOUND_GROAN3", "SOUND_GROAN4", "SOUND_GROAN5", "SOUND_GROAN6", "SOUND_SUKHBIR", "SOUND_SUKHBIR2", "SOUND_SUKHBIR3"],
+            sfx_ids: vec![
+                "SOUND_GROAN",
+                "SOUND_GROAN2",
+                "SOUND_GROAN3",
+                "SOUND_GROAN4",
+                "SOUND_GROAN5",
+                "SOUND_GROAN6",
+                "SOUND_SUKHBIR",
+                "SOUND_SUKHBIR2",
+                "SOUND_SUKHBIR3",
+            ],
             flags: FoleyFlags::default(),
         },
         FoleyParams {
@@ -213,7 +240,11 @@ pub fn lawn_foley_params() -> Vec<FoleyParams> {
         FoleyParams {
             foley_type: FoleyType::JackSurprise,
             pitch_range: 1.0,
-            sfx_ids: vec!["SOUND_JACK_SURPRISE", "SOUND_JACK_SURPRISE", "SOUND_JACK_SURPRISE2"],
+            sfx_ids: vec![
+                "SOUND_JACK_SURPRISE",
+                "SOUND_JACK_SURPRISE",
+                "SOUND_JACK_SURPRISE2",
+            ],
             flags: FoleyFlags::default(),
         },
         FoleyParams {
@@ -237,7 +268,12 @@ pub fn lawn_foley_params() -> Vec<FoleyParams> {
         FoleyParams {
             foley_type: FoleyType::Ignite,
             pitch_range: 5.0,
-            sfx_ids: vec!["SOUND_IGNITE", "SOUND_IGNITE", "SOUND_IGNITE", "SOUND_IGNITE2"],
+            sfx_ids: vec![
+                "SOUND_IGNITE",
+                "SOUND_IGNITE",
+                "SOUND_IGNITE",
+                "SOUND_IGNITE2",
+            ],
             flags: FoleyFlags::default(),
         },
         FoleyParams {
@@ -273,7 +309,11 @@ pub fn lawn_foley_params() -> Vec<FoleyParams> {
         FoleyParams {
             foley_type: FoleyType::BungeeScream,
             pitch_range: 2.0,
-            sfx_ids: vec!["SOUND_BUNGEE_SCREAM", "SOUND_BUNGEE_SCREAM2", "SOUND_BUNGEE_SCREAM3"],
+            sfx_ids: vec![
+                "SOUND_BUNGEE_SCREAM",
+                "SOUND_BUNGEE_SCREAM2",
+                "SOUND_BUNGEE_SCREAM3",
+            ],
             flags: FoleyFlags::default(),
         },
         FoleyParams {
@@ -405,7 +445,11 @@ pub fn lawn_foley_params() -> Vec<FoleyParams> {
         FoleyParams {
             foley_type: FoleyType::NewspaperRarrgh,
             pitch_range: -2.0,
-            sfx_ids: vec!["SOUND_NEWSPAPER_RARRGH", "SOUND_NEWSPAPER_RARRGH2", "SOUND_NEWSPAPER_RARRGH2"],
+            sfx_ids: vec![
+                "SOUND_NEWSPAPER_RARRGH",
+                "SOUND_NEWSPAPER_RARRGH2",
+                "SOUND_NEWSPAPER_RARRGH2",
+            ],
             flags: FoleyFlags::default(),
         },
         FoleyParams {
@@ -579,19 +623,31 @@ pub fn lawn_foley_params() -> Vec<FoleyParams> {
         FoleyParams {
             foley_type: FoleyType::CrazyDaveShort,
             pitch_range: 0.0,
-            sfx_ids: vec!["SOUND_CRAZYDAVESHORT1", "SOUND_CRAZYDAVESHORT2", "SOUND_CRAZYDAVESHORT3"],
+            sfx_ids: vec![
+                "SOUND_CRAZYDAVESHORT1",
+                "SOUND_CRAZYDAVESHORT2",
+                "SOUND_CRAZYDAVESHORT3",
+            ],
             flags: FoleyFlags(16),
         },
         FoleyParams {
             foley_type: FoleyType::CrazyDaveLong,
             pitch_range: 0.0,
-            sfx_ids: vec!["SOUND_CRAZYDAVELONG1", "SOUND_CRAZYDAVELONG2", "SOUND_CRAZYDAVELONG3"],
+            sfx_ids: vec![
+                "SOUND_CRAZYDAVELONG1",
+                "SOUND_CRAZYDAVELONG2",
+                "SOUND_CRAZYDAVELONG3",
+            ],
             flags: FoleyFlags(16),
         },
         FoleyParams {
             foley_type: FoleyType::CrazyDaveExtraLong,
             pitch_range: 0.0,
-            sfx_ids: vec!["SOUND_CRAZYDAVEEXTRALONG1", "SOUND_CRAZYDAVEEXTRALONG2", "SOUND_CRAZYDAVEEXTRALONG3"],
+            sfx_ids: vec![
+                "SOUND_CRAZYDAVEEXTRALONG1",
+                "SOUND_CRAZYDAVEEXTRALONG2",
+                "SOUND_CRAZYDAVEEXTRALONG3",
+            ],
             flags: FoleyFlags(16),
         },
         FoleyParams {

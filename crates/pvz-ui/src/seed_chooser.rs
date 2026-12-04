@@ -12,13 +12,13 @@
 //! where the original is surprising (wrong localization keys, the deliberately
 //! re-read SEED_NONE tooltip id, the menu button living in board space).
 
-pub use pvz_core::enums::ChosenSeedState;
 use crate::tooltip::ToolTipWidget;
 use pvz_core::constants::{
     BOARD_IMAGE_WIDTH_OFFSET, BOARD_WIDTH, SEED_CHOOSER_OFFSET_Y, SEED_PACKET_HEIGHT,
     SEED_PACKET_WIDTH,
 };
 use pvz_core::curve::animate_curve;
+pub use pvz_core::enums::ChosenSeedState;
 use pvz_core::enums::{GameMode, SeedChooserState, SeedType, ZombieType};
 use pvz_core::plant_table::is_upgrade;
 use pvz_core::rng::MTRand;
@@ -319,7 +319,10 @@ impl SeedChooserScreen {
         debug_assert!(ctx.seeds_available() < pvz_core::enums::SeedType::NUM_SEED_TYPES);
 
         let mut screen = Self {
-            chosen_seeds: vec![ChosenSeed::default(); pvz_core::enums::SeedType::NUM_SEED_TYPES as usize],
+            chosen_seeds: vec![
+                ChosenSeed::default();
+                pvz_core::enums::SeedType::NUM_SEED_TYPES as usize
+            ],
             seed_chooser_age: 0,
             seeds_in_flight: 0,
             seeds_in_bank: 0,
@@ -473,10 +476,7 @@ impl SeedChooserScreen {
     pub fn seed_position_in_bank(&self, ctx: &dyn ChooserContext, index: i32) -> (i32, i32) {
         let (bank_x, bank_y) = ctx.bank_origin();
         let (sx, sy) = ctx.screen_origin();
-        (
-            bank_x - sx + ctx.packet_position_x(index),
-            bank_y - sy + 8,
-        )
+        (bank_x - sx + ctx.packet_position_x(index), bank_y - sy + 8)
     }
 }
 
@@ -491,10 +491,7 @@ pub fn seed_type_from_index(index: i32) -> SeedType {
 }
 
 /// ref: PickFromWeightedArrayUsingSpecialRandSeed (207-223)
-fn pick_from_weighted_array(
-    weights: &[i32],
-    rng: &mut MTRand,
-) -> usize {
+fn pick_from_weighted_array(weights: &[i32], rng: &mut MTRand) -> usize {
     let total: i32 = weights.iter().sum();
     debug_assert!(total > 0);
     let roll = rng.next_bounded(total as u32) as i32;
@@ -624,7 +621,11 @@ impl SeedChooserScreen {
                 {
                     continue;
                 }
-                if x >= cs.x && x < cs.x + SEED_PACKET_WIDTH && y >= cs.y && y < cs.y + SEED_PACKET_HEIGHT {
+                if x >= cs.x
+                    && x < cs.x + SEED_PACKET_WIDTH
+                    && y >= cs.y
+                    && y < cs.y + SEED_PACKET_HEIGHT
+                {
                     return cs.seed_type;
                 }
             }
@@ -644,9 +645,9 @@ impl SeedChooserScreen {
             self.imitater_button.disabled = true;
         } else {
             self.imitater_button.no_draw = false;
-            self.imitater_button.disabled =
-                self.chosen_seeds[SeedType::SeedImitater as usize].seed_state
-                    != ChosenSeedState::SeedPacketHidden;
+            self.imitater_button.disabled = self.chosen_seeds[SeedType::SeedImitater as usize]
+                .seed_state
+                != ChosenSeedState::SeedPacketHidden;
         }
     }
 
@@ -761,39 +762,105 @@ fn not_recommended_nocturnal() -> u32 {
 
 /// Boxes forward their context, so callers can pass `&mut Box<dyn ChooserContext>`.
 impl<T: ChooserContext + ?Sized> ChooserContext for Box<T> {
-    fn has_seed_type(&self, seed: SeedType) -> bool { (**self).has_seed_type(seed) }
-    fn seeds_available(&self) -> i32 { (**self).seeds_available() }
-    fn num_packets(&self) -> i32 { (**self).num_packets() }
-    fn packet_position_x(&self, index: i32) -> i32 { (**self).packet_position_x(index) }
-    fn bank_origin(&self) -> (i32, i32) { (**self).bank_origin() }
-    fn screen_origin(&self) -> (i32, i32) { (**self).screen_origin() }
-    fn seed_not_recommended_for_level(&self, seed: SeedType) -> u32 { (**self).seed_not_recommended_for_level(seed) }
-    fn zombie_allowed(&self, zombie: ZombieType) -> bool { (**self).zombie_allowed(zombie) }
-    fn stage_has_fog(&self) -> bool { (**self).stage_has_fog() }
-    fn stage_has_roof(&self) -> bool { (**self).stage_has_roof() }
-    fn stage_has_pool(&self) -> bool { (**self).stage_has_pool() }
-    fn level(&self) -> i32 { (**self).level() }
-    fn level_rand_seed(&self) -> i32 { (**self).level_rand_seed() }
-    fn num_waves(&self) -> i32 { (**self).num_waves() }
-    fn zombie_in_wave(&self, wave: i32, index: i32) -> Option<ZombieType> { (**self).zombie_in_wave(wave, index) }
-    fn fly_protection_planted(&self) -> bool { (**self).fly_protection_planted() }
-    fn is_survival_repick(&self) -> bool { (**self).is_survival_repick() }
-    fn is_seed_choosing(&self) -> bool { (**self).is_seed_choosing() }
-    fn purchase(&self, item: usize) -> u32 { (**self).purchase(item) }
-    fn has_finished_adventure(&self) -> bool { (**self).has_finished_adventure() }
-    fn is_first_time_adventure_mode(&self) -> bool { (**self).is_first_time_adventure_mode() }
-    fn can_show_almanac(&self) -> bool { (**self).can_show_almanac() }
-    fn can_show_store(&self) -> bool { (**self).can_show_store() }
-    fn cheat_keys(&self) -> bool { (**self).cheat_keys() }
-    fn app_width(&self) -> i32 { (**self).app_width() }
-    fn packet_info(&self, index: i32) -> Option<(SeedType, bool, i32)> { (**self).packet_info(index) }
-    fn rand_below(&mut self, bound: i32) -> i32 { (**self).rand_below(bound) }
-    fn game_mode(&self) -> GameMode { (**self).game_mode() }
-    fn is_adventure_mode(&self) -> bool { (**self).is_adventure_mode() }
-    fn is_trial_stage_locked(&self) -> bool { (**self).is_trial_stage_locked() }
-    fn is_survival_mode(&self) -> bool { (**self).is_survival_mode() }
-    fn choose_seeds_on_current_level(&self) -> bool { (**self).choose_seeds_on_current_level() }
-    fn is_before_preloading(&self) -> bool { (**self).is_before_preloading() }
+    fn has_seed_type(&self, seed: SeedType) -> bool {
+        (**self).has_seed_type(seed)
+    }
+    fn seeds_available(&self) -> i32 {
+        (**self).seeds_available()
+    }
+    fn num_packets(&self) -> i32 {
+        (**self).num_packets()
+    }
+    fn packet_position_x(&self, index: i32) -> i32 {
+        (**self).packet_position_x(index)
+    }
+    fn bank_origin(&self) -> (i32, i32) {
+        (**self).bank_origin()
+    }
+    fn screen_origin(&self) -> (i32, i32) {
+        (**self).screen_origin()
+    }
+    fn seed_not_recommended_for_level(&self, seed: SeedType) -> u32 {
+        (**self).seed_not_recommended_for_level(seed)
+    }
+    fn zombie_allowed(&self, zombie: ZombieType) -> bool {
+        (**self).zombie_allowed(zombie)
+    }
+    fn stage_has_fog(&self) -> bool {
+        (**self).stage_has_fog()
+    }
+    fn stage_has_roof(&self) -> bool {
+        (**self).stage_has_roof()
+    }
+    fn stage_has_pool(&self) -> bool {
+        (**self).stage_has_pool()
+    }
+    fn level(&self) -> i32 {
+        (**self).level()
+    }
+    fn level_rand_seed(&self) -> i32 {
+        (**self).level_rand_seed()
+    }
+    fn num_waves(&self) -> i32 {
+        (**self).num_waves()
+    }
+    fn zombie_in_wave(&self, wave: i32, index: i32) -> Option<ZombieType> {
+        (**self).zombie_in_wave(wave, index)
+    }
+    fn fly_protection_planted(&self) -> bool {
+        (**self).fly_protection_planted()
+    }
+    fn is_survival_repick(&self) -> bool {
+        (**self).is_survival_repick()
+    }
+    fn is_seed_choosing(&self) -> bool {
+        (**self).is_seed_choosing()
+    }
+    fn purchase(&self, item: usize) -> u32 {
+        (**self).purchase(item)
+    }
+    fn has_finished_adventure(&self) -> bool {
+        (**self).has_finished_adventure()
+    }
+    fn is_first_time_adventure_mode(&self) -> bool {
+        (**self).is_first_time_adventure_mode()
+    }
+    fn can_show_almanac(&self) -> bool {
+        (**self).can_show_almanac()
+    }
+    fn can_show_store(&self) -> bool {
+        (**self).can_show_store()
+    }
+    fn cheat_keys(&self) -> bool {
+        (**self).cheat_keys()
+    }
+    fn app_width(&self) -> i32 {
+        (**self).app_width()
+    }
+    fn packet_info(&self, index: i32) -> Option<(SeedType, bool, i32)> {
+        (**self).packet_info(index)
+    }
+    fn rand_below(&mut self, bound: i32) -> i32 {
+        (**self).rand_below(bound)
+    }
+    fn game_mode(&self) -> GameMode {
+        (**self).game_mode()
+    }
+    fn is_adventure_mode(&self) -> bool {
+        (**self).is_adventure_mode()
+    }
+    fn is_trial_stage_locked(&self) -> bool {
+        (**self).is_trial_stage_locked()
+    }
+    fn is_survival_mode(&self) -> bool {
+        (**self).is_survival_mode()
+    }
+    fn choose_seeds_on_current_level(&self) -> bool {
+        (**self).choose_seeds_on_current_level()
+    }
+    fn is_before_preloading(&self) -> bool {
+        (**self).is_before_preloading()
+    }
 }
 
 impl SeedChooserScreen {
@@ -1059,8 +1126,22 @@ impl SeedChooserScreen {
                 let (t0, t1) = (cs.time_start_motion, cs.time_end_motion);
                 let (sx, sy) = (cs.start_x, cs.start_y);
                 let (ex, ey) = (cs.end_x, cs.end_y);
-                cs.x = animate_curve(t0, t1, self.seed_chooser_age, sx, ex, pvz_core::enums::PvzpCurves::CurveEaseInOut);
-                cs.y = animate_curve(t0, t1, self.seed_chooser_age, sy, ey, pvz_core::enums::PvzpCurves::CurveEaseInOut);
+                cs.x = animate_curve(
+                    t0,
+                    t1,
+                    self.seed_chooser_age,
+                    sx,
+                    ex,
+                    pvz_core::enums::PvzpCurves::CurveEaseInOut,
+                );
+                cs.y = animate_curve(
+                    t0,
+                    t1,
+                    self.seed_chooser_age,
+                    sy,
+                    ey,
+                    pvz_core::enums::PvzpCurves::CurveEaseInOut,
+                );
             }
         }
         // ref: 534-537 -- land after the integrator tick, seed types resolved
@@ -1142,16 +1223,44 @@ impl SeedChooserScreen {
         let board_x = BOARD_IMAGE_WIDTH_OFFSET - ctx.app_width();
         let chooser_y = SEED_CHOOSER_OFFSET_Y - SEED_CHOOSER_BACKGROUND_HEIGHT;
         if self.view_lawn_time <= 100 {
-            self.board_offset_x = -animate_curve(0, 100, self.view_lawn_time, board_x, 0, pvz_core::enums::PvzpCurves::CurveEaseInOut);
-            self.y = animate_curve(0, 40, self.view_lawn_time, chooser_y, SEED_CHOOSER_OFFSET_Y, pvz_core::enums::PvzpCurves::CurveEaseInOut);
+            self.board_offset_x = -animate_curve(
+                0,
+                100,
+                self.view_lawn_time,
+                board_x,
+                0,
+                pvz_core::enums::PvzpCurves::CurveEaseInOut,
+            );
+            self.y = animate_curve(
+                0,
+                40,
+                self.view_lawn_time,
+                chooser_y,
+                SEED_CHOOSER_OFFSET_Y,
+                pvz_core::enums::PvzpCurves::CurveEaseInOut,
+            );
         } else if self.view_lawn_time <= 250 {
             self.board_offset_x = 0;
             self.y = SEED_CHOOSER_OFFSET_Y;
         } else if self.view_lawn_time <= 350 {
             // ref: 454 -- ClearAdvice runs every frame of the slide-back
             action = ViewLawnAction::ClearAdvice;
-            self.board_offset_x = -animate_curve(250, 350, self.view_lawn_time, 0, board_x, pvz_core::enums::PvzpCurves::CurveEaseInOut);
-            self.y = animate_curve(310, 350, self.view_lawn_time, SEED_CHOOSER_OFFSET_Y, chooser_y, pvz_core::enums::PvzpCurves::CurveEaseInOut);
+            self.board_offset_x = -animate_curve(
+                250,
+                350,
+                self.view_lawn_time,
+                0,
+                board_x,
+                pvz_core::enums::PvzpCurves::CurveEaseInOut,
+            );
+            self.y = animate_curve(
+                310,
+                350,
+                self.view_lawn_time,
+                SEED_CHOOSER_OFFSET_Y,
+                chooser_y,
+                pvz_core::enums::PvzpCurves::CurveEaseInOut,
+            );
         } else {
             self.choose_state = SeedChooserState::ChooseNormal;
             self.view_lawn_time = 0;
@@ -1193,14 +1302,21 @@ impl SeedChooserScreen {
         name_of: &dyn Fn(SeedType, SeedType) -> String,
         tooltip_of: &dyn Fn(SeedType) -> String,
     ) {
-        if !mouse_in || !app_active || dialog_count > 0 || self.choose_state == SeedChooserState::ChooseViewLawn {
+        if !mouse_in
+            || !app_active
+            || dialog_count > 0
+            || self.choose_state == SeedChooserState::ChooseViewLawn
+        {
             self.remove_tool_tip();
         } else if self.seeds_in_flight <= 0 {
             if self.imitater_button.is_mouse_over() && self.mouse_visible {
-                self.tool_tip.set_label(&tooltip_of(SeedType::SeedImitater), fonts);
-                self.tool_tip.set_title(&name_of(SeedType::SeedImitater, SeedType::SeedNone), fonts);
+                self.tool_tip
+                    .set_label(&tooltip_of(SeedType::SeedImitater), fonts);
+                self.tool_tip
+                    .set_title(&name_of(SeedType::SeedImitater, SeedType::SeedNone), fonts);
                 self.tool_tip.set_warning_text("", fonts);
-                self.tool_tip.x = (SEED_PACKET_WIDTH - self.tool_tip.width) / 2 + self.imitater_button.x;
+                self.tool_tip.x =
+                    (SEED_PACKET_WIDTH - self.tool_tip.width) / 2 + self.imitater_button.x;
                 self.tool_tip.y = self.imitater_button.y - self.tool_tip.height;
                 self.tool_tip.visible = true;
             } else {
@@ -1212,7 +1328,8 @@ impl SeedChooserScreen {
                     let cs = &self.chosen_seeds[seed as usize];
                     let rec_flags = self.seed_not_recommended_to_pick(ctx, seed);
                     if self.seed_not_allowed_to_pick(ctx, seed) {
-                        self.tool_tip.set_warning_text("[NOT_ALLOWED_ON_THIS_LEVEL]", fonts);
+                        self.tool_tip
+                            .set_warning_text("[NOT_ALLOWED_ON_THIS_LEVEL]", fonts);
                     } else if self.seed_not_allowed_during_trial(ctx, seed) {
                         self.tool_tip.set_warning_text("[FULL_VERSION_ONLY]", fonts);
                     } else if cs.seed_state == ChosenSeedState::SeedInBank && cs.crazy_dave_picked {
@@ -1221,7 +1338,8 @@ impl SeedChooserScreen {
                         if rec_flags & (1 << not_recommended_nocturnal()) != 0 {
                             self.tool_tip.set_warning_text("[NOCTURNAL_WARNING]", fonts);
                         } else {
-                            self.tool_tip.set_warning_text("[NOT_RECOMMENDED_FOR_LEVEL]", fonts);
+                            self.tool_tip
+                                .set_warning_text("[NOT_RECOMMENDED_FOR_LEVEL]", fonts);
                         }
                     } else {
                         self.tool_tip.set_warning_text("", fonts);
@@ -1229,10 +1347,12 @@ impl SeedChooserScreen {
 
                     if seed == SeedType::SeedImitater {
                         let imitater_type = cs.imitater_type;
-                        self.tool_tip.set_title(&name_of(seed, imitater_type), fonts);
+                        self.tool_tip
+                            .set_title(&name_of(seed, imitater_type), fonts);
                         self.tool_tip.set_label(&tooltip_of(imitater_type), fonts);
                     } else {
-                        self.tool_tip.set_title(&name_of(seed, SeedType::SeedNone), fonts);
+                        self.tool_tip
+                            .set_title(&name_of(seed, SeedType::SeedNone), fonts);
                         self.tool_tip.set_label(&tooltip_of(seed), fonts);
                     }
 
@@ -1520,7 +1640,9 @@ pub enum ButtonDepressResult {
     /// the chooser closed (Start or Random committed the bank)
     Start,
     /// the store ran; its "go to tree" answer rides along
-    Store { go_to_tree_now: bool },
+    Store {
+        go_to_tree_now: bool,
+    },
 }
 
 impl From<StartDecision> for ButtonDepressResult {
@@ -1543,7 +1665,6 @@ pub enum KeyActionResult {
 // =====================================================================
 // Draw -- layout-level draw ops for the headless renderer
 // =====================================================================
-
 
 /// What a seed packet on the chooser should look like when drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -56,9 +56,17 @@ fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let g2 = (maxval - g) / delta;
     let b2 = (maxval - b) / delta;
     let h = if maxval == r {
-        if g == minval { 5.0 + b2 } else { 1.0 - g2 }
+        if g == minval {
+            5.0 + b2
+        } else {
+            1.0 - g2
+        }
     } else if maxval == g {
-        if b == minval { 1.0 + r2 } else { 3.0 - b2 }
+        if b == minval {
+            1.0 + r2
+        } else {
+            3.0 - b2
+        }
     } else if r == minval {
         3.0 + g2
     } else {
@@ -164,12 +172,21 @@ mod tests {
         // mid grey: saturation 0, so only luminance scales: 0.5 * 1.8 = 0.9
         let grey = [128, 128, 128, 255];
         let out = apply_filter(&grey, 1, 1, FilterEffect::WashedOut);
-        assert!((out[0] as i32 - 230).abs() <= 2, "grey 128 -> ~230, got {}", out[0]);
+        assert!(
+            (out[0] as i32 - 230).abs() <= 2,
+            "grey 128 -> ~230, got {}",
+            out[0]
+        );
     }
 
     #[test]
     fn hsl_round_trips_primary_colours() {
-        for (r, g, b) in [(1.0f32, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.5, 0.5)] {
+        for (r, g, b) in [
+            (1.0f32, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.5, 0.5, 0.5),
+        ] {
             let (h, s, l) = rgb_to_hsl(r, g, b);
             let (r2, g2, b2) = hsl_to_rgb(h, s, l);
             assert!((r - r2).abs() < 1e-5 && (g - g2).abs() < 1e-5 && (b - b2).abs() < 1e-5);

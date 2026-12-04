@@ -6,13 +6,21 @@ use pvz_asset::PakInterface;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let pak_path = args.get(1).cloned().unwrap_or_else(|| "main.pak".into());
-    let entry = args.get(2).cloned().unwrap_or_else(|| "reanim/SunFlower.reanim".into());
+    let entry = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| "reanim/SunFlower.reanim".into());
     let mut pi = PakInterface::new();
     pi.add_pak_file(&pak_path).expect("pak");
     let bytes = pi.read(&entry).expect("entry");
     let def = load_reanim_from_bytes(&bytes).expect("parse");
     let frames = def.tracks.first().map(|t| t.transforms.len()).unwrap_or(0);
-    let named: Vec<&str> = def.tracks.iter().map(|t| t.name.as_str()).take(12).collect();
+    let named: Vec<&str> = def
+        .tracks
+        .iter()
+        .map(|t| t.name.as_str())
+        .take(12)
+        .collect();
     println!(
         "OK: {} tracks, {} frames, fps={}",
         def.tracks.len(),

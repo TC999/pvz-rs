@@ -18,8 +18,8 @@
 //! Every method cites its C++ line range.
 
 use crate::enums::{
-    BackgroundType, ChallengeState, CoinType, DrawVariation, GameMode, GardenType, GridItemType,
-    GridItemState, PottedPlantAge, PottedPlantNeed, SeedType, StoreItem,
+    BackgroundType, ChallengeState, CoinType, DrawVariation, GameMode, GardenType, GridItemState,
+    GridItemType, PottedPlantAge, PottedPlantNeed, SeedType, StoreItem,
 };
 use crate::plant_table::{is_aquatic, is_nocturnal};
 use crate::rng::MTRand;
@@ -58,62 +58,302 @@ pub struct SpecialGridPlacement {
 /// ref: gGreenhouseGridPlacement (ZenGarden.cpp:46-80) -- the main garden's
 /// 8x4 grid in screen pixels (rows have perspective wobble).
 pub const GREENHOUSE_GRID: [SpecialGridPlacement; 32] = [
-    SpecialGridPlacement { pixel_x: 73, pixel_y: 73, grid_x: 0, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 155, pixel_y: 71, grid_x: 1, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 239, pixel_y: 68, grid_x: 2, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 321, pixel_y: 73, grid_x: 3, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 406, pixel_y: 71, grid_x: 4, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 484, pixel_y: 67, grid_x: 5, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 566, pixel_y: 70, grid_x: 6, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 648, pixel_y: 72, grid_x: 7, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 67, pixel_y: 168, grid_x: 0, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 150, pixel_y: 165, grid_x: 1, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 232, pixel_y: 170, grid_x: 2, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 314, pixel_y: 175, grid_x: 3, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 416, pixel_y: 173, grid_x: 4, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 497, pixel_y: 170, grid_x: 5, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 578, pixel_y: 164, grid_x: 6, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 660, pixel_y: 168, grid_x: 7, grid_y: 1 },
-    SpecialGridPlacement { pixel_x: 41, pixel_y: 268, grid_x: 0, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 130, pixel_y: 266, grid_x: 1, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 219, pixel_y: 260, grid_x: 2, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 310, pixel_y: 266, grid_x: 3, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 416, pixel_y: 267, grid_x: 4, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 504, pixel_y: 261, grid_x: 5, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 594, pixel_y: 265, grid_x: 6, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 684, pixel_y: 269, grid_x: 7, grid_y: 2 },
-    SpecialGridPlacement { pixel_x: 37, pixel_y: 371, grid_x: 0, grid_y: 3 },
-    SpecialGridPlacement { pixel_x: 124, pixel_y: 369, grid_x: 1, grid_y: 3 },
-    SpecialGridPlacement { pixel_x: 211, pixel_y: 368, grid_x: 2, grid_y: 3 },
-    SpecialGridPlacement { pixel_x: 302, pixel_y: 369, grid_x: 3, grid_y: 3 },
-    SpecialGridPlacement { pixel_x: 425, pixel_y: 375, grid_x: 4, grid_y: 3 },
-    SpecialGridPlacement { pixel_x: 512, pixel_y: 368, grid_x: 5, grid_y: 3 },
-    SpecialGridPlacement { pixel_x: 602, pixel_y: 365, grid_x: 6, grid_y: 3 },
-    SpecialGridPlacement { pixel_x: 691, pixel_y: 368, grid_x: 7, grid_y: 3 },
+    SpecialGridPlacement {
+        pixel_x: 73,
+        pixel_y: 73,
+        grid_x: 0,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 155,
+        pixel_y: 71,
+        grid_x: 1,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 239,
+        pixel_y: 68,
+        grid_x: 2,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 321,
+        pixel_y: 73,
+        grid_x: 3,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 406,
+        pixel_y: 71,
+        grid_x: 4,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 484,
+        pixel_y: 67,
+        grid_x: 5,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 566,
+        pixel_y: 70,
+        grid_x: 6,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 648,
+        pixel_y: 72,
+        grid_x: 7,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 67,
+        pixel_y: 168,
+        grid_x: 0,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 150,
+        pixel_y: 165,
+        grid_x: 1,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 232,
+        pixel_y: 170,
+        grid_x: 2,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 314,
+        pixel_y: 175,
+        grid_x: 3,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 416,
+        pixel_y: 173,
+        grid_x: 4,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 497,
+        pixel_y: 170,
+        grid_x: 5,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 578,
+        pixel_y: 164,
+        grid_x: 6,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 660,
+        pixel_y: 168,
+        grid_x: 7,
+        grid_y: 1,
+    },
+    SpecialGridPlacement {
+        pixel_x: 41,
+        pixel_y: 268,
+        grid_x: 0,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 130,
+        pixel_y: 266,
+        grid_x: 1,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 219,
+        pixel_y: 260,
+        grid_x: 2,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 310,
+        pixel_y: 266,
+        grid_x: 3,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 416,
+        pixel_y: 267,
+        grid_x: 4,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 504,
+        pixel_y: 261,
+        grid_x: 5,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 594,
+        pixel_y: 265,
+        grid_x: 6,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 684,
+        pixel_y: 269,
+        grid_x: 7,
+        grid_y: 2,
+    },
+    SpecialGridPlacement {
+        pixel_x: 37,
+        pixel_y: 371,
+        grid_x: 0,
+        grid_y: 3,
+    },
+    SpecialGridPlacement {
+        pixel_x: 124,
+        pixel_y: 369,
+        grid_x: 1,
+        grid_y: 3,
+    },
+    SpecialGridPlacement {
+        pixel_x: 211,
+        pixel_y: 368,
+        grid_x: 2,
+        grid_y: 3,
+    },
+    SpecialGridPlacement {
+        pixel_x: 302,
+        pixel_y: 369,
+        grid_x: 3,
+        grid_y: 3,
+    },
+    SpecialGridPlacement {
+        pixel_x: 425,
+        pixel_y: 375,
+        grid_x: 4,
+        grid_y: 3,
+    },
+    SpecialGridPlacement {
+        pixel_x: 512,
+        pixel_y: 368,
+        grid_x: 5,
+        grid_y: 3,
+    },
+    SpecialGridPlacement {
+        pixel_x: 602,
+        pixel_y: 365,
+        grid_x: 6,
+        grid_y: 3,
+    },
+    SpecialGridPlacement {
+        pixel_x: 691,
+        pixel_y: 368,
+        grid_x: 7,
+        grid_y: 3,
+    },
 ];
 
 /// ref: gMushroomGridPlacement (82-91) -- 8 free-form mushroom spots.
 pub const MUSHROOM_GRID: [SpecialGridPlacement; 8] = [
-    SpecialGridPlacement { pixel_x: 110, pixel_y: 441, grid_x: 0, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 237, pixel_y: 360, grid_x: 1, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 298, pixel_y: 458, grid_x: 2, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 355, pixel_y: 296, grid_x: 3, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 387, pixel_y: 203, grid_x: 4, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 460, pixel_y: 385, grid_x: 5, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 486, pixel_y: 478, grid_x: 6, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 552, pixel_y: 283, grid_x: 7, grid_y: 0 },
+    SpecialGridPlacement {
+        pixel_x: 110,
+        pixel_y: 441,
+        grid_x: 0,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 237,
+        pixel_y: 360,
+        grid_x: 1,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 298,
+        pixel_y: 458,
+        grid_x: 2,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 355,
+        pixel_y: 296,
+        grid_x: 3,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 387,
+        pixel_y: 203,
+        grid_x: 4,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 460,
+        pixel_y: 385,
+        grid_x: 5,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 486,
+        pixel_y: 478,
+        grid_x: 6,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 552,
+        pixel_y: 283,
+        grid_x: 7,
+        grid_y: 0,
+    },
 ];
 
 /// ref: gAquariumGridPlacement (93-102) -- 8 free-form tank spots.
 pub const AQUARIUM_GRID: [SpecialGridPlacement; 8] = [
-    SpecialGridPlacement { pixel_x: 113, pixel_y: 185, grid_x: 0, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 306, pixel_y: 120, grid_x: 1, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 356, pixel_y: 270, grid_x: 2, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 622, pixel_y: 120, grid_x: 3, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 669, pixel_y: 270, grid_x: 4, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 122, pixel_y: 355, grid_x: 5, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 365, pixel_y: 458, grid_x: 6, grid_y: 0 },
-    SpecialGridPlacement { pixel_x: 504, pixel_y: 417, grid_x: 7, grid_y: 0 },
+    SpecialGridPlacement {
+        pixel_x: 113,
+        pixel_y: 185,
+        grid_x: 0,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 306,
+        pixel_y: 120,
+        grid_x: 1,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 356,
+        pixel_y: 270,
+        grid_x: 2,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 622,
+        pixel_y: 120,
+        grid_x: 3,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 669,
+        pixel_y: 270,
+        grid_x: 4,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 122,
+        pixel_y: 355,
+        grid_x: 5,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 365,
+        pixel_y: 458,
+        grid_x: 6,
+        grid_y: 0,
+    },
+    SpecialGridPlacement {
+        pixel_x: 504,
+        pixel_y: 417,
+        grid_x: 7,
+        grid_y: 0,
+    },
 ];
 
 /// ref: GetSpecialGridPlacements (1973-1989) -- the background picks the table.
@@ -144,7 +384,11 @@ pub struct ZenClock {
 /// ref: PixelToGridX (1991-2001) -- the 80x85 hit box per placement.
 pub fn pixel_to_grid_x(background: BackgroundType, x: i32, y: i32) -> i32 {
     for grid in special_grid_placements(background) {
-        if x >= grid.pixel_x && x <= grid.pixel_x + 80 && y >= grid.pixel_y && y <= grid.pixel_y + 85 {
+        if x >= grid.pixel_x
+            && x <= grid.pixel_x + 80
+            && y >= grid.pixel_y
+            && y <= grid.pixel_y + 85
+        {
             return grid.grid_x;
         }
     }
@@ -154,7 +398,11 @@ pub fn pixel_to_grid_x(background: BackgroundType, x: i32, y: i32) -> i32 {
 /// ref: PixelToGridY (2003-2013)
 pub fn pixel_to_grid_y(background: BackgroundType, x: i32, y: i32) -> i32 {
     for grid in special_grid_placements(background) {
-        if x >= grid.pixel_x && x <= grid.pixel_x + 80 && y >= grid.pixel_y && y <= grid.pixel_y + 85 {
+        if x >= grid.pixel_x
+            && x <= grid.pixel_x + 80
+            && y >= grid.pixel_y
+            && y <= grid.pixel_y + 85
+        {
             return grid.grid_y;
         }
     }
@@ -354,9 +602,10 @@ pub fn refresh_plant_needs(
 
 /// ref: the RandRangeInt(BUGSPRAY, PHONOGRAPH) rolls (663-665, 810-812)
 pub fn random_accessory_need(rng: &mut MTRand) -> PottedPlantNeed {
-    let roll = rng.next_bounded((PottedPlantNeed::PlantneedPhonograph as i32
-        - PottedPlantNeed::PlantneedBugspray as i32
-        + 1) as u32) as i32;
+    let roll = rng.next_bounded(
+        (PottedPlantNeed::PlantneedPhonograph as i32 - PottedPlantNeed::PlantneedBugspray as i32
+            + 1) as u32,
+    ) as i32;
     PottedPlantNeed::try_from(PottedPlantNeed::PlantneedBugspray as i32 + roll)
         .unwrap_or(PottedPlantNeed::PlantneedNone)
 }
@@ -507,7 +756,8 @@ pub fn stinky_pick_goal(
         } else if coin.is_diamond {
             weight -= 80.0;
         }
-        let dist_from_last_goal = distance_2d(coin.pos_x, coin.pos_y + 30.0, item.goal_x, item.goal_y);
+        let dist_from_last_goal =
+            distance_2d(coin.pos_x, coin.pos_y + 30.0, item.goal_x, item.goal_y);
         if dist_from_last_goal < 5.0 {
             // ref: 1358 -- PvzpAnimateCurve(3000,6000, disappear, 0,-40, LINEAR)
             let t = ((coin.disappear_counter - 3000) as f32 / 3000.0).clamp(0.0, 1.0);
@@ -549,11 +799,14 @@ pub fn stinky_pick_goal(
 
     // ref: 1411-1425 -- turn when the goal flips the direction
     item.grid_item_counter = 100;
-    if item.goal_x < item.pos_x && item.grid_item_state == GridItemState::GriditemStinkyWalkingRight {
+    if item.goal_x < item.pos_x && item.grid_item_state == GridItemState::GriditemStinkyWalkingRight
+    {
         item.grid_item_state = GridItemState::GriditemStinkyTurningLeft;
         item.motion_trail_count = 0;
         events.push(StinkyEvent::Turn);
-    } else if item.goal_x > item.pos_x && item.grid_item_state == GridItemState::GriditemStinkyWalkingLeft {
+    } else if item.goal_x > item.pos_x
+        && item.grid_item_state == GridItemState::GriditemStinkyWalkingLeft
+    {
         item.grid_item_state = GridItemState::GriditemStinkyTurningRight;
         item.motion_trail_count = 0;
         events.push(StinkyEvent::Turn);
@@ -884,11 +1137,20 @@ impl<T: ZenGrids + ?Sized> ZenBoard for T {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZenEvent {
     /// ref: 402 -- DoPlantingEffects
-    PlantingEffects { grid_x: i32, grid_y: i32 },
+    PlantingEffects {
+        grid_x: i32,
+        grid_y: i32,
+    },
     /// ref: 402 -- DoPlantingEffects at the placed plant's pixel spot
-    AddCoin { offset_x: i32, coin: CoinType, y: i32 },
+    AddCoin {
+        offset_x: i32,
+        coin: CoinType,
+        y: i32,
+    },
     /// ref: 537-541 -- the SMALL growth re-pots the entity
-    RespawnPlant { placed_index: usize },
+    RespawnPlant {
+        placed_index: usize,
+    },
     /// ref: 548 -- SOUND_LOADINGBAR_FLOWER (growth re-pot)
     GrowSound,
     /// ref: 553/587/659 etc. -- the foley calls surface as events
@@ -929,9 +1191,9 @@ pub fn find_open_zen_garden_spot(board: &mut dyn ZenSession, rng: &mut MTRand) -
             if dave_talking && (x < 2 || y < 1) {
                 continue; // ref: 357-360 skip spots covered by Crazy Dave
             }
-            let occupied = plants.iter().any(|p| {
-                p.which_zen_garden == GardenType::GardenMain && p.x == x && p.y == y
-            });
+            let occupied = plants
+                .iter()
+                .any(|p| p.which_zen_garden == GardenType::GardenMain && p.x == x && p.y == y);
             if !occupied {
                 picks.push((x, y));
             }
@@ -969,7 +1231,10 @@ pub fn add_potted_plant(
 
     // ref: 397-404 -- placing immediately only happens inside the zen mode
     if board.game_mode() == GameMode::GamemodeChallengeZenGarden {
-        events.push(ZenEvent::PlantingEffects { grid_x: x, grid_y: y });
+        events.push(ZenEvent::PlantingEffects {
+            grid_x: x,
+            grid_y: y,
+        });
     }
     index
 }
@@ -1168,7 +1433,6 @@ pub struct ZenPlaced {
     pub has_glow: bool,
 }
 
-
 /// Tutorial state ids the zen flow uses (TutorialState enum values).
 pub const TUTORIAL_ZEN_GARDEN_WATER_PLANT: u32 = 14;
 pub const TUTORIAL_ZEN_GARDEN_KEEP_WATERING: u32 = 15;
@@ -1217,7 +1481,11 @@ pub fn plant_watered(
     events.push(ZenEvent::FoleySpawnSun);
     let px = session.placed()[placed_index].pixel_x;
     let py = session.placed()[placed_index].pixel_y;
-    events.push(ZenEvent::AddCoin { offset_x: px + 40, coin: CoinType::CoinSilver, y: py });
+    events.push(ZenEvent::AddCoin {
+        offset_x: px + 40,
+        coin: CoinType::CoinSilver,
+        y: py,
+    });
 
     // ref: 668-672 -- the watering tutorial advances once
     if tutorial == TUTORIAL_ZEN_GARDEN_WATER_PLANT {
@@ -1261,18 +1529,42 @@ pub fn plant_fertilized(
     let py = session.placed()[placed_index].pixel_y;
     match new_age {
         PottedPlantAge::PlantageSmall => {
-            events.push(ZenEvent::AddCoin { offset_x: px + 40, coin: CoinType::CoinGold, y: py });
+            events.push(ZenEvent::AddCoin {
+                offset_x: px + 40,
+                coin: CoinType::CoinGold,
+                y: py,
+            });
         }
         PottedPlantAge::PlantageMedium => {
-            events.push(ZenEvent::AddCoin { offset_x: px + 30, coin: CoinType::CoinGold, y: py });
-            events.push(ZenEvent::AddCoin { offset_x: px + 50, coin: CoinType::CoinGold, y: py });
+            events.push(ZenEvent::AddCoin {
+                offset_x: px + 30,
+                coin: CoinType::CoinGold,
+                y: py,
+            });
+            events.push(ZenEvent::AddCoin {
+                offset_x: px + 50,
+                coin: CoinType::CoinGold,
+                y: py,
+            });
         }
         PottedPlantAge::PlantageFull => {
             if seed == SeedType::SeedMarigold {
-                events.push(ZenEvent::AddCoin { offset_x: px + 40, coin: CoinType::CoinDiamond, y: py });
+                events.push(ZenEvent::AddCoin {
+                    offset_x: px + 40,
+                    coin: CoinType::CoinDiamond,
+                    y: py,
+                });
             } else {
-                events.push(ZenEvent::AddCoin { offset_x: px + 10, coin: CoinType::CoinDiamond, y: py });
-                events.push(ZenEvent::AddCoin { offset_x: px + 70, coin: CoinType::CoinDiamond, y: py });
+                events.push(ZenEvent::AddCoin {
+                    offset_x: px + 10,
+                    coin: CoinType::CoinDiamond,
+                    y: py,
+                });
+                events.push(ZenEvent::AddCoin {
+                    offset_x: px + 70,
+                    coin: CoinType::CoinDiamond,
+                    y: py,
+                });
             }
         }
         _ => {}
@@ -1292,16 +1584,32 @@ pub fn plant_fulfill_need(
         plant.last_need_fulfilled_time = clock.now;
         plant.plant_need = PottedPlantNeed::PlantneedNone;
         plant.times_fed = 0;
-        (plant.seed_type, session.placed()[placed_index].pixel_x, session.placed()[placed_index].pixel_y)
+        (
+            plant.seed_type,
+            session.placed()[placed_index].pixel_x,
+            session.placed()[placed_index].pixel_y,
+        )
     };
 
     // ref: 587-594
     events.push(ZenEvent::FoleyPrize);
     events.push(ZenEvent::FoleySpawnSun);
-    events.push(ZenEvent::AddCoin { offset_x: px + 40, coin: CoinType::CoinGold, y: py });
+    events.push(ZenEvent::AddCoin {
+        offset_x: px + 40,
+        coin: CoinType::CoinGold,
+        y: py,
+    });
     if is_nocturnal(seed) || is_aquatic(seed) {
-        events.push(ZenEvent::AddCoin { offset_x: px + 10, coin: CoinType::CoinGold, y: py });
-        events.push(ZenEvent::AddCoin { offset_x: px + 70, coin: CoinType::CoinGold, y: py });
+        events.push(ZenEvent::AddCoin {
+            offset_x: px + 10,
+            coin: CoinType::CoinGold,
+            y: py,
+        });
+        events.push(ZenEvent::AddCoin {
+            offset_x: px + 70,
+            coin: CoinType::CoinGold,
+            y: py,
+        });
     }
 }
 
@@ -1329,7 +1637,11 @@ pub fn update_plant_effect_state(
     let plant = session.plants()[potted_index].clone();
     let original = session.placed()[placed_index].state;
     let need = get_plants_need(
-        &NeedQuery { clock, garden_type, plants: session.plants() },
+        &NeedQuery {
+            clock,
+            garden_type,
+            plants: session.plants(),
+        },
         &plant,
     );
     let new_state = if need == PottedPlantNeed::PlantneedWater {
@@ -1408,9 +1720,17 @@ pub fn plant_update_production(
         let t = ((minutes - 5) as f32 / (30 - 5) as f32).clamp(0.0, 1.0);
         let bonus = (80.0 * t) as i32;
         let roll = session.rng().next_bounded(1000) as i32 + bonus;
-        let coin = if roll < 100 { CoinType::CoinGold } else { CoinType::CoinSilver };
+        let coin = if roll < 100 {
+            CoinType::CoinGold
+        } else {
+            CoinType::CoinSilver
+        };
         let placed = &session.placed()[placed_index];
-        events.push(ZenEvent::AddCoin { offset_x: placed.pixel_x, coin, y: placed.pixel_y });
+        events.push(ZenEvent::AddCoin {
+            offset_x: placed.pixel_x,
+            coin,
+            y: placed.pixel_y,
+        });
     }
 }
 
@@ -1668,7 +1988,11 @@ pub fn do_feeding_tool(
             if session.in_gold_can_range(x, y, i) {
                 let potted_index = session.placed()[i].potted_index;
                 let need = get_plants_need(
-                    &NeedQuery { clock, garden_type: GardenType::GardenMain, plants: session.plants() },
+                    &NeedQuery {
+                        clock,
+                        garden_type: GardenType::GardenMain,
+                        plants: session.plants(),
+                    },
                     &session.plants()[potted_index],
                 );
                 if need == PottedPlantNeed::PlantneedWater {
@@ -1686,20 +2010,32 @@ pub fn do_feeding_tool(
     if let Some(placed_index) = target {
         let potted_index = session.placed()[placed_index].potted_index;
         let need = get_plants_need(
-            &NeedQuery { clock, garden_type: GardenType::GardenMain, plants: session.plants() },
+            &NeedQuery {
+                clock,
+                garden_type: GardenType::GardenMain,
+                plants: session.plants(),
+            },
             &session.plants()[potted_index],
         );
         let want = match tool_state {
             GridItemState::GriditemStateZenToolWateringCan => Some(PottedPlantNeed::PlantneedWater),
-            GridItemState::GriditemStateZenToolFertilizer => Some(PottedPlantNeed::PlantneedFertilizer),
+            GridItemState::GriditemStateZenToolFertilizer => {
+                Some(PottedPlantNeed::PlantneedFertilizer)
+            }
             GridItemState::GriditemStateZenToolBugSpray => Some(PottedPlantNeed::PlantneedBugspray),
-            GridItemState::GriditemStateZenToolPhonograph => Some(PottedPlantNeed::PlantneedPhonograph),
+            GridItemState::GriditemStateZenToolPhonograph => {
+                Some(PottedPlantNeed::PlantneedPhonograph)
+            }
             _ => None,
         };
         if want == Some(need) {
             match need {
-                PottedPlantNeed::PlantneedWater => plant_watered(session, placed_index, clock, events),
-                PottedPlantNeed::PlantneedFertilizer => plant_fertilized(session, placed_index, clock, events),
+                PottedPlantNeed::PlantneedWater => {
+                    plant_watered(session, placed_index, clock, events)
+                }
+                PottedPlantNeed::PlantneedFertilizer => {
+                    plant_fertilized(session, placed_index, clock, events)
+                }
                 _ => plant_fulfill_need(session, placed_index, clock, events),
             }
         }
@@ -1729,22 +2065,42 @@ pub fn all_plants_fertilized(session: &dyn ZenSession) -> bool {
 }
 
 /// ref: CountPlantsNeedingFertilizer (621-633)
-pub fn count_plants_needing_fertilizer(session: &dyn ZenSession, clock: ZenClock, garden_type: GardenType) -> i32 {
+pub fn count_plants_needing_fertilizer(
+    session: &dyn ZenSession,
+    clock: ZenClock,
+    garden_type: GardenType,
+) -> i32 {
     session
         .plants()
         .iter()
         .filter(|p| {
-            get_plants_need(&NeedQuery { clock, garden_type, plants: session.plants() }, p)
-                == PottedPlantNeed::PlantneedFertilizer
+            get_plants_need(
+                &NeedQuery {
+                    clock,
+                    garden_type,
+                    plants: session.plants(),
+                },
+                p,
+            ) == PottedPlantNeed::PlantneedFertilizer
         })
         .count() as i32
 }
 
 /// ref: PlantsNeedWater (597-608)
-pub fn plants_need_water(session: &dyn ZenSession, clock: ZenClock, garden_type: GardenType) -> bool {
+pub fn plants_need_water(
+    session: &dyn ZenSession,
+    clock: ZenClock,
+    garden_type: GardenType,
+) -> bool {
     session.plants().iter().any(|p| {
-        get_plants_need(&NeedQuery { clock, garden_type, plants: session.plants() }, p)
-            == PottedPlantNeed::PlantneedWater
+        get_plants_need(
+            &NeedQuery {
+                clock,
+                garden_type,
+                plants: session.plants(),
+            },
+            p,
+        ) == PottedPlantNeed::PlantneedWater
     })
 }
 
@@ -1821,9 +2177,13 @@ pub fn mouse_down_with_tool(
             .iter()
             .map(|p| (p.grid_x, p.grid_y))
             .collect();
-        mouse_down_with_full_wheelbarrow(session, x, y, |gx, gy, _seed| {
-            !occupied.contains(&(gx, gy))
-        }, events);
+        mouse_down_with_full_wheelbarrow(
+            session,
+            x,
+            y,
+            |gx, gy, _seed| !occupied.contains(&(gx, gy)),
+            events,
+        );
         session.clear_cursor();
         return ToolOutcome::Handled;
     }
@@ -1940,7 +2300,11 @@ pub fn zen_garden_update(
             }
             _ => {}
         }
-        let alive = session.grid_items().get(index).map(|g| !g.dead).unwrap_or(false);
+        let alive = session
+            .grid_items()
+            .get(index)
+            .map(|g| !g.dead)
+            .unwrap_or(false);
         if !alive {
             session.grid_items_mut().remove(index);
         } else {
@@ -1962,7 +2326,12 @@ pub fn update_plant_needs(session: &mut dyn ZenSession, clock: ZenClock, _garden
     let mut rng = MTRand::with_seed(clock.now as u32);
     for i in 0..session.plants().len() {
         let clone = session.plants()[i].clone();
-        refresh_plant_needs(clock, GardenType::GardenMain, &mut session.plants_mut()[i], &mut rng);
+        refresh_plant_needs(
+            clock,
+            GardenType::GardenMain,
+            &mut session.plants_mut()[i],
+            &mut rng,
+        );
         let _ = clone;
     }
 }
@@ -1993,7 +2362,11 @@ pub fn add_stinky(session: &mut dyn ZenGrids, clock: ZenClock) {
     if sx == 0.0 {
         let spots: Vec<StinkySpot> = special_grid_placements(session.background())
             .iter()
-            .map(|g| StinkySpot { pixel_x: g.pixel_x, pixel_y: g.pixel_y, has_plant: false })
+            .map(|g| StinkySpot {
+                pixel_x: g.pixel_x,
+                pixel_y: g.pixel_y,
+                has_plant: false,
+            })
             .collect();
         let mut events = Vec::new();
         let mut rng = MTRand::with_seed(clock.now as u32);
@@ -2030,7 +2403,11 @@ pub fn stinky_grid_update(
     let coins: Vec<StinkyCoin> = Vec::new(); // the session's coins ride the board loop
     let spots: Vec<StinkySpot> = special_grid_placements(session.background())
         .iter()
-        .map(|g| StinkySpot { pixel_x: g.pixel_x, pixel_y: g.pixel_y, has_plant: false })
+        .map(|g| StinkySpot {
+            pixel_x: g.pixel_x,
+            pixel_y: g.pixel_y,
+            has_plant: false,
+        })
         .collect();
     let chocolate_cursor = session.cursor_tool() == ZenTool::Chocolate;
     let should_awake = should_stinky_be_awake(session, clock);
@@ -2066,7 +2443,10 @@ pub fn leave_garden(session: &mut dyn ZenGrids, clock: ZenClock, events: &mut Ve
             }
             GridItemType::GriditemStinky => {
                 // ref: 2438-2443 -- stash the position for next time
-                let (px, py) = (session.grid_items()[index].pos_x, session.grid_items()[index].pos_y);
+                let (px, py) = (
+                    session.grid_items()[index].pos_x,
+                    session.grid_items()[index].pos_y,
+                );
                 session.set_stinky_pos(px, py);
                 session.grid_items_mut().remove(index);
             }
@@ -2114,8 +2494,8 @@ pub fn advance_crazy_dave_dialog(
             let mut spec = PottedPlant::default();
             spec.initialize_potted_plant(SeedType::SeedMarigold, &mut rng);
             // ref: 2093-2096 -- a random variation and a fixed feed count
-            spec.draw_variation =
-                DrawVariation::try_from(rand_range(session, 2, 12)).unwrap_or(DrawVariation::VariationMarigoldWhite);
+            spec.draw_variation = DrawVariation::try_from(rand_range(session, 2, 12))
+                .unwrap_or(DrawVariation::VariationMarigoldWhite);
             spec.feedings_per_grow = 3;
             let mut events = Vec::new();
             add_potted_plant(session, &spec, &mut rng, &mut events);

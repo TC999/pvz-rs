@@ -96,7 +96,11 @@ impl Simulation {
 
         // one lawn mower parked on row 0
         let mut mower = LawnMower::default();
-        mower.initialize(0, crate::enums::LawnMowerType::LawnmowerLawn, &mut SimMowerBoard);
+        mower.initialize(
+            0,
+            crate::enums::LawnMowerType::LawnmowerLawn,
+            &mut SimMowerBoard,
+        );
         sim.mowers.push(mower);
 
         // one sunflower producing
@@ -222,7 +226,11 @@ impl Simulation {
                 .map(|p| (p.pos_x as i32, p.pos_y as i32))
                 .collect(),
             mower_positions: self.mowers.iter().map(|m| m.pos_x).collect(),
-            launch_counters: self.sun_producers.iter().map(|p| p.launch_counter).collect(),
+            launch_counters: self
+                .sun_producers
+                .iter()
+                .map(|p| p.launch_counter)
+                .collect(),
         }
     }
 }

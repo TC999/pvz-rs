@@ -58,14 +58,7 @@ pub trait Canvas {
     /// // ref: PvzpBltMatrix over a PvzpScaleRotateTransformMatrix
     /// (PvzpCommon.cpp:617-628, 670-703) -- the blit translates the image by
     /// half its size first, so the rotation pivots on the sprite's centre.
-    fn draw_image_rotated(
-        &mut self,
-        _image: &str,
-        _x: f32,
-        _y: f32,
-        _rotation: f32,
-        _scale: f32,
-    ) {}
+    fn draw_image_rotated(&mut self, _image: &str, _x: f32, _y: f32, _rotation: f32, _scale: f32) {}
 
     /// Draw one cel of a sprite sheet scaled about its top-left corner.
     /// // ref: PvzpDrawImageCelScaledF (PvzpCommon.cpp) -- DrawImageCel with
@@ -79,7 +72,8 @@ pub trait Canvas {
         _scale_x: f32,
         _scale_y: f32,
         _tint: [f32; 3],
-    ) {}
+    ) {
+    }
 
     /// Set the font later `draw_text` calls use. `None` = the canvas default.
     /// // ref: Graphics::SetFont

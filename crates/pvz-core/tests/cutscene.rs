@@ -5,9 +5,10 @@
 
 use pvz_core::board::Board;
 use pvz_core::cutscene::{
-    advance_crazy_dave_dialog, compute_durations, house_name, intro_music, is_non_scrolling_cutscene,
-    packet_upgrade_cost, Cutscene, CutsceneDave, CutsceneEvent, HouseName, IntroFacts, IntroMusic,
-    TIME_SEED_CHOOSER_SLIDE_OFF_END, TIME_SEED_CHOOSER_SLIDE_OFF_START, TIME_SEED_CHOOSER_SLIDE_ON_END,
+    advance_crazy_dave_dialog, compute_durations, house_name, intro_music,
+    is_non_scrolling_cutscene, packet_upgrade_cost, Cutscene, CutsceneDave, CutsceneEvent,
+    HouseName, IntroFacts, IntroMusic, TIME_SEED_CHOOSER_SLIDE_OFF_END,
+    TIME_SEED_CHOOSER_SLIDE_OFF_START, TIME_SEED_CHOOSER_SLIDE_ON_END,
 };
 use pvz_core::enums::{BackgroundType, GameMode};
 
@@ -61,34 +62,88 @@ struct FakeDave {
 }
 
 impl CutsceneDave for FakeDave {
-    fn crazy_dave_message_index(&self) -> i32 { self.message }
-    fn set_crazy_dave_message_index(&mut self, index: i32) { self.message = index; }
-    fn advance_crazy_dave_text(&mut self) -> bool { self.advance_next }
-    fn crazy_dave_leave(&mut self) { self.left = true; }
-    fn crazy_dave_talk(&mut self, index: i32) { self.talks.push(index); }
-    fn coins(&self) -> i32 { self.coins }
-    fn add_coins(&mut self, amount: i32) { self.coins += amount; }
-    fn packet_upgrades(&self) -> u32 { self.upgrades }
-    fn set_packet_upgrades(&mut self, value: u32) { self.upgrades = value; }
-    fn didnt_purchase_packet_upgrade(&self) -> i32 { self.didnt_purchase }
-    fn set_didnt_purchase_packet_upgrade(&mut self, value: i32) { self.didnt_purchase = value; }
-    fn tree_food_owned(&self) -> bool { self.tree_food }
-    fn set_tree_food_owned(&mut self) { self.tree_food = true; }
-    fn seed_bank_update_width(&mut self) { self.bank_width_updates += 1; }
-    fn write_user_config(&mut self) { self.writes += 1; }
-    fn purchase_slot_prompt(&mut self, _slots: i32, _cost: i32) -> bool { self.slot_prompt_answer }
-    fn shovel_add_wallnuts(&mut self) { self.wallnuts_added += 1; }
-    fn set_show_bowling_line(&mut self, value: bool) { self.bowling_line = value; }
-    fn enable_grave_stones(&mut self) { self.graves_enabled = true; }
-    fn start_shovel_tutorial(&mut self) { self.shovel_tutorial = true; }
-    fn music_choose_seeds(&mut self) { self.music.push("CHOOSE_SEEDS".into()); }
-    fn music_zen_garden(&mut self) { self.music.push("ZEN".into()); }
-    fn music_fade_out(&mut self) { self.music.push("FADE".into()); }
+    fn crazy_dave_message_index(&self) -> i32 {
+        self.message
+    }
+    fn set_crazy_dave_message_index(&mut self, index: i32) {
+        self.message = index;
+    }
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        self.advance_next
+    }
+    fn crazy_dave_leave(&mut self) {
+        self.left = true;
+    }
+    fn crazy_dave_talk(&mut self, index: i32) {
+        self.talks.push(index);
+    }
+    fn coins(&self) -> i32 {
+        self.coins
+    }
+    fn add_coins(&mut self, amount: i32) {
+        self.coins += amount;
+    }
+    fn packet_upgrades(&self) -> u32 {
+        self.upgrades
+    }
+    fn set_packet_upgrades(&mut self, value: u32) {
+        self.upgrades = value;
+    }
+    fn didnt_purchase_packet_upgrade(&self) -> i32 {
+        self.didnt_purchase
+    }
+    fn set_didnt_purchase_packet_upgrade(&mut self, value: i32) {
+        self.didnt_purchase = value;
+    }
+    fn tree_food_owned(&self) -> bool {
+        self.tree_food
+    }
+    fn set_tree_food_owned(&mut self) {
+        self.tree_food = true;
+    }
+    fn seed_bank_update_width(&mut self) {
+        self.bank_width_updates += 1;
+    }
+    fn write_user_config(&mut self) {
+        self.writes += 1;
+    }
+    fn purchase_slot_prompt(&mut self, _slots: i32, _cost: i32) -> bool {
+        self.slot_prompt_answer
+    }
+    fn shovel_add_wallnuts(&mut self) {
+        self.wallnuts_added += 1;
+    }
+    fn set_show_bowling_line(&mut self, value: bool) {
+        self.bowling_line = value;
+    }
+    fn enable_grave_stones(&mut self) {
+        self.graves_enabled = true;
+    }
+    fn start_shovel_tutorial(&mut self) {
+        self.shovel_tutorial = true;
+    }
+    fn music_choose_seeds(&mut self) {
+        self.music.push("CHOOSE_SEEDS".into());
+    }
+    fn music_zen_garden(&mut self) {
+        self.music.push("ZEN".into());
+    }
+    fn music_fade_out(&mut self) {
+        self.music.push("FADE".into());
+    }
     fn play_bungee_scream(&mut self) {}
-    fn is_final_boss_adventure(&self) -> bool { self.final_boss }
-    fn is_tree_of_wisdom(&self) -> bool { self.tree_mode }
-    fn choose_seeds_on_current_level(&self) -> bool { self.choose_seeds }
-    fn non_scrolling(&self) -> bool { self.non_scrolling }
+    fn is_final_boss_adventure(&self) -> bool {
+        self.final_boss
+    }
+    fn is_tree_of_wisdom(&self) -> bool {
+        self.tree_mode
+    }
+    fn choose_seeds_on_current_level(&self) -> bool {
+        self.choose_seeds
+    }
+    fn non_scrolling(&self) -> bool {
+        self.non_scrolling
+    }
 }
 
 // =====================================================================
@@ -127,32 +182,73 @@ fn dave_ladder_matches_the_cpp_levels() {
     // ref: 756-846 -- the board level and the ladder level must agree (the
     // board predicates hard-code the adventure levels)
     // level 11 first-time: puffshroom pitch (201)
-    let b11 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background1Day, 11);
+    let b11 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        11,
+    );
     let f11 = facts(&b11, 11);
     assert_eq!(compute_durations(&f11).crazy_dave_dialog_start, 201);
     // level 12: 1401
-    let b12 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background1Day, 12);
-    assert_eq!(compute_durations(&facts(&b12, 12)).crazy_dave_dialog_start, 1401);
+    let b12 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        12,
+    );
+    assert_eq!(
+        compute_durations(&facts(&b12, 12)).crazy_dave_dialog_start,
+        1401
+    );
     // level 21 first-time: 501
-    let b21 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background1Day, 21);
-    assert_eq!(compute_durations(&facts(&b21, 21)).crazy_dave_dialog_start, 501);
+    let b21 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        21,
+    );
+    assert_eq!(
+        compute_durations(&facts(&b21, 21)).crazy_dave_dialog_start,
+        501
+    );
     // level 31 first-time: 801
-    let b31 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background1Day, 31);
+    let b31 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        31,
+    );
     let d31 = compute_durations(&facts(&b31, 31));
     assert_eq!(d31.crazy_dave_dialog_start, 801);
     // level 41 first-time: 1201
-    let b41 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background1Day, 41);
-    assert_eq!(compute_durations(&facts(&b41, 41)).crazy_dave_dialog_start, 1201);
+    let b41 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        41,
+    );
+    assert_eq!(
+        compute_durations(&facts(&b41, 41)).crazy_dave_dialog_start,
+        1201
+    );
     // Dave's screen time: 4000-1500 = 2500
     assert_eq!(d31.crazy_dave_time, 2500);
 
     // the packet-upgrade pitch needs coins and the ready flag
     // level 26 (past the 13..=24 gate): no pitch even with the flag
-    let b26 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background1Day, 26);
+    let b26 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        26,
+    );
     let mut f26 = facts(&b26, 26);
     f26.packet_upgrade_ready = true;
-    assert_eq!(compute_durations(&f26).crazy_dave_dialog_start, -1, "past the gate");
-    let b13 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background1Day, 13);
+    assert_eq!(
+        compute_durations(&f26).crazy_dave_dialog_start,
+        -1,
+        "past the gate"
+    );
+    let b13 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        13,
+    );
     let mut f13 = facts(&b13, 13);
     f13.packet_upgrade_ready = true;
     assert_eq!(compute_durations(&f13).crazy_dave_dialog_start, 1501);
@@ -176,7 +272,10 @@ fn seed_slot_pitches_skip_the_excluded_levels() {
 #[test]
 fn challenge_modes_cancel_the_intro() {
     // ref: 878-882 -- IsNonScrollingCutscene with no Dave
-    let b = board(GameMode::GamemodeChallengeZenGarden, BackgroundType::BackgroundGreenhouse);
+    let b = board(
+        GameMode::GamemodeChallengeZenGarden,
+        BackgroundType::BackgroundGreenhouse,
+    );
     let d = compute_durations(&facts(&b, 26));
     assert!(d.cancel_intro, "the zen garden cancels the intro");
     assert!(!d.scrolled_left_at_start, "non-scrolling starts centered");
@@ -189,7 +288,11 @@ fn fog_and_boss_stretch_the_timeline() {
     let d = compute_durations(&facts(&b, 26));
     assert!(d.fog_time > 0, "fog levels roll the fog in");
 
-    let b2 = board_at(GameMode::GamemodeAdventure, BackgroundType::Background6Boss, 50);
+    let b2 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background6Boss,
+        50,
+    );
     let f2 = facts(&b2, 50);
     let d2 = compute_durations(&f2);
     assert_eq!(d2.boss_time, 4000);
@@ -200,7 +303,10 @@ fn fog_and_boss_stretch_the_timeline() {
 #[test]
 fn tree_of_wisdom_asks_for_food_when_unowned() {
     // ref: 839-846
-    let b = board(GameMode::GamemodeTreeOfWisdom, BackgroundType::BackgroundGreenhouse);
+    let b = board(
+        GameMode::GamemodeTreeOfWisdom,
+        BackgroundType::BackgroundGreenhouse,
+    );
     let mut f = facts(&b, 26);
     f.tree_food_owned = false;
     let d = compute_durations(&f);
@@ -230,7 +336,11 @@ fn chooser_slides_on_then_off_around_daves_time() {
     // mid-window: halfway between 516 and 0
     scene.cutscene_time = 4125;
     let mid = scene.chooser_slide(true).unwrap();
-    assert!(mid.chooser_y > 0 && mid.chooser_y < 516, "mid-slide y = {}", mid.chooser_y);
+    assert!(
+        mid.chooser_y > 0 && mid.chooser_y < 516,
+        "mid-slide y = {}",
+        mid.chooser_y
+    );
 
     // slide-off window: (4500, 4750]
     scene.cutscene_time = TIME_SEED_CHOOSER_SLIDE_OFF_END;
@@ -260,7 +370,10 @@ fn end_seed_chooser_jumps_the_clock_past_the_slide_off() {
     assert!(!scene.seed_choosing);
     assert_eq!(scene.cutscene_time, TIME_SEED_CHOOSER_SLIDE_ON_END + 10);
     // ref: 2317 -- IsAfterSeedChooser is only true past the SlideOffStart
-    assert!(!scene.is_after_seed_chooser(), "4260 is still before the slide-off (4500)");
+    assert!(
+        !scene.is_after_seed_chooser(),
+        "4260 is still before the slide-off (4500)"
+    );
     scene.cutscene_time = TIME_SEED_CHOOSER_SLIDE_OFF_START + 10;
     assert!(scene.is_after_seed_chooser());
 }
@@ -348,7 +461,10 @@ fn dave_advance_walks_the_ladder_and_leaves_at_the_end() {
     let mut events = Vec::new();
     advance_crazy_dave_dialog(&mut dave, false, &mut events);
     assert!(dave.left, "no next line -> Dave leaves");
-    assert!(dave.music.contains(&"CHOOSE_SEEDS".to_string()), "chooser levels resume the seeds tune");
+    assert!(
+        dave.music.contains(&"CHOOSE_SEEDS".to_string()),
+        "chooser levels resume the seeds tune"
+    );
 }
 
 #[test]
@@ -458,7 +574,10 @@ fn fake_dave() -> FakeDave {
 #[test]
 fn intro_music_selection_matches_the_cpp() {
     // ref: 928-951
-    let b = board(GameMode::GamemodeTreeOfWisdom, BackgroundType::BackgroundGreenhouse);
+    let b = board(
+        GameMode::GamemodeTreeOfWisdom,
+        BackgroundType::BackgroundGreenhouse,
+    );
     assert_eq!(intro_music(&b, 0), IntroMusic::ZenGarden);
     let b2 = board(GameMode::GamemodeUpsell, BackgroundType::Background1Day);
     assert_eq!(intro_music(&b2, 0), IntroMusic::StopAll);
@@ -483,21 +602,27 @@ fn house_name_follows_the_background() {
 #[test]
 fn non_scrolling_set_matches_the_cpp() {
     // ref: 628-642
-    let b = board(GameMode::GamemodeChallengeZenGarden, BackgroundType::BackgroundGreenhouse);
+    let b = board(
+        GameMode::GamemodeChallengeZenGarden,
+        BackgroundType::BackgroundGreenhouse,
+    );
     assert!(is_non_scrolling_cutscene(&b));
     let b2 = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
     assert!(!is_non_scrolling_cutscene(&b2));
-    let b3 = board(GameMode::GamemodeChallengeWallnutBowling, BackgroundType::Background5Roof);
+    let b3 = board(
+        GameMode::GamemodeChallengeWallnutBowling,
+        BackgroundType::Background5Roof,
+    );
     assert!(is_non_scrolling_cutscene(&b3));
 }
-
 
 #[test]
 fn chooser_opens_with_dave_offset() {
     // level 13 first-time with the slot pitch: dave 1501 -> dave_time 2500 ->
     // the chooser opens at 4250 + 2500 = 6750. (Level 25 is Little Trouble,
     // which has no chooser at all -- Board.cpp:1613's conveyor list.)
-    let mut b = pvz_core::board::Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let mut b =
+        pvz_core::board::Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
     b.base.level = 13;
     let f = IntroFacts {
         board: &b,
@@ -525,19 +650,17 @@ fn chooser_opens_with_dave_offset() {
     panic!("chooser never opened; time={}", scene.cutscene_time);
 }
 
-
 // =====================================================================
 // M6: street zombies, lawn items, CancelIntro, zombies won
 // =====================================================================
 
 use pvz_core::cutscene::{
-    cancel_intro, can_zombie_go_in_grid_spot, find_place_for_street_zombies,
-    flower_pot_columns, is_2x2_zombie, is_cutscene_over, is_survival_repick,
-    parse_delay_time_from_message, parse_talk_time_from_message, place_a_zombie,
-    place_street_zombies, should_show_shovel, start_zombies_won, update_zombies_won,
-    zombie_won_click, CancelIntroEffect, CancelIntroFacts, StartZombiesWonEffect,
-    StreetFacts, StreetZombieFacts, ZombiesWonEvent, LOST_TIME_BRAIN_GRAPHIC_START,
-    LOST_TIME_END,
+    can_zombie_go_in_grid_spot, cancel_intro, find_place_for_street_zombies, flower_pot_columns,
+    is_2x2_zombie, is_cutscene_over, is_survival_repick, parse_delay_time_from_message,
+    parse_talk_time_from_message, place_a_zombie, place_street_zombies, should_show_shovel,
+    start_zombies_won, update_zombies_won, zombie_won_click, CancelIntroEffect, CancelIntroFacts,
+    StartZombiesWonEffect, StreetFacts, StreetZombieFacts, ZombiesWonEvent,
+    LOST_TIME_BRAIN_GRAPHIC_START, LOST_TIME_END,
 };
 use pvz_core::enums::ZombieType;
 use pvz_core::rng::MTRand;
@@ -567,22 +690,58 @@ fn a_2x2_zombie_needs_the_upper_left_corner_free() {
     let facts = street_facts();
     let grid = [[false; 5]; 5];
     // column 0 and row 0 cannot anchor a 2x2
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 0, 2, &grid, &facts));
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 2, 0, &grid, &facts));
-    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 2, 2, &grid, &facts));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieGargantuar,
+        0,
+        2,
+        &grid,
+        &facts
+    ));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieGargantuar,
+        2,
+        0,
+        &grid,
+        &facts
+    ));
+    assert!(can_zombie_go_in_grid_spot(
+        ZombieType::ZombieGargantuar,
+        2,
+        2,
+        &grid,
+        &facts
+    ));
 
     // and any of its three neighbours blocks it
     let mut blocked = grid;
     blocked[1][2] = true;
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieGargantuar, 2, 2, &blocked, &facts));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieGargantuar,
+        2,
+        2,
+        &blocked,
+        &facts
+    ));
 }
 
 #[test]
 fn the_last_column_only_takes_the_bottom_row() {
     let facts = street_facts();
     let grid = [[false; 5]; 5];
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 4, 0, &grid, &facts));
-    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 4, 1, &grid, &facts));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieNormal,
+        4,
+        0,
+        &grid,
+        &facts
+    ));
+    assert!(can_zombie_go_in_grid_spot(
+        ZombieType::ZombieNormal,
+        4,
+        1,
+        &grid,
+        &facts
+    ));
 }
 
 #[test]
@@ -590,8 +749,20 @@ fn the_zamboni_needs_a_full_column() {
     let facts = street_facts();
     let grid = [[false; 5]; 5];
     // outside column 4 the zamboni is always rejected
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieZamboni, 2, 2, &grid, &facts));
-    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieZamboni, 4, 2, &grid, &facts));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieZamboni,
+        2,
+        2,
+        &grid,
+        &facts
+    ));
+    assert!(can_zombie_go_in_grid_spot(
+        ZombieType::ZombieZamboni,
+        4,
+        2,
+        &grid,
+        &facts
+    ));
 }
 
 #[test]
@@ -599,8 +770,20 @@ fn pool_stages_reject_column_zero() {
     let mut facts = street_facts();
     facts.stage_has_pool = true;
     let grid = [[false; 5]; 5];
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 0, 2, &grid, &facts));
-    assert!(can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 1, 2, &grid, &facts));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieNormal,
+        0,
+        2,
+        &grid,
+        &facts
+    ));
+    assert!(can_zombie_go_in_grid_spot(
+        ZombieType::ZombieNormal,
+        1,
+        2,
+        &grid,
+        &facts
+    ));
 }
 
 #[test]
@@ -609,8 +792,20 @@ fn roof_stages_reject_the_top_left_corner_and_fog_rejects_balloons() {
     facts.stage_has_roof = true;
     facts.stage_has_fog = true;
     let grid = [[false; 5]; 5];
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieNormal, 0, 0, &grid, &facts));
-    assert!(!can_zombie_go_in_grid_spot(ZombieType::ZombieBalloon, 4, 2, &grid, &facts));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieNormal,
+        0,
+        0,
+        &grid,
+        &facts
+    ));
+    assert!(!can_zombie_go_in_grid_spot(
+        ZombieType::ZombieBalloon,
+        4,
+        2,
+        &grid,
+        &facts
+    ));
 }
 
 #[test]
@@ -752,12 +947,30 @@ fn pool_stages_always_preview_a_ducky_tube() {
 
 #[test]
 fn flower_pot_columns_follow_the_level_table() {
-    assert_eq!(flower_pot_columns(41, GameMode::GamemodeAdventure, false), 5);
-    assert_eq!(flower_pot_columns(42, GameMode::GamemodeAdventure, false), 4);
-    assert_eq!(flower_pot_columns(43, GameMode::GamemodeAdventure, false), 3);
-    assert_eq!(flower_pot_columns(50, GameMode::GamemodeAdventure, false), 3);
-    assert_eq!(flower_pot_columns(51, GameMode::GamemodeAdventure, false), 0);
-    assert_eq!(flower_pot_columns(1, GameMode::GamemodeChallengeColumn, false), 8);
+    assert_eq!(
+        flower_pot_columns(41, GameMode::GamemodeAdventure, false),
+        5
+    );
+    assert_eq!(
+        flower_pot_columns(42, GameMode::GamemodeAdventure, false),
+        4
+    );
+    assert_eq!(
+        flower_pot_columns(43, GameMode::GamemodeAdventure, false),
+        3
+    );
+    assert_eq!(
+        flower_pot_columns(50, GameMode::GamemodeAdventure, false),
+        3
+    );
+    assert_eq!(
+        flower_pot_columns(51, GameMode::GamemodeAdventure, false),
+        0
+    );
+    assert_eq!(
+        flower_pot_columns(1, GameMode::GamemodeChallengeColumn, false),
+        8
+    );
     assert_eq!(flower_pot_columns(1, GameMode::GamemodeAdventure, true), 3);
 }
 
@@ -808,7 +1021,10 @@ fn survival_repick_needs_a_later_stage_in_the_intro() {
 
 #[test]
 fn dave_delay_and_talk_tags_parse_with_atoi() {
-    assert_eq!(parse_delay_time_from_message("hello {DELAY_250} world"), 250);
+    assert_eq!(
+        parse_delay_time_from_message("hello {DELAY_250} world"),
+        250
+    );
     assert_eq!(parse_delay_time_from_message("no tag"), 100);
     assert_eq!(parse_talk_time_from_message("hi {TIME_400} bye"), 400);
     assert_eq!(parse_talk_time_from_message("no tag"), 100);

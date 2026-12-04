@@ -52,9 +52,6 @@ fn main() {
         }
     }
 
-
-
-
     let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
     let list = pvz_app::render::build_frame(&mut session, &mut store, canvas);
 

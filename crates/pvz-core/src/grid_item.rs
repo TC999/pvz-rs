@@ -7,8 +7,8 @@
 //! Reanimation/particle/foley interactions go through the `GridItemView`
 //! and `GridItemBoard` traits so the state machines stay headless.
 
-use crate::rect::Rect;
 use crate::enums::{GridItemState, GridItemType, SeedType};
+use crate::rect::Rect;
 
 /// ref: NUM_MOTION_TRAIL_FRAMES
 pub const NUM_MOTION_TRAIL_FRAMES: usize = 12;
@@ -276,7 +276,12 @@ mod tests {
 
     impl TestBoard {
         fn new() -> Self {
-            Self { plantern: false, zombies: Vec::new(), shift: false, damage: Vec::new() }
+            Self {
+                plantern: false,
+                zombies: Vec::new(),
+                shift: false,
+                damage: Vec::new(),
+            }
         }
     }
 
@@ -350,7 +355,10 @@ mod tests {
         let mut rake = rake_item();
 
         rake.update(&mut board, &mut view);
-        assert_eq!(rake.grid_item_state, GridItemState::GriditemStateRakeTriggered);
+        assert_eq!(
+            rake.grid_item_state,
+            GridItemState::GriditemStateRakeTriggered
+        );
         assert_eq!(rake.grid_item_counter, 200);
         assert!(view.events.contains(&GridItemEvent::RakeSwingStarted));
 
@@ -370,7 +378,10 @@ mod tests {
         let mut view = TestView::default();
         let mut rake = rake_item();
         rake.update(&mut board, &mut view);
-        assert_eq!(rake.grid_item_state, GridItemState::GriditemStateRakeWaiting);
+        assert_eq!(
+            rake.grid_item_state,
+            GridItemState::GriditemStateRakeWaiting
+        );
     }
 
     #[test]
@@ -421,7 +432,10 @@ mod tests {
         };
         assert!(portal.is_open_portal());
         portal.close_portal(&mut view);
-        assert_eq!(portal.grid_item_state, GridItemState::GriditemStatePortalClosed);
+        assert_eq!(
+            portal.grid_item_state,
+            GridItemState::GriditemStatePortalClosed
+        );
         assert!(!portal.is_open_portal());
         assert!(!portal.particle_alive);
 

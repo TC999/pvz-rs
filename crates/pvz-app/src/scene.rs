@@ -46,7 +46,10 @@ pub enum Scene {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {
     Store,
-    Almanac { seed: SeedType, zombie: i32 },
+    Almanac {
+        seed: SeedType,
+        zombie: i32,
+    },
     Options,
     ZenGarden,
     /// ref: GameSelector.cpp:1217-1220 -- the help note over the day lawn
@@ -149,10 +152,10 @@ impl AppSession {
             title: TitleScreen::new(pvz_core::rect::Rect::new(0, 0, 800, 600), false),
             selector,
             board: None,
-        chooser: None,
-        almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
-        store: None,
-        settings: pvz_core::settings::Settings::new(crate::paths::DEFAULT_REGISTRY_KEY),
+            chooser: None,
+            almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
+            store: None,
+            settings: pvz_core::settings::Settings::new(crate::paths::DEFAULT_REGISTRY_KEY),
             cutscene: None,
             scene: Scene::Title,
             game_mode: GameMode::GamemodeAdventure,
@@ -221,14 +224,9 @@ impl AppSession {
 
     /// The image override a wood-sign track should use this frame.
     /// // ref: GameSelector.cpp:932-933
-    pub fn wood_sign_override(
-        &self,
-        sign: pvz_ui::selector::WoodSign,
-    ) -> Option<&'static str> {
+    pub fn wood_sign_override(&self, sign: pvz_ui::selector::WoodSign) -> Option<&'static str> {
         let button = match sign {
-            pvz_ui::selector::WoodSign::ChangeUser => {
-                pvz_ui::selector::SelectorButton::ChangeUser
-            }
+            pvz_ui::selector::WoodSign::ChangeUser => pvz_ui::selector::SelectorButton::ChangeUser,
             pvz_ui::selector::WoodSign::Zombatar => pvz_ui::selector::SelectorButton::Zombatar,
         };
         sign.image_override(
@@ -682,7 +680,10 @@ impl ChooserContext for AppSession {
     }
 
     fn stage_has_fog(&self) -> bool {
-        self.board.as_ref().map(|b| b.stage_has_fog()).unwrap_or(false)
+        self.board
+            .as_ref()
+            .map(|b| b.stage_has_fog())
+            .unwrap_or(false)
     }
 
     fn stage_has_roof(&self) -> bool {
@@ -820,7 +821,6 @@ impl ChooserContext for AppSession {
             .unwrap_or(false)
     }
 }
-
 
 // =====================================================================
 // The store context: reads the session the way StoreScreen touches

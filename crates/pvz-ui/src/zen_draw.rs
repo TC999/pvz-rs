@@ -86,10 +86,9 @@ mod tests {
     fn the_mushroom_backdrop_draws_at_the_origin() {
         let mut rec = Recorder::default();
         draw_zen_backdrop(&mut rec, ZenScene::MushroomGarden);
-        assert!(
-            rec.images
-                .contains(&(IMAGE_BACKGROUND_MUSHROOMGARDEN.to_string(), 0, 0))
-        );
+        assert!(rec
+            .images
+            .contains(&(IMAGE_BACKGROUND_MUSHROOMGARDEN.to_string(), 0, 0)));
     }
 
     #[test]

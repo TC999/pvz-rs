@@ -310,7 +310,11 @@ pub fn item_cost(item: StoreItem, bonus_mowers: u32, packet_upgrades: u32) -> i3
     match item {
         // ref: 884 -- first mower 200, replacements 500
         StoreItem::StoreItemBonusLawnMower => {
-            if bonus_mowers != 0 { 500 } else { 200 }
+            if bonus_mowers != 0 {
+                500
+            } else {
+                200
+            }
         }
         StoreItem::StoreItemPlantGatlingpea => 500,
         StoreItem::StoreItemPlantTwinsunflower => 500,
@@ -489,8 +493,8 @@ impl StoreScreen {
         self.potted_plant_specs
             .initialize_potted_plant(SeedType::SeedMarigold, &mut rng);
         // ref: RandRangeInt(VARIATION_MARIGOLD_WHITE, VARIATION_MARIGOLD_LIGHT_GREEN)
-        self.potted_plant_specs.draw_variation =
-            DrawVariation::try_from(ctx.rand_range_int(2, 12)).unwrap_or(DrawVariation::VariationMarigoldWhite);
+        self.potted_plant_specs.draw_variation = DrawVariation::try_from(ctx.rand_range_int(2, 12))
+            .unwrap_or(DrawVariation::VariationMarigoldWhite);
     }
 
     /// ref: GetStoreItemType (165-178) -- the trial swaps spot 6 for the
@@ -513,7 +517,9 @@ impl StoreScreen {
         if !ctx.is_trial_stage_locked() {
             return false;
         }
-        if item == StoreItem::StoreItemPacketUpgrade && ctx.purchase(StoreItem::StoreItemPacketUpgrade) >= 2 {
+        if item == StoreItem::StoreItemPacketUpgrade
+            && ctx.purchase(StoreItem::StoreItemPacketUpgrade) >= 2
+        {
             return true;
         }
         item == StoreItem::StoreItemPlantTwinsunflower
@@ -581,13 +587,11 @@ impl StoreScreen {
         if item == StoreItem::StoreItemRoofCleaner {
             return ctx.is_trial_stage_locked() || (!ctx.has_finished_adventure() && level < 42);
         }
-        if item == StoreItem::StoreItemPlantGloomshroom
-            || item == StoreItem::StoreItemPlantCattail
+        if item == StoreItem::StoreItemPlantGloomshroom || item == StoreItem::StoreItemPlantCattail
         {
             return ctx.is_trial_stage_locked() || (!ctx.has_finished_adventure() && level < 35);
         }
-        if item == StoreItem::StoreItemPlantSpikerock
-            || item == StoreItem::StoreItemPlantGoldMagnet
+        if item == StoreItem::StoreItemPlantSpikerock || item == StoreItem::StoreItemPlantGoldMagnet
         {
             return !ctx.has_finished_adventure() && level < 41;
         }
@@ -606,10 +610,7 @@ impl StoreScreen {
     /// ref: GetStorePosition (288-300)
     pub fn store_position(spot_index: i32) -> (i32, i32) {
         if spot_index <= 3 {
-            (
-                ITEM_OFFSET_1_X + ITEM_SIZE * spot_index,
-                ITEM_OFFSET_1_Y,
-            )
+            (ITEM_OFFSET_1_X + ITEM_SIZE * spot_index, ITEM_OFFSET_1_Y)
         } else {
             (
                 ITEM_OFFSET_2_X + ITEM_SIZE * (spot_index - 4),
@@ -637,7 +638,10 @@ impl StoreScreen {
 
     /// ref: CanInteractWithButtons (635-638)
     pub fn can_interact_with_buttons(&self) -> bool {
-        self.store_time >= 120 && !self.bubble_click_to_continue && self.hatch_timer <= 0 && !self.wait_for_dialog
+        self.store_time >= 120
+            && !self.bubble_click_to_continue
+            && self.hatch_timer <= 0
+            && !self.wait_for_dialog
     }
 
     /// ref: SetupForIntro (1179-1185)
@@ -738,12 +742,20 @@ impl StoreScreen {
         } else if item == StoreItem::StoreItemFertilizer || item == StoreItem::StoreItemBugSpray {
             // ref: 996-1003 -- counters live above PURCHASE_COUNT_OFFSET
             let count = ctx.purchase(item);
-            let base = if count < PURCHASE_COUNT_OFFSET { PURCHASE_COUNT_OFFSET } else { count };
+            let base = if count < PURCHASE_COUNT_OFFSET {
+                PURCHASE_COUNT_OFFSET
+            } else {
+                count
+            };
             self.set_purchase(ctx, item, base + 5);
         } else if item == StoreItem::StoreItemTreeFood {
             // ref: 1004-1011
             let count = ctx.purchase(item);
-            let base = if count < PURCHASE_COUNT_OFFSET { PURCHASE_COUNT_OFFSET } else { count };
+            let base = if count < PURCHASE_COUNT_OFFSET {
+                PURCHASE_COUNT_OFFSET
+            } else {
+                count
+            };
             self.set_purchase(ctx, item, base + 1);
         } else if item == StoreItem::StoreItemTreeOfWisdom {
             // ref: 1012-1037 -- mark owned + the challenge record, then ask
@@ -806,7 +818,9 @@ impl StoreScreen {
             return;
         };
         match pending {
-            PendingStoreDialog::NotEnoughMoney | PendingStoreDialog::FullVersionOnly | PendingStoreDialog::BuyPvz => {
+            PendingStoreDialog::NotEnoughMoney
+            | PendingStoreDialog::FullVersionOnly
+            | PendingStoreDialog::BuyPvz => {
                 // ref: 943/1150/1158 -- OK closes the box
                 self.wait_for_dialog = false;
                 self.pending_dialog = None;
@@ -855,8 +869,8 @@ impl StoreScreen {
 
     fn set_tree_challenge_record(&self, ctx: &mut dyn StoreContext) {
         // ref: 1015 -- mChallengeRecords[GAMEMODE_TREE_OF_WISDOM - SURVIVAL_1]
-        let index =
-            (GameMode::GamemodeTreeOfWisdom as i32 - GameMode::GamemodeSurvivalNormalStage1 as i32) as usize;
+        let index = (GameMode::GamemodeTreeOfWisdom as i32
+            - GameMode::GamemodeSurvivalNormalStage1 as i32) as usize;
         ctx.set_challenge_record(index, 1);
     }
 }
@@ -873,7 +887,11 @@ impl StoreScreen {
     ) {
         self.mouse_over_item = StoreItem::StoreItemInvalid;
         // ref: 550 -- the interactivity gate
-        if self.store_time < 120 || self.bubble_click_to_continue || self.hatch_timer > 0 || self.wait_for_dialog {
+        if self.store_time < 120
+            || self.bubble_click_to_continue
+            || self.hatch_timer > 0
+            || self.wait_for_dialog
+        {
             return;
         }
         let mut show_finger = false;
@@ -888,7 +906,8 @@ impl StoreScreen {
                     && mouse.1 < item_y + 87
                 {
                     self.mouse_over_item = item;
-                    let message = hover_message(item, ctx.purchase(StoreItem::StoreItemPacketUpgrade));
+                    let message =
+                        hover_message(item, ctx.purchase(StoreItem::StoreItemPacketUpgrade));
                     if message != -1 {
                         self.set_bubble_text(ctx, responses, message, 100, false);
                     }
@@ -902,16 +921,15 @@ impl StoreScreen {
             }
         }
         // ref: 611
-        let hand = self.back_button.is_over || self.prev_button.is_over || self.next_button.is_over || show_finger;
+        let hand = self.back_button.is_over
+            || self.prev_button.is_over
+            || self.next_button.is_over
+            || show_finger;
         responses.set_cursor(hand);
     }
 
     /// ref: Update (640-791)
-    pub fn update(
-        &mut self,
-        ctx: &mut dyn StoreContext,
-        responses: &mut dyn StoreResponses,
-    ) {
+    pub fn update(&mut self, ctx: &mut dyn StoreContext, responses: &mut dyn StoreResponses) {
         // ref: 653-654 -- a modal freezes the world
         if self.wait_for_dialog {
             return;
@@ -946,7 +964,11 @@ impl StoreScreen {
                     self.shake_y = 0;
                 } else {
                     self.shake_x = 0;
-                    self.shake_y = if self.hatch_timer > 35 { ctx.rand_range_int(1, 3) } else { 0 };
+                    self.shake_y = if self.hatch_timer > 35 {
+                        ctx.rand_range_int(1, 3)
+                    } else {
+                        0
+                    };
                 }
             } else if self.start_dialog != -1 {
                 // ref: 722-726
@@ -1060,7 +1082,8 @@ impl StoreScreen {
                         if next >= StorePages::NUM_STORE_PAGES {
                             self.page = StorePages::StorePageSlotUpgrades;
                         } else {
-                            self.page = StorePages::try_from(next).unwrap_or(StorePages::StorePageSlotUpgrades);
+                            self.page = StorePages::try_from(next)
+                                .unwrap_or(StorePages::StorePageSlotUpgrades);
                         }
                     }
                     if self.is_page_shown(ctx, self.page) {
@@ -1129,7 +1152,12 @@ impl StoreScreen {
             responses.write_user_config();
             responses.play_sound(StoreSound::Diamond);
             let mut coin = Coin::default();
-            coin.initialize(80.0, 520.0, pvz_core::enums::CoinType::CoinDiamond, pvz_core::enums::CoinMotion::CoinMotionFromPresent);
+            coin.initialize(
+                80.0,
+                520.0,
+                pvz_core::enums::CoinType::CoinDiamond,
+                pvz_core::enums::CoinMotion::CoinMotionFromPresent,
+            );
             coin.vel_x = 0.0;
             coin.vel_y = -5.0;
             self.coins.push(coin);

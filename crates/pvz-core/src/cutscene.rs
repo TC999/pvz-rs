@@ -17,8 +17,8 @@
 //! Every method cites its C++ line range.
 
 use crate::board::Board;
-use crate::curve::animate_curve;
 use crate::challenge::{weighted_pick_index, NUM_ZOMBIE_TYPES};
+use crate::curve::animate_curve;
 use crate::enums::{BackgroundType, GameMode, ZombieType};
 use crate::rng::MTRand;
 
@@ -148,8 +148,15 @@ pub fn packet_upgrade_cost(purchases: u32) -> i32 {
 }
 
 /// ref: CanGetPacketUpgrade(int) (672-680)
-pub fn can_get_packet_upgrade_at(purchases: u32, coins: i32, didnt_purchase: i32, upgrade_index: i32) -> bool {
-    purchases as i32 == upgrade_index && coins >= packet_upgrade_cost(purchases) && didnt_purchase < 2
+pub fn can_get_packet_upgrade_at(
+    purchases: u32,
+    coins: i32,
+    didnt_purchase: i32,
+    upgrade_index: i32,
+) -> bool {
+    purchases as i32 == upgrade_index
+        && coins >= packet_upgrade_cost(purchases)
+        && didnt_purchase < 2
 }
 
 /// ref: StartLevelIntro (682-952) -- the duration table.
@@ -207,9 +214,20 @@ pub fn compute_durations(facts: &IntroFacts) -> CutsceneDurations {
         crazy_dave_dialog_start = 201;
     } else if first_time && level == 12 {
         crazy_dave_dialog_start = 1401;
-    } else if first_time && (13..=24).contains(&level) && level != 15 && level != 20 && level != 21 && facts.packet_upgrade_ready {
+    } else if first_time
+        && (13..=24).contains(&level)
+        && level != 15
+        && level != 20
+        && level != 21
+        && facts.packet_upgrade_ready
+    {
         crazy_dave_dialog_start = 1501;
-    } else if first_time && (16..=24).contains(&level) && level != 20 && level != 21 && facts.second_packet_upgrade_ready {
+    } else if first_time
+        && (16..=24).contains(&level)
+        && level != 20
+        && level != 21
+        && facts.second_packet_upgrade_ready
+    {
         crazy_dave_dialog_start = 1551;
     } else if board.is_wallnut_bowling_level() && board.is_adventure_mode() {
         crazy_dave_dialog_start = if first_time { 2400 } else { 2411 };
@@ -326,8 +344,21 @@ impl Cutscene {
     }
 
     /// ref: CalcPosition (1091-1095) -- the board pan helper
-    pub fn calc_position(&self, time_start: i32, time_end: i32, pos_start: i32, pos_end: i32) -> i32 {
-        animate_curve(time_start, time_end, self.cutscene_time, pos_start, pos_end, crate::enums::PvzpCurves::CurveEaseInOut)
+    pub fn calc_position(
+        &self,
+        time_start: i32,
+        time_end: i32,
+        pos_start: i32,
+        pos_end: i32,
+    ) -> i32 {
+        animate_curve(
+            time_start,
+            time_end,
+            self.cutscene_time,
+            pos_start,
+            pos_end,
+            crate::enums::PvzpCurves::CurveEaseInOut,
+        )
     }
 
     /// ref: IsShowingCrazyDave (1367-1371)
@@ -347,7 +378,10 @@ impl Cutscene {
         const TUTORIAL_SHOVEL_PICKUP: u32 = 4;
         const TUTORIAL_SHOVEL_DIG: u32 = 5;
         const TUTORIAL_SHOVEL_KEEP_DIGGING: u32 = 6;
-        matches!(tutorial_state, TUTORIAL_SHOVEL_PICKUP | TUTORIAL_SHOVEL_DIG | TUTORIAL_SHOVEL_KEEP_DIGGING)
+        matches!(
+            tutorial_state,
+            TUTORIAL_SHOVEL_PICKUP | TUTORIAL_SHOVEL_DIG | TUTORIAL_SHOVEL_KEEP_DIGGING
+        )
     }
 
     /// ref: StartSeedChooser (1352-1357)
@@ -382,7 +416,8 @@ impl Cutscene {
 
         // ref: 1149-1154 -- slide on: SEED_CHOOSER_OFFSET_Y -> 0
         if self.cutscene_time > on_start && self.cutscene_time <= on_end {
-            let y = self.calc_position(on_start, on_end, crate::constants::SEED_CHOOSER_OFFSET_Y, 0);
+            let y =
+                self.calc_position(on_start, on_end, crate::constants::SEED_CHOOSER_OFFSET_Y, 0);
             return Some(ChooserSlide {
                 chooser_y: y,
                 menu_button_y: self.calc_position(on_start, on_end, -50, -10),
@@ -393,7 +428,12 @@ impl Cutscene {
         }
         // ref: 1158-1162 -- slide off: 0 -> SEED_CHOOSER_OFFSET_Y
         if self.cutscene_time > off_start && self.cutscene_time <= off_end {
-            let y = self.calc_position(off_start, off_end, 0, crate::constants::SEED_CHOOSER_OFFSET_Y);
+            let y = self.calc_position(
+                off_start,
+                off_end,
+                0,
+                crate::constants::SEED_CHOOSER_OFFSET_Y,
+            );
             return Some(ChooserSlide {
                 chooser_y: y,
                 menu_button_y: -10,
@@ -439,7 +479,9 @@ impl Cutscene {
             self.placed_zombies = true;
             events.push(CutsceneEvent::PlaceStreetZombies);
         }
-        if is_non_scrolling_cutscene(board) || !board.choose_seeds_on_current_level(finished_adventure) {
+        if is_non_scrolling_cutscene(board)
+            || !board.choose_seeds_on_current_level(finished_adventure)
+        {
             if !self.placed_lawn_items {
                 self.placed_lawn_items = true;
                 events.push(CutsceneEvent::PlaceLawnItems);
@@ -479,7 +521,11 @@ impl Cutscene {
 
     /// ref: 874-877 -- the initial board pan when scrolled left at start
     pub fn initial_board_offset(&self) -> i32 {
-        if self.durations.scrolled_left_at_start { BOARD_OFFSET } else { 0 }
+        if self.durations.scrolled_left_at_start {
+            BOARD_OFFSET
+        } else {
+            0
+        }
     }
 }
 
@@ -516,7 +562,6 @@ pub enum CutsceneEvent {
     /// ref: 1546 -- the shovel tutorial starts
     ShovelTutorialStart,
 }
-
 
 // =====================================================================
 // The lost-game cutscene timings (CutScene.cpp:81-87)
@@ -727,7 +772,8 @@ pub fn place_a_zombie(
         pos_x = grid_x as f32 * 50.0 + 950.0;
         pos_y = 50.0;
     } else if spawn_type == ZombieType::ZombieBobsled {
-        render_order = Board::make_render_order(crate::enums::RenderLayer::RenderLayerLawn, 0, 1000);
+        render_order =
+            Board::make_render_order(crate::enums::RenderLayer::RenderLayerLawn, 0, 1000);
         row = 0;
         pos_x = 1105.0;
         pos_y = 480.0;
@@ -768,8 +814,20 @@ pub fn find_and_place_zombie(
 
     placed.push(place_a_zombie(zombie_type, grid_x, grid_y, facts, rng));
     if zombie_type == ZombieType::ZombieBungee && facts.is_bungee_blitz {
-        placed.push(place_a_zombie(ZombieType::ZombieBungee, 1, grid_y, facts, rng));
-        placed.push(place_a_zombie(ZombieType::ZombieBungee, 2, grid_y, facts, rng));
+        placed.push(place_a_zombie(
+            ZombieType::ZombieBungee,
+            1,
+            grid_y,
+            facts,
+            rng,
+        ));
+        placed.push(place_a_zombie(
+            ZombieType::ZombieBungee,
+            2,
+            grid_y,
+            facts,
+            rng,
+        ));
     }
 }
 
@@ -901,11 +959,7 @@ pub fn is_survival_repick(survival_mode: bool, survival_stage: i32, level_intro:
 
 /// ref: AddFlowerPots (1055-1089) -- how many columns get flower pots.
 /// The C++ then calls CanPlantAt for every cell in those columns.
-pub fn flower_pot_columns(
-    level: i32,
-    mode: GameMode,
-    stage_has_roof: bool,
-) -> i32 {
+pub fn flower_pot_columns(level: i32, mode: GameMode, stage_has_roof: bool) -> i32 {
     if level == 41 {
         5
     } else if level == 42 {
@@ -987,7 +1041,9 @@ fn atoi(text: &str) -> i32 {
     }
     let mut value: i32 = 0;
     while index < bytes.len() && bytes[index].is_ascii_digit() {
-        value = value.saturating_mul(10).saturating_add((bytes[index] - b'0') as i32);
+        value = value
+            .saturating_mul(10)
+            .saturating_add((bytes[index] - b'0') as i32);
         index += 1;
     }
     if negative {
@@ -1197,7 +1253,6 @@ pub fn update_zombies_won(
             None
         }));
     }
-
 }
 
 /// ref: StartZombiesWon (1455-1463)
@@ -1419,9 +1474,15 @@ pub fn house_name(board: &Board, crazy_dave_time: i32) -> HouseName {
             HouseName::ChallengeName
         } else if board.is_adventure_mode() {
             match board.base.background {
-                BackgroundType::Background1Day | BackgroundType::Background2Night => HouseName::PlayersHouse,
-                BackgroundType::Background3Pool | BackgroundType::Background4Fog => HouseName::PlayersBackyard,
-                BackgroundType::Background5Roof | BackgroundType::Background6Boss => HouseName::PlayersRoof,
+                BackgroundType::Background1Day | BackgroundType::Background2Night => {
+                    HouseName::PlayersHouse
+                }
+                BackgroundType::Background3Pool | BackgroundType::Background4Fog => {
+                    HouseName::PlayersBackyard
+                }
+                BackgroundType::Background5Roof | BackgroundType::Background6Boss => {
+                    HouseName::PlayersRoof
+                }
                 _ => HouseName::None,
             }
         } else {

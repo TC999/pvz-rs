@@ -83,27 +83,48 @@ impl SeedPacket {
         self.active = true;
 
         // ref: the imitater pays its mimic's refresh rules
-        let use_seed_type = if seed_type == SeedType::SeedImitater && imitater_type != SeedType::SeedNone {
-            imitater_type
-        } else {
-            seed_type
-        };
+        let use_seed_type =
+            if seed_type == SeedType::SeedImitater && imitater_type != SeedType::SeedNone {
+                imitater_type
+            } else {
+                seed_type
+            };
 
         let refresh = if no_start_refresh || survival_post_stage {
-            PacketRefresh { refreshing: false, refresh_time: 0, active: true }
+            PacketRefresh {
+                refreshing: false,
+                refresh_time: 0,
+                active: true,
+            }
         } else if (is_upgrade(use_seed_type) && !survival_post_stage)
             || plant_refresh_time(seed_type, imitater_type) == Some(5000)
         {
             // ref: long recharge — upgrades and 50s plants start on cooldown
-            PacketRefresh { refreshing: true, refresh_time: 3500, active: false }
+            PacketRefresh {
+                refreshing: true,
+                refresh_time: 3500,
+                active: false,
+            }
         } else if is_upgrade(use_seed_type) {
             // unreachable in practice: the branch above catches upgrades first;
             // kept for parity with the C++ 8000 survival arm
-            PacketRefresh { refreshing: true, refresh_time: 8000, active: false }
+            PacketRefresh {
+                refreshing: true,
+                refresh_time: 8000,
+                active: false,
+            }
         } else if plant_refresh_time(seed_type, imitater_type) == Some(3000) {
-            PacketRefresh { refreshing: true, refresh_time: 2000, active: false }
+            PacketRefresh {
+                refreshing: true,
+                refresh_time: 2000,
+                active: false,
+            }
         } else {
-            PacketRefresh { refreshing: false, refresh_time: 0, active: true }
+            PacketRefresh {
+                refreshing: false,
+                refresh_time: 0,
+                active: true,
+            }
         };
 
         self.refresh_time = refresh.refresh_time;
@@ -175,7 +196,12 @@ impl SeedBank {
     ///
     /// `slot_machine`/`conveyor` mirror the level variants; for the normal
     /// chooser path pass `num_packets` from the bank.
-    pub fn packet_position_x(index: i32, num_packets: i32, slot_machine: bool, conveyor: bool) -> i32 {
+    pub fn packet_position_x(
+        index: i32,
+        num_packets: i32,
+        slot_machine: bool,
+        conveyor: bool,
+    ) -> i32 {
         if slot_machine {
             return index * 59 + 247;
         }
@@ -219,7 +245,10 @@ mod tests {
         assert_eq!(SeedBank::packet_position_x(5, 6, false, false), 85 + 5 * 59);
         assert_eq!(SeedBank::packet_position_x(7, 8, false, false), 81 + 7 * 54);
         assert_eq!(SeedBank::packet_position_x(8, 9, false, false), 80 + 8 * 52);
-        assert_eq!(SeedBank::packet_position_x(9, 10, false, false), 79 + 9 * 51);
+        assert_eq!(
+            SeedBank::packet_position_x(9, 10, false, false),
+            79 + 9 * 51
+        );
         // slot machine / conveyor variants
         assert_eq!(SeedBank::packet_position_x(2, 3, true, false), 247 + 2 * 59);
         assert_eq!(SeedBank::packet_position_x(3, 10, false, true), 91 + 3 * 50);
@@ -242,7 +271,14 @@ mod tests {
         // cherry bomb refreshes in 50s (5000) → SetPacketType gives 3500
         let mut p = SeedPacket::default();
         let r = p.set_packet_type(SeedType::SeedCherrybomb, SeedType::SeedNone, false, false);
-        assert_eq!(r, PacketRefresh { refreshing: true, refresh_time: 3500, active: false });
+        assert_eq!(
+            r,
+            PacketRefresh {
+                refreshing: true,
+                refresh_time: 3500,
+                active: false
+            }
+        );
         assert!(p.refreshing && !p.active);
     }
 
@@ -250,7 +286,14 @@ mod tests {
     fn set_packet_type_peashooter_is_active() {
         let mut p = SeedPacket::default();
         let r = p.set_packet_type(SeedType::SeedPeashooter, SeedType::SeedNone, false, false);
-        assert_eq!(r, PacketRefresh { refreshing: false, refresh_time: 0, active: true });
+        assert_eq!(
+            r,
+            PacketRefresh {
+                refreshing: false,
+                refresh_time: 0,
+                active: true
+            }
+        );
         assert!(p.active);
     }
 

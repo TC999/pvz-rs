@@ -87,7 +87,13 @@ impl ParserState {
     }
 
     // ref: ParseCommonResource (id + path resolution)
-    fn common(&self, attrs: &Attrs, kind: ResourceKind, out_rows: &mut i32, out_cols: &mut i32) -> Result<ResourceDef, ResourceParseError> {
+    fn common(
+        &self,
+        attrs: &Attrs,
+        kind: ResourceKind,
+        out_rows: &mut i32,
+        out_cols: &mut i32,
+    ) -> Result<ResourceDef, ResourceParseError> {
         let path_attr = attrs
             .get("path")
             .ok_or_else(|| ResourceParseError::Semantic("No path specified.".to_string()))?;
@@ -106,14 +112,8 @@ impl ParserState {
             }
         };
         // image defaults // ref: rows/cols default 1
-        *out_rows = attrs
-            .get("rows")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1);
-        *out_cols = attrs
-            .get("cols")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1);
+        *out_rows = attrs.get("rows").and_then(|v| v.parse().ok()).unwrap_or(1);
+        *out_cols = attrs.get("cols").and_then(|v| v.parse().ok()).unwrap_or(1);
         Ok(ResourceDef {
             id,
             kind,
@@ -302,5 +302,4 @@ mod tests {
         let m = parse_resources(xml).unwrap();
         assert_eq!(m.get("IMAGE_A").unwrap().path, "images/one");
     }
-
 }

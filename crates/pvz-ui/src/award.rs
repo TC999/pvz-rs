@@ -79,7 +79,11 @@ pub fn scene_images(award: AwardType, level: i32, paper_note: bool) -> Vec<&'sta
                 20 => ids.extend([IMAGE_BACKGROUND2, IMAGE_ZOMBIE_NOTE, IMAGE_ZOMBIE_NOTE2]),
                 30 => ids.extend([IMAGE_BACKGROUND1, IMAGE_ZOMBIE_NOTE, IMAGE_ZOMBIE_NOTE3]),
                 40 => ids.extend([IMAGE_BACKGROUND2, IMAGE_ZOMBIE_NOTE, IMAGE_ZOMBIE_NOTE4]),
-                50 => ids.extend([IMAGE_BACKGROUND1, IMAGE_ZOMBIE_NOTE, IMAGE_ZOMBIE_FINAL_NOTE]),
+                50 => ids.extend([
+                    IMAGE_BACKGROUND1,
+                    IMAGE_ZOMBIE_NOTE,
+                    IMAGE_ZOMBIE_FINAL_NOTE,
+                ]),
                 5 => ids.push(IMAGE_SHOVEL_HI_RES),
                 15 => ids.push(IMAGE_ALMANAC),
                 25 => ids.push(IMAGE_CARKEYS),
@@ -194,14 +198,16 @@ pub const MESSAGE_COLOR: u32 = 0xFF_28_32_5A;
 pub const FOUND_NOTE_COLOR: u32 = 0xFF_FF_C8_00;
 
 /// ref: `AwardScreen::DrawBottom` (266-272)
-pub fn draw_bottom(
-    canvas: &mut dyn Canvas,
-    title: &str,
-    award: &str,
-    message: &str,
-) {
+pub fn draw_bottom(canvas: &mut dyn Canvas, title: &str, award: &str, message: &str) {
     canvas.draw_image(IMAGE_AWARDSCREEN_BACK, 0, 0);
-    draw_centered(canvas, title, BOARD_WIDTH / 2, 58, FONT_DWARVENTODCRAFT24, TITLE_COLOR);
+    draw_centered(
+        canvas,
+        title,
+        BOARD_WIDTH / 2,
+        58,
+        FONT_DWARVENTODCRAFT24,
+        TITLE_COLOR,
+    );
     draw_centered(
         canvas,
         award,
@@ -231,11 +237,23 @@ fn draw_note_page(
 ) {
     // ref: DrawImage(IMAGE_BACKGROUND1, -700, -300, 2800, 1200) — the backdrop
     // is stretched well past the canvas
-    canvas.draw_image_rect(background, -700, -300, pvz_core::rect::Rect::new(0, 0, 2800, 1200));
+    canvas.draw_image_rect(
+        background,
+        -700,
+        -300,
+        pvz_core::rect::Rect::new(0, 0, 2800, 1200),
+    );
     canvas.draw_image(IMAGE_ZOMBIE_NOTE, 80, 80);
     canvas.draw_image(page, page_x, page_y);
     if let Some(text) = caption {
-        draw_centered(canvas, text, BOARD_WIDTH / 2, 70, FONT_DWARVENTODCRAFT24, FOUND_NOTE_COLOR);
+        draw_centered(
+            canvas,
+            text,
+            BOARD_WIDTH / 2,
+            70,
+            FONT_DWARVENTODCRAFT24,
+            FOUND_NOTE_COLOR,
+        );
     }
 }
 
@@ -288,11 +306,7 @@ pub fn draw_award(
     // ref: 420-422 -- the opening veil
     let alpha = fade_alpha(fade_in_counter);
     if alpha > 0 {
-        let veil = if paper_note {
-            0x0000_0000
-        } else {
-            0x00FF_FFFF
-        };
+        let veil = if paper_note { 0x0000_0000 } else { 0x00FF_FFFF };
         canvas.fill_rect(
             pvz_core::rect::Rect::new(0, 0, BOARD_WIDTH, BOARD_HEIGHT),
             veil | ((alpha as u32) << 24),
@@ -306,7 +320,12 @@ fn draw_level_award(canvas: &mut dyn Canvas, level: i32, strings: &dyn Fn(&str, 
     match level {
         5 => {
             // ref: 345-349
-            draw_bottom(canvas, &s("[GOT_SHOVEL]"), &s("[SHOVEL]"), &s("[SHOVEL_DESCRIPTION]"));
+            draw_bottom(
+                canvas,
+                &s("[GOT_SHOVEL]"),
+                &s("[SHOVEL]"),
+                &s("[SHOVEL_DESCRIPTION]"),
+            );
             canvas.draw_image(IMAGE_SHOVEL_HI_RES, BOARD_WIDTH / 2 - 60, 137);
         }
         10 => draw_note_page(
@@ -337,7 +356,12 @@ fn draw_level_award(canvas: &mut dyn Canvas, level: i32, strings: &dyn Fn(&str, 
         ),
         25 => {
             // ref: 369-373
-            draw_bottom(canvas, &s("[FOUND_KEYS]"), &s("[KEYS]"), &s("[KEYS_DESCRIPTION]"));
+            draw_bottom(
+                canvas,
+                &s("[FOUND_KEYS]"),
+                &s("[KEYS]"),
+                &s("[KEYS_DESCRIPTION]"),
+            );
             canvas.draw_image(IMAGE_CARKEYS, BOARD_WIDTH / 2 - 70, 160);
         }
         30 => draw_note_page(
@@ -350,7 +374,12 @@ fn draw_level_award(canvas: &mut dyn Canvas, level: i32, strings: &dyn Fn(&str, 
         ),
         35 => {
             // ref: 381-385
-            draw_bottom(canvas, &s("[FOUND_TACO]"), &s("[TACO]"), &s("[TACO_DESCRIPTION]"));
+            draw_bottom(
+                canvas,
+                &s("[FOUND_TACO]"),
+                &s("[TACO]"),
+                &s("[TACO_DESCRIPTION]"),
+            );
             canvas.draw_image(IMAGE_TACO, BOARD_WIDTH / 2 - 70, 160);
         }
         40 => draw_note_page(
@@ -492,7 +521,8 @@ mod tests {
             self.images.push((img.to_string(), x, y));
         }
         fn draw_image_rect(&mut self, img: &str, x: i32, y: i32, src: pvz_core::rect::Rect) {
-            self.rects.push((img.to_string(), x, y, src.width, src.height));
+            self.rects
+                .push((img.to_string(), x, y, src.width, src.height));
         }
         fn draw_image_cel_scaled(
             &mut self,
@@ -524,7 +554,10 @@ mod tests {
         assert!(is_paper_note(AwardType::AwardCreditsZombienote, 1));
         // the story notes are paper too
         for level in [10, 20, 30, 40, 50] {
-            assert!(is_paper_note(AwardType::AwardForlevel, level), "level {level}");
+            assert!(
+                is_paper_note(AwardType::AwardForlevel, level),
+                "level {level}"
+            );
         }
         assert!(!is_paper_note(AwardType::AwardForlevel, 5));
         assert!(!is_paper_note(AwardType::AwardForlevel, 15));
@@ -567,13 +600,7 @@ mod tests {
         assert_eq!(veil.4 & 0x00FF_FFFF, 0, "black for a paper note");
 
         let mut canvas = Recorder::default();
-        draw_award(
-            &mut canvas,
-            AwardType::AwardForlevel,
-            5,
-            0,
-            &pass_through,
-        );
+        draw_award(&mut canvas, AwardType::AwardForlevel, 5, 0, &pass_through);
         assert!(canvas.fills.is_empty(), "no veil once the fade is done");
     }
 
@@ -599,7 +626,13 @@ mod tests {
             (50, IMAGE_ZOMBIE_FINAL_NOTE, IMAGE_BACKGROUND1),
         ] {
             let mut canvas = Recorder::default();
-            draw_award(&mut canvas, AwardType::AwardForlevel, level, 0, &pass_through);
+            draw_award(
+                &mut canvas,
+                AwardType::AwardForlevel,
+                level,
+                0,
+                &pass_through,
+            );
             let images: Vec<&str> = canvas.images.iter().map(|(i, _, _)| i.as_str()).collect();
             assert!(images.contains(&IMAGE_ZOMBIE_NOTE), "level {level}");
             assert!(images.contains(&page), "level {level} page");
@@ -619,7 +652,10 @@ mod tests {
         assert!(canvas.texts.iter().any(|(t, _, _)| t == "[NEW_PLANT]"));
         // level 2 awards the second seed: the sunflower
         assert!(canvas.texts.iter().any(|(t, _, _)| t == "[SUNFLOWER]"));
-        assert!(canvas.texts.iter().any(|(t, _, _)| t == "[SUNFLOWER_TOOLTIP]"));
+        assert!(canvas
+            .texts
+            .iter()
+            .any(|(t, _, _)| t == "[SUNFLOWER_TOOLTIP]"));
     }
 
     #[test]

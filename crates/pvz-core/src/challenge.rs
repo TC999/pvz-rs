@@ -331,7 +331,8 @@ pub fn beghouled_pick_seed(
         if upgrades[BeghouledUpgrade::Repeater as usize] && seed_type == SeedType::SeedPeashooter {
             seed_type = SeedType::SeedRepeater;
         }
-        if upgrades[BeghouledUpgrade::Fumeshroom as usize] && seed_type == SeedType::SeedPuffshroom {
+        if upgrades[BeghouledUpgrade::Fumeshroom as usize] && seed_type == SeedType::SeedPuffshroom
+        {
             seed_type = SeedType::SeedFumeshroom;
         }
         if upgrades[BeghouledUpgrade::Tallnut as usize] && seed_type == SeedType::SeedWallnut {
@@ -613,33 +614,213 @@ pub fn beghouled_score(
 
 /// ref: gArtChallengeWallnut (Challenge.h:487-494) — indexed [row][col].
 pub const ART_CHALLENGE_WALLNUT: [[SeedType; MAX_GRID_SIZE_X]; MAX_GRID_SIZE_Y] = [
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedWallnut,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedWallnut,
+        SeedType::SeedWallnut,
+        SeedType::SeedWallnut,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
 ];
 
 /// ref: gArtChallengeSunFlower (Challenge.h:496-503) — despite the name the
 /// layout is made of starfruit/wallnut/umbrella.
 pub const ART_CHALLENGE_SUNFLOWER: [[SeedType; MAX_GRID_SIZE_X]; MAX_GRID_SIZE_Y] = [
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedWallnut, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedUmbrella, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedUmbrella, SeedType::SeedUmbrella, SeedType::SeedUmbrella, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedWallnut,
+        SeedType::SeedWallnut,
+        SeedType::SeedWallnut,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedUmbrella,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedUmbrella,
+        SeedType::SeedUmbrella,
+        SeedType::SeedUmbrella,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
 ];
 
 /// ref: gArtChallengeStarFruit (Challenge.h:505-512)
 pub const ART_CHALLENGE_STARFRUIT: [[SeedType; MAX_GRID_SIZE_X]; MAX_GRID_SIZE_Y] = [
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedStarfruit, SeedType::SeedNone, SeedType::SeedNone],
-    [SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone, SeedType::SeedNone],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedStarfruit,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
+    [
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+        SeedType::SeedNone,
+    ],
 ];
 
 /// ref: GetArtChallengeSeed (1988-2000) — note the table is read [gridY][gridX]
@@ -786,9 +967,11 @@ impl Challenge {
 
     /// ref: BeghouledCanClearCrater (3291-3305)
     pub fn beghouled_can_clear_crater(&self) -> bool {
-        self.beghouled_eated
-            .iter()
-            .any(|column| column[..BEGHOULED_MAX_GRIDSIZEY as usize].iter().any(|&cell| cell))
+        self.beghouled_eated.iter().any(|column| {
+            column[..BEGHOULED_MAX_GRIDSIZEY as usize]
+                .iter()
+                .any(|&cell| cell)
+        })
     }
 
     /// ref: SlotMachineGetHandleRect (1100-1103) — the seed bank offset.
@@ -824,7 +1007,10 @@ pub enum ChallengeEffect {
     SetCurrentWave(i32),
     /// ref: mBoard->mSeedBank->mSeedPackets[i].SetPacketType + mNumPackets = n
     /// (the first match's 4/5 packets, 622-636)
-    FillSeedBank { packets: Vec<SeedType>, has_crater: bool },
+    FillSeedBank {
+        packets: Vec<SeedType>,
+        has_crater: bool,
+    },
     /// ref: mBoard->DisplayAdvice(key, style, advice)
     DisplayAdvice(&'static str),
     /// ref: mBoard->NewPlant(col, row, seed, SEED_NONE)
@@ -864,7 +1050,9 @@ pub fn challenge_init_level(board: &Board, finished_adventure: bool) -> Vec<Chal
     }
     // ref: 125-130
     if board.is_stormy_night_level() {
-        effects.push(ChallengeEffect::SetState(ChallengeState::StatechallengeStormFlash2));
+        effects.push(ChallengeEffect::SetState(
+            ChallengeState::StatechallengeStormFlash2,
+        ));
         effects.push(ChallengeEffect::SetStateCounter(100));
         effects.push(ChallengeEffect::Foley("FOLEY_RAIN"));
     }
@@ -915,9 +1103,21 @@ pub fn challenge_init_level(board: &Board, finished_adventure: bool) -> Vec<Chal
     // ref: 169-174 -- the level-5 tutorial peashooters. The caller supplies
     // "has finished adventure" through the board's own first-time check.
     if board.is_first_time_adventure_mode(finished_adventure) && board.level() == 5 {
-        effects.push(ChallengeEffect::NewPlant { col: 5, row: 1, seed: SeedType::SeedPeashooter });
-        effects.push(ChallengeEffect::NewPlant { col: 7, row: 2, seed: SeedType::SeedPeashooter });
-        effects.push(ChallengeEffect::NewPlant { col: 6, row: 3, seed: SeedType::SeedPeashooter });
+        effects.push(ChallengeEffect::NewPlant {
+            col: 5,
+            row: 1,
+            seed: SeedType::SeedPeashooter,
+        });
+        effects.push(ChallengeEffect::NewPlant {
+            col: 7,
+            row: 2,
+            seed: SeedType::SeedPeashooter,
+        });
+        effects.push(ChallengeEffect::NewPlant {
+            col: 6,
+            row: 3,
+            seed: SeedType::SeedPeashooter,
+        });
     }
     // ref: 175-179
     if mode == GameMode::GamemodeChallengeBeghouledTwist {
@@ -944,7 +1144,9 @@ pub fn challenge_start_level(board: &Board) -> Vec<ChallengeEffect> {
     }
     // ref: 200-204
     if board.is_stormy_night_level() {
-        effects.push(ChallengeEffect::SetState(ChallengeState::StatechallengeStormFlash1));
+        effects.push(ChallengeEffect::SetState(
+            ChallengeState::StatechallengeStormFlash1,
+        ));
         effects.push(ChallengeEffect::SetStateCounter(400));
     }
     // ref: 206-213
@@ -1012,11 +1214,13 @@ pub fn challenge_start_level(board: &Board) -> Vec<ChallengeEffect> {
         effects.push(ChallengeEffect::SetStateCounter(1500));
         effects.push(ChallengeEffect::Subsystem("BeghouledMakeStartBoard"));
         effects.push(ChallengeEffect::Subsystem("BeghouledUpdateCraters"));
-        effects.push(ChallengeEffect::DisplayAdvice(if mode == GameMode::GamemodeChallengeBeghouled {
-            "ADVICE_BEGHOULED_DRAG_TO_MATCH_3"
-        } else {
-            "ADVICE_BEGHOULED_TWIST_TO_MATCH_3"
-        }));
+        effects.push(ChallengeEffect::DisplayAdvice(
+            if mode == GameMode::GamemodeChallengeBeghouled {
+                "ADVICE_BEGHOULED_DRAG_TO_MATCH_3"
+            } else {
+                "ADVICE_BEGHOULED_TWIST_TO_MATCH_3"
+            },
+        ));
     }
     // ref: 286-291
     if board.is_mini_boss_level() {
@@ -1044,7 +1248,9 @@ pub fn challenge_start_level(board: &Board) -> Vec<ChallengeEffect> {
     }
     // ref: 309-314
     if mode == GameMode::GamemodeChallengeZombiquarium {
-        effects.push(ChallengeEffect::DisplayAdvice("ADVICE_ZOMBIQUARIUM_CLICK_TO_FEED"));
+        effects.push(ChallengeEffect::DisplayAdvice(
+            "ADVICE_ZOMBIQUARIUM_CLICK_TO_FEED",
+        ));
         effects.push(ChallengeEffect::Subsystem("ZombiquariumSpawnSnorkle"));
         effects.push(ChallengeEffect::Subsystem("ZombiquariumSpawnSnorkle"));
     }
@@ -1083,7 +1289,11 @@ pub enum BeghouledDrag {
     Pending,
     /// ref: 468-479 — the move is illegal: the plant bounces by this pixel
     /// offset and the foley plays
-    Reject { from_x: i32, from_y: i32, offset: (i32, i32) },
+    Reject {
+        from_x: i32,
+        from_y: i32,
+        offset: (i32, i32),
+    },
     /// ref: 480-499 — the two plants swap grid cells
     Swap { from: (i32, i32), to: (i32, i32) },
 }
@@ -1239,7 +1449,10 @@ pub fn init_zombie_waves_survival(allowed: &mut [bool], facts: &SurvivalWaveFact
             continue;
         }
         if facts.stage_has_roof
-            && matches!(candidate, ZombieType::ZombieDigger | ZombieType::ZombieDancer)
+            && matches!(
+                candidate,
+                ZombieType::ZombieDigger | ZombieType::ZombieDancer
+            )
         {
             continue;
         }
@@ -1335,46 +1548,86 @@ pub fn init_zombie_waves(facts: &WaveFacts) -> Vec<ZombieType> {
             }
         }
     } else if mode == GameMode::GamemodeChallengeSpeed {
-        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombieDolphinRider, ZombiePolevaulter]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombieDolphinRider,
+                ZombiePolevaulter,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengePogoParty {
         push(&mut list, &[ZombiePogo]);
     } else if facts.is_bungee_blitz {
-        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieLadder]);
+        push(
+            &mut list,
+            &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieLadder],
+        );
     } else if mode == GameMode::GamemodeChallengeSunnyDay {
-        push(&mut list, &[
-            ZombieNormal,
-            ZombiePail,
-            ZombieTrafficCone,
-            ZombieFootball,
-            ZombiePolevaulter,
-            ZombieJackInTheBox,
-        ]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombiePail,
+                ZombieTrafficCone,
+                ZombieFootball,
+                ZombiePolevaulter,
+                ZombieJackInTheBox,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengePortalCombat {
-        push(&mut list, &[ZombieNormal, ZombiePail, ZombieFootball, ZombieBalloon]);
+        push(
+            &mut list,
+            &[ZombieNormal, ZombiePail, ZombieFootball, ZombieBalloon],
+        );
     } else if facts.is_little_trouble {
-        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombieFootball, ZombieSnorkel]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombieFootball,
+                ZombieSnorkel,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengeBigTime {
-        push(&mut list, &[
-            ZombieNormal,
-            ZombieTrafficCone,
-            ZombiePail,
-            ZombieDoor,
-            ZombieFootball,
-            ZombieJackInTheBox,
-        ]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombieDoor,
+                ZombieFootball,
+                ZombieJackInTheBox,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengeRainingSeeds {
-        push(&mut list, &[
-            ZombieNormal,
-            ZombieTrafficCone,
-            ZombiePail,
-            ZombieDoor,
-            ZombieFootball,
-            ZombieNewspaper,
-            ZombieJackInTheBox,
-            ZombieBungee,
-        ]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombieDoor,
+                ZombieFootball,
+                ZombieNewspaper,
+                ZombieJackInTheBox,
+                ZombieBungee,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengeHighGravity {
-        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieDoor, ZombieBalloon]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombieDoor,
+                ZombieBalloon,
+            ],
+        );
     } else if facts.is_whack_a_zombie {
         push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail]);
     } else if mode == GameMode::GamemodeChallengeBobsledBonanza {
@@ -1384,75 +1637,103 @@ pub fn init_zombie_waves(facts: &WaveFacts) -> Vec<ZombieType> {
     } else if mode == GameMode::GamemodeChallengeBeghouled
         || mode == GameMode::GamemodeChallengeBeghouledTwist
     {
-        push(&mut list, &[
-            ZombieNormal,
-            ZombieTrafficCone,
-            ZombiePail,
-            ZombieDoor,
-            ZombieFootball,
-            ZombieNewspaper,
-        ]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombieDoor,
+                ZombieFootball,
+                ZombieNewspaper,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengeLastStand {
-        push(&mut list, &[
-            ZombieNormal,
-            ZombieTrafficCone,
-            ZombiePail,
-            ZombieDoor,
-            ZombieFootball,
-            ZombieNewspaper,
-            ZombieJackInTheBox,
-            ZombiePolevaulter,
-            ZombieDolphinRider,
-            ZombieLadder,
-        ]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombieDoor,
+                ZombieFootball,
+                ZombieNewspaper,
+                ZombieJackInTheBox,
+                ZombiePolevaulter,
+                ZombieDolphinRider,
+                ZombieLadder,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengeColumn {
-        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieFootball]);
+        push(
+            &mut list,
+            &[ZombieNormal, ZombieTrafficCone, ZombiePail, ZombieFootball],
+        );
     } else if mode == GameMode::GamemodeChallengeInvisighoul {
-        push(&mut list, &[
-            ZombieNormal,
-            ZombieTrafficCone,
-            ZombiePail,
-            ZombieDolphinRider,
-            ZombieZamboni,
-            ZombieJackInTheBox,
-        ]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombiePail,
+                ZombieDolphinRider,
+                ZombieZamboni,
+                ZombieJackInTheBox,
+            ],
+        );
     } else if mode == GameMode::GamemodeChallengeWarAndPeas {
         push(&mut list, &[ZombiePeaHead, ZombieWallnutHead]);
     } else if mode == GameMode::GamemodeChallengeWarAndPeas2 {
-        push(&mut list, &[
-            ZombiePeaHead,
-            ZombieWallnutHead,
-            ZombieJalapenoHead,
-            ZombieGatlingHead,
-            ZombieSquashHead,
-            ZombieTallnutHead,
-        ]);
+        push(
+            &mut list,
+            &[
+                ZombiePeaHead,
+                ZombieWallnutHead,
+                ZombieJalapenoHead,
+                ZombieGatlingHead,
+                ZombieSquashHead,
+                ZombieTallnutHead,
+            ],
+        );
     } else if facts.is_shovel {
         push(&mut list, &[ZombieNormal, ZombieTrafficCone]);
     } else if facts.is_wallnut_bowling {
-        if mode == GameMode::GamemodeChallengeWallnutBowling
-            || mode == GameMode::GamemodeAdventure
+        if mode == GameMode::GamemodeChallengeWallnutBowling || mode == GameMode::GamemodeAdventure
         {
-            push(&mut list, &[
-                ZombieNormal,
-                ZombieTrafficCone,
-                ZombiePail,
-                ZombiePolevaulter,
-                ZombieNewspaper,
-            ]);
+            push(
+                &mut list,
+                &[
+                    ZombieNormal,
+                    ZombieTrafficCone,
+                    ZombiePail,
+                    ZombiePolevaulter,
+                    ZombieNewspaper,
+                ],
+            );
         } else if mode == GameMode::GamemodeChallengeWallnutBowling2 {
-            push(&mut list, &[
-                ZombieNormal,
-                ZombieTrafficCone,
-                ZombiePail,
-                ZombiePolevaulter,
-                ZombieNewspaper,
-                ZombieDancer,
-                ZombieDoor,
-            ]);
+            push(
+                &mut list,
+                &[
+                    ZombieNormal,
+                    ZombieTrafficCone,
+                    ZombiePail,
+                    ZombiePolevaulter,
+                    ZombieNewspaper,
+                    ZombieDancer,
+                    ZombieDoor,
+                ],
+            );
         }
     } else if facts.is_stormy_night {
-        push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombieDolphinRider, ZombieBalloon]);
+        push(
+            &mut list,
+            &[
+                ZombieNormal,
+                ZombieTrafficCone,
+                ZombieDolphinRider,
+                ZombieBalloon,
+            ],
+        );
     } else {
         push(&mut list, &[ZombieNormal, ZombieTrafficCone, ZombiePail]);
     }
@@ -1615,7 +1896,11 @@ pub fn whack_a_zombie_spawning(
         if state.current_wave < state.num_waves {
             state.current_wave += 1;
         }
-        *challenge_state_counter = if state.current_wave == state.num_waves { 300 } else { 1 };
+        *challenge_state_counter = if state.current_wave == state.num_waves {
+            300
+        } else {
+            1
+        };
     } else if state.zombie_countdown < 300 {
         // ref: 2556-2559 -- the early return skips the spawn logic entirely
         tick.state = state.clone();
@@ -1997,10 +2282,7 @@ pub fn last_stand_completed_stage(
     use crate::plant::PlantState as P;
     if matches!(
         plant_state,
-        P::ChomperDigesting
-            | P::CobcannonArming
-            | P::MagnetshroomSucking
-            | P::MagnetshroomCharging
+        P::ChomperDigesting | P::CobcannonArming | P::MagnetshroomSucking | P::MagnetshroomCharging
     ) {
         Some(state_countdown.min(200))
     } else {
@@ -2218,7 +2500,8 @@ pub fn scary_potter_populate(
         if count <= 0 {
             continue;
         }
-        let placed = scary_potter_place_pot(pot_type, zombie_type, seed_type, count, &mut grid, rng);
+        let placed =
+            scary_potter_place_pot(pot_type, zombie_type, seed_type, count, &mut grid, rng);
         spawns.extend(placed);
     }
     spawns
@@ -2406,7 +2689,11 @@ mod tests {
             let seed = beghouled_pick_seed(0, 2, &mut state, false, &upgrades, &mut rng);
             assert_ne!(seed, SeedType::SeedNone, "at least one candidate survives");
             assert_ne!(seed, C, "starfruit would complete a vertical run");
-            assert_eq!(state.get(0, 2), SeedType::SeedNone, "the cell is left empty");
+            assert_eq!(
+                state.get(0, 2),
+                SeedType::SeedNone,
+                "the cell is left empty"
+            );
         }
     }
 
@@ -2437,7 +2724,11 @@ mod tests {
         eated[0][0] = true;
         let mut state = BeghouledBoardState::new();
         beghouled_fill_holes(&mut state, true, &upgrades, &eated, &mut rng);
-        assert_eq!(state.get(0, 0), SeedType::SeedNone, "the crater stays empty");
+        assert_eq!(
+            state.get(0, 0),
+            SeedType::SeedNone,
+            "the crater stays empty"
+        );
         let mut filled = 0;
         for x in 0..BEGHOULED_MAX_GRIDSIZEX {
             for y in 0..BEGHOULED_MAX_GRIDSIZEY {
@@ -2446,7 +2737,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(filled, BEGHOULED_MAX_GRIDSIZEX * BEGHOULED_MAX_GRIDSIZEY - 1);
+        assert_eq!(
+            filled,
+            BEGHOULED_MAX_GRIDSIZEX * BEGHOULED_MAX_GRIDSIZEY - 1
+        );
     }
 
     #[test]
@@ -2454,14 +2748,13 @@ mod tests {
         let mut rng = MTRand::with_seed(11);
         let upgrades = [false; NUM_BEGHOULED_UPGRADES];
         let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
-        let (board, spawns) = beghouled_make_start_board(
-            &BeghouledBoardState::new(),
-            &upgrades,
-            &eated,
-            &mut rng,
-        );
+        let (board, spawns) =
+            beghouled_make_start_board(&BeghouledBoardState::new(), &upgrades, &eated, &mut rng);
         assert!(!beghouled_board_has_match(&board));
-        assert_eq!(spawns.len(), (BEGHOULED_MAX_GRIDSIZEX * BEGHOULED_MAX_GRIDSIZEY) as usize);
+        assert_eq!(
+            spawns.len(),
+            (BEGHOULED_MAX_GRIDSIZEX * BEGHOULED_MAX_GRIDSIZEY) as usize
+        );
     }
 
     #[test]
@@ -2475,7 +2768,11 @@ mod tests {
         }
         let spawns = beghouled_create_plants(&empty, &full);
         // column 0 walks rows 4..0, so fall_y is 80-100, 80-200, ...
-        let column0: Vec<i32> = spawns.iter().filter(|s| s.col == 0).map(|s| s.fall_y).collect();
+        let column0: Vec<i32> = spawns
+            .iter()
+            .filter(|s| s.col == 0)
+            .map(|s| s.fall_y)
+            .collect();
         assert_eq!(column0, vec![-20, -120, -220, -320, -420]);
     }
 
@@ -2485,7 +2782,17 @@ mod tests {
             crate::enums::BackgroundType::Background1Day,
             GameMode::GamemodeChallengeBeghouled,
         );
-        let result = beghouled_score(0, 0, 3, true, BEGHOULED_WINNING_SCORE - 1, 5, 0, false, &board);
+        let result = beghouled_score(
+            0,
+            0,
+            3,
+            true,
+            BEGHOULED_WINNING_SCORE - 1,
+            5,
+            0,
+            false,
+            &board,
+        );
         assert_eq!(result.score, BEGHOULED_WINNING_SCORE);
         assert!(result.level_award);
         assert_eq!(result.sun_coins, 0, "the winning match spawns no suns");
@@ -2518,7 +2825,10 @@ mod tests {
         );
         let first = beghouled_score(0, 0, 3, true, 0, 0, 0, true, &board);
         assert!(first.seed_bank_fill);
-        assert!(first.seed_bank_has_crater, "the crater packet is offered when a crater exists");
+        assert!(
+            first.seed_bank_has_crater,
+            "the crater packet is offered when a crater exists"
+        );
 
         let without_crater = beghouled_score(0, 0, 3, true, 0, 0, 0, false, &board);
         assert!(!without_crater.seed_bank_has_crater);
@@ -2533,7 +2843,17 @@ mod tests {
             crate::enums::BackgroundType::Background1Day,
             GameMode::GamemodeChallengeBeghouled,
         );
-        let near = beghouled_score(0, 0, 3, true, BEGHOULED_WINNING_SCORE - 6, 4, 0, false, &board);
+        let near = beghouled_score(
+            0,
+            0,
+            3,
+            true,
+            BEGHOULED_WINNING_SCORE - 6,
+            4,
+            0,
+            false,
+            &board,
+        );
         assert!(near.almost_there);
         let far = beghouled_score(0, 0, 3, true, 0, 4, 0, false, &board);
         assert!(!far.almost_there);
@@ -2617,7 +2937,10 @@ mod tests {
         assert_eq!(challenge.beghouled_clear_crater(2), 2);
         assert!(!challenge.beghouled_eated[0][0]);
         assert!(!challenge.beghouled_eated[3][2]);
-        assert!(challenge.beghouled_eated[5][4], "the third crater is untouched");
+        assert!(
+            challenge.beghouled_eated[5][4],
+            "the third crater is untouched"
+        );
     }
 
     #[test]
@@ -2632,7 +2955,6 @@ mod tests {
         assert!(!challenge.beghouled_mouse_capture);
         assert_eq!(challenge.beghouled_mouse_down_x, 10, "unchanged");
     }
-
 
     fn board_with(mode: GameMode) -> Board {
         Board::new(crate::enums::BackgroundType::Background1Day, mode)
@@ -2668,15 +2990,27 @@ mod tests {
         assert_eq!(plants.len(), 3);
         assert_eq!(
             plants[0],
-            &ChallengeEffect::NewPlant { col: 5, row: 1, seed: SeedType::SeedPeashooter }
+            &ChallengeEffect::NewPlant {
+                col: 5,
+                row: 1,
+                seed: SeedType::SeedPeashooter
+            }
         );
         assert_eq!(
             plants[1],
-            &ChallengeEffect::NewPlant { col: 7, row: 2, seed: SeedType::SeedPeashooter }
+            &ChallengeEffect::NewPlant {
+                col: 7,
+                row: 2,
+                seed: SeedType::SeedPeashooter
+            }
         );
         assert_eq!(
             plants[2],
-            &ChallengeEffect::NewPlant { col: 6, row: 3, seed: SeedType::SeedPeashooter }
+            &ChallengeEffect::NewPlant {
+                col: 6,
+                row: 3,
+                seed: SeedType::SeedPeashooter
+            }
         );
 
         // a replay of the adventure (finished) gets no tutorial plants
@@ -2754,9 +3088,8 @@ mod tests {
 
     #[test]
     fn start_level_art_challenges_show_their_hints() {
-        let wallnut = challenge_start_level(&board_with(
-            GameMode::GamemodeChallengeArtChallengeWallnut,
-        ));
+        let wallnut =
+            challenge_start_level(&board_with(GameMode::GamemodeChallengeArtChallengeWallnut));
         assert!(wallnut.contains(&ChallengeEffect::DisplayAdvice("ADVICE_FILL_IN_WALLNUTS")));
 
         let sun = challenge_start_level(&board_with(
@@ -2785,9 +3118,15 @@ mod tests {
     fn twist_square_from_mouse_offsets_by_40px() {
         let board = board_with(GameMode::GamemodeChallengeBeghouledTwist);
         // (40+80*2, 80+100*1) offset by -40 lands in cell (1, 0)
-        assert_eq!(beghouled_twist_square_from_mouse(&board, 200, 120), Some((1, 0)));
+        assert_eq!(
+            beghouled_twist_square_from_mouse(&board, 200, 120),
+            Some((1, 0))
+        );
         // the 7th column and the 4th row are outside the twist window
-        assert_eq!(beghouled_twist_square_from_mouse(&board, 40 + 80 * 7 + 40, 120), None);
+        assert_eq!(
+            beghouled_twist_square_from_mouse(&board, 40 + 80 * 7 + 40, 120),
+            None
+        );
     }
 
     #[test]
@@ -2807,10 +3146,17 @@ mod tests {
         let eated = [[false; BEGHOULED_STATE_Y]; BEGHOULED_STATE_X];
         let mut state = BeghouledBoardState::new();
         // dragging right from cell (0,0) with no legal swap bounces left
-        let down = (board.grid_to_pixel_x(0) + 20, board.grid_to_pixel_y(0, 0) + 20);
+        let down = (
+            board.grid_to_pixel_x(0) + 20,
+            board.grid_to_pixel_y(0, 0) + 20,
+        );
         let mouse = (down.0 + 40, down.1);
         match beghouled_drag_update(down, mouse, &mut state, &eated, &board) {
-            BeghouledDrag::Reject { from_x, from_y, offset } => {
+            BeghouledDrag::Reject {
+                from_x,
+                from_y,
+                offset,
+            } => {
                 assert_eq!((from_x, from_y), (0, 0));
                 assert_eq!(offset, (30, 0), "a right drag that fails bounces right");
             }
@@ -2829,14 +3175,19 @@ mod tests {
             [N, N, N, N, N, N, N, N],
             [N, N, N, N, N, N, N, N],
         ]);
-        let down = (board.grid_to_pixel_x(2) + 20, board.grid_to_pixel_y(2, 0) + 20);
+        let down = (
+            board.grid_to_pixel_x(2) + 20,
+            board.grid_to_pixel_y(2, 0) + 20,
+        );
         let mouse = (down.0 + 40, down.1);
         assert_eq!(
             beghouled_drag_update(down, mouse, &mut state, &eated, &board),
-            BeghouledDrag::Swap { from: (2, 0), to: (3, 0) }
+            BeghouledDrag::Swap {
+                from: (2, 0),
+                to: (3, 0)
+            }
         );
     }
-
 
     // -- batch two: waves, whack, scary potter, last stand ------------------
 
@@ -2868,14 +3219,21 @@ mod tests {
         let roster = init_zombie_waves(&wave_facts(GameMode::GamemodeAdventure));
         assert_eq!(
             roster,
-            vec![ZombieType::ZombieNormal, ZombieType::ZombieTrafficCone, ZombieType::ZombiePail]
+            vec![
+                ZombieType::ZombieNormal,
+                ZombieType::ZombieTrafficCone,
+                ZombieType::ZombiePail
+            ]
         );
     }
 
     #[test]
     fn bobsled_bonanza_roster_is_bobsled_and_zamboni() {
         let roster = init_zombie_waves(&wave_facts(GameMode::GamemodeChallengeBobsledBonanza));
-        assert_eq!(roster, vec![ZombieType::ZombieBobsled, ZombieType::ZombieZamboni]);
+        assert_eq!(
+            roster,
+            vec![ZombieType::ZombieBobsled, ZombieType::ZombieZamboni]
+        );
     }
 
     #[test]
@@ -2969,7 +3327,10 @@ mod tests {
             let Ok(zombie) = ZombieType::try_from(index as i32) else {
                 continue;
             };
-            assert!(!is_zombie_type_spawned_only(zombie), "{zombie:?} is spawned-only");
+            assert!(
+                !is_zombie_type_spawned_only(zombie),
+                "{zombie:?} is spawned-only"
+            );
             assert!(!is_zombotany(zombie), "{zombie:?} is zombotany");
             assert_ne!(zombie, ZombieType::ZombieYeti);
             assert_ne!(zombie, ZombieType::ZombieDuckyTube);
@@ -3109,7 +3470,11 @@ mod tests {
         );
         assert_eq!(pots.len(), 20);
         for pot in &pots {
-            assert!((1..=3).contains(&pot.sun_count), "sun count {}", pot.sun_count);
+            assert!(
+                (1..=3).contains(&pot.sun_count),
+                "sun count {}",
+                pot.sun_count
+            );
         }
     }
 
@@ -3120,9 +3485,15 @@ mod tests {
         let pots = scary_potter_populate(&board, 0, &mut rng);
         // 5 + 5 + 5 seed pots + 6 + 3 + 1 zombie pots
         assert_eq!(pots.len(), 25);
-        let seeds = pots.iter().filter(|p| p.pot_type == ScaryPotType::Seed).count();
+        let seeds = pots
+            .iter()
+            .filter(|p| p.pot_type == ScaryPotType::Seed)
+            .count();
         assert_eq!(seeds, 15);
-        let zombies = pots.iter().filter(|p| p.pot_type == ScaryPotType::Zombie).count();
+        let zombies = pots
+            .iter()
+            .filter(|p| p.pot_type == ScaryPotType::Zombie)
+            .count();
         assert_eq!(zombies, 10);
         // no pot is placed in the blocked columns 0..=3
         for pot in &pots {
@@ -3154,12 +3525,36 @@ mod tests {
 
     #[test]
     fn award_stage_goals_differ_by_mode() {
-        assert!(!puzzle_is_award_stage(GameMode::GamemodeScaryPotter1, 0, true));
-        assert!(puzzle_is_award_stage(GameMode::GamemodeScaryPotter1, 3, false));
-        assert!(!puzzle_is_award_stage(GameMode::GamemodeScaryPotterEndless, 9, false));
-        assert!(puzzle_is_award_stage(GameMode::GamemodeScaryPotterEndless, 10, false));
-        assert!(!puzzle_is_award_stage(GameMode::GamemodePuzzleIZombieEndless, 2, false));
-        assert!(puzzle_is_award_stage(GameMode::GamemodePuzzleIZombieEndless, 3, false));
+        assert!(!puzzle_is_award_stage(
+            GameMode::GamemodeScaryPotter1,
+            0,
+            true
+        ));
+        assert!(puzzle_is_award_stage(
+            GameMode::GamemodeScaryPotter1,
+            3,
+            false
+        ));
+        assert!(!puzzle_is_award_stage(
+            GameMode::GamemodeScaryPotterEndless,
+            9,
+            false
+        ));
+        assert!(puzzle_is_award_stage(
+            GameMode::GamemodeScaryPotterEndless,
+            10,
+            false
+        ));
+        assert!(!puzzle_is_award_stage(
+            GameMode::GamemodePuzzleIZombieEndless,
+            2,
+            false
+        ));
+        assert!(puzzle_is_award_stage(
+            GameMode::GamemodePuzzleIZombieEndless,
+            3,
+            false
+        ));
     }
 
     #[test]
@@ -3223,43 +3618,65 @@ mod tests {
         assert_eq!(button.rect, (270, 559, 257, 46));
 
         // a pending inter-stage counter or a visible button hides it
-        assert!(last_stand_update(5, ChallengeState::StatechallengeNormal, 0, true, true)
-            .show_button
-            .is_none());
-        assert!(last_stand_update(0, ChallengeState::StatechallengeNormal, 0, false, true)
-            .show_button
-            .is_none());
+        assert!(
+            last_stand_update(5, ChallengeState::StatechallengeNormal, 0, true, true)
+                .show_button
+                .is_none()
+        );
+        assert!(
+            last_stand_update(0, ChallengeState::StatechallengeNormal, 0, false, true)
+                .show_button
+                .is_none()
+        );
     }
 
     #[test]
     fn last_stand_counter_only_ticks_during_the_onslaught() {
-        assert!(last_stand_update(
-            0,
-            ChallengeState::StatechallengeLastStandOnslaught,
-            0,
-            false,
-            true
-        )
-        .counter_incremented);
-        assert!(!last_stand_update(0, ChallengeState::StatechallengeNormal, 0, false, true)
-            .counter_incremented);
-        assert!(!last_stand_update(
-            0,
-            ChallengeState::StatechallengeLastStandOnslaught,
-            0,
-            false,
-            false
-        )
-        .counter_incremented);
+        assert!(
+            last_stand_update(
+                0,
+                ChallengeState::StatechallengeLastStandOnslaught,
+                0,
+                false,
+                true
+            )
+            .counter_incremented
+        );
+        assert!(
+            !last_stand_update(0, ChallengeState::StatechallengeNormal, 0, false, true)
+                .counter_incremented
+        );
+        assert!(
+            !last_stand_update(
+                0,
+                ChallengeState::StatechallengeLastStandOnslaught,
+                0,
+                false,
+                false
+            )
+            .counter_incremented
+        );
     }
 
     #[test]
     fn last_stand_clamps_only_the_four_busy_plant_states() {
         use crate::plant::PlantState as P;
-        assert_eq!(last_stand_completed_stage(P::ChomperDigesting, 5000), Some(200));
-        assert_eq!(last_stand_completed_stage(P::CobcannonArming, 100), Some(100));
-        assert_eq!(last_stand_completed_stage(P::MagnetshroomSucking, 900), Some(200));
-        assert_eq!(last_stand_completed_stage(P::MagnetshroomCharging, 900), Some(200));
+        assert_eq!(
+            last_stand_completed_stage(P::ChomperDigesting, 5000),
+            Some(200)
+        );
+        assert_eq!(
+            last_stand_completed_stage(P::CobcannonArming, 100),
+            Some(100)
+        );
+        assert_eq!(
+            last_stand_completed_stage(P::MagnetshroomSucking, 900),
+            Some(200)
+        );
+        assert_eq!(
+            last_stand_completed_stage(P::MagnetshroomCharging, 900),
+            Some(200)
+        );
         assert_eq!(last_stand_completed_stage(P::Ready, 900), None);
     }
 
@@ -3274,7 +3691,9 @@ mod tests {
         assert!(update_zombie_spawning_is_custom(&board_with(
             GameMode::GamemodeScaryPotter1
         )));
-        assert!(!update_zombie_spawning_is_custom(&board_with(GameMode::GamemodeAdventure)));
+        assert!(!update_zombie_spawning_is_custom(&board_with(
+            GameMode::GamemodeAdventure
+        )));
         assert!(last_stand_suppresses_spawning(
             GameMode::GamemodeChallengeLastStand,
             ChallengeState::StatechallengeNormal

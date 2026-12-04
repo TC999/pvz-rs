@@ -23,20 +23,76 @@ pub struct ProjectileDefinition {
 
 /// ref: gProjectileDefinition — order matches ProjectileType discriminants
 pub const PROJECTILE_DEFS: [ProjectileDefinition; 14] = [
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectilePea, image_row: 0, damage: 20 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileSnowpea, image_row: 0, damage: 20 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileCabbage, image_row: 0, damage: 40 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileMelon, image_row: 0, damage: 80 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectilePuff, image_row: 0, damage: 20 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileWintermelon, image_row: 0, damage: 80 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileFireball, image_row: 0, damage: 40 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileStar, image_row: 0, damage: 20 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileSpike, image_row: 0, damage: 20 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileBasketball, image_row: 0, damage: 75 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileKernel, image_row: 0, damage: 20 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileCobbig, image_row: 0, damage: 300 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileButter, image_row: 0, damage: 40 },
-    ProjectileDefinition { projectile_type: ProjectileType::ProjectileZombiePea, image_row: 0, damage: 20 },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectilePea,
+        image_row: 0,
+        damage: 20,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileSnowpea,
+        image_row: 0,
+        damage: 20,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileCabbage,
+        image_row: 0,
+        damage: 40,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileMelon,
+        image_row: 0,
+        damage: 80,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectilePuff,
+        image_row: 0,
+        damage: 20,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileWintermelon,
+        image_row: 0,
+        damage: 80,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileFireball,
+        image_row: 0,
+        damage: 40,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileStar,
+        image_row: 0,
+        damage: 20,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileSpike,
+        image_row: 0,
+        damage: 20,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileBasketball,
+        image_row: 0,
+        damage: 75,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileKernel,
+        image_row: 0,
+        damage: 20,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileCobbig,
+        image_row: 0,
+        damage: 300,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileButter,
+        image_row: 0,
+        damage: 40,
+    },
+    ProjectileDefinition {
+        projectile_type: ProjectileType::ProjectileZombiePea,
+        image_row: 0,
+        damage: 20,
+    },
 ];
 
 /// Zombie view for collision scans.
@@ -129,7 +185,13 @@ pub struct Projectile {
 }
 
 impl Projectile {
-    pub fn new(projectile_type: ProjectileType, motion: ProjectileMotion, row: i32, pos_x: f32, pos_y: f32) -> Self {
+    pub fn new(
+        projectile_type: ProjectileType,
+        motion: ProjectileMotion,
+        row: i32,
+        pos_x: f32,
+        pos_y: f32,
+    ) -> Self {
         Self {
             pos_x,
             pos_y,
@@ -336,7 +398,8 @@ impl Projectile {
         if matches!(
             self.projectile_type,
             ProjectileType::ProjectilePea | ProjectileType::ProjectileStar
-        ) && self.shadow_y - self.pos_y > 90.0 {
+        ) && self.shadow_y - self.pos_y > 90.0
+        {
             return CollisionOutcome::None;
         }
 
@@ -393,7 +456,11 @@ impl Projectile {
     /// ref: DoSplashDamage (460-507). The direct zombie takes full damage;
     /// each extra splashed zombie takes damage/3, capped at 7× original
     /// (fireball caps at 1×).
-    pub fn splash_impacts(&self, direct: Option<usize>, board: &dyn ProjectileBoard) -> Vec<ImpactDamage> {
+    pub fn splash_impacts(
+        &self,
+        direct: Option<usize>,
+        board: &dyn ProjectileBoard,
+    ) -> Vec<ImpactDamage> {
         let def = self.def();
         let zombies = board.zombies();
 
@@ -420,9 +487,17 @@ impl Projectile {
         for z in zombies.iter().filter(|z| self.is_zombie_hit_by_splash(z)) {
             let flags = self.damage_flags(Some(z));
             if Some(z.index) == direct {
-                out.push(ImpactDamage { zombie_index: z.index, damage: def.damage, flags });
+                out.push(ImpactDamage {
+                    zombie_index: z.index,
+                    damage: def.damage,
+                    flags,
+                });
             } else {
-                out.push(ImpactDamage { zombie_index: z.index, damage: effective_splash, flags });
+                out.push(ImpactDamage {
+                    zombie_index: z.index,
+                    damage: effective_splash,
+                    flags,
+                });
             }
         }
         out
@@ -585,7 +660,8 @@ impl Projectile {
             && matches!(
                 self.projectile_type,
                 ProjectileType::ProjectileBasketball | ProjectileType::ProjectileCobbig
-            ) {
+            )
+        {
             return CollisionOutcome::None;
         }
         if self.projectile_age > 20 && is_rising {
@@ -615,7 +691,11 @@ impl Projectile {
         // zombie projectiles hit plants; plant projectiles hit zombies
         // (plant collision resolved by the Board layer)
         let target = self.find_collision_target(board);
-        let ground_z = if self.projectile_type == ProjectileType::ProjectileCobbig { -40.0 } else { 80.0 };
+        let ground_z = if self.projectile_type == ProjectileType::ProjectileCobbig {
+            -40.0
+        } else {
+            80.0
+        };
         let hit_ground = self.pos_z > ground_z;
 
         if target.is_none() && !hit_ground {
@@ -634,7 +714,14 @@ impl Projectile {
             // cob hits ground: splash everything in radius via board
             let impacts = self.splash_impacts(None, board);
             self.dead = true;
-            return CollisionOutcome::Impact(impacts, Some(CobBlast { row: self.row, x: self.pos_x + 80.0, y: self.pos_y + 40.0 }));
+            return CollisionOutcome::Impact(
+                impacts,
+                Some(CobBlast {
+                    row: self.row,
+                    x: self.pos_x + 80.0,
+                    y: self.pos_y + 40.0,
+                }),
+            );
         }
 
         let impact = self.make_impact(direct_zombie.as_ref());
@@ -679,7 +766,13 @@ mod tests {
 
     impl TestBoard {
         fn new() -> Self {
-            Self { zombies: Vec::new(), pool_rows: Vec::new(), high_gravity: false, torchwood: false, damage: Vec::new() }
+            Self {
+                zombies: Vec::new(),
+                pool_rows: Vec::new(),
+                high_gravity: false,
+                torchwood: false,
+                damage: Vec::new(),
+            }
         }
 
         fn zombie(index: usize, x: i32, row: i32) -> ProjectileZombieRef {
@@ -807,7 +900,9 @@ mod tests {
             0.0,
         );
         lob.vel_x = 1.0;
-        assert!(lob.damage_flags(None).contains(DamageFlags::DamageBypassesShield));
+        assert!(lob
+            .damage_flags(None)
+            .contains(DamageFlags::DamageBypassesShield));
         // melon → splash (hits shield and body)
         let melon = Projectile::new(
             ProjectileType::ProjectileMelon,
@@ -816,7 +911,9 @@ mod tests {
             0.0,
             0.0,
         );
-        assert!(melon.damage_flags(None).contains(DamageFlags::DamageHitsShieldAndBody));
+        assert!(melon
+            .damage_flags(None)
+            .contains(DamageFlags::DamageHitsShieldAndBody));
         // snowpea → freeze
         let snow = Projectile::new(
             ProjectileType::ProjectileSnowpea,
@@ -835,7 +932,9 @@ mod tests {
             0.0,
         );
         star.vel_x = -1.0;
-        assert!(star.damage_flags(None).contains(DamageFlags::DamageBypassesShield));
+        assert!(star
+            .damage_flags(None)
+            .contains(DamageFlags::DamageBypassesShield));
     }
 
     #[test]
@@ -844,7 +943,9 @@ mod tests {
         // melon damage 80, splash 26.66→26 per zombie, cap 7×80=560
         // 30 zombies in ±1 rows overlapping → 29 splashed: 29×26=754 > 560 → capped
         for i in 0..30 {
-            board.zombies.push(TestBoard::zombie(i, 400 + i as i32 * 40, 0));
+            board
+                .zombies
+                .push(TestBoard::zombie(i, 400 + i as i32 * 40, 0));
         }
         let mut melon = Projectile::new(
             ProjectileType::ProjectileMelon,

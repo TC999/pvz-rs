@@ -9,14 +9,14 @@
 //! The per-entity Update loops (waves, mowers, sun) assemble here as the
 //! entity batches finish.
 
+use crate::coin::Coin;
 use crate::constants::{
     BOARD_HEIGHT, BOARD_WIDTH, HIGH_GROUND_HEIGHT, LAWN_XMIN, LAWN_YMIN, LEVELS_PER_AREA,
 };
+use crate::data_array::{DataArray, DataArrayError, DataArrayId};
 use crate::enums::{
     BackgroundType, GameMode, GridSquareType, NotRecommend, PlantRowType, RenderLayer, SeedType,
 };
-use crate::coin::Coin;
-use crate::data_array::{DataArray, DataArrayError, DataArrayId};
 use crate::grid_item::GridItem;
 use crate::lawn_mower::LawnMower;
 use crate::plant::Plant;
@@ -301,7 +301,10 @@ impl Board {
 
     /// ref: Board::IsPoolSquare (Board.cpp:2009-2017)
     pub fn is_pool_square(&self, grid_x: i32, grid_y: i32) -> bool {
-        if grid_x >= 0 && grid_y >= 0 && (grid_x as usize) < MAX_GRID_SIZE_X && (grid_y as usize) < MAX_GRID_SIZE_Y
+        if grid_x >= 0
+            && grid_y >= 0
+            && (grid_x as usize) < MAX_GRID_SIZE_X
+            && (grid_y as usize) < MAX_GRID_SIZE_Y
         {
             return self.base.grid_square_type[grid_x as usize][grid_y as usize]
                 == GridSquareType::GridsquarePool;

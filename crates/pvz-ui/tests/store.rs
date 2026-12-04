@@ -251,13 +251,22 @@ fn page_gating_follows_the_cpp_levels() {
     assert!(s.is_page_shown(&app, StorePages::StorePageSlotUpgrades));
     assert!(s.is_page_shown(&app, StorePages::StorePagePlantUpgrades));
     assert!(s.is_page_shown(&app, StorePages::StorePageZen1));
-    assert!(!s.is_page_shown(&app, StorePages::StorePageZen2), "tree page hidden until finished");
+    assert!(
+        !s.is_page_shown(&app, StorePages::StorePageZen2),
+        "tree page hidden until finished"
+    );
 
     // level 30: only the slot page
     app.level = 30;
     assert!(s.is_page_shown(&app, StorePages::StorePageSlotUpgrades));
-    assert!(!s.is_page_shown(&app, StorePages::StorePagePlantUpgrades), "42+ gates plants");
-    assert!(!s.is_page_shown(&app, StorePages::StorePageZen1), "45+ gates the garden");
+    assert!(
+        !s.is_page_shown(&app, StorePages::StorePagePlantUpgrades),
+        "42+ gates plants"
+    );
+    assert!(
+        !s.is_page_shown(&app, StorePages::StorePageZen1),
+        "45+ gates the garden"
+    );
 
     // trial: only the default page
     app.trial_locked = true;
@@ -272,7 +281,10 @@ fn trial_store_swaps_spot_six_for_the_pvz_card() {
     app.trial_locked = true;
     let s = StoreScreen::new(&mut app, StoreIntro::None);
     assert_eq!(s.get_store_item_type(&app, 6), StoreItem::StoreItemPvz);
-    assert_eq!(s.get_store_item_type(&app, 0), StoreItem::StoreItemPacketUpgrade);
+    assert_eq!(
+        s.get_store_item_type(&app, 0),
+        StoreItem::StoreItemPacketUpgrade
+    );
 }
 
 #[test]
@@ -372,7 +384,10 @@ fn coming_soon_rules_match_the_cpp() {
     app.finished = false;
     assert!(s.is_coming_soon(&app, StoreItem::StoreItemTreeFood));
     app.own(StoreItem::StoreItemTreeOfWisdom, 1);
-    assert!(s.is_coming_soon(&app, StoreItem::StoreItemTreeFood), "food still needs the counter");
+    assert!(
+        s.is_coming_soon(&app, StoreItem::StoreItemTreeFood),
+        "food still needs the counter"
+    );
     app.own(StoreItem::StoreItemTreeFood, PURCHASE_COUNT_OFFSET);
     assert!(!s.is_coming_soon(&app, StoreItem::StoreItemTreeFood));
 }
@@ -423,7 +438,12 @@ fn packet_upgrade_buys_slots_and_updates_the_bank() {
     let mut rec = Recorder::default();
 
     let decision = s.purchase_item(&mut app, &mut rec, StoreItem::StoreItemPacketUpgrade);
-    assert_eq!(decision, PurchaseDecision::AskConfirm { item: StoreItem::StoreItemPacketUpgrade });
+    assert_eq!(
+        decision,
+        PurchaseDecision::AskConfirm {
+            item: StoreItem::StoreItemPacketUpgrade
+        }
+    );
 
     rec.advance_result = false;
     s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemPacketUpgrade, true);
@@ -463,9 +483,15 @@ fn consumables_stack_above_the_purchase_offset() {
     let mut rec = Recorder::default();
 
     s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemFertilizer, true);
-    assert_eq!(app.purchase(StoreItem::StoreItemFertilizer), PURCHASE_COUNT_OFFSET + 5);
+    assert_eq!(
+        app.purchase(StoreItem::StoreItemFertilizer),
+        PURCHASE_COUNT_OFFSET + 5
+    );
     s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemFertilizer, true);
-    assert_eq!(app.purchase(StoreItem::StoreItemFertilizer), PURCHASE_COUNT_OFFSET + 10);
+    assert_eq!(
+        app.purchase(StoreItem::StoreItemFertilizer),
+        PURCHASE_COUNT_OFFSET + 10
+    );
 }
 
 #[test]
@@ -477,10 +503,17 @@ fn rake_purchase_writes_three_and_stinky_stamps_the_clock() {
     let mut rec = Recorder::default();
 
     s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemRake, true);
-    assert_eq!(app.purchase(StoreItem::StoreItemRake), 3, "the rake writes 3 (uses)");
+    assert_eq!(
+        app.purchase(StoreItem::StoreItemRake),
+        3,
+        "the rake writes 3 (uses)"
+    );
 
     s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemStinkyTheSnail, true);
-    assert_eq!(app.purchase(StoreItem::StoreItemStinkyTheSnail), app.days as u32);
+    assert_eq!(
+        app.purchase(StoreItem::StoreItemStinkyTheSnail),
+        app.days as u32
+    );
 }
 
 #[test]
@@ -497,7 +530,11 @@ fn tree_purchase_asks_to_visit_and_closes_with_goto_tree() {
 
     // declining keeps the store open
     s.answer_dialog(&mut app, &mut rec, false);
-    assert_eq!(s.result, StoreResult::None, "declining the tree visit stays");
+    assert_eq!(
+        s.result,
+        StoreResult::None,
+        "declining the tree visit stays"
+    );
     assert!(s.pending_dialog.is_none());
 
     // accepting closes with the tree target
@@ -524,10 +561,18 @@ fn potted_plant_purchase_hands_the_spec_to_the_garden_and_stamps_the_day() {
     let mut s = StoreScreen::new(&mut app, StoreIntro::None);
     let mut rec = Recorder::default();
 
-    s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemPottedMarigold1, true);
+    s.confirm_purchase(
+        &mut app,
+        &mut rec,
+        StoreItem::StoreItemPottedMarigold1,
+        true,
+    );
     assert_eq!(app.potted_plants.len(), 1, "the garden received the plant");
     assert_eq!(app.potted_plants[0].seed_type, SeedType::SeedMarigold);
-    assert_eq!(app.purchase(StoreItem::StoreItemPottedMarigold1), app.days as u32);
+    assert_eq!(
+        app.purchase(StoreItem::StoreItemPottedMarigold1),
+        app.days as u32
+    );
 }
 
 #[test]
@@ -587,14 +632,22 @@ fn prev_wraps_around_and_next_cycles_pages() {
     s.button_depress(&mut app, &mut rec, StoreButtonId::Next);
     s.button_depress(&mut app, &mut rec, StoreButtonId::Next);
     // Zen2 skipped: not shown until adventure is finished
-    assert_eq!(s.page, StorePages::StorePageSlotUpgrades, "next wraps past the hidden tree page");
+    assert_eq!(
+        s.page,
+        StorePages::StorePageSlotUpgrades,
+        "next wraps past the hidden tree page"
+    );
 
     // finishing opens all four pages and the cycle shows them all
     app.finished = true;
     for _ in 0..4 {
         s.button_depress(&mut app, &mut rec, StoreButtonId::Next);
     }
-    assert_eq!(s.page, StorePages::StorePageSlotUpgrades, "full cycle wraps");
+    assert_eq!(
+        s.page,
+        StorePages::StorePageSlotUpgrades,
+        "full cycle wraps"
+    );
     s.button_depress(&mut app, &mut rec, StoreButtonId::Prev);
     assert_eq!(s.page, StorePages::StorePageZen2, "prev wraps backwards");
 }
@@ -656,8 +709,14 @@ fn ambient_chat_picks_weighted_messages_after_the_cooldown() {
     s.update(&mut app, &mut rec);
     assert!(!rec.talks.is_empty(), "a chatter line fired");
     let message = rec.talks[0];
-    assert!((2015..=2018).contains(&message), "ambient pool is 2015-2018, got {message}");
-    assert_eq!(s.ambient_speech_count_down >= 500 && s.ambient_speech_count_down <= 1000, true);
+    assert!(
+        (2015..=2018).contains(&message),
+        "ambient pool is 2015-2018, got {message}"
+    );
+    assert_eq!(
+        s.ambient_speech_count_down >= 500 && s.ambient_speech_count_down <= 1000,
+        true
+    );
     assert_eq!(s.bubble_count_down, 800);
 }
 
@@ -716,7 +775,9 @@ fn clicking_a_buyable_item_starts_the_purchase() {
     assert_eq!(outcome, MouseDownOutcome::PurchaseStarted);
     assert_eq!(
         s.pending_dialog,
-        Some(PendingStoreDialog::PurchaseConfirm { item: StoreItem::StoreItemRake })
+        Some(PendingStoreDialog::PurchaseConfirm {
+            item: StoreItem::StoreItemRake
+        })
     );
 }
 
@@ -748,7 +809,11 @@ fn hover_shows_daves_pitch_for_the_item() {
     app.mouse = mouse;
     s.update_mouse(&mut app, &mut rec, mouse);
     // purchases[PACKET_UPGRADE]=0 -> message 2011
-    assert!(rec.talks.contains(&2011), "packet upgrade pitch 2011, got {:?}", rec.talks);
+    assert!(
+        rec.talks.contains(&2011),
+        "packet upgrade pitch 2011, got {:?}",
+        rec.talks
+    );
     assert_eq!(rec.hand, Some(true), "a buyable item shows the hand");
 }
 

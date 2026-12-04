@@ -816,7 +816,11 @@ mod tests {
     }
 
     fn pass(key: &str, default: &str) -> String {
-        if default.is_empty() { key.to_string() } else { default.to_string() }
+        if default.is_empty() {
+            key.to_string()
+        } else {
+            default.to_string()
+        }
     }
 
     #[test]
@@ -952,7 +956,11 @@ mod tests {
         let mut rand = |min, max| fixed_rand(min, max);
         dave.enter(false, &mut rand);
         dave.update(0, &mut rand);
-        assert_eq!(dave.state, CrazyDaveState::CrazyDaveEntering, "still entering");
+        assert_eq!(
+            dave.state,
+            CrazyDaveState::CrazyDaveEntering,
+            "still entering"
+        );
         dave.update(1, &mut rand);
         assert_eq!(dave.state, CrazyDaveState::CrazyDaveIdling);
         assert_eq!(dave.anim, ANIM_IDLE);
@@ -1018,10 +1026,22 @@ mod tests {
     #[test]
     fn the_mouth_override_follows_the_line() {
         // ref: 2836-2854
-        assert_eq!(mouth_override_for("{MOUTH_BIG_SMILE}"), Some(IMAGE_REANIM_CRAZYDAVE_MOUTH1));
-        assert_eq!(mouth_override_for("{MOUTH_SMALL_SMILE}"), Some(IMAGE_REANIM_CRAZYDAVE_MOUTH5));
-        assert_eq!(mouth_override_for("{MOUTH_BIG_OH}"), Some(IMAGE_REANIM_CRAZYDAVE_MOUTH4));
-        assert_eq!(mouth_override_for("{MOUTH_SMALL_OH}"), Some(IMAGE_REANIM_CRAZYDAVE_MOUTH6));
+        assert_eq!(
+            mouth_override_for("{MOUTH_BIG_SMILE}"),
+            Some(IMAGE_REANIM_CRAZYDAVE_MOUTH1)
+        );
+        assert_eq!(
+            mouth_override_for("{MOUTH_SMALL_SMILE}"),
+            Some(IMAGE_REANIM_CRAZYDAVE_MOUTH5)
+        );
+        assert_eq!(
+            mouth_override_for("{MOUTH_BIG_OH}"),
+            Some(IMAGE_REANIM_CRAZYDAVE_MOUTH4)
+        );
+        assert_eq!(
+            mouth_override_for("{MOUTH_SMALL_OH}"),
+            Some(IMAGE_REANIM_CRAZYDAVE_MOUTH6)
+        );
         assert_eq!(mouth_override_for("plain"), None);
     }
 
@@ -1052,13 +1072,19 @@ mod tests {
         assert_eq!(store.image, IMAGE_STORE_SPEECHBUBBLE);
         assert_eq!(
             (store.x, store.y),
-            (BUBBLE_X + STORE_BUBBLE_OFFSET.0, BUBBLE_Y + STORE_BUBBLE_OFFSET.1)
+            (
+                BUBBLE_X + STORE_BUBBLE_OFFSET.0,
+                BUBBLE_Y + STORE_BUBBLE_OFFSET.1
+            )
         );
 
         let upsell = DaveContext::Upsell.bubble();
         assert_eq!(
             (upsell.x, upsell.y),
-            (BUBBLE_X + UPSELL_BUBBLE_OFFSET.0, BUBBLE_Y + UPSELL_BUBBLE_OFFSET.1)
+            (
+                BUBBLE_X + UPSELL_BUBBLE_OFFSET.0,
+                BUBBLE_Y + UPSELL_BUBBLE_OFFSET.1
+            )
         );
     }
 
@@ -1112,7 +1138,10 @@ mod tests {
             .images
             .iter()
             .any(|(i, x, y)| i == IMAGE_STORE_SPEECHBUBBLE2 && *x == BUBBLE_X && *y == BUBBLE_Y));
-        assert!(canvas.texts.iter().any(|(t, _, _)| t == "click to continue"));
+        assert!(canvas
+            .texts
+            .iter()
+            .any(|(t, _, _)| t == "click to continue"));
         // the line wraps inside the 233 px box, so the words are separate runs
         assert!(canvas.texts.iter().any(|(t, _, _)| t == "hello there"));
     }

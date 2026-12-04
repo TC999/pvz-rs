@@ -6,12 +6,12 @@
 //! the page backdrops, the seed grids, the card text and the buttons — the
 //! showcase reanimations land with the entity batch.
 
+use crate::almanac::{plant_card_text, plant_ground_for, AlmanacDialog, AlmanacPage, PlantGround};
 use crate::draw_packet::draw_seed_packet;
 use crate::widget::Canvas;
 use pvz_core::enums::SeedType;
 #[cfg(test)]
 use pvz_core::enums::ZombieType;
-use crate::almanac::{AlmanacDialog, AlmanacPage, PlantGround, plant_ground_for, plant_card_text};
 
 /// ref: the Sexy::IMAGE_* globals the almanac names
 pub const IMAGE_ALMANAC_INDEXBACK: &str = "IMAGE_ALMANAC_INDEXBACK";
@@ -113,7 +113,17 @@ pub fn draw_almanac(
                     continue;
                 }
                 let (x, y) = seed_position(seed);
-                draw_seed_packet(canvas, x as f32, y as f32, seed, SeedType::SeedNone, 0.0, 255, true, 1.0);
+                draw_seed_packet(
+                    canvas,
+                    x as f32,
+                    y as f32,
+                    seed,
+                    SeedType::SeedNone,
+                    0.0,
+                    255,
+                    true,
+                    1.0,
+                );
             }
 
             // ref: 303-325 -- the ground under the showcase plant
@@ -251,8 +261,13 @@ mod tests {
         dialog.set_page(AlmanacPage::AlmanacPageIndex);
         let mut rec = Recorder::default();
         draw_almanac(&mut rec, &dialog, &has_seed);
-        assert!(rec.images.contains(&(IMAGE_ALMANAC_INDEXBACK.to_string(), 0, 0)));
-        assert!(rec.texts.iter().any(|(t, _, _)| t == "[SUBURBAN_ALMANAC_INDEX]"));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_ALMANAC_INDEXBACK.to_string(), 0, 0)));
+        assert!(rec
+            .texts
+            .iter()
+            .any(|(t, _, _)| t == "[SUBURBAN_ALMANAC_INDEX]"));
         // the index page hides its own tab, shows the other two
         assert!(rec.fills >= 3, "plant/zombie/close placeholders");
     }
@@ -263,7 +278,9 @@ mod tests {
         dialog.show_plant(SeedType::SeedPeashooter);
         let mut rec = Recorder::default();
         draw_almanac(&mut rec, &dialog, &has_seed);
-        assert!(rec.images.contains(&(IMAGE_ALMANAC_PLANTBACK.to_string(), 0, 0)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_ALMANAC_PLANTBACK.to_string(), 0, 0)));
         // the peashooter packet at its grid slot
         let (x, y) = seed_position(SeedType::SeedPeashooter);
         assert!(
@@ -273,8 +290,12 @@ mod tests {
             "the peashooter packet draws at its slot"
         );
         // the day ground + the card
-        assert!(rec.images.contains(&(IMAGE_ALMANAC_GROUNDDAY.to_string(), 521, 107)));
-        assert!(rec.images.contains(&(IMAGE_ALMANAC_PLANTCARD.to_string(), 459, 86)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_ALMANAC_GROUNDDAY.to_string(), 521, 107)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_ALMANAC_PLANTCARD.to_string(), 459, 86)));
         // the card name / description / cost lines
         assert!(
             rec.texts.iter().any(|(t, _, _)| t.contains("PEASHOOTER")),
@@ -289,7 +310,9 @@ mod tests {
         dialog.show_zombie(ZombieType::ZombieNormal);
         let mut rec = Recorder::default();
         draw_almanac(&mut rec, &dialog, &has_seed);
-        assert!(rec.images.contains(&(IMAGE_ALMANAC_ZOMBIEBACK.to_string(), 0, 0)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_ALMANAC_ZOMBIEBACK.to_string(), 0, 0)));
         // every zombie slot gets a blank window
         let blanks = rec
             .images
@@ -297,6 +320,8 @@ mod tests {
             .filter(|(img, _, _)| img == IMAGE_ALMANAC_ZOMBIEBLANK)
             .count();
         assert_eq!(blanks, crate::almanac::NUM_ALMANAC_ZOMBIES as usize);
-        assert!(rec.images.contains(&(IMAGE_ALMANAC_ZOMBIECARD.to_string(), 455, 78)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_ALMANAC_ZOMBIECARD.to_string(), 455, 78)));
     }
 }

@@ -150,14 +150,15 @@ mod tests {
         let mut rec = Recorder::default();
         draw_progress_meter(&mut rec, 500);
         // ref: 6532 -- the pole cel
-        assert!(rec.images.contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
         // ref: 6535-6538 -- the fill strip: 500 * 143 / PROGRESS_METER_COUNTER
         // (500 waves here maps to 36 px — the draw_image_rect records it)
-        assert!(
-            rec.rects
-                .iter()
-                .any(|(img, _x, _, _, w)| img == IMAGE_FLAGMETER && *w > 0)
-        );
+        assert!(rec
+            .rects
+            .iter()
+            .any(|(img, _x, _, _, w)| img == IMAGE_FLAGMETER && *w > 0));
     }
 
     #[test]

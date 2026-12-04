@@ -771,10 +771,10 @@ mod tests {
         alpha: f32,
     ) -> pvz_reanim::DrawCommand {
         pvz_reanim::DrawCommand {
-        // test helper: the fields the old signature built
-        tint: [1.0, 1.0, 1.0],
-        draw_mode: pvz_reanim::DrawPass::Normal,
-        whiten: false,
+            // test helper: the fields the old signature built
+            tint: [1.0, 1.0, 1.0],
+            draw_mode: pvz_reanim::DrawPass::Normal,
+            whiten: false,
             track_index: 0,
             track_name: "track".to_string(),
             render_group: pvz_reanim::RENDER_GROUP_NORMAL,
@@ -1021,7 +1021,13 @@ mod tests {
         let sprite_of = |_: &str| Some(sprite);
         let normal = make(false);
         let overlay = make(true);
-        let drawn = build_reanim_list(&mut list, &[normal, overlay], &sprite_of, &canvas, DrawMode::Normal);
+        let drawn = build_reanim_list(
+            &mut list,
+            &[normal, overlay],
+            &sprite_of,
+            &canvas,
+            DrawMode::Normal,
+        );
         assert_eq!(drawn, 2);
         assert!((list.batches[0].quads[0].whiten - 0.0).abs() < 1e-6);
         assert!((list.batches[0].quads[1].whiten - 1.0).abs() < 1e-6);

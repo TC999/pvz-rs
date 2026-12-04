@@ -8,7 +8,9 @@
 //! Coordinates stay f32 board pixels (C++ float), counters stay i32.
 
 use crate::curve::animate_curve_f32;
-use crate::enums::{LawnMowerState, LawnMowerType, MowerHeight, PlantRowType, PvzpCurves, ZombiePhase, ZombieType};
+use crate::enums::{
+    LawnMowerState, LawnMowerType, MowerHeight, PlantRowType, PvzpCurves, ZombiePhase, ZombieType,
+};
 use crate::rect::Rect;
 
 /// Board geometry the mower needs (subset of Board helpers, deterministic).
@@ -166,7 +168,11 @@ impl LawnMower {
         for z in overlaps {
             // ref: the overlap threshold (balloon 20, others 0) and the
             // "bungee/dead cannot trigger" condition
-            let threshold = if z.zombie_type == ZombieType::ZombieBalloon { 20 } else { 0 };
+            let threshold = if z.zombie_type == ZombieType::ZombieBalloon {
+                20
+            } else {
+                0
+            };
             let overlap = Rect::overlap(&attack_rect, &z.rect);
             if overlap > threshold
                 && z.phase != ZombiePhase::PhaseZombieMowered
@@ -190,7 +196,14 @@ impl LawnMower {
         }
         if self.chomp_counter > 0 {
             self.chomp_counter -= 1;
-            speed = animate_curve_f32(50, 0, self.chomp_counter, speed, 1.0, PvzpCurves::CurveBounceSlowMiddle);
+            speed = animate_curve_f32(
+                50,
+                0,
+                self.chomp_counter,
+                speed,
+                1.0,
+                PvzpCurves::CurveBounceSlowMiddle,
+            );
         }
         self.pos_x += speed;
         self.pos_y = board.pos_y_based_on_row(self.pos_x + 40.0, self.row) + 23.0;
@@ -268,7 +281,13 @@ mod tests {
         fn new() -> Self {
             // default lawn rows
             Self {
-                rows: vec![PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal, PlantRowType::PlantrowNormal],
+                rows: vec![
+                    PlantRowType::PlantrowNormal,
+                    PlantRowType::PlantrowNormal,
+                    PlantRowType::PlantrowNormal,
+                    PlantRowType::PlantrowNormal,
+                    PlantRowType::PlantrowNormal,
+                ],
                 triggered: Vec::new(),
                 water_deaths: Vec::new(),
                 zombies: Vec::new(),
@@ -374,7 +393,14 @@ mod tests {
     #[test]
     fn lawn_mower_dies_entering_pool_row() {
         let mut board = TestBoard::new();
-        board.rows = vec![PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool];
+        board.rows = vec![
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+        ];
         let mut mower = LawnMower::default();
         mower.initialize(0, LawnMowerType::LawnmowerLawn, &mut board);
         mower.pos_x = 49.0;
@@ -388,7 +414,14 @@ mod tests {
     #[test]
     fn pool_mower_survives_water() {
         let mut board = TestBoard::new();
-        board.rows = vec![PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool, PlantRowType::PlantrowPool];
+        board.rows = vec![
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+            PlantRowType::PlantrowPool,
+        ];
         let mut mower = LawnMower::default();
         mower.initialize(0, LawnMowerType::LawnmowerPool, &mut board);
         mower.pos_x = 49.0;

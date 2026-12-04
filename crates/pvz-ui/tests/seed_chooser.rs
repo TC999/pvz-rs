@@ -6,7 +6,7 @@
 
 use pvz_core::enums::{GameMode, SeedType, ZombieType};
 use pvz_ui::seed_chooser::{
-    ChooserButtonId, ChooserContext, ChooserSound, ChooserResponses, ChosenSeedState,
+    ChooserButtonId, ChooserContext, ChooserResponses, ChooserSound, ChosenSeedState,
     MouseDownResult, SeedChooserScreen, StartDecision, NUM_SEEDS_IN_CHOOSER,
 };
 
@@ -326,7 +326,7 @@ impl ChooserResponses for Recorder {
     fn clear_click_to_continue(&mut self) {
         unreachable!("update_view_lawn returns the action instead");
     }
-}// the ctor takes &mut dyn; tests pass a fresh app each time
+} // the ctor takes &mut dyn; tests pass a fresh app each time
 fn box_app(app: &FakeApp) -> Box<dyn ChooserContext> {
     Box::new(FakeApp {
         seeds_available: app.seeds_available,
@@ -355,39 +355,105 @@ struct BoxedFake {
 }
 
 impl ChooserContext for BoxedFake {
-    fn has_seed_type(&self, s: SeedType) -> bool { self.app.has_seed_type(s) }
-    fn seeds_available(&self) -> i32 { self.app.seeds_available() }
-    fn num_packets(&self) -> i32 { self.app.num_packets() }
-    fn packet_position_x(&self, i: i32) -> i32 { self.app.packet_position_x(i) }
-    fn bank_origin(&self) -> (i32, i32) { self.app.bank_origin() }
-    fn screen_origin(&self) -> (i32, i32) { self.app.screen_origin() }
-    fn seed_not_recommended_for_level(&self, s: SeedType) -> u32 { self.app.seed_not_recommended_for_level(s) }
-    fn zombie_allowed(&self, z: ZombieType) -> bool { self.app.zombie_allowed(z) }
-    fn stage_has_fog(&self) -> bool { self.app.stage_has_fog() }
-    fn stage_has_roof(&self) -> bool { self.app.stage_has_roof() }
-    fn stage_has_pool(&self) -> bool { self.app.stage_has_pool() }
-    fn level(&self) -> i32 { self.app.level() }
-    fn level_rand_seed(&self) -> i32 { self.app.level_rand_seed() }
-    fn num_waves(&self) -> i32 { self.app.num_waves() }
-    fn zombie_in_wave(&self, w: i32, i: i32) -> Option<ZombieType> { self.app.zombie_in_wave(w, i) }
-    fn fly_protection_planted(&self) -> bool { self.app.fly_protection_planted() }
-    fn is_survival_repick(&self) -> bool { self.app.is_survival_repick() }
-    fn is_seed_choosing(&self) -> bool { self.app.is_seed_choosing() }
-    fn purchase(&self, i: usize) -> u32 { self.app.purchase(i) }
-    fn has_finished_adventure(&self) -> bool { self.app.has_finished_adventure() }
-    fn is_first_time_adventure_mode(&self) -> bool { self.app.is_first_time_adventure_mode() }
-    fn can_show_almanac(&self) -> bool { self.app.can_show_almanac() }
-    fn can_show_store(&self) -> bool { self.app.can_show_store() }
-    fn cheat_keys(&self) -> bool { self.app.cheat_keys() }
-    fn app_width(&self) -> i32 { self.app.app_width() }
-    fn packet_info(&self, i: i32) -> Option<(SeedType, bool, i32)> { self.app.packet_info(i) }
-    fn rand_below(&mut self, b: i32) -> i32 { self.app.rand_below(b) }
-    fn game_mode(&self) -> GameMode { self.app.game_mode() }
-    fn is_adventure_mode(&self) -> bool { self.app.is_adventure_mode() }
-    fn is_trial_stage_locked(&self) -> bool { self.app.is_trial_stage_locked() }
-    fn is_survival_mode(&self) -> bool { self.app.is_survival_mode() }
-    fn choose_seeds_on_current_level(&self) -> bool { self.app.choose_seeds_on_current_level() }
-    fn is_before_preloading(&self) -> bool { self.app.is_before_preloading() }
+    fn has_seed_type(&self, s: SeedType) -> bool {
+        self.app.has_seed_type(s)
+    }
+    fn seeds_available(&self) -> i32 {
+        self.app.seeds_available()
+    }
+    fn num_packets(&self) -> i32 {
+        self.app.num_packets()
+    }
+    fn packet_position_x(&self, i: i32) -> i32 {
+        self.app.packet_position_x(i)
+    }
+    fn bank_origin(&self) -> (i32, i32) {
+        self.app.bank_origin()
+    }
+    fn screen_origin(&self) -> (i32, i32) {
+        self.app.screen_origin()
+    }
+    fn seed_not_recommended_for_level(&self, s: SeedType) -> u32 {
+        self.app.seed_not_recommended_for_level(s)
+    }
+    fn zombie_allowed(&self, z: ZombieType) -> bool {
+        self.app.zombie_allowed(z)
+    }
+    fn stage_has_fog(&self) -> bool {
+        self.app.stage_has_fog()
+    }
+    fn stage_has_roof(&self) -> bool {
+        self.app.stage_has_roof()
+    }
+    fn stage_has_pool(&self) -> bool {
+        self.app.stage_has_pool()
+    }
+    fn level(&self) -> i32 {
+        self.app.level()
+    }
+    fn level_rand_seed(&self) -> i32 {
+        self.app.level_rand_seed()
+    }
+    fn num_waves(&self) -> i32 {
+        self.app.num_waves()
+    }
+    fn zombie_in_wave(&self, w: i32, i: i32) -> Option<ZombieType> {
+        self.app.zombie_in_wave(w, i)
+    }
+    fn fly_protection_planted(&self) -> bool {
+        self.app.fly_protection_planted()
+    }
+    fn is_survival_repick(&self) -> bool {
+        self.app.is_survival_repick()
+    }
+    fn is_seed_choosing(&self) -> bool {
+        self.app.is_seed_choosing()
+    }
+    fn purchase(&self, i: usize) -> u32 {
+        self.app.purchase(i)
+    }
+    fn has_finished_adventure(&self) -> bool {
+        self.app.has_finished_adventure()
+    }
+    fn is_first_time_adventure_mode(&self) -> bool {
+        self.app.is_first_time_adventure_mode()
+    }
+    fn can_show_almanac(&self) -> bool {
+        self.app.can_show_almanac()
+    }
+    fn can_show_store(&self) -> bool {
+        self.app.can_show_store()
+    }
+    fn cheat_keys(&self) -> bool {
+        self.app.cheat_keys()
+    }
+    fn app_width(&self) -> i32 {
+        self.app.app_width()
+    }
+    fn packet_info(&self, i: i32) -> Option<(SeedType, bool, i32)> {
+        self.app.packet_info(i)
+    }
+    fn rand_below(&mut self, b: i32) -> i32 {
+        self.app.rand_below(b)
+    }
+    fn game_mode(&self) -> GameMode {
+        self.app.game_mode()
+    }
+    fn is_adventure_mode(&self) -> bool {
+        self.app.is_adventure_mode()
+    }
+    fn is_trial_stage_locked(&self) -> bool {
+        self.app.is_trial_stage_locked()
+    }
+    fn is_survival_mode(&self) -> bool {
+        self.app.is_survival_mode()
+    }
+    fn choose_seeds_on_current_level(&self) -> bool {
+        self.app.choose_seeds_on_current_level()
+    }
+    fn is_before_preloading(&self) -> bool {
+        self.app.is_before_preloading()
+    }
 }
 
 // =====================================================================
@@ -402,7 +468,9 @@ fn clicking_a_chooser_seed_sends_it_to_the_bank() {
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
 
-    let mut ctx0 = BoxedFake { app: clone_fake(&app) };
+    let mut ctx0 = BoxedFake {
+        app: clone_fake(&app),
+    };
     s.clicked_seed_in_chooser(&mut ctx0, SeedType::SeedPeashooter, &mut rec);
     let pea = &s.chosen_seeds[SeedType::SeedPeashooter as usize];
     assert_eq!(pea.seed_state, ChosenSeedState::SeedFlyingToBank);
@@ -422,7 +490,9 @@ fn filling_the_bank_enables_start() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedPeashooter, &mut rec);
     assert!(s.start_button.disabled);
@@ -438,7 +508,9 @@ fn clicking_a_banked_seed_returns_it_and_shuffles_the_rest_forward() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     // bank three seeds (each flight lands through update())
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedPeashooter, &mut rec);
@@ -460,7 +532,11 @@ fn clicking_a_banked_seed_returns_it_and_shuffles_the_rest_forward() {
     // return the middle one: cherrybomb shuffles from slot 2 to slot 1
     s.clicked_seed_in_bank(&mut ctx, SeedType::SeedSunflower, &mut rec);
     let pea = &s.chosen_seeds[SeedType::SeedPeashooter as usize];
-    assert_eq!(pea.seed_state, ChosenSeedState::SeedInBank, "slot 0 untouched");
+    assert_eq!(
+        pea.seed_state,
+        ChosenSeedState::SeedInBank,
+        "slot 0 untouched"
+    );
     let cherry = &s.chosen_seeds[SeedType::SeedCherrybomb as usize];
     assert_eq!(cherry.seed_state, ChosenSeedState::SeedFlyingToBank);
     assert_eq!(cherry.seed_index_in_bank, 1, "shuffled forward");
@@ -478,7 +554,9 @@ fn update_lands_flying_seeds_at_the_end_of_their_window() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedPeashooter, &mut rec);
     // 25-frame flight: tick 24 still flying, tick 25 lands
@@ -547,8 +625,7 @@ fn second_adventure_run_has_dave_pick_three_seeds() {
     for seed in [SeedType::SeedUmbrella, SeedType::SeedBlover] {
         if !picked.contains(&seed) {
             assert_eq!(
-                s.chosen_seeds[seed as usize].crazy_dave_picked,
-                false,
+                s.chosen_seeds[seed as usize].crazy_dave_picked, false,
                 "weight-0 seeds are never picked on this board"
             );
         }
@@ -585,7 +662,9 @@ fn no_sun_source_triggers_the_sun_warning() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     // fill the bank with six non-sun plants
     for seed in [
@@ -617,7 +696,9 @@ fn pool_level_without_water_plants_asks_the_pool_question() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     // a sun plant (passes gate 2) but no water plant
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedSunflower, &mut rec);
@@ -637,7 +718,8 @@ fn pool_level_without_water_plants_asks_the_pool_question() {
 
 impl Recorder {
     fn warrants_pool_warning(&self) -> bool {
-        self.warnings.contains(&"[SEED_CHOOSER_POOL_WARNING]".to_string())
+        self.warnings
+            .contains(&"[SEED_CHOOSER_POOL_WARNING]".to_string())
     }
 }
 
@@ -649,7 +731,9 @@ fn declining_the_pool_warning_stays_in_the_chooser() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedSunflower, &mut rec);
     for _ in 0..26 {
@@ -672,7 +756,9 @@ fn roof_level_without_flowerpot_asks_but_a_potted_seed_skips_it() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedSunflower, &mut rec);
     for _ in 0..26 {
@@ -681,12 +767,16 @@ fn roof_level_without_flowerpot_asks_but_a_potted_seed_skips_it() {
     rec.warnings.clear();
     rec.warning_answers.push(true);
     let d1 = s.on_start_button(&mut ctx, &mut rec);
-    assert!(rec.warnings.contains(&"[SEED_CHOOSER_ROOF_WARNING]".to_string()));
+    assert!(rec
+        .warnings
+        .contains(&"[SEED_CHOOSER_ROOF_WARNING]".to_string()));
 
     // now with a flower pot the roof question never fires
     let mut ctor_ctx = box_app(&app);
     let mut s2 = SeedChooserScreen::new(&mut ctor_ctx);
-    let mut ctx2 = BoxedFake { app: clone_fake(&app) };
+    let mut ctx2 = BoxedFake {
+        app: clone_fake(&app),
+    };
     let mut rec2 = Recorder::default();
     s2.clicked_seed_in_chooser(&mut ctx2, SeedType::SeedFlowerpot, &mut rec2);
     for _ in 0..26 {
@@ -697,7 +787,9 @@ fn roof_level_without_flowerpot_asks_but_a_potted_seed_skips_it() {
     let d2 = s2.on_start_button(&mut ctx2, &mut rec2);
     assert_eq!(d1, StartDecision::Start);
     assert_eq!(d2, StartDecision::Start);
-    assert!(!rec2.warnings.contains(&"[SEED_CHOOSER_ROOF_WARNING]".to_string()));
+    assert!(!rec2
+        .warnings
+        .contains(&"[SEED_CHOOSER_ROOF_WARNING]".to_string()));
 }
 
 #[test]
@@ -708,7 +800,9 @@ fn balloon_waves_trigger_the_flyer_warning_without_protection() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     // sunflower satisfies the sun gate; no cactus/cattail/blover picked
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedSunflower, &mut rec);
@@ -718,14 +812,18 @@ fn balloon_waves_trigger_the_flyer_warning_without_protection() {
     rec.warning_answers.push(true);
     let decision = s.on_start_button(&mut ctx, &mut rec);
     assert_eq!(decision, StartDecision::Start);
-    assert!(rec.warnings.contains(&"[SEED_CHOOSER_FLYER_WARNING]".to_string()));
+    assert!(rec
+        .warnings
+        .contains(&"[SEED_CHOOSER_FLYER_WARNING]".to_string()));
 
     // cactus counts as anti-air: no flyer warning
     let mut app2 = FakeApp::adventure(31).full().with_balloons();
     app2.num_packets = 1;
     let mut ctor_ctx = box_app(&app2);
     let mut s2 = SeedChooserScreen::new(&mut ctor_ctx);
-    let mut ctx2 = BoxedFake { app: clone_fake(&app2) };
+    let mut ctx2 = BoxedFake {
+        app: clone_fake(&app2),
+    };
     let mut rec2 = Recorder::default();
     s2.clicked_seed_in_chooser(&mut ctx2, SeedType::SeedCactus, &mut rec2);
     for _ in 0..26 {
@@ -735,7 +833,9 @@ fn balloon_waves_trigger_the_flyer_warning_without_protection() {
     rec2.warning_answers.push(true);
     let _ = s2.on_start_button(&mut ctx2, &mut rec2);
     assert!(
-        !rec2.warnings.contains(&"[SEED_CHOOSER_FLYER_WARNING]".to_string()),
+        !rec2
+            .warnings
+            .contains(&"[SEED_CHOOSER_FLYER_WARNING]".to_string()),
         "cactus silences the flyer warning, got {:?}",
         rec2.warnings
     );
@@ -750,7 +850,9 @@ fn upgrade_without_base_asks_the_upgrade_question() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedSunflower, &mut rec);
     for _ in 0..26 {
@@ -768,7 +870,9 @@ fn upgrade_without_base_asks_the_upgrade_question() {
     app2.num_packets = 1;
     let mut ctor_ctx = box_app(&app2);
     let mut s2 = SeedChooserScreen::new(&mut ctor_ctx);
-    let mut ctx2 = BoxedFake { app: clone_fake(&app2) };
+    let mut ctx2 = BoxedFake {
+        app: clone_fake(&app2),
+    };
     let mut rec2 = Recorder::default();
     s2.clicked_seed_in_chooser(&mut ctx2, SeedType::SeedGatlingpea, &mut rec2);
     for _ in 0..26 {
@@ -777,7 +881,9 @@ fn upgrade_without_base_asks_the_upgrade_question() {
     rec2.warning_answers.push(true);
     let d2 = s2.on_start_button(&mut ctx2, &mut rec2);
     // gatling without repeater -> the upgrade warning fired and was accepted
-    assert!(rec2.warnings.contains(&"[SEED_CHOOSER_UPGRADE_WARNING]".to_string()));
+    assert!(rec2
+        .warnings
+        .contains(&"[SEED_CHOOSER_UPGRADE_WARNING]".to_string()));
     assert_eq!(d2, StartDecision::Start);
 }
 
@@ -789,7 +895,9 @@ fn close_seed_chooser_commits_the_bank_slots_in_order() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedSunflower, &mut rec);
     for _ in 0..26 {
@@ -812,8 +920,16 @@ fn close_seed_chooser_commits_the_bank_slots_in_order() {
     assert_eq!(
         slots,
         vec![
-            BankSlotShape { index: 0, seed_type: SeedType::SeedSunflower, imitater_type: SeedType::SeedNone },
-            BankSlotShape { index: 1, seed_type: SeedType::SeedPeashooter, imitater_type: SeedType::SeedNone },
+            BankSlotShape {
+                index: 0,
+                seed_type: SeedType::SeedSunflower,
+                imitater_type: SeedType::SeedNone
+            },
+            BankSlotShape {
+                index: 1,
+                seed_type: SeedType::SeedPeashooter,
+                imitater_type: SeedType::SeedNone
+            },
         ],
         "bank order follows pick order"
     );
@@ -827,7 +943,9 @@ struct BankSlotShape {
 
 impl PartialEq for BankSlotShape {
     fn eq(&self, other: &Self) -> bool {
-        self.index == other.index && self.seed_type == other.seed_type && self.imitater_type == other.imitater_type
+        self.index == other.index
+            && self.seed_type == other.seed_type
+            && self.imitater_type == other.imitater_type
     }
 }
 
@@ -853,7 +971,9 @@ fn mouse_down_on_a_bank_slot_routes_through_clicked_seed_in_bank() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedPeashooter, &mut rec);
     s.seed_chooser_age += 30;
@@ -861,7 +981,9 @@ fn mouse_down_on_a_bank_slot_routes_through_clicked_seed_in_bank() {
 
     let pea = &s.chosen_seeds[SeedType::SeedPeashooter as usize];
     let (px, py) = (pea.x, pea.y);
-    let mut ctx2 = BoxedFake { app: clone_fake(&app) };
+    let mut ctx2 = BoxedFake {
+        app: clone_fake(&app),
+    };
     let mut rec2 = Recorder::default();
     // seed coordinates here are chooser-local (screen origin y offset applies
     // to bank slots only); click exactly on the packet
@@ -883,7 +1005,9 @@ fn dave_picked_seeds_refuse_to_leave_with_a_buzzer() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     let dave_seed = s
         .chosen_seeds
@@ -897,7 +1021,10 @@ fn dave_picked_seeds_refuse_to_leave_with_a_buzzer() {
     };
     let result = s.mouse_down(&mut ctx, &mut rec, x, y);
     assert_eq!(result, MouseDownResult::Handled);
-    assert!(rec.sounds.contains(&ChooserSound::Buzzer), "buzzer, not tap");
+    assert!(
+        rec.sounds.contains(&ChooserSound::Buzzer),
+        "buzzer, not tap"
+    );
     assert_eq!(
         s.chosen_seeds[dave_seed as usize].seed_state,
         ChosenSeedState::SeedInBank,
@@ -912,7 +1039,9 @@ fn clicking_anywhere_snaps_flying_seeds() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedPeashooter, &mut rec);
     assert_eq!(s.seeds_in_flight, 1);
@@ -932,7 +1061,9 @@ fn buttons_depress_only_when_fliers_are_settled() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     s.clicked_seed_in_chooser(&mut ctx, SeedType::SeedPeashooter, &mut rec);
     let result = s.button_depress(&mut ctx, &mut rec, ChooserButtonId::Almanac);
@@ -953,13 +1084,18 @@ fn view_lawn_pan_follows_the_cpp_curve_windows() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     // entering the view happens through the button
     let result = s.button_depress(&mut ctx, &mut rec, ChooserButtonId::ViewLawn);
     use pvz_ui::seed_chooser::ButtonDepressResult as R;
     assert_eq!(result, R::Handled);
-    assert_eq!(s.choose_state, pvz_core::enums::SeedChooserState::ChooseViewLawn);
+    assert_eq!(
+        s.choose_state,
+        pvz_core::enums::SeedChooserState::ChooseViewLawn
+    );
 
     // tick to 100: the advice trigger fires exactly once
     let mut saw_advice = false;
@@ -985,7 +1121,10 @@ fn view_lawn_pan_follows_the_cpp_curve_windows() {
     for _ in 0..100 {
         s.update_view_lawn(&ctx);
     }
-    assert_eq!(s.choose_state, pvz_core::enums::SeedChooserState::ChooseNormal);
+    assert_eq!(
+        s.choose_state,
+        pvz_core::enums::SeedChooserState::ChooseNormal
+    );
     assert_eq!(s.view_lawn_time, 0);
     assert!(!s.menu_button.disabled, "the menu button re-enables");
 }
@@ -997,7 +1136,9 @@ fn escape_in_the_lawn_view_cancels_but_escape_in_normal_opens_menu() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     // ESC in normal state opens the options
     use pvz_ui::seed_chooser::KeyActionResult as K;
@@ -1044,14 +1185,22 @@ fn draws_mark_not_recommended_packets_gray() {
     let draws = s.collect_draws(&app);
     let lilypad = draws.iter().find_map(|d| match d {
         pvz_ui::seed_chooser::SeedDraw::Packet {
-            seed_type, grayness, ..
+            seed_type,
+            grayness,
+            ..
         } if *seed_type == SeedType::SeedLilypad => Some(*grayness),
         _ => None,
     });
-    assert_eq!(lilypad, Some(115), "a lily pad on a pool-free level is greyed");
+    assert_eq!(
+        lilypad,
+        Some(115),
+        "a lily pad on a pool-free level is greyed"
+    );
     let pea = draws.iter().find_map(|d| match d {
         pvz_ui::seed_chooser::SeedDraw::Packet {
-            seed_type, grayness, ..
+            seed_type,
+            grayness,
+            ..
         } if *seed_type == SeedType::SeedPeashooter => Some(*grayness),
         _ => None,
     });
@@ -1073,7 +1222,9 @@ fn random_picks_fill_the_bank_deterministically() {
     let mut ctor_ctx = box_app(&app);
     let mut s = SeedChooserScreen::new(&mut ctor_ctx);
     let mut rec = Recorder::default();
-    let mut ctx = BoxedFake { app: clone_fake(&app) };
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
 
     let result = s.button_depress(&mut ctx, &mut rec, ChooserButtonId::Random);
     use pvz_ui::seed_chooser::ButtonDepressResult as R;

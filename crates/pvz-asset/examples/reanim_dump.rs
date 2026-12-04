@@ -5,7 +5,10 @@ use pvz_asset::PakInterface;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let pak_path = args.get(1).cloned().unwrap_or_else(|| "main.pak".into());
-    let entry = args.get(2).cloned().unwrap_or_else(|| "reanim/SunFlower.reanim".into());
+    let entry = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| "reanim/SunFlower.reanim".into());
     let mut pi = PakInterface::new();
     pi.add_pak_file(&pak_path).expect("pak");
     let bytes = pi.read(&entry).expect("entry");
@@ -14,5 +17,9 @@ fn main() {
     for line in text.lines().take(limit) {
         println!("{}", line);
     }
-    println!("-- total {} bytes, {} lines", bytes.len(), text.lines().count());
+    println!(
+        "-- total {} bytes, {} lines",
+        bytes.len(),
+        text.lines().count()
+    );
 }

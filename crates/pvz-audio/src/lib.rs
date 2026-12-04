@@ -141,7 +141,10 @@ mod tests {
         // spot checks from the C++ table
         assert_eq!(params[0].sfx_ids, vec!["SOUND_POINTS"]);
         assert!((params[0].pitch_range - 10.0).abs() < 1e-5);
-        assert_eq!(params[1].sfx_ids, vec!["SOUND_SPLAT", "SOUND_SPLAT2", "SOUND_SPLAT3"]);
+        assert_eq!(
+            params[1].sfx_ids,
+            vec!["SOUND_SPLAT", "SOUND_SPLAT2", "SOUND_SPLAT3"]
+        );
         // FOLEY_JACKINTHEBOX flags = 7 (LOOP | ONE_AT_A_TIME | MUTE_ON_PAUSE)
         assert_eq!(params[14].foley_type, FoleyType::JackInTheBox);
         assert!(params[14].flags.contains(FoleyFlags::LOOP));
@@ -193,7 +196,12 @@ mod tests {
         // next roll 0 must be redirected (variation 0 excluded → picks from {1,2} → index roll 0 → 1)
         sys.update_count = 100;
         sys.play_foley(&params, FoleyType::Splat, &mut SeqRng(vec![0.0, 0.0]));
-        let ids: Vec<&str> = sys.backend.started().iter().map(|c| c.sound_id.as_str()).collect();
+        let ids: Vec<&str> = sys
+            .backend
+            .started()
+            .iter()
+            .map(|c| c.sound_id.as_str())
+            .collect();
         assert_eq!(ids[0], "SOUND_SPLAT");
         assert_eq!(ids[1], "SOUND_SPLAT2");
     }

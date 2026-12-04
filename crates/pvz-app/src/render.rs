@@ -17,9 +17,9 @@
 //! textures the finished list references.
 
 use pvz_core::enums::BackgroundType;
+use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::seed_chooser::ChooserContext;
 use pvz_ui::store::StoreContext;
-use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::widget::draw_tree;
 
 use crate::assets::AssetStore;
@@ -151,10 +151,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     }
 
     // the almanac's text fonts decode with the scene
-    if matches!(
-        session.scene,
-        Scene::Overlay(OverlayKind::Almanac { .. })
-    ) {
+    if matches!(session.scene, Scene::Overlay(OverlayKind::Almanac { .. })) {
         for font in [
             pvz_ui::almanac_draw::FONT_HOUSEOFTERROR28,
             pvz_ui::almanac_draw::FONT_HOUSEOFTERROR20,
@@ -178,8 +175,12 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         // ref: TitleScreen.cpp:196 -- the C++ reads IMAGE_*->mWidth/mHeight
         // straight off the loaded images; the port hands the decoded sizes to
         // the screen once the loader bar art is in
-        let size_of =
-            |id: &str| store.size_of(id).map(|(w, h)| (w as i32, h as i32)).unwrap_or((0, 0));
+        let size_of = |id: &str| {
+            store
+                .size_of(id)
+                .map(|(w, h)| (w as i32, h as i32))
+                .unwrap_or((0, 0))
+        };
         session.title.set_image_sizes(
             size_of(pvz_ui::title::IMAGE_POPCAP_LOGO),
             size_of(pvz_ui::title::IMAGE_PARTNER_LOGO),
@@ -266,7 +267,8 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             draw_board(session, store, &mut list, canvas, background);
             if let Some(chooser) = session.chooser.as_ref() {
                 let draws = chooser.collect_draws(session);
-                let has_imitater = ChooserContext::has_seed_type(session, pvz_core::enums::SeedType::SeedImitater);
+                let has_imitater =
+                    ChooserContext::has_seed_type(session, pvz_core::enums::SeedType::SeedImitater);
                 draw_chooser_over(store, &mut list, canvas, chooser, &draws, has_imitater);
             }
         }
@@ -299,7 +301,8 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             let sprite_of = |id: &str| store.sprite_of(id);
             let sizes = |id: &str| store.size_of(id);
             let fonts = |id: &str| store.font(id);
-            let mut rc = pvz_render::RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
+            let mut rc =
+                pvz_render::RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
             let layout = pvz_ui::options_draw::OptionsLayout::new(true);
             pvz_ui::options_draw::draw_options(
                 &mut rc,
@@ -317,7 +320,13 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         }
         Scene::Overlay(OverlayKind::Help) => {
             // ref: AwardScreen AWARD_HELP_ZOMBIENOTE -- the note over the day lawn
-            draw_award_over(session, store, &mut list, canvas, pvz_core::enums::AwardType::AwardHelpZombienote);
+            draw_award_over(
+                session,
+                store,
+                &mut list,
+                canvas,
+                pvz_core::enums::AwardType::AwardHelpZombienote,
+            );
         }
         Scene::Overlay(OverlayKind::Achievements) => {
             draw_achievements_over(session, store, &mut list, canvas);
@@ -325,7 +334,6 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         Scene::Overlay(OverlayKind::Zombatar) => {
             draw_zombatar_over(session, store, &mut list, canvas);
         }
-
     }
     list
 }
@@ -397,11 +405,24 @@ fn draw_selector(
     // the six clouds play their own instances between the two groups
     // // ref: 552-553 -- mCloudReanimID[i]->Draw()
     let cloud_commands: Vec<pvz_reanim::DrawCommand> = {
-        let clouds = ["anim_cloud1", "anim_cloud2", "anim_cloud4", "anim_cloud5", "anim_cloud6", "anim_cloud7"];
+        let clouds = [
+            "anim_cloud1",
+            "anim_cloud2",
+            "anim_cloud4",
+            "anim_cloud5",
+            "anim_cloud6",
+            "anim_cloud7",
+        ];
         for anim in clouds {
             // ref: 305-320 -- PLAY_ONCE_AND_HOLD at 0.5, the instance loops with
             // a random rest; the port keeps them looping continuously
-            store.reanim_instance(SELECTOR_REANIM, anim, anim, pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.5);
+            store.reanim_instance(
+                SELECTOR_REANIM,
+                anim,
+                anim,
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                0.5,
+            );
         }
         // clouds live in screen space: AddReanimation(0.5, 0.5) puts them at
         // the origin, so the overlay stays identity
@@ -433,10 +454,34 @@ fn draw_selector(
     // the leaves on the tree crown and the three flowers attach to the
     // BG_Right track // ref: DrawOverlay 677-679 + 900-911 + 322-331
     {
-        store.reanim_instance(SELECTOR_REANIM, "leaf", "anim_grass", pvz_reanim::ReanimLoopType::Loop, 6.0);
-        store.reanim_instance(SELECTOR_REANIM, "flower1", "anim_flower1", pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.0);
-        store.reanim_instance(SELECTOR_REANIM, "flower2", "anim_flower2", pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.0);
-        store.reanim_instance(SELECTOR_REANIM, "flower3", "anim_flower3", pvz_reanim::ReanimLoopType::PlayOnceAndHold, 0.0);
+        store.reanim_instance(
+            SELECTOR_REANIM,
+            "leaf",
+            "anim_grass",
+            pvz_reanim::ReanimLoopType::Loop,
+            6.0,
+        );
+        store.reanim_instance(
+            SELECTOR_REANIM,
+            "flower1",
+            "anim_flower1",
+            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+            0.0,
+        );
+        store.reanim_instance(
+            SELECTOR_REANIM,
+            "flower2",
+            "anim_flower2",
+            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+            0.0,
+        );
+        store.reanim_instance(
+            SELECTOR_REANIM,
+            "flower3",
+            "anim_flower3",
+            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+            0.0,
+        );
         // the leaf rides the BG_Right track minus (71, 41); the flowers attach
         // to the same track with no offset // ref: 905 / 328
         let leaf_overlay = right
@@ -453,19 +498,53 @@ fn draw_selector(
             }
         });
         let sprite_of = |id: &str| store.sprite_of(id);
-        pvz_render::build_reanim_list(list, &cmds, &sprite_of, &canvas, pvz_render::DrawMode::Normal);
+        pvz_render::build_reanim_list(
+            list,
+            &cmds,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
     }
 
     // the store / almanac / zen garden buttons and the achievements pedestal
     // // ref: 266-279 (Resize positions) + TrackButton 923 / 931
     if let Some((rx, ry)) = right {
-        draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_STORE", rx + 334.0, ry + 441.0);
-        draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_ALMANAC", rx + 256.0, ry + 387.0);
-        draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_ZENGARDEN", rx + 100.0, ry + 360.0);
+        draw_button_at(
+            store,
+            list,
+            &canvas,
+            "IMAGE_SELECTORSCREEN_STORE",
+            rx + 334.0,
+            ry + 441.0,
+        );
+        draw_button_at(
+            store,
+            list,
+            &canvas,
+            "IMAGE_SELECTORSCREEN_ALMANAC",
+            rx + 256.0,
+            ry + 387.0,
+        );
+        draw_button_at(
+            store,
+            list,
+            &canvas,
+            "IMAGE_SELECTORSCREEN_ZENGARDEN",
+            rx + 100.0,
+            ry + 360.0,
+        );
     }
     // ref: 177 -- Resize(20, mHeight - pedestal height - 35); the pedestal is
     // 83 px tall, the app canvas is 600
-    draw_button_at(store, list, &canvas, "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL", 20.0, 600.0 - 83.0 - 35.0);
+    draw_button_at(
+        store,
+        list,
+        &canvas,
+        "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
+        20.0,
+        600.0 - 83.0 - 35.0,
+    );
 
     // the track transform the static buttons ride on // ref: 558-562
     if let Some((rx, ry)) = right {
@@ -501,40 +580,12 @@ fn draw_selector(
         let level = session.selector.level;
         let stage = ((level - 1) / 10 + 1).clamp(1, 6);
         let sub = level - (stage - 1) * 10;
-        draw_level_number(
-            store,
-            list,
-            &canvas,
-            rx + 486.0,
-            ry + 47.0,
-            stage,
-        );
+        draw_level_number(store, list, &canvas, rx + 486.0, ry + 47.0, stage);
         if sub < 10 {
-            draw_level_number(
-                store,
-                list,
-                &canvas,
-                rx + 509.0,
-                ry + 50.0,
-                sub,
-            );
+            draw_level_number(store, list, &canvas, rx + 509.0, ry + 50.0, sub);
         } else if sub == 10 {
-            draw_level_number(
-                store,
-                list,
-                &canvas,
-                rx + 509.0,
-                ry + 50.0,
-                1,
-            );
-            draw_level_number(
-                store,
-                list,
-                &canvas,
-                rx + 518.0,
-                ry + 51.0,
-                0,
-            );
+            draw_level_number(store, list, &canvas, rx + 509.0, ry + 50.0, 1);
+            draw_level_number(store, list, &canvas, rx + 518.0, ry + 51.0, 0);
         }
     }
 
@@ -546,10 +597,7 @@ fn draw_selector(
             .map(|f| f.string_width(&name))
             .unwrap_or(name.chars().count() as i32 * 8);
         // ref: 591 -- 170.5 - width/2 + mX, 102.5 + mY (mX/mY are 0 here)
-        let local = pvz_reanim::Matrix3::translation(
-            170.5 - width as f32 * 0.5,
-            102.5,
-        );
+        let local = pvz_reanim::Matrix3::translation(170.5 - width as f32 * 0.5, 102.5);
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
     }
@@ -570,13 +618,8 @@ fn draw_board_hud(
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
     let game_mode = session.game_mode;
-    let meter_width = session
-        .cutscene
-        .as_ref()
-        .map(|_| 500)
-        .unwrap_or(0);
-    let has_meter =
-        pvz_ui::board_hud::has_progress_meter(game_mode, meter_width);
+    let meter_width = session.cutscene.as_ref().map(|_| 500).unwrap_or(0);
+    let has_meter = pvz_ui::board_hud::has_progress_meter(game_mode, meter_width);
     if has_meter {
         // the wave counter rides the base's progress meter width; the M3
         // entity batch owns the real counter, the shell holds at half
@@ -592,11 +635,7 @@ fn draw_board_hud(
 }
 
 /// The zen garden's backdrop + toolbar.
-fn draw_zen_garden(
-    store: &mut AssetStore,
-    list: &mut RenderList,
-    canvas: Canvas,
-) {
+fn draw_zen_garden(store: &mut AssetStore, list: &mut RenderList, canvas: Canvas) {
     for id in [
         pvz_ui::zen_draw::IMAGE_BACKGROUND_MUSHROOMGARDEN,
         pvz_ui::zen_draw::IMAGE_BACKGROUND_GREENHOUSE,
@@ -608,10 +647,7 @@ fn draw_zen_garden(
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    pvz_ui::zen_draw::draw_zen_backdrop(
-        &mut rc,
-        pvz_ui::zen_draw::ZenScene::MushroomGarden,
-    );
+    pvz_ui::zen_draw::draw_zen_backdrop(&mut rc, pvz_ui::zen_draw::ZenScene::MushroomGarden);
     pvz_ui::zen_draw::draw_zen_toolbar(&mut rc);
 }
 
@@ -771,14 +807,11 @@ fn draw_string_matrix(
                 (rect[0] as f32, rect[1] as f32),
                 ((rect[0] + rect[2]) as f32, (rect[1] + rect[3]) as f32),
             ];
-            let quad = pvz_render::quad_from_rects(
-                [(0.0, 0.0), (rect[2] as f32, rect[3] as f32)],
-                src,
-                {
+            let quad =
+                pvz_render::quad_from_rects([(0.0, 0.0), (rect[2] as f32, rect[3] as f32)], src, {
                     let s = &list.sprites[sprite as usize];
                     (s.width, s.height)
-                },
-            );
+                });
             let quad = pvz_render::Quad {
                 corners: quad.corners.map(|(cx, cy)| {
                     let (tx, ty) = glyph.apply(cx, cy);
@@ -1096,9 +1129,8 @@ fn draw_crazy_dave_over(
     }
 
     // ref: 2937 -- Dave himself, drawn under the bubble
-    let dave_path = pvz_core::reanim_defs::reanim_file(
-        pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave,
-    );
+    let dave_path =
+        pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave);
     if let Some(path) = dave_path {
         let anim = session.crazy_dave.anim;
         let loop_type = match anim.loop_type {

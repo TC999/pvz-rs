@@ -152,7 +152,10 @@ pub fn parse_reanim(xml: &str) -> Result<ReanimDefinition, ReanimParseError> {
                         scope = Scope::Transform;
                     }
                     (Scope::Track, "name") => leaf = Some(String::new()),
-                    (Scope::Transform, "x" | "y" | "kx" | "ky" | "sx" | "sy" | "f" | "a" | "i" | "font" | "text") => {
+                    (
+                        Scope::Transform,
+                        "x" | "y" | "kx" | "ky" | "sx" | "sy" | "f" | "a" | "i" | "font" | "text",
+                    ) => {
                         leaf = Some(String::new());
                     }
                     (Scope::Top, "fps") => leaf = Some(String::new()),

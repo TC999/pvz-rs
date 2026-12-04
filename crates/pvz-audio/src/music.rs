@@ -219,8 +219,6 @@ impl Default for MusicStateMachine {
             queued_drum_order: 0,
         }
     }
-
-
 }
 
 impl MusicStateMachine {
@@ -415,32 +413,71 @@ mod tests {
     #[test]
     fn tune_default_orders_match_cpp() {
         // ref: PlayMusic switch defaults
-        assert_eq!(tune_plan(MusicTune::DayGrasswalk, -1, -1).main_start_order, 0);
+        assert_eq!(
+            tune_plan(MusicTune::DayGrasswalk, -1, -1).main_start_order,
+            0
+        );
         let night = tune_plan(MusicTune::NightMoongrains, -1, -1);
         assert_eq!(night.main_start_order, 0x30);
         assert_eq!(night.drums_start_order, 0x5C);
         assert_eq!(night.drums_file, Some(MusicFile::Drums));
-        assert_eq!(tune_plan(MusicTune::PoolWateryGraves, -1, -1).main_start_order, 0x5E);
-        assert_eq!(tune_plan(MusicTune::FogRigorMormist, -1, -1).main_start_order, 0x7D);
-        assert_eq!(tune_plan(MusicTune::RoofGrazeTheRoof, -1, -1).main_start_order, 0xB8);
-        assert_eq!(tune_plan(MusicTune::ChooseYourSeeds, -1, -1).main_start_order, 0x7A);
-        assert_eq!(tune_plan(MusicTune::TitleCrazyDaveMainTheme, -1, -1).main_start_order, 0x98);
-        assert_eq!(tune_plan(MusicTune::ZenGarden, -1, -1).main_start_order, 0xDD);
-        assert_eq!(tune_plan(MusicTune::PuzzleCerebrawl, -1, -1).main_start_order, 0xB1);
-        assert_eq!(tune_plan(MusicTune::MinigameLoonboon, -1, -1).main_start_order, 0xA6);
-        assert_eq!(tune_plan(MusicTune::Conveyer, -1, -1).main_start_order, 0xD4);
-        assert_eq!(tune_plan(MusicTune::FinalBossBrainiacManiac, -1, -1).main_start_order, 0x9E);
+        assert_eq!(
+            tune_plan(MusicTune::PoolWateryGraves, -1, -1).main_start_order,
+            0x5E
+        );
+        assert_eq!(
+            tune_plan(MusicTune::FogRigorMormist, -1, -1).main_start_order,
+            0x7D
+        );
+        assert_eq!(
+            tune_plan(MusicTune::RoofGrazeTheRoof, -1, -1).main_start_order,
+            0xB8
+        );
+        assert_eq!(
+            tune_plan(MusicTune::ChooseYourSeeds, -1, -1).main_start_order,
+            0x7A
+        );
+        assert_eq!(
+            tune_plan(MusicTune::TitleCrazyDaveMainTheme, -1, -1).main_start_order,
+            0x98
+        );
+        assert_eq!(
+            tune_plan(MusicTune::ZenGarden, -1, -1).main_start_order,
+            0xDD
+        );
+        assert_eq!(
+            tune_plan(MusicTune::PuzzleCerebrawl, -1, -1).main_start_order,
+            0xB1
+        );
+        assert_eq!(
+            tune_plan(MusicTune::MinigameLoonboon, -1, -1).main_start_order,
+            0xA6
+        );
+        assert_eq!(
+            tune_plan(MusicTune::Conveyer, -1, -1).main_start_order,
+            0xD4
+        );
+        assert_eq!(
+            tune_plan(MusicTune::FinalBossBrainiacManiac, -1, -1).main_start_order,
+            0x9E
+        );
         assert_eq!(
             tune_plan(MusicTune::CreditsZombiesOnYourLawn, -1, -1).main_file,
             MusicFile::CreditsZombiesOnYourLawn
         );
         // explicit offsets override the defaults
-        assert_eq!(tune_plan(MusicTune::DayGrasswalk, 42, -1).main_start_order, 42);
+        assert_eq!(
+            tune_plan(MusicTune::DayGrasswalk, 42, -1).main_start_order,
+            42
+        );
     }
 
     #[test]
     fn burst_triggers_and_recovers_layer_scheme() {
-        let mut m = MusicStateMachine { cur_tune: MusicTune::DayGrasswalk, ..Default::default() };
+        let mut m = MusicStateMachine {
+            cur_tune: MusicTune::DayGrasswalk,
+            ..Default::default()
+        };
         assert_eq!(burst_scheme(MusicTune::DayGrasswalk), BurstScheme::Layer);
 
         // 9 zombies: no burst
@@ -501,7 +538,10 @@ mod tests {
 
     #[test]
     fn drums_scheme_switches_main_off() {
-        let mut m = MusicStateMachine { cur_tune: MusicTune::NightMoongrains, ..Default::default() };
+        let mut m = MusicStateMachine {
+            cur_tune: MusicTune::NightMoongrains,
+            ..Default::default()
+        };
         assert_eq!(burst_scheme(MusicTune::NightMoongrains), BurstScheme::Drums);
 
         let mut order: u32 = 1;
@@ -526,7 +566,10 @@ mod tests {
 
     #[test]
     fn fade_out_counts_down_to_stop() {
-        let mut m = MusicStateMachine { cur_tune: MusicTune::TitleCrazyDaveMainTheme, ..Default::default() };
+        let mut m = MusicStateMachine {
+            cur_tune: MusicTune::TitleCrazyDaveMainTheme,
+            ..Default::default()
+        };
         m.fade_out(10);
         let mut volumes = Vec::new();
         for _ in 0..11 {
@@ -543,7 +586,10 @@ mod tests {
 
     #[test]
     fn non_burstable_tunes_ignore_burst() {
-        let mut m = MusicStateMachine { cur_tune: MusicTune::ZenGarden, ..Default::default() };
+        let mut m = MusicStateMachine {
+            cur_tune: MusicTune::ZenGarden,
+            ..Default::default()
+        };
         let (drums, fade, main) = m.update_burst(50, 0);
         assert_eq!(m.burst_state, BurstState::Off);
         assert!((drums - 0.0).abs() < 1e-6);

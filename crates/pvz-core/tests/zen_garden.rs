@@ -11,18 +11,22 @@ use pvz_core::enums::{
 use pvz_core::rng::MTRand;
 use pvz_core::save::player::{PottedPlant, PURCHASE_COUNT_OFFSET};
 use pvz_core::zen_garden::{
-    add_potted_plant, find_open_zen_garden_spot, get_potted_plant_in_wheelbarrow, get_plants_need, is_zen_garden_full, mouse_down_with_empty_wheelbarrow,
-    mouse_down_with_full_wheelbarrow, next_garden, pick_random_seed_type,
-    plant_sell_price, plant_set_launch_counter, should_stinky_be_awake, special_grid_placements,
-    stinky_pick_goal, stinky_update, NeedQuery, StinkyCoin, StinkyEvent, StinkySpot, ZenBoard,
-    ZenClock, ZenEvent,
+    add_potted_plant, find_open_zen_garden_spot, get_plants_need, get_potted_plant_in_wheelbarrow,
+    is_zen_garden_full, mouse_down_with_empty_wheelbarrow, mouse_down_with_full_wheelbarrow,
+    next_garden, pick_random_seed_type, plant_sell_price, plant_set_launch_counter,
+    should_stinky_be_awake, special_grid_placements, stinky_pick_goal, stinky_update, NeedQuery,
+    StinkyCoin, StinkyEvent, StinkySpot, ZenBoard, ZenClock, ZenEvent,
 };
 
 /// A full morning clock: 2026-01-15 10:00 UTC (stamp 1768471200).
 const BASE: i64 = 1_768_471_200;
 
 fn clock(offset: i64) -> ZenClock {
-    ZenClock { now: BASE + offset, tm_year: 126, tm_yday: 14 }
+    ZenClock {
+        now: BASE + offset,
+        tm_year: 126,
+        tm_yday: 14,
+    }
 }
 
 /// A healthy plant that was watered long ago and never fed.
@@ -52,7 +56,6 @@ struct FakeBoard {
     placed: Vec<ZenPlaced>,
 }
 
-
 impl FakeBoard {
     fn new() -> Self {
         Self {
@@ -70,38 +73,82 @@ impl FakeBoard {
 }
 
 impl ZenSession for FakeBoard {
-    fn tutorial_state(&self) -> u32 { TUTORIAL_OFF }
+    fn tutorial_state(&self) -> u32 {
+        TUTORIAL_OFF
+    }
     fn set_tutorial_state(&mut self, _state: u32) {}
-    fn placed(&self) -> &[ZenPlaced] { &self.placed }
-    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced> { &mut self.placed }
+    fn placed(&self) -> &[ZenPlaced] {
+        &self.placed
+    }
+    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced> {
+        &mut self.placed
+    }
     fn purchase(&self, item: StoreItem) -> u32 {
-        if item == StoreItem::StoreItemInvalid { 0 } else { self.purchases[item as usize] }
+        if item == StoreItem::StoreItemInvalid {
+            0
+        } else {
+            self.purchases[item as usize]
+        }
     }
     fn set_purchase(&mut self, item: StoreItem, value: u32) {
-        if item != StoreItem::StoreItemInvalid { self.purchases[item as usize] = value; }
+        if item != StoreItem::StoreItemInvalid {
+            self.purchases[item as usize] = value;
+        }
     }
-    fn plants(&self) -> &[PottedPlant] { &self.plants }
-    fn plants_mut(&mut self) -> &mut Vec<PottedPlant> { &mut self.plants }
-    fn rng(&mut self) -> &mut MTRand { Box::leak(Box::new(MTRand::with_seed(42))) }
-    fn last_stinky_chocolate_time(&self) -> u32 { self.last_chocolate }
-    fn set_last_stinky_chocolate_time(&mut self, value: u32) { self.last_chocolate = value; }
+    fn plants(&self) -> &[PottedPlant] {
+        &self.plants
+    }
+    fn plants_mut(&mut self) -> &mut Vec<PottedPlant> {
+        &mut self.plants
+    }
+    fn rng(&mut self) -> &mut MTRand {
+        Box::leak(Box::new(MTRand::with_seed(42)))
+    }
+    fn last_stinky_chocolate_time(&self) -> u32 {
+        self.last_chocolate
+    }
+    fn set_last_stinky_chocolate_time(&mut self, value: u32) {
+        self.last_chocolate = value;
+    }
     fn set_has_woken_stinky(&mut self) {}
     fn set_has_seen_stinky(&mut self) {}
     fn set_stinky_pos(&mut self, _x: f32, _y: f32) {}
-    fn crazy_dave_message_index(&self) -> i32 { -1 }
-    fn advance_crazy_dave_text(&mut self) -> bool { false }
+    fn crazy_dave_message_index(&self) -> i32 {
+        -1
+    }
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        false
+    }
     fn crazy_dave_leave(&mut self) {}
     fn crazy_dave_talk(&mut self, _index: i32) {}
-    fn add_coins(&mut self, amount: i32) { self.coins += amount; }
-    fn garden_type(&self) -> GardenType { GardenType::GardenMain }
-    fn background(&self) -> BackgroundType { self.background }
-    fn game_mode(&self) -> pvz_core::enums::GameMode { self.game_mode }
+    fn add_coins(&mut self, amount: i32) {
+        self.coins += amount;
+    }
+    fn garden_type(&self) -> GardenType {
+        GardenType::GardenMain
+    }
+    fn background(&self) -> BackgroundType {
+        self.background
+    }
+    fn game_mode(&self) -> pvz_core::enums::GameMode {
+        self.game_mode
+    }
     fn display_advice(&mut self, _key: &str) {}
-    fn stinky_pos(&self) -> (f32, f32) { self.stinky_pos }
-    fn has_seen_stinky(&self) -> bool { true }
-    fn has_woken_stinky(&self) -> bool { false }
-    fn crazy_dave_talking(&self) -> bool { self.dave_talking }
-    fn dropped_present_count(&self) -> Option<i32> { Some(0) }
+    fn stinky_pos(&self) -> (f32, f32) {
+        self.stinky_pos
+    }
+    fn has_seen_stinky(&self) -> bool {
+        true
+    }
+    fn has_woken_stinky(&self) -> bool {
+        false
+    }
+    fn crazy_dave_talking(&self) -> bool {
+        self.dave_talking
+    }
+    fn dropped_present_count(&self) -> Option<i32> {
+        Some(0)
+    }
 }
 
 impl ZenBoard for FakeBoard {
@@ -159,7 +206,11 @@ impl ZenBoard for FakeBoard {
 // =====================================================================
 
 fn query(clock: ZenClock, garden: GardenType, plants: &[PottedPlant]) -> NeedQuery<'_> {
-    NeedQuery { clock, garden_type: garden, plants }
+    NeedQuery {
+        clock,
+        garden_type: garden,
+        plants,
+    }
 }
 
 #[test]
@@ -214,7 +265,10 @@ fn fully_fed_young_plants_wait_then_ask_fertilizer() {
     p.times_fed = 3;
     p.feedings_per_grow = 3;
     let q = query(c, GardenType::GardenMain, &[]);
-    assert_eq!(get_plants_need(&q, &p), PottedPlantNeed::PlantneedFertilizer);
+    assert_eq!(
+        get_plants_need(&q, &p),
+        PottedPlantNeed::PlantneedFertilizer
+    );
 }
 
 #[test]
@@ -257,18 +311,27 @@ fn aquatic_plants_follow_the_tank_rules() {
     kelp.plant_need = PottedPlantNeed::PlantneedPhonograph;
     kelp.last_watered_time = c.now - 3600;
     let q = query(c, GardenType::GardenAquarium, &[]);
-    assert_eq!(get_plants_need(&q, &kelp), PottedPlantNeed::PlantneedPhonograph);
+    assert_eq!(
+        get_plants_need(&q, &kelp),
+        PottedPlantNeed::PlantneedPhonograph
+    );
 
     // younger aquatic outside the tank never grows
     let mut young = plant(SeedType::SeedTanglekelp, PottedPlantAge::PlantageSmall);
     young.which_zen_garden = GardenType::GardenMain;
     let q_main = query(c, GardenType::GardenMain, &[]);
-    assert_eq!(get_plants_need(&q_main, &young), PottedPlantNeed::PlantneedNone);
+    assert_eq!(
+        get_plants_need(&q_main, &young),
+        PottedPlantNeed::PlantneedNone
+    );
 
     // younger aquatic inside the tank asks for fertilizer
     young.which_zen_garden = GardenType::GardenAquarium;
     let q_tank = query(c, GardenType::GardenAquarium, &[]);
-    assert_eq!(get_plants_need(&q_tank, &young), PottedPlantNeed::PlantneedFertilizer);
+    assert_eq!(
+        get_plants_need(&q_tank, &young),
+        PottedPlantNeed::PlantneedFertilizer
+    );
 }
 
 // =====================================================================
@@ -280,18 +343,48 @@ fn sell_prices_match_the_cpp_ladder() {
     // ref: GetPlantSellPrice 407-453
     use PottedPlantAge as A;
     // marigolds
-    assert_eq!(plant_sell_price(SeedType::SeedMarigold, A::PlantageSprout), 150);
-    assert_eq!(plant_sell_price(SeedType::SeedMarigold, A::PlantageSmall), 200);
-    assert_eq!(plant_sell_price(SeedType::SeedMarigold, A::PlantageMedium), 250);
-    assert_eq!(plant_sell_price(SeedType::SeedMarigold, A::PlantageFull), 300);
+    assert_eq!(
+        plant_sell_price(SeedType::SeedMarigold, A::PlantageSprout),
+        150
+    );
+    assert_eq!(
+        plant_sell_price(SeedType::SeedMarigold, A::PlantageSmall),
+        200
+    );
+    assert_eq!(
+        plant_sell_price(SeedType::SeedMarigold, A::PlantageMedium),
+        250
+    );
+    assert_eq!(
+        plant_sell_price(SeedType::SeedMarigold, A::PlantageFull),
+        300
+    );
     // others
-    assert_eq!(plant_sell_price(SeedType::SeedSunflower, A::PlantageSprout), 150);
-    assert_eq!(plant_sell_price(SeedType::SeedSunflower, A::PlantageSmall), 300);
-    assert_eq!(plant_sell_price(SeedType::SeedSunflower, A::PlantageMedium), 500);
-    assert_eq!(plant_sell_price(SeedType::SeedSunflower, A::PlantageFull), 800);
+    assert_eq!(
+        plant_sell_price(SeedType::SeedSunflower, A::PlantageSprout),
+        150
+    );
+    assert_eq!(
+        plant_sell_price(SeedType::SeedSunflower, A::PlantageSmall),
+        300
+    );
+    assert_eq!(
+        plant_sell_price(SeedType::SeedSunflower, A::PlantageMedium),
+        500
+    );
+    assert_eq!(
+        plant_sell_price(SeedType::SeedSunflower, A::PlantageFull),
+        800
+    );
     // nocturnal/aquatic FULL
-    assert_eq!(plant_sell_price(SeedType::SeedPuffshroom, A::PlantageFull), 1000);
-    assert_eq!(plant_sell_price(SeedType::SeedLilypad, A::PlantageFull), 1000);
+    assert_eq!(
+        plant_sell_price(SeedType::SeedPuffshroom, A::PlantageFull),
+        1000
+    );
+    assert_eq!(
+        plant_sell_price(SeedType::SeedLilypad, A::PlantageFull),
+        1000
+    );
 }
 
 // =====================================================================
@@ -320,7 +413,11 @@ fn dave_bubble_reserves_the_top_left_slots() {
     board.dave_talking = true;
     let mut rng = MTRand::with_seed(3);
     let spot = find_open_zen_garden_spot(&mut board, &mut rng);
-    assert!(spot.0 >= 2 && spot.1 >= 1, "spot {:?} inside Dave's area", spot);
+    assert!(
+        spot.0 >= 2 && spot.1 >= 1,
+        "spot {:?} inside Dave's area",
+        spot
+    );
 }
 
 #[test]
@@ -358,18 +455,14 @@ fn wheelbarrow_round_trip() {
     assert!(events.contains(&ZenEvent::FoleyPlant));
 
     // dropping outside the grid is a no-op
-    let dropped = mouse_down_with_full_wheelbarrow(&mut board, 9999, 9999, |_, _, _| true, &mut Vec::new());
+    let dropped =
+        mouse_down_with_full_wheelbarrow(&mut board, 9999, 9999, |_, _, _| true, &mut Vec::new());
     assert!(!dropped);
 
     // a valid drop inside the greenhouse grid plants it (spot (3,1) spans
     // 314..394 x 175..260)
-    let placed = mouse_down_with_full_wheelbarrow(
-        &mut board,
-        350,
-        200,
-        |_, _, _| true,
-        &mut Vec::new(),
-    );
+    let placed =
+        mouse_down_with_full_wheelbarrow(&mut board, 350, 200, |_, _, _| true, &mut Vec::new());
     assert!(placed);
     assert_ne!(get_potted_plant_in_wheelbarrow(&board), Some(0));
 }
@@ -379,15 +472,33 @@ fn garden_rotation_follows_the_purchase_chain() {
     // ref: GotoNextGarden 1833-1879
     use GardenType as G;
     // main -> mushroom
-    assert_eq!(next_garden(G::GardenMain, true, false, false), (G::GardenMushroom, false));
+    assert_eq!(
+        next_garden(G::GardenMain, true, false, false),
+        (G::GardenMushroom, false)
+    );
     // main -> aquarium (no mushroom)
-    assert_eq!(next_garden(G::GardenMain, false, true, false), (G::GardenAquarium, false));
+    assert_eq!(
+        next_garden(G::GardenMain, false, true, false),
+        (G::GardenAquarium, false)
+    );
     // main -> tree when nothing else owned
-    assert_eq!(next_garden(G::GardenMain, false, false, true), (G::GardenMain, true));
+    assert_eq!(
+        next_garden(G::GardenMain, false, false, true),
+        (G::GardenMain, true)
+    );
     // mushroom -> aquarium -> tree -> main
-    assert_eq!(next_garden(G::GardenMushroom, false, true, false), (G::GardenAquarium, false));
-    assert_eq!(next_garden(G::GardenAquarium, false, false, true), (G::GardenAquarium, true));
-    assert_eq!(next_garden(G::GardenAquarium, false, false, false), (G::GardenMain, false));
+    assert_eq!(
+        next_garden(G::GardenMushroom, false, true, false),
+        (G::GardenAquarium, false)
+    );
+    assert_eq!(
+        next_garden(G::GardenAquarium, false, false, true),
+        (G::GardenAquarium, true)
+    );
+    assert_eq!(
+        next_garden(G::GardenAquarium, false, false, false),
+        (G::GardenMain, false)
+    );
 }
 
 // =====================================================================
@@ -418,7 +529,11 @@ fn coin(x: f32, y: f32, gold: bool, diamond: bool) -> StinkyCoin {
 fn spots() -> Vec<StinkySpot> {
     special_grid_placements(BackgroundType::BackgroundGreenhouse)
         .iter()
-        .map(|g| StinkySpot { pixel_x: g.pixel_x, pixel_y: g.pixel_y, has_plant: false })
+        .map(|g| StinkySpot {
+            pixel_x: g.pixel_x,
+            pixel_y: g.pixel_y,
+            has_plant: false,
+        })
         .collect()
 }
 
@@ -438,8 +553,16 @@ fn stinky_chases_the_closest_coin_preferring_diamonds() {
     let mut rng = MTRand::with_seed(7);
     stinky_pick_goal(&mut item, &coins, &spots, &mut rng, &mut events);
     // the plain coin at 400 is closest: the goal lands on it
-    assert!((item.goal_x - 400.0).abs() < 1.0, "goal x = {}", item.goal_x);
-    assert!((item.goal_y - 330.0).abs() < 1.0, "goal y = {}", item.goal_y);
+    assert!(
+        (item.goal_x - 400.0).abs() < 1.0,
+        "goal x = {}",
+        item.goal_x
+    );
+    assert!(
+        (item.goal_y - 330.0).abs() < 1.0,
+        "goal y = {}",
+        item.goal_y
+    );
 }
 
 #[test]
@@ -471,7 +594,10 @@ fn stinky_turns_when_the_goal_flips_direction() {
     let mut events = Vec::new();
     let mut rng = MTRand::with_seed(7);
     stinky_pick_goal(&mut item, &coins, &spots, &mut rng, &mut events);
-    assert_eq!(item.grid_item_state, GridItemState::GriditemStinkyTurningLeft);
+    assert_eq!(
+        item.grid_item_state,
+        GridItemState::GriditemStinkyTurningLeft
+    );
     assert!(events.contains(&StinkyEvent::Turn));
     assert_eq!(item.motion_trail_count, 0);
 }
@@ -486,7 +612,8 @@ fn sleeping_stinky_wakes_only_inside_the_window() {
 
     // outside the wake window: stays asleep
     let c = clock(0);
-    board.purchases[StoreItem::StoreItemStinkyTheSnail as usize] = (c.now as u32).saturating_sub(1000);
+    board.purchases[StoreItem::StoreItemStinkyTheSnail as usize] =
+        (c.now as u32).saturating_sub(1000);
     let mut events = Vec::new();
     let coins: Vec<StinkyCoin> = Vec::new();
     let spots = spots();
@@ -498,7 +625,14 @@ fn sleeping_stinky_wakes_only_inside_the_window() {
         should_be_awake: should_stinky_be_awake(&board, c),
     };
     let mut rng = MTRand::with_seed(7);
-    stinky_update(&mut item, &frame, c, board.last_chocolate, &mut rng, &mut events);
+    stinky_update(
+        &mut item,
+        &frame,
+        c,
+        board.last_chocolate,
+        &mut rng,
+        &mut events,
+    );
     assert_eq!(item.grid_item_state, GridItemState::GriditemStinkySleeping);
     assert!(events.is_empty());
 
@@ -511,7 +645,14 @@ fn sleeping_stinky_wakes_only_inside_the_window() {
         chocolate_cursor: false,
         should_be_awake: should_stinky_be_awake(&board, c),
     };
-    stinky_update(&mut item, &frame2, c, board.last_chocolate, &mut rng, &mut events);
+    stinky_update(
+        &mut item,
+        &frame2,
+        c,
+        board.last_chocolate,
+        &mut rng,
+        &mut events,
+    );
     assert_eq!(item.grid_item_state, GridItemState::GriditemStinkyWakingUp);
     assert!(events.contains(&StinkyEvent::WakeUp));
 }
@@ -540,7 +681,14 @@ fn stinky_walks_toward_the_goal_and_clamps() {
     // one tick moves one pixel; the re-pick at |dx|<5 redirects the snail so
     // it may wander past the original goal
     for _ in 0..30 {
-        stinky_update(&mut item, &frame, c, board.last_chocolate, &mut rng, &mut events);
+        stinky_update(
+            &mut item,
+            &frame,
+            c,
+            board.last_chocolate,
+            &mut rng,
+            &mut events,
+        );
     }
     assert!(item.pos_x > 300.0, "moved right, pos_x = {}", item.pos_x);
 }
@@ -564,8 +712,18 @@ fn stinky_falls_asleep_at_the_sleep_spot() {
     let mut rng = MTRand::with_seed(7);
     let c = clock(0);
     let board = FakeBoard::new();
-    stinky_update(&mut item, &frame, c, board.last_chocolate, &mut rng, &mut events);
-    assert_eq!(item.grid_item_state, GridItemState::GriditemStinkyFallingAsleep);
+    stinky_update(
+        &mut item,
+        &frame,
+        c,
+        board.last_chocolate,
+        &mut rng,
+        &mut events,
+    );
+    assert_eq!(
+        item.grid_item_state,
+        GridItemState::GriditemStinkyFallingAsleep
+    );
     assert!(events.contains(&StinkyEvent::StartFallingAsleep));
 }
 
@@ -607,9 +765,18 @@ fn random_seed_picker_excludes_marigold_and_flowerpot() {
 #[test]
 fn grid_tables_match_the_cpp_pixels() {
     // ref: the three placement tables + the conversions
-    assert_eq!(special_grid_placements(BackgroundType::BackgroundGreenhouse).len(), 32);
-    assert_eq!(special_grid_placements(BackgroundType::BackgroundMushroomGarden).len(), 8);
-    assert_eq!(special_grid_placements(BackgroundType::BackgroundZombiquarium).len(), 8);
+    assert_eq!(
+        special_grid_placements(BackgroundType::BackgroundGreenhouse).len(),
+        32
+    );
+    assert_eq!(
+        special_grid_placements(BackgroundType::BackgroundMushroomGarden).len(),
+        8
+    );
+    assert_eq!(
+        special_grid_placements(BackgroundType::BackgroundZombiquarium).len(),
+        8
+    );
     // greenhouse spot (0,0)
     assert_eq!(
         pvz_core::zen_garden::grid_to_pixel_x(BackgroundType::BackgroundGreenhouse, 0, 0),
@@ -631,9 +798,9 @@ fn grid_tables_match_the_cpp_pixels() {
 // =====================================================================
 
 use pvz_core::zen_garden::{
-    feed_chocolate_to_plant, plant_fertilized, plant_fulfill_need, plant_watered,
-    plant_minutes_since_happy, potted_plant_update, update_plant_effect_state, ZenPlaced,
-    ZenSession, TUTORIAL_OFF, TUTORIAL_ZEN_GARDEN_KEEP_WATERING, TUTORIAL_ZEN_GARDEN_WATER_PLANT,
+    feed_chocolate_to_plant, plant_fertilized, plant_fulfill_need, plant_minutes_since_happy,
+    plant_watered, potted_plant_update, update_plant_effect_state, ZenPlaced, ZenSession,
+    TUTORIAL_OFF, TUTORIAL_ZEN_GARDEN_KEEP_WATERING, TUTORIAL_ZEN_GARDEN_WATER_PLANT,
 };
 
 /// A session with one placed plant, mirroring the C++ profile+entity pair.
@@ -710,22 +877,40 @@ impl ZenSession for FakeSession {
     }
     fn set_has_seen_stinky(&mut self) {}
     fn set_stinky_pos(&mut self, _x: f32, _y: f32) {}
-    fn crazy_dave_message_index(&self) -> i32 { -1 }
-    fn advance_crazy_dave_text(&mut self) -> bool { false }
+    fn crazy_dave_message_index(&self) -> i32 {
+        -1
+    }
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        false
+    }
     fn crazy_dave_leave(&mut self) {}
     fn crazy_dave_talk(&mut self, _index: i32) {}
     fn add_coins(&mut self, _amount: i32) {}
-    fn garden_type(&self) -> GardenType { GardenType::GardenMain }
-    fn background(&self) -> BackgroundType { BackgroundType::BackgroundGreenhouse }
+    fn garden_type(&self) -> GardenType {
+        GardenType::GardenMain
+    }
+    fn background(&self) -> BackgroundType {
+        BackgroundType::BackgroundGreenhouse
+    }
     fn game_mode(&self) -> pvz_core::enums::GameMode {
         pvz_core::enums::GameMode::GamemodeChallengeZenGarden
     }
     fn display_advice(&mut self, _key: &str) {}
-    fn stinky_pos(&self) -> (f32, f32) { (0.0, 0.0) }
-    fn has_seen_stinky(&self) -> bool { true }
-    fn has_woken_stinky(&self) -> bool { false }
-    fn crazy_dave_talking(&self) -> bool { false }
-    fn dropped_present_count(&self) -> Option<i32> { Some(0) }
+    fn stinky_pos(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+    fn has_seen_stinky(&self) -> bool {
+        true
+    }
+    fn has_woken_stinky(&self) -> bool {
+        false
+    }
+    fn crazy_dave_talking(&self) -> bool {
+        false
+    }
+    fn dropped_present_count(&self) -> Option<i32> {
+        Some(0)
+    }
 }
 
 #[test]
@@ -742,7 +927,11 @@ fn watering_counts_a_feed_and_drops_silver() {
         "watered within the last 8s"
     );
     assert!(
-        events.contains(&ZenEvent::AddCoin { offset_x: 314 + 40, coin: CoinType::CoinSilver, y: 175 }),
+        events.contains(&ZenEvent::AddCoin {
+            offset_x: 314 + 40,
+            coin: CoinType::CoinSilver,
+            y: 175
+        }),
         "one silver coin at +40, got {:?}",
         events
     );
@@ -756,7 +945,11 @@ fn watering_the_tutorial_pins_the_timespan_and_advances() {
     s.tutorial = TUTORIAL_ZEN_GARDEN_WATER_PLANT;
     let mut events = Vec::new();
     plant_watered(&mut s, 0, clock(0), &mut events);
-    assert_eq!(clock(0).now - s.profile[0].last_watered_time, 9, "pinned 9s");
+    assert_eq!(
+        clock(0).now - s.profile[0].last_watered_time,
+        9,
+        "pinned 9s"
+    );
     assert_eq!(s.tutorial, TUTORIAL_ZEN_GARDEN_KEEP_WATERING);
 }
 
@@ -789,8 +982,16 @@ fn fertilizing_grows_the_plant_through_the_ladder() {
     assert_eq!(s.profile[0].times_fed, 0);
     assert_eq!(s.profile[0].last_fertilized_time, clock(0).now);
     // MEDIUM -> FULL on a non-marigold: two diamonds at +10/+70
-    assert!(events.contains(&ZenEvent::AddCoin { offset_x: 314 + 10, coin: CoinType::CoinDiamond, y: 175 }));
-    assert!(events.contains(&ZenEvent::AddCoin { offset_x: 314 + 70, coin: CoinType::CoinDiamond, y: 175 }));
+    assert!(events.contains(&ZenEvent::AddCoin {
+        offset_x: 314 + 10,
+        coin: CoinType::CoinDiamond,
+        y: 175
+    }));
+    assert!(events.contains(&ZenEvent::AddCoin {
+        offset_x: 314 + 70,
+        coin: CoinType::CoinDiamond,
+        y: 175
+    }));
 }
 
 #[test]
@@ -804,7 +1005,11 @@ fn fertilizing_to_small_respawns_and_pays_gold() {
     assert_eq!(s.profile[0].plant_age, PottedPlantAge::PlantageSmall);
     assert!(events.contains(&ZenEvent::RespawnPlant { placed_index: 0 }));
     assert!(events.contains(&ZenEvent::GrowSound));
-    assert!(events.contains(&ZenEvent::AddCoin { offset_x: 314 + 40, coin: CoinType::CoinGold, y: 175 }));
+    assert!(events.contains(&ZenEvent::AddCoin {
+        offset_x: 314 + 40,
+        coin: CoinType::CoinGold,
+        y: 175
+    }));
 }
 
 #[test]
@@ -820,8 +1025,14 @@ fn fulfilling_a_need_pays_and_resets() {
     assert_eq!(s.profile[0].times_fed, 0);
     assert_eq!(s.profile[0].last_need_fulfilled_time, clock(0).now);
     // a plain sunflower: one gold at +40
-    assert!(events.contains(&ZenEvent::AddCoin { offset_x: 314 + 40, coin: CoinType::CoinGold, y: 175 }));
-    assert!(!events.iter().any(|e| matches!(e, ZenEvent::AddCoin { offset_x, .. } if *offset_x == 314 + 70)));
+    assert!(events.contains(&ZenEvent::AddCoin {
+        offset_x: 314 + 40,
+        coin: CoinType::CoinGold,
+        y: 175
+    }));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, ZenEvent::AddCoin { offset_x, .. } if *offset_x == 314 + 70)));
 }
 
 #[test]
@@ -834,7 +1045,15 @@ fn fulfilling_a_nocturnal_plant_pays_three_gold() {
     plant_fulfill_need(&mut s, 0, clock(0), &mut events);
     let golds = events
         .iter()
-        .filter(|e| matches!(e, ZenEvent::AddCoin { coin: CoinType::CoinGold, .. }))
+        .filter(|e| {
+            matches!(
+                e,
+                ZenEvent::AddCoin {
+                    coin: CoinType::CoinGold,
+                    ..
+                }
+            )
+        })
         .count();
     assert_eq!(golds, 3, "nocturnal pays +10/+40/+70");
 }
@@ -848,13 +1067,19 @@ fn effect_state_follows_the_need_table() {
     s.profile[0].times_fed = 3;
     s.profile[0].last_watered_time = clock(0).now - 3600;
     let glowed = update_plant_effect_state(&mut s, 0, clock(0), GardenType::GardenMain);
-    assert_eq!(s.placed[0].state, pvz_core::plant::PlantState::ZenGardenNeedy);
+    assert_eq!(
+        s.placed[0].state,
+        pvz_core::plant::PlantState::ZenGardenNeedy
+    );
     assert!(!glowed);
 
     // a fulfilled plant goes happy with a glow
     s.profile[0].last_need_fulfilled_time = clock(0).now - 10;
     let glowed = update_plant_effect_state(&mut s, 0, clock(0), GardenType::GardenMain);
-    assert_eq!(s.placed[0].state, pvz_core::plant::PlantState::ZenGardenHappy);
+    assert_eq!(
+        s.placed[0].state,
+        pvz_core::plant::PlantState::ZenGardenHappy
+    );
     assert!(glowed);
     assert!(s.placed[0].has_glow);
 
@@ -882,7 +1107,10 @@ fn production_ticks_drop_coins_on_schedule() {
         "a coin dropped this tick, got {:?}",
         events
     );
-    assert!(s.placed[0].launch_counter > 1, "counter reset to 1800..15000");
+    assert!(
+        s.placed[0].launch_counter > 1,
+        "counter reset to 1800..15000"
+    );
 }
 
 #[test]
@@ -1015,58 +1243,142 @@ impl FakeZen {
 }
 
 impl ZenSession for FakeZen {
-    fn tutorial_state(&self) -> u32 { self.tutorial }
-    fn set_tutorial_state(&mut self, state: u32) { self.tutorial = state; }
-    fn placed(&self) -> &[ZenPlaced] { &self.placed }
-    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced> { &mut self.placed }
+    fn tutorial_state(&self) -> u32 {
+        self.tutorial
+    }
+    fn set_tutorial_state(&mut self, state: u32) {
+        self.tutorial = state;
+    }
+    fn placed(&self) -> &[ZenPlaced] {
+        &self.placed
+    }
+    fn placed_mut(&mut self) -> &mut Vec<ZenPlaced> {
+        &mut self.placed
+    }
     fn purchase(&self, item: StoreItem) -> u32 {
-        if item == StoreItem::StoreItemInvalid { 0 } else { self.purchases[item as usize] }
+        if item == StoreItem::StoreItemInvalid {
+            0
+        } else {
+            self.purchases[item as usize]
+        }
     }
     fn set_purchase(&mut self, item: StoreItem, value: u32) {
-        if item != StoreItem::StoreItemInvalid { self.purchases[item as usize] = value; }
+        if item != StoreItem::StoreItemInvalid {
+            self.purchases[item as usize] = value;
+        }
     }
-    fn plants(&self) -> &[PottedPlant] { &self.profile }
-    fn plants_mut(&mut self) -> &mut Vec<PottedPlant> { &mut self.profile }
-    fn rng(&mut self) -> &mut MTRand { Box::leak(Box::new(MTRand::with_seed(self.rng_seed))) }
-    fn last_stinky_chocolate_time(&self) -> u32 { self.last_chocolate }
-    fn set_last_stinky_chocolate_time(&mut self, value: u32) { self.last_chocolate = value; }
-    fn set_has_woken_stinky(&mut self) { self.woken = true; }
-    fn set_has_seen_stinky(&mut self) { self.seen = true; }
-    fn set_stinky_pos(&mut self, x: f32, y: f32) { self.stinky_pos = (x, y); }
-    fn crazy_dave_message_index(&self) -> i32 { self.dave_message }
-    fn advance_crazy_dave_text(&mut self) -> bool { false }
-    fn crazy_dave_leave(&mut self) { self.dave_message = -1; }
-    fn crazy_dave_talk(&mut self, index: i32) { self.dave_message = index; }
-    fn add_coins(&mut self, amount: i32) { self.coins += amount; }
-    fn garden_type(&self) -> GardenType { self.garden }
-    fn background(&self) -> BackgroundType { BackgroundType::BackgroundGreenhouse }
+    fn plants(&self) -> &[PottedPlant] {
+        &self.profile
+    }
+    fn plants_mut(&mut self) -> &mut Vec<PottedPlant> {
+        &mut self.profile
+    }
+    fn rng(&mut self) -> &mut MTRand {
+        Box::leak(Box::new(MTRand::with_seed(self.rng_seed)))
+    }
+    fn last_stinky_chocolate_time(&self) -> u32 {
+        self.last_chocolate
+    }
+    fn set_last_stinky_chocolate_time(&mut self, value: u32) {
+        self.last_chocolate = value;
+    }
+    fn set_has_woken_stinky(&mut self) {
+        self.woken = true;
+    }
+    fn set_has_seen_stinky(&mut self) {
+        self.seen = true;
+    }
+    fn set_stinky_pos(&mut self, x: f32, y: f32) {
+        self.stinky_pos = (x, y);
+    }
+    fn crazy_dave_message_index(&self) -> i32 {
+        self.dave_message
+    }
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        false
+    }
+    fn crazy_dave_leave(&mut self) {
+        self.dave_message = -1;
+    }
+    fn crazy_dave_talk(&mut self, index: i32) {
+        self.dave_message = index;
+    }
+    fn add_coins(&mut self, amount: i32) {
+        self.coins += amount;
+    }
+    fn garden_type(&self) -> GardenType {
+        self.garden
+    }
+    fn background(&self) -> BackgroundType {
+        BackgroundType::BackgroundGreenhouse
+    }
     fn game_mode(&self) -> pvz_core::enums::GameMode {
         pvz_core::enums::GameMode::GamemodeChallengeZenGarden
     }
-    fn display_advice(&mut self, key: &str) { self.advices.push(key.to_string()); }
-    fn stinky_pos(&self) -> (f32, f32) { self.stinky_pos }
-    fn has_seen_stinky(&self) -> bool { self.seen }
-    fn has_woken_stinky(&self) -> bool { self.woken }
-    fn crazy_dave_talking(&self) -> bool { self.dave_message != -1 }
-    fn dropped_present_count(&self) -> Option<i32> { Some(0) }
+    fn display_advice(&mut self, key: &str) {
+        self.advices.push(key.to_string());
+    }
+    fn stinky_pos(&self) -> (f32, f32) {
+        self.stinky_pos
+    }
+    fn has_seen_stinky(&self) -> bool {
+        self.seen
+    }
+    fn has_woken_stinky(&self) -> bool {
+        self.woken
+    }
+    fn crazy_dave_talking(&self) -> bool {
+        self.dave_message != -1
+    }
+    fn dropped_present_count(&self) -> Option<i32> {
+        Some(0)
+    }
 }
 
 impl ZenGrids for FakeZen {
-    fn challenge_state(&self) -> pvz_core::enums::ChallengeState { self.challenge }
-    fn set_challenge_state(&mut self, state: pvz_core::enums::ChallengeState) { self.challenge = state; }
-    fn challenge_state_counter(&self) -> i32 { self.challenge_counter }
-    fn set_challenge_state_counter(&mut self, counter: i32) { self.challenge_counter = counter; }
-    fn grid_items(&self) -> &[GridItem] { &self.grid_items }
-    fn grid_items_mut(&mut self) -> &mut Vec<GridItem> { &mut self.grid_items }
-    fn in_gold_can_range(&self, _x: i32, _y: i32, _placed_index: usize) -> bool { true }
-    fn tool_hit_test(&self, _x: i32, _y: i32) -> Option<usize> {
-        if self.placed.is_empty() { None } else { Some(0) }
+    fn challenge_state(&self) -> pvz_core::enums::ChallengeState {
+        self.challenge
     }
-    fn highlighted_plant(&self) -> Option<usize> { self.highlighted }
-    fn play_foley(&mut self, foley: &str) { self.foleys.push(foley.to_string()); }
-    fn play_sample(&mut self, sample: &str) { let _ = sample; }
-    fn clear_cursor(&mut self) { self.cursor = ZenTool::Normal; }
-    fn cursor_tool(&self) -> ZenTool { self.cursor }
+    fn set_challenge_state(&mut self, state: pvz_core::enums::ChallengeState) {
+        self.challenge = state;
+    }
+    fn challenge_state_counter(&self) -> i32 {
+        self.challenge_counter
+    }
+    fn set_challenge_state_counter(&mut self, counter: i32) {
+        self.challenge_counter = counter;
+    }
+    fn grid_items(&self) -> &[GridItem] {
+        &self.grid_items
+    }
+    fn grid_items_mut(&mut self) -> &mut Vec<GridItem> {
+        &mut self.grid_items
+    }
+    fn in_gold_can_range(&self, _x: i32, _y: i32, _placed_index: usize) -> bool {
+        true
+    }
+    fn tool_hit_test(&self, _x: i32, _y: i32) -> Option<usize> {
+        if self.placed.is_empty() {
+            None
+        } else {
+            Some(0)
+        }
+    }
+    fn highlighted_plant(&self) -> Option<usize> {
+        self.highlighted
+    }
+    fn play_foley(&mut self, foley: &str) {
+        self.foleys.push(foley.to_string());
+    }
+    fn play_sample(&mut self, sample: &str) {
+        let _ = sample;
+    }
+    fn clear_cursor(&mut self) {
+        self.cursor = ZenTool::Normal;
+    }
+    fn cursor_tool(&self) -> ZenTool {
+        self.cursor
+    }
 }
 
 #[test]
@@ -1098,7 +1410,14 @@ fn watering_can_tool_spawns_and_the_gold_can_targets_the_cursor() {
     let mut s = FakeZen::new().with_one_plant();
     s.highlighted = Some(0);
     let mut events = Vec::new();
-    mouse_down_with_feeding_tool(&mut s, 350, 200, ZenTool::WateringCan, clock(0), &mut events);
+    mouse_down_with_feeding_tool(
+        &mut s,
+        350,
+        200,
+        ZenTool::WateringCan,
+        clock(0),
+        &mut events,
+    );
     assert_eq!(s.grid_items.len(), 1);
     assert!(s.foleys.contains(&"WATERING".to_string()));
 
@@ -1106,8 +1425,18 @@ fn watering_can_tool_spawns_and_the_gold_can_targets_the_cursor() {
     let mut s2 = FakeZen::new().with_one_plant();
     s2.highlighted = Some(0);
     let mut events2 = Vec::new();
-    mouse_down_with_feeding_tool(&mut s2, 420, 260, ZenTool::GoldWateringCan, clock(0), &mut events2);
-    assert_eq!((s2.grid_items[0].pos_x, s2.grid_items[0].pos_y), (420.0, 260.0));
+    mouse_down_with_feeding_tool(
+        &mut s2,
+        420,
+        260,
+        ZenTool::GoldWateringCan,
+        clock(0),
+        &mut events2,
+    );
+    assert_eq!(
+        (s2.grid_items[0].pos_x, s2.grid_items[0].pos_y),
+        (420.0, 260.0)
+    );
 }
 
 #[test]
@@ -1119,10 +1448,18 @@ fn chocolate_wakes_stinky_and_feeds_the_plant() {
     let mut events = Vec::new();
 
     mouse_down_with_feeding_tool(&mut s, 350, 200, ZenTool::Chocolate, clock(0), &mut events);
-    assert_eq!(s.purchases[StoreItem::StoreItemChocolate as usize], PURCHASE_COUNT_OFFSET, "two chocolates used");
+    assert_eq!(
+        s.purchases[StoreItem::StoreItemChocolate as usize],
+        PURCHASE_COUNT_OFFSET,
+        "two chocolates used"
+    );
     assert!(s.woken, "Stinky woke up");
     assert_eq!(s.last_chocolate, clock(0).now as u32);
-    assert_eq!(s.profile[0].last_chocolate_time, clock(0).now, "the plant got its dose");
+    assert_eq!(
+        s.profile[0].last_chocolate_time,
+        clock(0).now,
+        "the plant got its dose"
+    );
     assert_eq!(s.placed[0].launch_counter, 60);
 }
 
@@ -1167,7 +1504,9 @@ fn fertilizer_tool_completes_the_tutorial() {
     let mut events = Vec::new();
     zen_tool_update(&mut s, 0, clock(0), &mut events);
     assert_eq!(s.tutorial, TUTORIAL_ZEN_GARDEN_COMPLETED);
-    assert!(s.advices.contains(&"ADVICE_ZEN_GARDEN_CONTINUE_ADVENTURE".to_string()));
+    assert!(s
+        .advices
+        .contains(&"ADVICE_ZEN_GARDEN_CONTINUE_ADVENTURE".to_string()));
 }
 
 #[test]
@@ -1233,7 +1572,9 @@ fn the_garden_loop_nudges_to_the_store_when_fertilizer_is_needed() {
     s.tutorial = TUTORIAL_ZEN_GARDEN_KEEP_WATERING; // ref: 1801 -- the nudge only fires mid-tutorial
     let mut events = Vec::new();
     zen_garden_update(&mut s, clock(0), GardenType::GardenMain, false, &mut events);
-    assert!(s.advices.contains(&"ADVICE_ZEN_GARDEN_VISIT_STORE".to_string()));
+    assert!(s
+        .advices
+        .contains(&"ADVICE_ZEN_GARDEN_VISIT_STORE".to_string()));
     assert_eq!(s.tutorial, TUTORIAL_ZEN_GARDEN_VISIT_STORE);
 }
 
@@ -1254,13 +1595,25 @@ fn the_challenge_fade_counter_only_ticks_without_a_cursor() {
     let mut s = FakeZen::new();
     s.challenge_counter = 10;
     s.cursor = ZenTool::WateringCan;
-    zen_garden_update(&mut s, clock(0), GardenType::GardenMain, false, &mut Vec::new());
+    zen_garden_update(
+        &mut s,
+        clock(0),
+        GardenType::GardenMain,
+        false,
+        &mut Vec::new(),
+    );
     assert_eq!(s.challenge_counter, 3000, "reset while holding a tool");
 
     let mut s2 = FakeZen::new();
     s2.challenge_counter = 10;
     s2.cursor = ZenTool::Normal;
-    zen_garden_update(&mut s2, clock(0), GardenType::GardenMain, false, &mut Vec::new());
+    zen_garden_update(
+        &mut s2,
+        clock(0),
+        GardenType::GardenMain,
+        false,
+        &mut Vec::new(),
+    );
     assert_eq!(s2.challenge_counter, 9, "ticks down otherwise");
 }
 
@@ -1292,7 +1645,10 @@ fn add_stinky_spawns_only_when_owned_in_the_main_garden() {
     s2.purchases[StoreItem::StoreItemStinkyTheSnail as usize] = clock(0).now as u32 - 1000;
     add_stinky(&mut s2, clock(0));
     assert_eq!(s2.grid_items.len(), 1);
-    assert_eq!(s2.grid_items[0].grid_item_state, pvz_core::enums::GridItemState::GriditemStinkySleeping);
+    assert_eq!(
+        s2.grid_items[0].grid_item_state,
+        pvz_core::enums::GridItemState::GriditemStinkySleeping
+    );
     assert_eq!(s2.grid_items[0].pos_y, 461.0);
 }
 

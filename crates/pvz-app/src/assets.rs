@@ -439,10 +439,7 @@ impl AssetStore {
     }
 
     /// One named instance by its full key.
-    pub fn reanim_instance_by_key(
-        &mut self,
-        key: &str,
-    ) -> Option<&mut pvz_reanim::Reanimation> {
+    pub fn reanim_instance_by_key(&mut self, key: &str) -> Option<&mut pvz_reanim::Reanimation> {
         self.reanim_instances.get_mut(key)
     }
 

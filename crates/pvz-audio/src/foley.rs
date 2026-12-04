@@ -224,7 +224,9 @@ impl<B: SoundBackend> FoleySystem<B> {
         Self {
             backend,
             update_count: 0,
-            type_data: (0..param_count).map(|_| FoleyTypeDataEntry::new()).collect(),
+            type_data: (0..param_count)
+                .map(|_| FoleyTypeDataEntry::new())
+                .collect(),
         }
     }
 
@@ -252,10 +254,9 @@ impl<B: SoundBackend> FoleySystem<B> {
     /// ref: SoundSystemHasFoleyPlayedTooRecently
     fn has_played_too_recently(&self, type_idx: usize) -> bool {
         let entry = &self.type_data[type_idx];
-        entry
-            .instances
-            .iter()
-            .any(|i| i.ref_count != 0 && self.update_count.saturating_sub(i.start_time) < TOO_RECENT_UPDATES)
+        entry.instances.iter().any(|i| {
+            i.ref_count != 0 && self.update_count.saturating_sub(i.start_time) < TOO_RECENT_UPDATES
+        })
     }
 
     fn find_instance(&self, type_idx: usize) -> Option<usize> {
@@ -275,19 +276,34 @@ impl<B: SoundBackend> FoleySystem<B> {
     /// ref: PvzpFoley::PlayFoley (PvzpFoley.cpp:301-308)
     /// `rng` rolls the pitch jitter; variation picking uses the same RNG
     /// (deterministic replay contract, M3 wires the MTRand port in).
-    pub fn play_foley(&mut self, params: &[FoleyParams], foley_type: FoleyType, rng: &mut dyn FoleyRng) {
+    pub fn play_foley(
+        &mut self,
+        params: &[FoleyParams],
+        foley_type: FoleyType,
+        rng: &mut dyn FoleyRng,
+    ) {
         let type_idx = foley_type as usize;
         let Some(p) = params.get(type_idx) else {
             return;
         };
         self.release_finished_instances(params);
 
-        let pitch = if p.pitch_range != 0.0 { rng.rand(p.pitch_range) } else { 0.0 };
+        let pitch = if p.pitch_range != 0.0 {
+            rng.rand(p.pitch_range)
+        } else {
+            0.0
+        };
         self.play_foley_pitch(params, foley_type, pitch, rng);
     }
 
     /// ref: PlayFoleyPitch core (PvzpFoley.cpp:247-299)
-    pub fn play_foley_pitch(&mut self, params: &[FoleyParams], foley_type: FoleyType, pitch: f32, rng: &mut dyn FoleyRng) {
+    pub fn play_foley_pitch(
+        &mut self,
+        params: &[FoleyParams],
+        foley_type: FoleyType,
+        pitch: f32,
+        rng: &mut dyn FoleyRng,
+    ) {
         let type_idx = foley_type as usize;
         let Some(p) = params.get(type_idx) else {
             return;

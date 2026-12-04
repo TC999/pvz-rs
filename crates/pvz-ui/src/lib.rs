@@ -6,25 +6,25 @@
 
 pub mod achievements;
 pub mod almanac;
+pub mod almanac_draw;
 pub mod award;
 pub mod board_hud;
-pub mod options_draw;
-pub mod zen_draw;
-pub mod almanac_draw;
 pub mod crazy_dave;
 pub mod draw_packet;
 pub mod entity_draw;
-pub mod seed_bank_draw;
 pub mod event;
+pub mod options_draw;
+pub mod seed_bank_draw;
 pub mod seed_chooser;
 pub mod seed_chooser_draw;
+pub mod selector;
 pub mod store;
 pub mod store_draw;
-pub mod selector;
 pub mod title;
 pub mod tooltip;
 pub mod widget;
 pub mod widgets;
+pub mod zen_draw;
 pub mod zombatar_screen;
 
 pub use event::{MouseButton, Outcome, UiEvent};

@@ -62,12 +62,7 @@ pub fn draw_seed_bank(
     } else {
         // ref: 954-957 -- the extra strip slides in on wide banks
         let extra = SeedBank::extra_width(bank.num_packets);
-        let src = pvz_core::rect::Rect::new(
-            bank.width - extra - 12,
-            0,
-            extra + 12,
-            bank.height,
-        );
+        let src = pvz_core::rect::Rect::new(bank.width - extra - 12, 0, extra + 12, bank.height);
         canvas.draw_image(IMAGE_SEEDBANK, 0, 0);
         canvas.draw_image_rect(IMAGE_SEEDBANK, bank.width - 12, 0, src);
     }
@@ -88,8 +83,7 @@ pub fn draw_seed_bank(
         } else if packet.refresh_time == 0 {
             1.0
         } else {
-            (packet.refresh_time - packet.refresh_counter) as f32
-                / packet.refresh_time as f32
+            (packet.refresh_time - packet.refresh_counter) as f32 / packet.refresh_time as f32
         };
         let x = packet.x + packet.offset_x;
         draw_seed_packet(

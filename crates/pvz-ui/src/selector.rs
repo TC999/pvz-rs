@@ -534,7 +534,6 @@ mod tests {
     }
 }
 
-
 // =====================================================================
 // Button geometry -- the hit-test rectangles the window routes clicks with.
 // The C++ tracks each button to a reanimation track (TrackButton 919-931);
@@ -553,17 +552,41 @@ pub struct SelectorButtonGeom {
 pub fn static_button_geoms(tx: f32, ty: f32) -> [SelectorButtonGeom; 7] {
     [
         // ref: 924 -- options, mButtonOffsetY 15
-        geom(SelectorButton::Options, tx + 494.0, ty + 434.0 + 15.0, 81.0, 53.0),
+        geom(
+            SelectorButton::Options,
+            tx + 494.0,
+            ty + 434.0 + 15.0,
+            81.0,
+            53.0,
+        ),
         // ref: 925 -- quit, mButtonOffset (5, 5)
-        geom(SelectorButton::Quit, tx + 644.0 + 5.0, ty + 469.0 + 5.0, 70.0, 47.0),
+        geom(
+            SelectorButton::Quit,
+            tx + 644.0 + 5.0,
+            ty + 469.0 + 5.0,
+            70.0,
+            47.0,
+        ),
         // ref: 926 -- help, mButtonOffsetY 30
-        geom(SelectorButton::Help, tx + 576.0, ty + 458.0 + 30.0, 71.0, 51.0),
+        geom(
+            SelectorButton::Help,
+            tx + 576.0,
+            ty + 458.0 + 30.0,
+            71.0,
+            51.0,
+        ),
         // ref: 927 -- almanac
         geom(SelectorButton::Almanac, tx + 256.0, ty + 387.0, 82.0, 99.0),
         // ref: 928 -- store
         geom(SelectorButton::Store, tx + 334.0, ty + 441.0, 83.0, 71.0),
         // ref: 923 -- zen garden
-        geom(SelectorButton::ZenGarden, tx + 100.0, ty + 360.0, 130.0, 130.0),
+        geom(
+            SelectorButton::ZenGarden,
+            tx + 100.0,
+            ty + 360.0,
+            130.0,
+            130.0,
+        ),
         // ref: 931 -- achievements pedestal (20, height-83-35), screen-fixed
         geom(SelectorButton::Achievements, 20.0, 482.0, 117.0, 83.0),
     ]
@@ -682,13 +705,17 @@ pub const SELECTOR_OPEN_ANIM: &str = "anim_open";
 pub const SELECTOR_SIGN_ANIM: &str = "anim_sign";
 
 /// Which wood-sign door contains the point, if any.
-pub fn hit_test_wood_sign(t2: (f32, f32), t3: (f32, f32), x: i32, y: i32) -> Option<SelectorButton> {
+pub fn hit_test_wood_sign(
+    t2: (f32, f32),
+    t3: (f32, f32),
+    x: i32,
+    y: i32,
+) -> Option<SelectorButton> {
     wood_sign_geoms(t2, t3)
         .iter()
         .find(|g| crate::widget::rect_contains(g.rect, x, y))
         .map(|g| g.button)
 }
-
 
 #[cfg(test)]
 mod button_geom_tests {

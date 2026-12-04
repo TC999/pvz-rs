@@ -6,11 +6,11 @@
 //! one icon + price tag per item on the current page, the coin bank and the
 //! page counter.
 
+use crate::store::{StoreContext, StoreScreen};
 use crate::widget::Canvas;
 #[cfg(test)]
 use pvz_core::enums::SeedType;
 use pvz_core::enums::StoreItem;
-use crate::store::{StoreContext, StoreScreen};
 
 /// ref: the Sexy::IMAGE_* globals the store names
 pub const IMAGE_STORE_BACKGROUND: &str = "IMAGE_STORE_BACKGROUND";
@@ -137,10 +137,18 @@ pub fn draw_store(
     // ref: 470-488 -- the car + hatch + sign (Dave's reanimation is the entity
     // batch's job)
     if !screen.hatch_open {
-        canvas.draw_image(IMAGE_STORE_CARCLOSED, screen.shake_x + 196, screen.shake_y + 138);
+        canvas.draw_image(
+            IMAGE_STORE_CARCLOSED,
+            screen.shake_x + 196,
+            screen.shake_y + 138,
+        );
     } else {
         canvas.draw_image(IMAGE_STORE_CAR, screen.shake_x + 196, screen.shake_y + 138);
-        canvas.draw_image(IMAGE_STORE_HATCHBACKOPEN, screen.shake_x + 299, screen.shake_y);
+        canvas.draw_image(
+            IMAGE_STORE_HATCHBACKOPEN,
+            screen.shake_x + 299,
+            screen.shake_y,
+        );
     }
     canvas.draw_image(IMAGE_STORE_SIGN, 285, 0);
 
@@ -162,7 +170,12 @@ pub fn draw_store(
     // ref: 513-526 -- the page counter, centred
     canvas.set_font(Some(FONT_BRIANNETOD12));
     let pw = canvas.text_width(page_label);
-    canvas.draw_text(page_label, PAGESTRING_X - pw / 2, PAGESTRING_Y, 0xFF_50_50_50);
+    canvas.draw_text(
+        page_label,
+        PAGESTRING_X - pw / 2,
+        PAGESTRING_Y,
+        0xFF_50_50_50,
+    );
     canvas.set_font(None);
 }
 
@@ -222,26 +235,64 @@ mod tests {
 
     struct FakeCtx;
     impl crate::store::StoreContext for FakeCtx {
-        fn is_trial_stage_locked(&self) -> bool { false }
-        fn has_finished_adventure(&self) -> bool { true }
-        fn player_level(&self) -> i32 { 30 }
-        fn coins(&self) -> i32 { 2500 }
-        fn purchase(&self, _item: StoreItem) -> u32 { 0 }
-        fn needs_magic_taco_reward(&self) -> bool { false }
-        fn is_night(&self) -> bool { false }
-        fn cheat_keys(&self) -> bool { false }
-        fn is_in_demo_mode(&self) -> bool { false }
-        fn updates_since_open(&self) -> u32 { 0 }
-        fn potted_plants(&self) -> &'static [pvz_core::save::player::PottedPlant] { &[] }
-        fn zen_garden_full(&self) -> bool { false }
+        fn is_trial_stage_locked(&self) -> bool {
+            false
+        }
+        fn has_finished_adventure(&self) -> bool {
+            true
+        }
+        fn player_level(&self) -> i32 {
+            30
+        }
+        fn coins(&self) -> i32 {
+            2500
+        }
+        fn purchase(&self, _item: StoreItem) -> u32 {
+            0
+        }
+        fn needs_magic_taco_reward(&self) -> bool {
+            false
+        }
+        fn is_night(&self) -> bool {
+            false
+        }
+        fn cheat_keys(&self) -> bool {
+            false
+        }
+        fn is_in_demo_mode(&self) -> bool {
+            false
+        }
+        fn updates_since_open(&self) -> u32 {
+            0
+        }
+        fn potted_plants(&self) -> &'static [pvz_core::save::player::PottedPlant] {
+            &[]
+        }
+        fn zen_garden_full(&self) -> bool {
+            false
+        }
         fn add_potted_plant(&mut self, _plant: pvz_core::save::player::PottedPlant) {}
-        fn has_seed_type(&self, _seed: SeedType) -> bool { false }
-        fn rand(&mut self, _bound: i32) -> i32 { 0 }
-        fn days_since_2000(&self) -> i32 { 9000 }
-        fn crazy_dave_state(&self) -> pvz_core::enums::CrazyDaveState { pvz_core::enums::CrazyDaveState::CrazyDaveOff }
-        fn crazy_dave_message_index(&self) -> i32 { -1 }
-        fn dave_voice_playing(&self) -> bool { false }
-        fn last_mouse_local(&self) -> (i32, i32) { (0, 0) }
+        fn has_seed_type(&self, _seed: SeedType) -> bool {
+            false
+        }
+        fn rand(&mut self, _bound: i32) -> i32 {
+            0
+        }
+        fn days_since_2000(&self) -> i32 {
+            9000
+        }
+        fn crazy_dave_state(&self) -> pvz_core::enums::CrazyDaveState {
+            pvz_core::enums::CrazyDaveState::CrazyDaveOff
+        }
+        fn crazy_dave_message_index(&self) -> i32 {
+            -1
+        }
+        fn dave_voice_playing(&self) -> bool {
+            false
+        }
+        fn last_mouse_local(&self) -> (i32, i32) {
+            (0, 0)
+        }
         fn set_purchase(&mut self, _item: StoreItem, _value: u32) {}
         fn set_challenge_record(&mut self, _index: usize, _value: u32) {}
     }
@@ -263,18 +314,27 @@ mod tests {
         ];
         draw_store(&mut rec, &screen, &ctx, items, 2500, "[STORE_PAGE]", false);
         // ref: 461-468 -- the day backdrop
-        assert!(rec.images.contains(&(IMAGE_STORE_BACKGROUND.to_string(), 0, 0)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_STORE_BACKGROUND.to_string(), 0, 0)));
         // ref: 470-488 -- the car (open or closed)
         assert!(
-            rec.images.iter().any(|(img, _, _)| img == IMAGE_STORE_CARCLOSED)
+            rec.images
+                .iter()
+                .any(|(img, _, _)| img == IMAGE_STORE_CARCLOSED)
                 || rec.images.iter().any(|(img, _, _)| img == IMAGE_STORE_CAR)
         );
         // ref: 488 -- the sign
         assert!(rec.images.contains(&(IMAGE_STORE_SIGN.to_string(), 285, 0)));
         // ref: 507 -- the coin bank
-        assert!(rec.images.contains(&(IMAGE_COINBANK.to_string(), COINBANK_X, COINBANK_Y)));
+        assert!(rec
+            .images
+            .contains(&(IMAGE_COINBANK.to_string(), COINBANK_X, COINBANK_Y)));
         // the packet upgrade icon at its slot
-        assert!(rec.images.iter().any(|(img, _, _)| img == "IMAGE_STORE_PACKETUPGRADE"));
+        assert!(rec
+            .images
+            .iter()
+            .any(|(img, _, _)| img == "IMAGE_STORE_PACKETUPGRADE"));
         // the page label
         assert!(rec.texts.iter().any(|(t, _, _)| t == "[STORE_PAGE]"));
     }
