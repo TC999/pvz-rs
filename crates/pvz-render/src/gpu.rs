@@ -407,8 +407,16 @@ impl Renderer {
             });
         }
 
+        // All batches land in ONE vertex-buffer write and each draw references
+        // its own slice: `queue.write_buffer` is scheduled at the next submit,
+        // so writing offset 0 per batch would leave only the LAST batch's
+        // vertices in the buffer and every earlier batch would draw with them
+        // (observed: the title backdrop vanished once the frame grew past two
+        // batches). The C++ SWTri built one triangle stream per frame too.
         let mut scratch: Vec<GpuVertex> = Vec::with_capacity(needed);
-        for batch in &list.batches {
+        // (batch index, vertex start, vertex count, pipeline, bind group)
+        let mut plan: Vec<(usize, u32, u32, &wgpu::RenderPipeline, &GpuTexture)> = Vec::new();
+        for (index, batch) in list.batches.iter().enumerate() {
             // a solid fill samples the 1x1 white texture; a sprite batch needs
             // its texture uploaded or it has nothing to sample
             let texture = match batch.sprite {
@@ -418,7 +426,8 @@ impl Renderer {
                 },
                 None => &self.white,
             };
-            scratch.clear();
+            let start = scratch.len() as u32;
+            let mut count = 0u32;
             for batched in &batch.quads {
                 for vertex in crate::quad_triangles(&batched.quad) {
                     scratch.push(GpuVertex {
@@ -428,20 +437,27 @@ impl Renderer {
                         tint: batched.tint,
                         whiten: batched.whiten,
                     });
+                    count += 1;
                 }
             }
-            if scratch.is_empty() {
+            if count == 0 {
                 continue;
             }
-            queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&scratch));
             let pipeline = match batch.draw_mode {
                 DrawMode::Normal => &self.pipeline_normal,
                 DrawMode::Additive => &self.pipeline_additive,
             };
+            plan.push((index, start, count, pipeline, texture));
+        }
+        if plan.is_empty() {
+            return;
+        }
+        queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&scratch));
+        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+        for (_, start, count, pipeline, texture) in plan {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &texture.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-            pass.draw(0..(scratch.len() as u32), 0..1);
+            pass.draw(start..(start + count), 0..1);
         }
     }
 }

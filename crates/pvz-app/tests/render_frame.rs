@@ -44,7 +44,7 @@ fn the_title_screen_draws_its_backdrop_logo_bar_and_label() {
     assert!(session.title.bar.is_full());
     assert_eq!(session.title.button_label, "[CLICK_TO_START]");
 
-    let list = render::build_frame(&session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
 
     // ref: TitleScreen.cpp:159-204 -- backdrop, logo, dirt, grass, then the
     // label's glyphs
@@ -91,7 +91,7 @@ fn the_selector_draws_the_backdrop_animation_in_two_render_groups() {
     let mut session = AppSession::new(None, false, false);
     session.scene = Scene::Selector;
 
-    let list = render::build_frame(&session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
     assert!(!list.is_empty(), "the selector backdrop must draw");
 
     let ids: Vec<&str> = list
@@ -122,7 +122,7 @@ fn the_board_draws_the_level_backdrop() {
     session.pre_new_game();
     session.scene = Scene::Playing;
 
-    let list = render::build_frame(&session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
     // level 1 draws the unsodded lawn and the seed bank strip on top
     // (the C++ draws the bank from the UI layer after the backdrop)
     let ids: Vec<&str> = list
@@ -144,8 +144,8 @@ fn the_board_draws_the_level_backdrop() {
 #[test]
 fn a_scene_with_no_pak_draws_only_flat_fills_and_does_not_panic() {
     let mut store = AssetStore::empty();
-    let session = AppSession::new(None, false, false);
-    let list = render::build_frame(&session, &mut store, canvas());
+    let mut session = AppSession::new(None, false, false);
+    let list = render::build_frame(&mut session, &mut store, canvas());
 
     // ref: TitleScreen.cpp:89-101 -- before the first paint the screen is a
     // black fill, which needs no asset at all, so a pak-less build still draws

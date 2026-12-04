@@ -424,7 +424,7 @@ impl ApplicationHandler for App {
                     .map(|state| (state.config.width, state.config.height))
                     .unwrap_or((CANVAS_W as u32, CANVAS_H as u32));
                 let canvas = pvz_render::Canvas::new(surface_w, surface_h);
-                let list = pvz_app::render::build_frame(&self.scene, &mut self.assets, canvas);
+                let list = pvz_app::render::build_frame(&mut self.scene, &mut self.assets, canvas);
                 let clear = clear_color_for(self.scene.scene);
                 if std::env::var_os("PVZ_TRACE_FRAMES").is_some() && self.frame_counter % 30 == 1 {
                     tracing::debug!(
@@ -432,6 +432,7 @@ impl ApplicationHandler for App {
                         scene = ?self.scene.scene,
                         title_state = ?self.scene.title.title_state,
                         quads = list.quad_count(),
+                        batches = list.batches.len(),
                         "frame"
                     );
                 }
@@ -442,6 +443,18 @@ impl ApplicationHandler for App {
                 let frame = match state.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f) => f,
                     wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                    // ref: the C++ re-creates the swapchain on
+                    // DXGI_ERROR_STATUS_OCCLUDED/out-of-date; the port
+                    // reconfigures and asks for the next frame -- without the
+                    // request the loop stops drawing after a resize/move
+                    // (observed: frames freeze on the first TOPMOST resize)
+                    wgpu::CurrentSurfaceTexture::Outdated => {
+                        state.surface.configure(&state.device, &state.config);
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
                     _ => {
                         state.surface.configure(&state.device, &state.config);
                         return;
@@ -498,6 +511,15 @@ impl ApplicationHandler for App {
                 }
                 state.queue.submit([enc.finish()]);
                 state.queue.present(frame);
+
+                // the next frame is chained from here, not only from
+                // about_to_wait: after a surface reconfigure (resize/move/
+                // TOPMOST) winit can drop the pending redraw and the loop would
+                // freeze on the last frame -- the C++ runs its own continuous
+                // UpdateFrames loop, the port chains the equivalent here
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
             _ => {}
         }

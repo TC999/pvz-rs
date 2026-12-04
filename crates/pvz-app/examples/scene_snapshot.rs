@@ -50,7 +50,7 @@ fn main() {
     }
 
     let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
-    let list = pvz_app::render::build_frame(&session, &mut store, canvas);
+    let list = pvz_app::render::build_frame(&mut session, &mut store, canvas);
 
     let mut pixels = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
     // the same backdrop the window clears to

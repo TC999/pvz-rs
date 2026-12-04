@@ -93,7 +93,7 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
 /// Textures the scene names are decoded on the spot (the store caches them), so
 /// the first frame after a scene change may miss images and the next one is
 /// complete -- the same lazy behaviour the C++ has.
-pub fn build_frame(session: &AppSession, store: &mut AssetStore, canvas: Canvas) -> RenderList {
+pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Canvas) -> RenderList {
     // 1. decode whatever this scene draws. This has to happen before the sprite
     //    table is copied: a decoded image is what gives its sprite its pixel
     //    size, and a zero-sized sprite would emit a degenerate quad.
@@ -112,6 +112,18 @@ pub fn build_frame(session: &AppSession, store: &mut AssetStore, canvas: Canvas)
     // the screens that draw text need their glyph atlas decoded too
     if matches!(session.scene, Scene::Title) {
         store.ensure_font_decoded(pvz_ui::title::FONT_START_BUTTON);
+        // ref: TitleScreen.cpp:196 -- the C++ reads IMAGE_*->mWidth/mHeight
+        // straight off the loaded images; the port hands the decoded sizes to
+        // the screen once the loader bar art is in
+        let size_of =
+            |id: &str| store.size_of(id).map(|(w, h)| (w as i32, h as i32)).unwrap_or((0, 0));
+        session.title.set_image_sizes(
+            size_of(pvz_ui::title::IMAGE_POPCAP_LOGO),
+            size_of(pvz_ui::title::IMAGE_PARTNER_LOGO),
+            size_of(pvz_ui::title::IMAGE_PVZ_LOGO),
+            size_of(pvz_ui::title::IMAGE_LOADBAR_GRASS),
+            size_of(pvz_ui::title::IMAGE_REANIM_SODROLLCAP),
+        );
     }
 
     // a scene that draws a reanimation must load it (and so register its image
