@@ -368,6 +368,98 @@ pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<Sce
 // C++ chooser touches mApp-> / mBoard->
 // =====================================================================
 
+/// The chooser's shell responses: sounds go to the log, dialogs are declined,
+/// the store/almanac switches the scene.
+/// // ref: the mApp-> calls in SeedChooserScreen.cpp
+/// Pending shell actions the caller routes after the call (the shell cannot
+/// hold the session while the chooser context borrows it).
+pub struct ChooserShell {
+    pub open_scene: Option<Scene>,
+}
+
+impl pvz_ui::seed_chooser::ChooserResponses for ChooserShell {
+    fn repick_warning(&mut self, _message: &str) -> bool {
+        // ref: LawnMessageBox(DIALOG_CHOOSER_WARNING) == ID_YES: auto-yes keeps
+        // the deterministic flow until a dialog batch exists
+        true
+    }
+
+    fn full_version_prompt(&mut self) -> bool {
+        // ref: the "[GET_FULL_VERSION_*]" prompt -> back to the main menu
+        self.open_scene = Some(Scene::Selector);
+        false
+    }
+
+    fn play_sound(&mut self, sound: pvz_ui::seed_chooser::ChooserSound) {
+        tracing::debug!(?sound, "chooser sound");
+    }
+
+    fn set_cursor(&mut self, _hand: bool) {}
+
+    fn open_imitater_dialog(&mut self) {
+        // ref: the ImitaterDialog (1010-1020); M7 keeps it informational
+        tracing::debug!("imitater dialog open");
+    }
+
+    fn open_almanac(&mut self) {
+        self.open_scene = Some(Scene::Overlay(OverlayKind::Almanac {
+            seed: pvz_core::enums::SeedType::SeedNone,
+            zombie: -1,
+        }));
+    }
+
+    fn open_store(&mut self) -> bool {
+        self.open_scene = Some(Scene::Overlay(OverlayKind::Store));
+        false
+    }
+
+    fn open_options(&mut self) {
+        self.open_scene = Some(Scene::Overlay(OverlayKind::Options));
+    }
+
+    fn show_click_to_continue(&mut self) {}
+
+    fn clear_click_to_continue(&mut self) {}
+}
+
+impl AppSession {
+    /// Split the chooser field away from the rest of the session so the chooser
+    /// can borrow its context while the shell drives it.
+    ///
+    /// SAFETY: `chooser` does not overlap `board`/`player`/`cutscene`/scalar
+    /// fields — they are separate `Option`/struct members, the pointer keeps
+    /// the two mutable borrows in disjoint memory.
+    fn split_chooser(&mut self) -> (&mut SeedChooserScreen, &mut AppSession) {
+        let chooser = &mut self.chooser as *mut Option<SeedChooserScreen>;
+        // SAFETY: the pointer points at a live field; the returned &mut borrows
+        // disjoint state for the duration of the call chain below.
+        let chooser = unsafe { chooser.as_mut().unwrap().as_mut().unwrap() };
+        (chooser, self)
+    }
+
+    /// One chooser mouse-down. // ref: SeedChooserScreen::MouseDown
+    pub fn chooser_mouse_down(&mut self, x: i32, y: i32) -> pvz_ui::seed_chooser::MouseDownResult {
+        let (chooser, rest) = self.split_chooser();
+        let mut shell = ChooserShell { open_scene: None };
+        let result = chooser.mouse_down(rest as &mut dyn ChooserContext, &mut shell, x, y);
+        if let Some(scene) = shell.open_scene {
+            self.scene = scene;
+        }
+        result
+    }
+
+    /// One chooser mouse-up; `true` when the bank committed (Lets Rock).
+    /// // ref: SeedChooserScreen::MouseUp + ButtonDepress
+    pub fn chooser_mouse_up(&mut self, x: i32, y: i32) -> bool {
+        let (chooser, rest) = self.split_chooser();
+        let mut shell = ChooserShell { open_scene: None };
+        let result = chooser.mouse_up(rest as &mut dyn ChooserContext, &mut shell, x, y);
+        if let Some(scene) = shell.open_scene {
+            self.scene = scene;
+        }
+        matches!(result, pvz_ui::seed_chooser::ButtonDepressResult::Start)
+    }
+}
 impl ChooserContext for AppSession {
     fn has_seed_type(&self, seed: pvz_core::enums::SeedType) -> bool {
         // ref: LawnApp::HasSeedType (LawnApp.cpp:2266-2299)

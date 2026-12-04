@@ -1357,15 +1357,17 @@ impl SeedChooserScreen {
         responses: &mut dyn ChooserResponses,
         x: i32,
         y: i32,
-    ) {
+    ) -> ButtonDepressResult {
         if self.menu_button.is_mouse_over_at(x, y) {
-            self.button_depress(ctx, responses, ChooserButtonId::Menu);
+            self.button_depress(ctx, responses, ChooserButtonId::Menu)
         } else if self.start_button.is_mouse_over_at(x, y) {
-            self.button_depress(ctx, responses, ChooserButtonId::Start);
+            self.button_depress(ctx, responses, ChooserButtonId::Start)
         } else if self.almanac_button.is_mouse_over_at(x, y) {
-            self.button_depress(ctx, responses, ChooserButtonId::Almanac);
+            self.button_depress(ctx, responses, ChooserButtonId::Almanac)
         } else if self.store_button.is_mouse_over_at(x, y) {
-            self.button_depress(ctx, responses, ChooserButtonId::Store);
+            self.button_depress(ctx, responses, ChooserButtonId::Store)
+        } else {
+            ButtonDepressResult::Ignored
         }
     }
 

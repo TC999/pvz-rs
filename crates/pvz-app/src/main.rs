@@ -56,6 +56,8 @@ struct App {
     demo_player: Option<pvz_core::demo::DemoPlayer>,
     /// the scene observed on the previous tick, for one-shot change logging
     last_scene: Option<pvz_app::scene::Scene>,
+    /// the last cursor position in window pixels (CanvasMoved feeds it)
+    last_mouse: (f64, f64),
 }
 
 impl App {
@@ -95,6 +97,7 @@ impl App {
             demo_mode,
             demo_player: None,
             last_scene: None,
+            last_mouse: (0.0, 0.0),
         })
     }
 
@@ -244,6 +247,19 @@ impl App {
         }
     }
 
+    /// The last cursor position mapped into the 800x600 game canvas.
+    fn canvas_mouse(&self) -> (i32, i32) {
+        let Some(state) = self.window_state.as_ref() else {
+            return (0, 0);
+        };
+        let scale_x = state.config.width as f64 / pvz_render::Canvas::GAME_WIDTH as f64;
+        let scale_y = state.config.height as f64 / pvz_render::Canvas::GAME_HEIGHT as f64;
+        (
+            (self.last_mouse.0 / scale_x.max(1.0)) as i32,
+            (self.last_mouse.1 / scale_y.max(1.0)) as i32,
+        )
+    }
+
     /// The click the title/selector/chooser routing understands.
     /// ref: the window_event MouseInput arm
     fn scene_click(&mut self) {
@@ -360,9 +376,13 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 tracing::debug!(scene = ?self.scene.scene, "mouse press");
+                let (mx, my) = self.canvas_mouse();
                 // ref: the scene click routing (rewritten) -- the title's start
                 // button and the selector's adventure door advance the flow
                 match self.scene.scene {
+                    pvz_app::scene::Scene::SeedChoosing => {
+                        self.scene.chooser_mouse_down(mx, my);
+                    }
                     pvz_app::scene::Scene::Title => {
                         if let pvz_ui::title::TitleAction::Start = self.scene.title.click() {
                             pvz_app::scene::apply_exit(
@@ -383,17 +403,28 @@ impl ApplicationHandler for App {
                             );
                         }
                     }
-                    pvz_app::scene::Scene::SeedChoosing => {
-                        // ref: SeedChooserScreen::ButtonDepress(Start) -- the
-                        // placeholder commits an empty bank; the chooser UI
-                        // batch replaces this
+                    _ => {}
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.last_mouse = (position.x, position.y);
+            }
+            WindowEvent::MouseInput {
+                button: winit::event::MouseButton::Left,
+                state: winit::event::ElementState::Released,
+                ..
+            } => {
+                let (mx, my) = self.canvas_mouse();
+                if self.scene.scene == pvz_app::scene::Scene::SeedChoosing {
+                    if self.scene.chooser_mouse_up(mx, my) {
+                        // ref: ButtonDepress(Start) -> the bank committed;
+                        // CutScene::EndSeedChooser + StartPlaying follow
                         pvz_app::scene::apply_exit(
                             &mut self.scene,
                             pvz_app::scene::SceneExit::SeedsChosen,
                             &mut Vec::new(),
                         );
                     }
-                    _ => {}
                 }
             }
             WindowEvent::Resized(size) => {
