@@ -54,7 +54,7 @@ fn main() {
 
 
 
-    }
+
     let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
     let list = pvz_app::render::build_frame(&mut session, &mut store, canvas);
 
@@ -132,6 +132,12 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 session,
                 pvz_ui::store::StoreIntro::None,
             ));
+        }
+        "options" => {
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+        }
+        "zen" => {
+            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::ZenGarden);
         }
         "almanac" => {
             session.pre_new_game();

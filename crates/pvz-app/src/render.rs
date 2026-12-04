@@ -253,9 +253,31 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 draw_store_over(session, store, &mut list, canvas);
             }
         }
-        Scene::Overlay(_) => {
-            // options / zen garden overlays land with their batches
+        Scene::Overlay(OverlayKind::Options) => {
+            // ref: NewOptionsDialog::Draw -- the fullscreen options dialog;
+            // the selector opens the tall variant (DoNewOptions(true))
+            store.ensure_resolved(pvz_ui::options_draw::IMAGE_OPTIONS_MENUBACK);
+            store.ensure_font_decoded(pvz_ui::options_draw::FONT_DWARVENTODCRAFT18);
+            let sprite_of = |id: &str| store.sprite_of(id);
+            let sizes = |id: &str| store.size_of(id);
+            let fonts = |id: &str| store.font(id);
+            let mut rc = pvz_render::RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
+            let layout = pvz_ui::options_draw::OptionsLayout::new(true);
+            pvz_ui::options_draw::draw_options(
+                &mut rc,
+                &layout,
+                session.settings.music_volume / 100.0,
+                session.settings.sfx_volume / 65.0 / 100.0,
+                true,
+                session.settings.is_windowed,
+            );
         }
+        Scene::Overlay(OverlayKind::ZenGarden) => {
+            // ref: Board::DrawBackdrop + DrawZenButtons -- the zen garden runs
+            // as a board scene; the port paints the backdrop + toolbar
+            draw_zen_garden(store, &mut list, canvas);
+        }
+
     }
     list
 }
@@ -469,6 +491,30 @@ fn draw_selector(
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
     }
+}
+
+/// The zen garden's backdrop + toolbar.
+fn draw_zen_garden(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    for id in [
+        pvz_ui::zen_draw::IMAGE_BACKGROUND_MUSHROOMGARDEN,
+        pvz_ui::zen_draw::IMAGE_BACKGROUND_GREENHOUSE,
+        pvz_ui::zen_draw::IMAGE_AQUARIUM1,
+    ] {
+        store.ensure_resolved(id);
+    }
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    pvz_ui::zen_draw::draw_zen_backdrop(
+        &mut rc,
+        pvz_ui::zen_draw::ZenScene::MushroomGarden,
+    );
+    pvz_ui::zen_draw::draw_zen_toolbar(&mut rc);
 }
 
 /// The store drawn through the render canvas bridge.

@@ -89,6 +89,8 @@ pub struct AppSession {
     pub almanac: Option<pvz_ui::almanac::AlmanacDialog>,
     /// the store screen (built when the selector's store door opens)
     pub store: Option<pvz_ui::store::StoreScreen>,
+    /// the persisted settings (the options dialog reads/writes these)
+    pub settings: pvz_core::settings::Settings,
     /// the running cutscene (None until LevelIntro)
     pub cutscene: Option<Cutscene>,
     /// the current scene
@@ -130,6 +132,7 @@ impl AppSession {
         chooser: None,
         almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
         store: None,
+        settings: pvz_core::settings::Settings::new(crate::paths::DEFAULT_REGISTRY_KEY),
             cutscene: None,
             scene: Scene::Title,
             game_mode: GameMode::GamemodeAdventure,
