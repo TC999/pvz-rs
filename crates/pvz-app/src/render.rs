@@ -193,25 +193,36 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // ids) before the sprite table is copied below
     if session.scene == Scene::Selector {
         // ref: GameSelector.cpp:295 -- the backdrop plays its open animation once
-        // and holds the last frame, so the doors are in place
-        let sign_ready = store
-            .reanim_mut_with(
+        // and holds the last frame, so the doors are in place. A first load
+        // starts `anim_open`; an already-loaded backdrop keeps playing.
+        let mut just_loaded = false;
+        if store.reanim_get_mut(SELECTOR_REANIM).is_none() {
+            store.reanim_mut_with(
                 SELECTOR_REANIM,
                 pvz_ui::selector::SELECTOR_OPEN_ANIM,
                 pvz_reanim::ReanimLoopType::PlayOnceAndHold,
                 30.0,
-            )
-            .map(|reanim| reanim.loop_count > 0)
-            .unwrap_or(false);
+            );
+            just_loaded = true;
+        }
         // ref: 846 -- once the doors have landed the signs slide in with
         // `anim_sign`; without it woodsign1/2/3 never become visible
-        if sign_ready {
-            store.reanim_mut_with(
-                SELECTOR_REANIM,
-                pvz_ui::selector::SELECTOR_SIGN_ANIM,
-                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-                30.0,
-            );
+        if !just_loaded {
+            let play_signs = store
+                .reanim_get_mut(SELECTOR_REANIM)
+                .map(|reanim| {
+                    reanim.current_layer() == Some(pvz_ui::selector::SELECTOR_OPEN_ANIM)
+                        && reanim.loop_count > 0
+                })
+                .unwrap_or(false);
+            if play_signs {
+                store.reanim_mut_with(
+                    SELECTOR_REANIM,
+                    pvz_ui::selector::SELECTOR_SIGN_ANIM,
+                    pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                    30.0,
+                );
+            }
         }
     }
 
@@ -343,7 +354,7 @@ fn draw_selector(
     // Collected up front so the reanimation borrow is released before the
     // store is read again. // ref: 558-562 / 585
     let (right, sign_overlay) = {
-        let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) else {
+        let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) else {
             return;
         };
         let transform_of = |name: &str| {
@@ -362,7 +373,7 @@ fn draw_selector(
     // ref: 932-933 -- the wood-sign hover swaps in the pressed art through a
     // track image override, so it has to be set before the draw commands are
     // collected
-    if let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) {
+    if let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) {
         for sign in pvz_ui::selector::WoodSign::ALL {
             let override_image = session.wood_sign_override(sign);
             if let Some(index) = reanim.find_track_index(sign.track()) {
@@ -375,7 +386,7 @@ fn draw_selector(
 
     // ref: 551 -- DrawRenderGroup(g, 1) before the normal group
     let (background, foreground) = {
-        let Some(reanim) = store.reanim_mut(SELECTOR_REANIM) else {
+        let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) else {
             return;
         };
         (
@@ -974,7 +985,7 @@ fn draw_board_entities(
         };
         // the borrow of the reanimation ends before the sprite table is read
         let commands = {
-            let Some(reanim) = store.reanim_mut(path) else {
+            let Some(reanim) = store.reanim_get_mut(path) else {
                 continue;
             };
             // ref: the C++ sets the position through the overlay matrix on the

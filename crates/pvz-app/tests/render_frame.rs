@@ -83,6 +83,52 @@ fn the_title_screen_draws_its_backdrop_logo_bar_and_label() {
 }
 
 #[test]
+fn the_selector_signs_slide_in_and_swap_on_hover() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+
+    // ref: GameSelector.cpp:295 + 846 -- anim_open lands, then anim_sign
+    let mut saw_sign = false;
+    for _ in 0..200 {
+        let _ = render::build_frame(&mut session, &mut store, canvas());
+        if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
+            reanim.update();
+            if reanim.current_layer() == Some(pvz_ui::selector::SELECTOR_SIGN_ANIM) {
+                saw_sign = true;
+            }
+        }
+    }
+    assert!(saw_sign, "the signs must slide in after the backdrop opens");
+
+    // with the signs held, both are painted
+    let plain2 = store.sprite_of("IMAGE_REANIM_SELECTORSCREEN_WOODSIGN2");
+    let plain3 = store.sprite_of("IMAGE_REANIM_SELECTORSCREEN_WOODSIGN3");
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let used: Vec<u32> = list.batches.iter().filter_map(|b| b.sprite).collect();
+    assert!(used.contains(&plain2.expect("woodsign2 art")));
+    assert!(used.contains(&plain3.expect("woodsign3 art")));
+
+    // ref: 932-933 -- hovering swaps in the pressed art
+    let press2 = store.sprite_of("IMAGE_REANIM_SELECTORSCREEN_WOODSIGN2_PRESS");
+    session.selector_hover = Some(pvz_ui::selector::SelectorButton::ChangeUser);
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let used: Vec<u32> = list.batches.iter().filter_map(|b| b.sprite).collect();
+    assert!(used.contains(&press2.expect("pressed sign art")));
+    assert!(!used.contains(&plain2.unwrap()), "the plain art is replaced");
+
+    let press3 = store.sprite_of("IMAGE_REANIM_SELECTORSCREEN_WOODSIGN3_PRESS");
+    session.selector_hover = Some(pvz_ui::selector::SelectorButton::Zombatar);
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let used: Vec<u32> = list.batches.iter().filter_map(|b| b.sprite).collect();
+    assert!(used.contains(&press3.expect("pressed zombatar art")));
+    assert!(!used.contains(&plain3.unwrap()), "the plain art is replaced");
+}
+
+#[test]
 fn the_selector_draws_the_backdrop_animation_in_two_render_groups() {
     let Some(pak) = pak() else {
         return;

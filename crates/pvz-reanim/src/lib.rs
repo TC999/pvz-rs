@@ -111,6 +111,12 @@ pub struct Reanimation {
     pub enable_extra_overlay_draw: bool,
     /// Pixel filter applied to every track image. // ref: mFilterEffect
     pub filter_effect: pvz_asset::filter::FilterEffect,
+    /// The layer the current animation was started from.
+    ///
+    /// The C++ has no such field — it re-plays whatever `PlayReanim` names. The
+    /// port keeps it so a caller can ask "is this animation already running?"
+    /// and avoid restarting it every frame.
+    pub current_layer: Option<String>,
 }
 
 /// 3x3 row-major matrix. // ref: SexyMatrix3 layout (m00..m22)
@@ -227,6 +233,7 @@ impl Reanimation {
             extra_overlay_color: [1.0, 1.0, 1.0, 1.0],
             enable_extra_overlay_draw: false,
             filter_effect: pvz_asset::filter::FilterEffect::None,
+            current_layer: None,
         }
     }
 
@@ -446,6 +453,7 @@ impl Reanimation {
 
     /// ref: SetFramesForLayer (Reanimator.cpp:1061-1069)
     pub fn set_frames_for_layer(&mut self, track_name: &str) {
+        self.current_layer = Some(track_name.to_string());
         if self.anim_rate >= 0.0 {
             self.anim_time = 0.0;
         } else {
@@ -455,6 +463,11 @@ impl Reanimation {
         let (s, c) = self.frames_for_layer(track_name);
         self.frame_start = s;
         self.frame_count = c;
+    }
+
+    /// The layer the current animation was started from, if any.
+    pub fn current_layer(&self) -> Option<&str> {
+        self.current_layer.as_deref()
     }
 
     /// ref: PlayReanim (Reanimator.cpp:1308-1318)

@@ -55,6 +55,8 @@ pub struct AssetStore {
     font_images: HashMap<String, String>,
     /// parsed reanimations, keyed by their pak path
     reanims: HashMap<String, pvz_reanim::Reanimation>,
+    /// the parsed definitions, shared by every instance spawned from a path
+    reanim_defs: HashMap<String, pvz_asset::reanim::ReanimDefinition>,
     /// named reanimation instances (clouds / leaves / flowers): the C++ spawns
     /// several live reanimations from one definition
     /// // ref: GameSelector::GameSelector 305-336
@@ -77,6 +79,7 @@ impl AssetStore {
             alpha_only: HashMap::new(),
             font_images: HashMap::new(),
             reanims: HashMap::new(),
+            reanim_defs: HashMap::new(),
             reanim_instances: HashMap::new(),
         }
     }
@@ -365,6 +368,11 @@ impl AssetStore {
     /// Its image ids are resolved through the definition search paths when the
     /// animation is first asked for, so the caller does not have to know them.
     pub fn reanim_mut(&mut self, path: &str) -> Option<&mut pvz_reanim::Reanimation> {
+        // an already-loaded reanimation keeps whatever animation it is playing;
+        // only a first load has to pick a default
+        if self.reanims.contains_key(path) {
+            return self.reanims.get_mut(path);
+        }
         self.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0)
     }
 
@@ -382,9 +390,21 @@ impl AssetStore {
     ) -> Option<&mut pvz_reanim::Reanimation> {
         let key = format!("{}#{}", path, tag);
         if !self.reanim_instances.contains_key(&key) {
-            // seed (or fetch) the shared definition and copy its current state
-            let seed = self.reanim_mut_with(path, anim, loop_type, rate)?.clone();
-            let mut inst = seed;
+            // Build the instance from the shared *definition*, never from the
+            // live backdrop: the C++ spawns a fresh `Reanimation` per cloud /
+            // leaf / flower, and cloning the backdrop would drag its current
+            // animation along (the port used to reset the selector's
+            // `anim_open` to a cloud animation that way).
+            let def = match self.reanim_defs.get(path) {
+                Some(def) => def.clone(),
+                None => {
+                    let bytes = self.pak.as_ref()?.read(path)?;
+                    let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes).ok()?;
+                    self.reanim_defs.insert(path.to_string(), def.clone());
+                    def
+                }
+            };
+            let mut inst = pvz_reanim::Reanimation::new(def);
             inst.play_reanim(anim, loop_type, 0, rate);
             // register the instance's image ids so the sprite table resolves them
             let ids: Vec<String> = inst
@@ -449,6 +469,15 @@ impl AssetStore {
         out
     }
 
+    /// Fetch a loaded reanimation without touching which animation it plays.
+    ///
+    /// The draw paths use this: reading the reanimation to collect its commands
+    /// must not restart its animation. Loading still happens through
+    /// [`Self::reanim_mut_with`].
+    pub fn reanim_get_mut(&mut self, path: &str) -> Option<&mut pvz_reanim::Reanimation> {
+        self.reanims.get_mut(path)
+    }
+
     /// Load (or fetch) a reanimation and start one named animation.
     ///
     /// ref: `Reanimation::PlayReanim` -- the caller picks the animation track and
@@ -461,24 +490,31 @@ impl AssetStore {
         loop_type: pvz_reanim::ReanimLoopType,
         rate: f32,
     ) -> Option<&mut pvz_reanim::Reanimation> {
-        if !self.reanims.contains_key(path) {
-            let pak = self.pak.as_ref()?;
-            let bytes = pak.read(path)?;
-            let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes).ok()?;
-            let mut reanim = pvz_reanim::Reanimation::new(def);
-            reanim.play_reanim(anim, loop_type, 0, rate);
-            // resolve every image the animation names
-            let ids: Vec<String> = reanim
-                .definition
-                .tracks
-                .iter()
-                .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
-                .collect();
-            for id in ids {
-                self.ensure_resolved(&id);
+        if self.reanims.contains_key(path) {
+            let reanim = self.reanims.get_mut(path)?;
+            // ref: PlayReanim -- switching to a *different* animation has to
+            // restart it. Re-playing the one already running would reset its
+            // progress every frame, so it is left alone.
+            if reanim.current_layer() != Some(anim) {
+                reanim.play_reanim(anim, loop_type, 0, rate);
             }
-            self.reanims.insert(path.to_string(), reanim);
+            return self.reanims.get_mut(path);
         }
+        // first load: parse, resolve the art it names, then store it
+        let bytes = self.pak.as_ref()?.read(path)?;
+        let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes).ok()?;
+        let mut reanim = pvz_reanim::Reanimation::new(def);
+        reanim.play_reanim(anim, loop_type, 0, rate);
+        let ids: Vec<String> = reanim
+            .definition
+            .tracks
+            .iter()
+            .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+            .collect();
+        for id in ids {
+            self.ensure_resolved(&id);
+        }
+        self.reanims.insert(path.to_string(), reanim);
         self.reanims.get_mut(path)
     }
 
