@@ -21,6 +21,7 @@ use pvz_core::board::Board;
 use pvz_core::cutscene::{compute_durations, Cutscene, IntroFacts};
 use pvz_core::enums::{GameMode, SeedType};
 use pvz_core::save::player::PlayerInfo;
+use pvz_ui::seed_chooser::{ChooserContext, SeedChooserScreen};
 use pvz_ui::selector::{AppFacts, SelectorButton, SelectorState};
 use pvz_ui::title::TitleScreen;
 
@@ -82,6 +83,8 @@ pub struct AppSession {
     pub selector: SelectorState,
     /// the board for the current level (None until adventure starts)
     pub board: Option<Board>,
+    /// the seed chooser (built when the cutscene reaches SeedChoosing)
+    pub chooser: Option<SeedChooserScreen>,
     /// the running cutscene (None until LevelIntro)
     pub cutscene: Option<Cutscene>,
     /// the current scene
@@ -120,6 +123,7 @@ impl AppSession {
             title: TitleScreen::new(pvz_core::rect::Rect::new(0, 0, 800, 600), false),
             selector,
             board: None,
+        chooser: None,
             cutscene: None,
             scene: Scene::Title,
             game_mode: GameMode::GamemodeAdventure,
@@ -208,6 +212,8 @@ use pvz_core::enums::BackgroundType;
 /// come back in the list.
 pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<SceneEvent>) {
     session.scene_age += 1;
+    // set inside the match: the chooser builds after the cutscene borrow ends
+    let mut pending_chooser = false;
     match session.scene {
         Scene::Title => {
             // ref: TitleScreen::Update -- the logo sequence + loading bar
@@ -240,7 +246,10 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             let upsell = false;
             cutscene.update(board, finished, in_shovel, upsell, &mut Vec::new());
             if cutscene.seed_choosing {
-                session.scene = Scene::SeedChoosing;
+                if session.scene != Scene::SeedChoosing {
+                    pending_chooser = true;
+                    session.scene = Scene::SeedChoosing;
+                }
             } else if session.scene == Scene::SeedChoosing {
                 session.scene = Scene::LevelIntro;
             }
@@ -264,6 +273,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
         Scene::Overlay(_) => {
             // overlays tick their own shells
         }
+    }
+    if pending_chooser && session.chooser.is_none() {
+        // ref: CutScene::Update -- the chooser builds the first time
+        // mSeedChoosing goes up
+        session.chooser = Some(SeedChooserScreen::new(session));
     }
 }
 
@@ -347,4 +361,221 @@ pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<Sce
         return true;
     }
     true
+}
+
+// =====================================================================
+// The chooser context: reads the board / player / cutscene the way the
+// C++ chooser touches mApp-> / mBoard->
+// =====================================================================
+
+impl ChooserContext for AppSession {
+    fn has_seed_type(&self, seed: pvz_core::enums::SeedType) -> bool {
+        // ref: LawnApp::HasSeedType (LawnApp.cpp:2266-2299)
+        if self.trial_locked && (seed as i32) >= pvz_core::enums::SeedType::SeedJalapeno as i32 {
+            return false;
+        }
+        let purchases = self
+            .player
+            .as_ref()
+            .map(|p| p.purchases)
+            .unwrap_or([0; pvz_core::save::player::PURCHASE_COUNT]);
+        use pvz_core::enums::SeedType;
+        match seed {
+            SeedType::SeedGatlingpea => purchases[0] > 0,
+            SeedType::SeedTwinsunflower => purchases[1] > 0,
+            SeedType::SeedGloomshroom => purchases[2] > 0,
+            SeedType::SeedCattail => purchases[3] > 0,
+            SeedType::SeedWintermelon => purchases[4] > 0,
+            SeedType::SeedGoldMagnet => purchases[5] > 0,
+            SeedType::SeedSpikerock => purchases[6] > 0,
+            SeedType::SeedCobcannon => purchases[7] > 0,
+            SeedType::SeedImitater => purchases[8] > 0,
+            _ => (seed as i32) < self.seeds_available(),
+        }
+    }
+
+    fn seeds_available(&self) -> i32 {
+        pvz_core::board::Board::seeds_available(self.level(), self.has_finished_adventure())
+    }
+
+    fn num_packets(&self) -> i32 {
+        let packet_upgrades = self.purchase(6) as i32;
+        self.board
+            .as_ref()
+            .map(|b| b.num_seeds_in_bank(packet_upgrades, self.seeds_available()))
+            .unwrap_or(6)
+    }
+
+    fn packet_position_x(&self, index: i32) -> i32 {
+        pvz_core::seed_bank::SeedBank::packet_position_x(
+            index,
+            self.num_packets(),
+            false,
+            self.board
+                .as_ref()
+                .map(|b| b.has_conveyor_belt_seed_bank())
+                .unwrap_or(false),
+        )
+    }
+
+    fn bank_origin(&self) -> (i32, i32) {
+        pvz_core::seed_bank::SeedBank::rest_position()
+    }
+
+    fn screen_origin(&self) -> (i32, i32) {
+        (0, self.chooser.as_ref().map(|c| c.y).unwrap_or(0))
+    }
+
+    fn seed_not_recommended_for_level(&self, seed: pvz_core::enums::SeedType) -> u32 {
+        self.board
+            .as_ref()
+            .map(|b| b.seed_not_recommended_for_level(seed))
+            .unwrap_or(0)
+    }
+
+    fn zombie_allowed(&self, zombie: pvz_core::enums::ZombieType) -> bool {
+        self.board
+            .as_ref()
+            .map(|b| b.zombie_allowed(zombie))
+            .unwrap_or(false)
+    }
+
+    fn stage_has_fog(&self) -> bool {
+        self.board.as_ref().map(|b| b.stage_has_fog()).unwrap_or(false)
+    }
+
+    fn stage_has_roof(&self) -> bool {
+        self.board
+            .as_ref()
+            .map(|b| b.stage.has_roof())
+            .unwrap_or(false)
+    }
+
+    fn stage_has_pool(&self) -> bool {
+        self.board
+            .as_ref()
+            .map(|b| b.stage.has_pool())
+            .unwrap_or(false)
+    }
+
+    fn level(&self) -> i32 {
+        self.board.as_ref().map(|b| b.base.level).unwrap_or(1)
+    }
+
+    fn level_rand_seed(&self) -> i32 {
+        // ref: Board::GetLevelRandSeed (Board.cpp:770-782) -- level + mode seed
+        let level = self.level();
+        level * 32 + self.game_mode as i32
+    }
+
+    fn num_waves(&self) -> i32 {
+        self.board.as_ref().map(|b| b.base.num_waves).unwrap_or(0)
+    }
+
+    fn zombie_in_wave(&self, wave: i32, index: i32) -> Option<pvz_core::enums::ZombieType> {
+        // board.zombie_in_wave returns the raw u32 (0 encodes invalid)
+        self.board.as_ref().and_then(|b| {
+            let raw = b.zombie_in_wave(wave, index);
+            if raw == 0 || raw == u32::MAX {
+                None
+            } else {
+                pvz_core::enums::ZombieType::try_from(raw as i32).ok()
+            }
+        })
+    }
+
+    fn fly_protection_planted(&self) -> bool {
+        // ref: FlyProtectionCurrentlyPlanted (SeedChooserScreen.cpp:584-596);
+        // no live plant entities in the save-layer board yet, so false
+        false
+    }
+
+    fn is_survival_repick(&self) -> bool {
+        // ref: CutScene::IsSurvivalRepick (Cutscene.cpp:623-625)
+        pvz_core::cutscene::is_survival_repick(self.is_survival_mode(), 0, false)
+    }
+
+    fn is_seed_choosing(&self) -> bool {
+        self.cutscene
+            .as_ref()
+            .map(|c| c.seed_choosing)
+            .unwrap_or(false)
+    }
+
+    fn purchase(&self, item: usize) -> u32 {
+        self.player
+            .as_ref()
+            .map(|p| p.purchases.get(item).copied().unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    fn has_finished_adventure(&self) -> bool {
+        self.player
+            .as_ref()
+            .map(|p| p.finished_adventure > 0)
+            .unwrap_or(false)
+    }
+
+    fn is_first_time_adventure_mode(&self) -> bool {
+        !self.has_finished_adventure()
+    }
+
+    fn can_show_almanac(&self) -> bool {
+        true
+    }
+
+    fn can_show_store(&self) -> bool {
+        true
+    }
+
+    fn cheat_keys(&self) -> bool {
+        self.cheat_keys
+    }
+
+    fn app_width(&self) -> i32 {
+        800
+    }
+
+    fn packet_info(&self, _index: i32) -> Option<(pvz_core::enums::SeedType, bool, i32)> {
+        None
+    }
+
+    fn rand_below(&mut self, _bound: i32) -> i32 {
+        // the app RNG rides the replay stream; the board rng lands in M3's
+        // entity batch, 0 keeps the chooser deterministic until then
+        0
+    }
+
+    fn game_mode(&self) -> pvz_core::enums::GameMode {
+        self.game_mode
+    }
+
+    fn is_adventure_mode(&self) -> bool {
+        self.game_mode == pvz_core::enums::GameMode::GamemodeAdventure
+    }
+
+    fn is_trial_stage_locked(&self) -> bool {
+        self.trial_locked
+    }
+
+    fn is_survival_mode(&self) -> bool {
+        self.board
+            .as_ref()
+            .map(|b| b.is_survival_mode())
+            .unwrap_or(false)
+    }
+
+    fn choose_seeds_on_current_level(&self) -> bool {
+        self.board
+            .as_ref()
+            .map(|b| b.choose_seeds_on_current_level(self.has_finished_adventure()))
+            .unwrap_or(false)
+    }
+
+    fn is_before_preloading(&self) -> bool {
+        self.cutscene
+            .as_ref()
+            .map(|c| c.is_before_preloading())
+            .unwrap_or(false)
+    }
 }

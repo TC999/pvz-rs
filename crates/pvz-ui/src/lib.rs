@@ -9,6 +9,7 @@ pub mod draw_packet;
 pub mod seed_bank_draw;
 pub mod event;
 pub mod seed_chooser;
+pub mod seed_chooser_draw;
 pub mod store;
 pub mod selector;
 pub mod title;

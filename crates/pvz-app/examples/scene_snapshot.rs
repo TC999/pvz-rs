@@ -123,6 +123,21 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 board.base.background = BackgroundType::Background1Day;
             }
         }
+        "chooser" => {
+            session.pre_new_game();
+            // hold the cutscene at the seed-choosing point (past preload) and
+            // build the chooser; level 12 so ChooseSeedsOnCurrentLevel is true
+            // (first-time adventure up to level 7 skips the chooser)
+            if let Some(board) = session.board.as_mut() {
+                board.base.level = 12;
+            }
+            if let Some(cutscene) = session.cutscene.as_mut() {
+                cutscene.seed_choosing = true;
+                cutscene.preloaded = true;
+            }
+            session.scene = Scene::SeedChoosing;
+            session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+        }
         other => {
             eprintln!("unknown scene {other:?}; using title");
             apply_scene(session, "title");

@@ -17,6 +17,7 @@
 //! textures the finished list references.
 
 use pvz_core::enums::BackgroundType;
+use pvz_ui::seed_chooser::ChooserContext;
 use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::widget::draw_tree;
 
@@ -75,7 +76,7 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
             ]);
         }
-        Scene::LevelIntro | Scene::SeedChoosing | Scene::Playing => {
+        Scene::LevelIntro | Scene::Playing => {
             ids.extend([
                 "IMAGE_BACKGROUND1",
                 "IMAGE_BACKGROUND2",
@@ -85,6 +86,23 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 "IMAGE_BACKGROUND1UNSODDED",
                 "IMAGE_SOD1ROW",
                 "IMAGE_SOD3ROW",
+            ]);
+        }
+        Scene::SeedChoosing => {
+            ids.extend([
+                "IMAGE_BACKGROUND1",
+                "IMAGE_BACKGROUND2",
+                "IMAGE_BACKGROUND3",
+                "IMAGE_BACKGROUND4",
+                "IMAGE_BACKGROUND5",
+                "IMAGE_BACKGROUND1UNSODDED",
+                "IMAGE_SOD1ROW",
+                "IMAGE_SOD3ROW",
+                pvz_ui::seed_chooser_draw::IMAGE_SEEDCHOOSER_BACKGROUND,
+                pvz_ui::seed_chooser_draw::IMAGE_SEEDCHOOSER_IMITATERADDON,
+                pvz_ui::seed_chooser_draw::IMAGE_SEEDPACKETSILHOUETTE,
+                pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+                pvz_ui::draw_packet::IMAGE_SEEDS,
             ]);
         }
         Scene::Overlay(_) => {}
@@ -114,6 +132,13 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     }
 
     // the screens that draw text need their glyph atlas decoded too
+    if matches!(session.scene, Scene::SeedChoosing) {
+        store.ensure_font_decoded(pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW);
+        store.ensure_font_decoded(pvz_ui::seed_bank_draw::FONT_CONTINUUMBOLD14);
+        store.ensure_resolved("IMAGE_SEEDBANK");
+        store.ensure_resolved(pvz_ui::draw_packet::IMAGE_SEEDS);
+        store.ensure_resolved(pvz_ui::draw_packet::IMAGE_PACKET_PLANTS);
+    }
     if matches!(session.scene, Scene::Title) {
         store.ensure_font_decoded(pvz_ui::title::FONT_START_BUTTON);
         // ref: TitleScreen.cpp:196 -- the C++ reads IMAGE_*->mWidth/mHeight
@@ -160,8 +185,18 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             draw_tree(&session.title, &mut rc, (0, 0));
         }
         Scene::Selector => draw_selector(session, store, &mut list, canvas),
-        Scene::LevelIntro | Scene::SeedChoosing | Scene::Playing => {
+        Scene::LevelIntro | Scene::Playing => {
             draw_board(session, store, &mut list, canvas, background);
+        }
+        Scene::SeedChoosing => {
+            // ref: SeedChooserScreen::Draw -- the chooser band covers the top of
+            // the board backdrop; the C++ draws the board behind it
+            draw_board(session, store, &mut list, canvas, background);
+            if let Some(chooser) = session.chooser.as_ref() {
+                let draws = chooser.collect_draws(session);
+                let has_imitater = ChooserContext::has_seed_type(session, pvz_core::enums::SeedType::SeedImitater);
+                draw_chooser_over(store, &mut list, canvas, chooser, &draws, has_imitater);
+            }
         }
         Scene::Overlay(_) => {
             // an overlay paints over the frozen scene; until those screens are
@@ -380,6 +415,22 @@ fn draw_selector(
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
     }
+}
+
+/// The chooser screen drawn through the render canvas bridge.
+fn draw_chooser_over(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    chooser: &pvz_ui::seed_chooser::SeedChooserScreen,
+    draws: &[pvz_ui::seed_chooser::SeedDraw],
+    has_imitater: bool,
+) {
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    pvz_ui::seed_chooser_draw::draw_seed_chooser(&mut rc, chooser, draws, has_imitater);
 }
 
 /// One whole-image button at a floating position. // ref: g->DrawImageF (563)
