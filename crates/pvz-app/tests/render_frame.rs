@@ -155,6 +155,61 @@ fn the_selector_backdrop_splits_its_render_groups() {
 }
 
 #[test]
+fn a_logic_tick_before_the_first_draw_keeps_the_selector_backdrop() {
+    // Regression: the logic tick advances the selector backdrop, and it must
+    // not be the thing that loads it. `AssetStore::reanim_mut` loads on first
+    // use and picks `anim_idle`, which draws no background at all -- so a
+    // tick that ran before the first draw left the selector without its sky,
+    // hills and lawn.
+    //
+    // The clock runs on real time, so the very first tick can land before the
+    // first frame. The backdrop's animation is the draw path's decision; the
+    // tick only advances what is already playing.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+
+    // The tick runs first, exactly as the app's loop does when the clock
+    // hands out a tick before the first redraw. This is the very call
+    // `App::logic_tick` makes for the selector backdrop.
+    store.advance_selector_backdrop(render::SELECTOR_REANIM);
+    store.update_reanim_instances();
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    // the backdrop plays `anim_open`, not the default `anim_idle`
+    let layer = store
+        .reanim_get_mut(render::SELECTOR_REANIM)
+        .and_then(|reanim| reanim.current_layer().map(str::to_string));
+    assert_eq!(
+        layer.as_deref(),
+        Some(pvz_ui::selector::SELECTOR_OPEN_ANIM),
+        "the draw path owns the choice of animation"
+    );
+
+    // and the four background sheets are on the list
+    let ids: Vec<&str> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
+        .collect();
+    for sheet in [
+        "IMAGE_REANIM_SELECTORSCREEN_BG",
+        "IMAGE_REANIM_SELECTORSCREEN_BG_CENTER",
+        "IMAGE_REANIM_SELECTORSCREEN_BG_LEFT",
+        "IMAGE_REANIM_SELECTORSCREEN_BG_RIGHT",
+    ] {
+        assert!(
+            ids.contains(&sheet),
+            "the backdrop sheet {sheet} is missing"
+        );
+    }
+}
+
+#[test]
 fn the_achievements_pedestal_fits_on_the_canvas() {
     let Some(pak) = pak() else {
         return;

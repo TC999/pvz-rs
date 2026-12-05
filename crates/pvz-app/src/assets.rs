@@ -362,6 +362,23 @@ impl AssetStore {
         any
     }
 
+    /// Advance the selector's backdrop by one logic tick.
+    ///
+    /// ref: GameSelector::Update 898 -- the backdrop reanimation advances
+    /// every tick (the slide-in animation + the held doors).
+    ///
+    /// This deliberately does **not** load the backdrop: `reanim_mut` loads on
+    /// first use and starts `anim_idle`, which draws no background at all --
+    /// the selector would lose its sky, hills and lawn. The draw path owns
+    /// the choice of animation (`anim_open`); the tick only advances what is
+    /// already playing. Loading here would also make the result depend on
+    /// whether a tick happened to land before the first draw.
+    pub fn advance_selector_backdrop(&mut self, path: &str) {
+        if let Some(reanim) = self.reanims.get_mut(path) {
+            reanim.update();
+        }
+    }
+
     /// Load (or fetch) a reanimation by pak path.
     ///
     /// ref: DefinitionLoadXML -- a reanimation is parsed once and then shared.

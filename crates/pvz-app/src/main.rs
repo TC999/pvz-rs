@@ -188,10 +188,15 @@ impl App {
         self.assets.update_reanim_instances();
         // ref: GameSelector::Update 898 -- the backdrop reanimation advances
         // every tick (the slide-in animation + the held doors)
+        //
+        // The advance goes through `advance_selector_backdrop`, which never
+        // loads the backdrop: loading it here would start `anim_idle`, which
+        // draws no background, and the selector would lose its sky, hills
+        // and lawn. The draw path owns the choice of animation (`anim_open`);
+        // the tick only advances what is already playing.
         if self.scene.scene == pvz_app::scene::Scene::Selector {
-            if let Some(reanim) = self.assets.reanim_mut(pvz_app::render::SELECTOR_REANIM) {
-                reanim.update();
-            }
+            self.assets
+                .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
         self.note_scene();
