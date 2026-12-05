@@ -9,6 +9,7 @@ mod pak;
 pub mod properties;
 pub mod reanim;
 pub mod resources;
+pub mod strings;
 
 pub use catalog::{decode_rgba, ImageCatalog, ImageEntry};
 pub use font::{FontParseError, ImageFontDef};
@@ -18,3 +19,4 @@ pub use pak::{
 };
 pub use reanim::{ReanimDefinition, ReanimParseError, ReanimTrack, ReanimTransform};
 pub use resources::{ResourceDef, ResourceKind, ResourceManifest, ResourceParseError};
+pub use strings::StringTable;

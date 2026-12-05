@@ -1,0 +1,946 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! The modal message box: a clean-room rewrite of `Sexy::Dialog` and
+//! `LawnDialog` (SexyAppFramework/widget/Dialog.cpp, Lawn/Widget/LawnDialog.cpp).
+//!
+//! The selector needs three kinds of modal box, and the C++ builds all of them
+//! from the same class:
+//!
+//! * `LawnMessageBox(DIALOG_MESSAGE, "[MODE_LOCKED]", "[MINIGAME_LOCKED_MESSAGE]", ...)`
+//!   -- the "you have not unlocked this mode yet" note (GameSelector.cpp:1181-1195),
+//! * `ConfirmQuit` -- `[QUIT_HEADER]` / `[QUIT_MESSAGE]` with an OK/Cancel pair
+//!   (LawnApp.cpp:1770-1777),
+//! * the user-dialog warnings (name conflict, delete confirmation).
+//!
+//! Only the pieces those boxes use are modelled: the tiled nine-slice backdrop,
+//! the header banner, the word-wrapped body, and one or two buttons. The C++
+//! reanimation slot (`ReanimationWidget`) is not needed by any of them and is
+//! left to the renderer.
+//!
+//! Geometry is transcribed from `LawnDialog::CalcSize` (98-154),
+//! `LawnDialog::Resize` (241-302) and `LawnDialog::Draw` (304-387); every
+//! constant below cites its line.
+
+use pvz_core::rect::Rect;
+
+use crate::widget::{rect_contains, Canvas};
+
+// =====================================================================
+// Art
+// =====================================================================
+
+/// ref: the nine-slice backdrop images (`LawnDialog::Draw` 309-317).
+pub const IMAGE_DIALOG_TOPLEFT: &str = "IMAGE_DIALOG_TOPLEFT";
+pub const IMAGE_DIALOG_TOPMIDDLE: &str = "IMAGE_DIALOG_TOPMIDDLE";
+pub const IMAGE_DIALOG_TOPRIGHT: &str = "IMAGE_DIALOG_TOPRIGHT";
+pub const IMAGE_DIALOG_CENTERLEFT: &str = "IMAGE_DIALOG_CENTERLEFT";
+pub const IMAGE_DIALOG_CENTERMIDDLE: &str = "IMAGE_DIALOG_CENTERMIDDLE";
+pub const IMAGE_DIALOG_CENTERRIGHT: &str = "IMAGE_DIALOG_CENTERRIGHT";
+pub const IMAGE_DIALOG_BOTTOMLEFT: &str = "IMAGE_DIALOG_BOTTOMLEFT";
+pub const IMAGE_DIALOG_BOTTOMMIDDLE: &str = "IMAGE_DIALOG_BOTTOMMIDDLE";
+pub const IMAGE_DIALOG_BOTTOMRIGHT: &str = "IMAGE_DIALOG_BOTTOMRIGHT";
+/// ref: 312-316 -- the tall footer a list-bearing dialog uses
+pub const IMAGE_DIALOG_BIGBOTTOMLEFT: &str = "IMAGE_DIALOG_BIGBOTTOMLEFT";
+pub const IMAGE_DIALOG_BIGBOTTOMMIDDLE: &str = "IMAGE_DIALOG_BIGBOTTOMMIDDLE";
+pub const IMAGE_DIALOG_BIGBOTTOMRIGHT: &str = "IMAGE_DIALOG_BIGBOTTOMRIGHT";
+/// ref: 360 -- the banner the header text sits on
+pub const IMAGE_DIALOG_HEADER: &str = "IMAGE_DIALOG_HEADER";
+/// ref: 246-251 -- the stone button slices
+pub const IMAGE_BUTTON_LEFT: &str = "IMAGE_BUTTON_LEFT";
+pub const IMAGE_BUTTON_MIDDLE: &str = "IMAGE_BUTTON_MIDDLE";
+pub const IMAGE_BUTTON_RIGHT: &str = "IMAGE_BUTTON_RIGHT";
+
+/// Every image the box draws with. // ref: `LawnDialog::Draw` (304-387)
+pub fn scene_images() -> Vec<&'static str> {
+    vec![
+        IMAGE_DIALOG_TOPLEFT,
+        IMAGE_DIALOG_TOPMIDDLE,
+        IMAGE_DIALOG_TOPRIGHT,
+        IMAGE_DIALOG_CENTERLEFT,
+        IMAGE_DIALOG_CENTERMIDDLE,
+        IMAGE_DIALOG_CENTERRIGHT,
+        IMAGE_DIALOG_BOTTOMLEFT,
+        IMAGE_DIALOG_BOTTOMMIDDLE,
+        IMAGE_DIALOG_BOTTOMRIGHT,
+        IMAGE_DIALOG_BIGBOTTOMLEFT,
+        IMAGE_DIALOG_BIGBOTTOMMIDDLE,
+        IMAGE_DIALOG_BIGBOTTOMRIGHT,
+        IMAGE_DIALOG_HEADER,
+        IMAGE_BUTTON_LEFT,
+        IMAGE_BUTTON_MIDDLE,
+        IMAGE_BUTTON_RIGHT,
+    ]
+}
+
+/// ref: FONT_DWARVENTODCRAFT24 (LawnDialog.cpp:51)
+pub const FONT_HEADER: &str = "FONT_DWARVENTODCRAFT24";
+/// ref: FONT_DWARVENTODCRAFT15 (52)
+pub const FONT_LINES: &str = "FONT_DWARVENTODCRAFT15";
+/// ref: the button label font the C++ inherits from `mDefaultFont`
+pub const FONT_BUTTON: &str = "FONT_BRIANNETOD12";
+
+/// ref: DIALOG_HEADER_OFFSET (LawnDialog.cpp:35)
+pub const DIALOG_HEADER_OFFSET: i32 = 45;
+
+/// The image sizes the layout reads off the loaded images.
+///
+/// The C++ dereferences `IMAGE_*->mWidth/mHeight`; the UI layer cannot read
+/// the pak, so the renderer hands the measured sizes in (the same split
+/// `title::set_image_sizes` uses). The defaults are the shipped art.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialogArt {
+    pub top_left: (i32, i32),
+    pub top_middle: (i32, i32),
+    pub top_right: (i32, i32),
+    pub center_left: (i32, i32),
+    pub center_middle: (i32, i32),
+    pub center_right: (i32, i32),
+    pub bottom_left: (i32, i32),
+    pub bottom_middle: (i32, i32),
+    pub bottom_right: (i32, i32),
+    pub big_bottom_left: (i32, i32),
+    pub big_bottom_middle: (i32, i32),
+    pub big_bottom_right: (i32, i32),
+    pub header: (i32, i32),
+    pub button_left: (i32, i32),
+    pub button_middle: (i32, i32),
+    pub button_right: (i32, i32),
+}
+
+impl DialogArt {
+    /// The sizes of the art shipped in `main.pak`.
+    pub const SHIPPED: DialogArt = DialogArt {
+        top_left: (107, 97),
+        top_middle: (93, 97),
+        top_right: (120, 97),
+        center_left: (107, 54),
+        center_middle: (93, 54),
+        center_right: (117, 54),
+        bottom_left: (107, 112),
+        bottom_middle: (93, 114),
+        bottom_right: (120, 114),
+        big_bottom_left: (107, 148),
+        big_bottom_middle: (93, 150),
+        big_bottom_right: (120, 150),
+        header: (187, 64),
+        button_left: (36, 46),
+        button_middle: (46, 46),
+        button_right: (35, 46),
+    };
+}
+
+impl Default for DialogArt {
+    fn default() -> Self {
+        Self::SHIPPED
+    }
+}
+
+// =====================================================================
+// Fonts
+// =====================================================================
+
+/// The text metrics `CalcSize` and `Draw` need.
+///
+/// The C++ reads them off the loaded `_Font` objects; the app backs this with
+/// the parsed bitmap fonts, and tests pass a deterministic fake.
+pub trait DialogFonts {
+    /// ref: `mHeaderFont->StringWidth` (103)
+    fn header_width(&self, text: &str) -> i32;
+    /// ref: `mHeaderFont->GetAscent` (365)
+    fn header_ascent(&self) -> i32;
+    /// ref: `mHeaderFont->GetAscentPadding` (126)
+    fn header_ascent_padding(&self) -> i32;
+    /// ref: `mHeaderFont->GetHeight` (126)
+    fn header_height(&self) -> i32;
+    /// ref: `mLinesFont->GetLineSpacing` (135)
+    fn lines_line_spacing(&self) -> i32;
+    /// ref: `GetWordWrappedHeight` (135)
+    fn wrapped_height(&self, text: &str, width: i32) -> i32;
+}
+
+/// A rough metrics source: 8 px per character, 16 px lines. Used before the
+/// fonts are decoded and by headless tests, so a dialog still lays out.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoughFonts;
+
+impl DialogFonts for RoughFonts {
+    fn header_width(&self, text: &str) -> i32 {
+        text.chars().count() as i32 * 12
+    }
+    fn header_ascent(&self) -> i32 {
+        20
+    }
+    fn header_ascent_padding(&self) -> i32 {
+        4
+    }
+    fn header_height(&self) -> i32 {
+        26
+    }
+    fn lines_line_spacing(&self) -> i32 {
+        16
+    }
+    fn wrapped_height(&self, text: &str, width: i32) -> i32 {
+        let per_line = (width.max(1) / 8).max(1) as usize;
+        let chars = text.chars().count();
+        let lines = chars.div_ceil(per_line).max(1) as i32;
+        lines * 16
+    }
+}
+
+// =====================================================================
+// The dialog
+// =====================================================================
+
+/// ref: `Dialog::BUTTONS_*` (Dialog.h:59-65)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonMode {
+    #[default]
+    None,
+    YesNo,
+    OkCancel,
+    /// one full-width button carrying the footer string
+    Footer,
+}
+
+/// ref: `Dialog::ID_YES` / `ID_NO` (Dialog.h:69-74)
+pub const ID_YES: i32 = 1000;
+pub const ID_NO: i32 = 1001;
+
+/// The box's answer, mirroring `Dialog::mResult`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DialogResult {
+    /// ref: `0x7FFFFFFF` -- still waiting
+    #[default]
+    Pending,
+    Yes,
+    No,
+}
+
+impl DialogResult {
+    pub fn is_yes(self) -> bool {
+        self == DialogResult::Yes
+    }
+    pub fn is_no(self) -> bool {
+        self == DialogResult::No
+    }
+}
+
+/// One button of the box, with the geometry `LawnDialog::Resize` computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialogButton {
+    pub id: i32,
+    pub rect: Rect,
+    pub is_over: bool,
+    pub is_down: bool,
+}
+
+impl DialogButton {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        rect_contains(self.rect, x, y)
+    }
+}
+
+/// ref: the header/lines colours `LawnDialog` sets (49-50)
+pub const HEADER_COLOR: u32 = 0xFF_E0_BB_62;
+pub const LINES_COLOR: u32 = 0xFF_E0_BB_62;
+/// ref: the button label colour (`gDialogButtonColors`, DialogButton.cpp:32-39)
+pub const BUTTON_LABEL_COLOR: u32 = 0xFFFF_FFFF;
+
+/// A modal message box. // ref: class LawnDialog (LawnDialog.h)
+#[derive(Debug, Clone)]
+pub struct LawnDialog {
+    /// ref: `mId` -- the `Dialogs` enum value
+    pub id: i32,
+    /// ref: `mDialogHeader`
+    pub header: String,
+    /// ref: `mDialogLines`
+    pub lines: String,
+    /// ref: `mDialogFooter` -- the single button's label in `BUTTONS_FOOTER`
+    pub footer: String,
+    /// ref: `mButtonMode`
+    pub button_mode: ButtonMode,
+    /// ref: `mTallBottom`
+    pub tall_bottom: bool,
+    /// ref: `mVerticalCenterText` (LawnDialog.cpp:46)
+    pub vertical_center_text: bool,
+    /// ref: `mSpaceAfterHeader` (Dialog.cpp:62)
+    pub space_after_header: i32,
+    /// ref: `mButtonHeight`
+    pub button_height: i32,
+    /// ref: the whole box, in screen coordinates
+    pub bounds: Rect,
+    pub yes_button: Option<DialogButton>,
+    pub no_button: Option<DialogButton>,
+    /// ref: `mResult`
+    pub result: DialogResult,
+    /// ref: the art sizes (the C++ reads `IMAGE_*->mWidth`)
+    pub art: DialogArt,
+    /// the modal freeze frame: while set, the owner stops ticking
+    pub modal: bool,
+    /// where the box is centred when it lays itself out
+    pub center: (i32, i32),
+    /// the `CalcSize(theExtraX, theExtraY)` pair the subclass passes
+    pub extra: (i32, i32),
+}
+
+impl LawnDialog {
+    /// ref: `LawnDialog::LawnDialog` (37-79)
+    pub fn new(
+        id: i32,
+        header: impl Into<String>,
+        lines: impl Into<String>,
+        footer: impl Into<String>,
+        button_mode: ButtonMode,
+    ) -> Self {
+        Self {
+            id,
+            header: header.into(),
+            lines: lines.into(),
+            footer: footer.into(),
+            button_mode,
+            tall_bottom: false,
+            vertical_center_text: true,
+            space_after_header: 10,
+            // ref: `mButtonHeight = theButtonComponentImage->mHeight` (99); the
+            // lawn dialogs all pass the stone button art
+            button_height: DialogArt::SHIPPED.button_left.1,
+            bounds: Rect::new(0, 0, 0, 0),
+            yes_button: None,
+            no_button: None,
+            result: DialogResult::Pending,
+            art: DialogArt::SHIPPED,
+            modal: true,
+            center: (400, 300),
+            extra: (0, 0),
+        }
+    }
+
+    /// Lay the box out again with the caller's real font metrics.
+    ///
+    /// The C++ reads the metrics off the loaded fonts, so its `CalcSize` and
+    /// its `Draw` always agree. The port opens the box before the fonts are
+    /// decoded, so it re-runs the layout once they are -- otherwise the
+    /// header baseline and the body's vertical centring drift apart.
+    pub fn relayout(&mut self, fonts: &dyn DialogFonts) {
+        let extra = self.extra;
+        let center = self.center;
+        self.layout(fonts, extra, center);
+    }
+
+    /// ref: 1000/1001 -- the ids the C++ hands its buttons
+    pub fn button_label(&self) -> (Option<&str>, Option<&str>) {
+        match self.button_mode {
+            ButtonMode::None => (None, None),
+            ButtonMode::YesNo => (Some("YES"), Some("NO")),
+            ButtonMode::OkCancel => (Some("OK"), Some("CANCEL")),
+            ButtonMode::Footer => {
+                if self.footer.is_empty() {
+                    (None, None)
+                } else {
+                    (Some(self.footer.as_str()), None)
+                }
+            }
+        }
+    }
+
+    /// ref: `LawnDialog::CalcSize` (98-154), then `Resize` (241-302).
+    ///
+    /// `extra` is the `CalcSize(theExtraX, theExtraY)` pair the subclasses
+    /// pass (the user dialog adds 210x270 for its list).
+    pub fn layout(&mut self, fonts: &dyn DialogFonts, extra: (i32, i32), center: (i32, i32)) {
+        let art = self.art;
+        // ref: `mContentInsets = Insets(36, 35, 46, 36)` (53)
+        let content = (36, 35, 46, 36);
+        // ref: `mBackgroundInsets` stays all-zero for LawnDialog
+        let background = (0, 0, 0, 0);
+
+        // ---- width (101-119) ----
+        let mut width = background.0 + background.2 + content.0 + content.2 + extra.0;
+        if !self.header.is_empty() {
+            width += fonts.header_width(&self.header);
+        }
+        let top_mid_width = art.top_middle.0;
+        let image_width = art.top_left.0 + art.top_right.0 + top_mid_width;
+        if width <= image_width {
+            width = image_width;
+        } else if top_mid_width > 0 {
+            let extra_width = (width - image_width) % top_mid_width;
+            if extra_width != 0 {
+                width += top_mid_width - extra_width;
+            }
+        }
+
+        // ---- height (121-151) ----
+        let mut height =
+            background.1 + background.3 + content.1 + content.3 + extra.1 + DIALOG_HEADER_OFFSET;
+        if !self.header.is_empty() {
+            height +=
+                -fonts.header_ascent_padding() + fonts.header_height() + self.space_after_header;
+        }
+        if !self.lines.is_empty() {
+            // ref: 131 -- a body string widens the box by one more middle tile
+            width += top_mid_width;
+            let basic_width = width - background.0 - background.2 - content.0 - content.2 - 4;
+            height += fonts.wrapped_height(&self.lines, basic_width) + 30;
+        }
+        height += self.button_height;
+        let bottom_height = if self.tall_bottom {
+            art.big_bottom_left.1
+        } else {
+            art.bottom_left.1
+        };
+        let image_height = art.top_left.1 + bottom_height + DIALOG_HEADER_OFFSET;
+        if height < image_height {
+            height = image_height;
+        } else {
+            let center_height = art.center_left.1;
+            let extra_height = (height - image_height) % center_height.max(1);
+            if extra_height != 0 {
+                height += center_height - extra_height;
+            }
+        }
+
+        // ref: 153 -- `Resize(mX, mY, aWidth, aHeight)`; the app centres it
+        let x = center.0 - width / 2;
+        let y = center.1 - height / 2;
+        self.bounds = Rect::new(x, y, width, height);
+        self.resize_buttons();
+    }
+
+    /// ref: `LawnDialog::Resize` (241-302) -- the button row.
+    fn resize_buttons(&mut self) {
+        let art = self.art;
+        let content = (36, 35, 46, 36);
+        let background = (0, 0, 0, 0);
+        let width = self.bounds.width;
+        let height = self.bounds.height;
+        let button_h = art.button_left.1;
+
+        // the C++ resizes the buttons in the dialog's own frame and the widget
+        // tree adds the dialog origin; this port keeps absolute rects instead
+        let origin = (self.bounds.x, self.bounds.y);
+        let mut area_x = origin.0 + content.0 + background.0 - 5;
+        let mut area_y = origin.1 + height - content.2 - background.3 - button_h + 2;
+        let area_width = width - content.2 - background.2 - background.0 - content.0 + 8;
+        let min_width = art.button_left.0 + art.button_right.0;
+        let mid_width = art.button_middle.0;
+
+        // ref: 252-265 -- the two-button split
+        let mut extra_width = (area_width - 10) / 2 - mid_width - min_width + 1;
+        extra_width = round_up_tiles(extra_width, mid_width);
+        let two_button_width = min_width + extra_width;
+
+        if self.tall_bottom {
+            area_y += 5;
+        }
+
+        let (yes_label, no_label) = self.button_label();
+        let has_no = no_label.is_some();
+
+        if has_no {
+            self.yes_button = Some(DialogButton {
+                id: ID_YES,
+                rect: Rect::new(area_x, area_y, two_button_width, button_h),
+                is_over: false,
+                is_down: false,
+            });
+            self.no_button = Some(DialogButton {
+                id: ID_NO,
+                rect: Rect::new(
+                    area_width - two_button_width + area_x,
+                    area_y,
+                    two_button_width,
+                    button_h,
+                ),
+                is_over: false,
+                is_down: false,
+            });
+        } else if yes_label.is_some() {
+            // ref: 278-296 -- the single centred button
+            let mut extra = area_width - mid_width - min_width + 1;
+            extra = round_up_tiles(extra, mid_width);
+            let button_width = min_width + extra;
+            self.yes_button = Some(DialogButton {
+                id: ID_YES,
+                rect: Rect::new(
+                    area_x + (area_width - button_width) / 2,
+                    area_y,
+                    button_width,
+                    button_h,
+                ),
+                is_over: false,
+                is_down: false,
+            });
+            self.no_button = None;
+        } else {
+            self.yes_button = None;
+            self.no_button = None;
+        }
+        let _ = &mut area_x;
+    }
+
+    /// Resolve the box's text through the caller's localization function.
+    /// // ref: `LawnDialog::LawnDialog` (47-48) -- the C++ translates the
+    /// header and the body once, when the box is built.
+    pub fn translate_with(&mut self, translate: &dyn Fn(&str) -> String) {
+        self.header = translate(&self.header);
+        self.lines = translate(&self.lines);
+        self.footer = translate(&self.footer);
+    }
+
+    /// Draw the box at its own position. // ref: `LawnDialog::Draw` (304-387)
+    pub fn draw(&self, canvas: &mut dyn Canvas) {
+        let art = self.art;
+        let width = self.bounds.width;
+        let height = self.bounds.height;
+        let origin = (self.bounds.x, self.bounds.y);
+
+        let (bottom_left, bottom_middle, bottom_right) = if self.tall_bottom {
+            (
+                (IMAGE_DIALOG_BIGBOTTOMLEFT, art.big_bottom_left),
+                (IMAGE_DIALOG_BIGBOTTOMMIDDLE, art.big_bottom_middle),
+                (IMAGE_DIALOG_BIGBOTTOMRIGHT, art.big_bottom_right),
+            )
+        } else {
+            (
+                (IMAGE_DIALOG_BOTTOMLEFT, art.bottom_left),
+                (IMAGE_DIALOG_BOTTOMMIDDLE, art.bottom_middle),
+                (IMAGE_DIALOG_BOTTOMRIGHT, art.bottom_right),
+            )
+        };
+
+        // ref: 319-320 -- whole tiles only, the remainder stays empty
+        let repeat_x = (width - art.top_right.0 - art.top_left.0) / art.top_middle.0.max(1);
+        let repeat_y = (height - art.top_left.1 - bottom_left.1 .1 - DIALOG_HEADER_OFFSET)
+            / art.center_left.1.max(1);
+
+        let mut pos_x = 0;
+        let mut pos_y = DIALOG_HEADER_OFFSET;
+        canvas.draw_image(IMAGE_DIALOG_TOPLEFT, origin.0 + pos_x, origin.1 + pos_y);
+        pos_x += art.top_left.0;
+        for _ in 0..repeat_x {
+            canvas.draw_image(IMAGE_DIALOG_TOPMIDDLE, origin.0 + pos_x, origin.1 + pos_y);
+            pos_x += art.top_middle.0;
+        }
+        canvas.draw_image(IMAGE_DIALOG_TOPRIGHT, origin.0 + pos_x, origin.1 + pos_y);
+
+        pos_y += art.top_right.1;
+        for _ in 0..repeat_y {
+            pos_x = 0;
+            canvas.draw_image(IMAGE_DIALOG_CENTERLEFT, origin.0 + pos_x, origin.1 + pos_y);
+            pos_x += art.center_left.0;
+            for _ in 0..repeat_x {
+                canvas.draw_image(
+                    IMAGE_DIALOG_CENTERMIDDLE,
+                    origin.0 + pos_x,
+                    origin.1 + pos_y,
+                );
+                pos_x += art.center_middle.0;
+            }
+            canvas.draw_image(IMAGE_DIALOG_CENTERRIGHT, origin.0 + pos_x, origin.1 + pos_y);
+            pos_y += art.center_left.1;
+        }
+
+        pos_x = 0;
+        canvas.draw_image(bottom_left.0, origin.0 + pos_x, origin.1 + pos_y);
+        pos_x += bottom_left.1 .0;
+        for _ in 0..repeat_x {
+            canvas.draw_image(bottom_middle.0, origin.0 + pos_x, origin.1 + pos_y);
+            pos_x += bottom_middle.1 .0;
+        }
+        canvas.draw_image(bottom_right.0, origin.0 + pos_x, origin.1 + pos_y);
+        // ref: 360 -- the banner hangs half off the top edge
+        canvas.draw_image(
+            IMAGE_DIALOG_HEADER,
+            origin.0 + (width - art.header.0) / 2 - 5,
+            origin.1,
+        );
+
+        // ---- the header and the body (362-386) ----
+        // ref: 362 -- `mContentInsets.mTop + mBackgroundInsets.mTop + DIALOG_HEADER_OFFSET`
+        let mut font_y = 35 + DIALOG_HEADER_OFFSET;
+        canvas.set_font(Some(FONT_HEADER));
+        if !self.header.is_empty() {
+            let offset_y = font_y - canvas.font_ascent_padding() + canvas.font_ascent();
+            let text_width = canvas.text_width(&self.header);
+            canvas.draw_text(
+                &self.header,
+                origin.0 + (width - text_width) / 2,
+                origin.1 + offset_y,
+                HEADER_COLOR,
+            );
+            font_y = offset_y - canvas.font_ascent()
+                + canvas.font_line_height()
+                + self.space_after_header;
+        }
+
+        canvas.set_font(Some(FONT_LINES));
+        let lines_width = width - 36 - 46 - 4;
+        let mut rect_y = font_y;
+        if self.vertical_center_text {
+            let lines_height = canvas_wrapped_height(canvas, &self.lines, lines_width);
+            let mut area_height = height - 46 - self.button_height - font_y - 55;
+            if self.tall_bottom {
+                area_height -= 36;
+            }
+            rect_y += (area_height - lines_height) / 2;
+        }
+        draw_word_wrapped(
+            canvas,
+            &self.lines,
+            origin.0 + 38,
+            origin.1 + rect_y,
+            lines_width,
+            LINES_COLOR,
+        );
+        canvas.set_font(None);
+
+        // ---- the buttons ----
+        self.draw_button(canvas, self.yes_button.as_ref(), 0);
+        self.draw_button(canvas, self.no_button.as_ref(), 1);
+    }
+
+    /// ref: `DrawStoneButton` (GameButton.cpp:41-75) -- the tiled stone plate
+    /// with its label.
+    fn draw_button(&self, canvas: &mut dyn Canvas, button: Option<&DialogButton>, which: usize) {
+        let Some(button) = button else {
+            return;
+        };
+        let Some(label) = self.button_text(which) else {
+            return;
+        };
+        let art = self.art;
+        let (x, y, w, h) = (
+            button.rect.x,
+            button.rect.y,
+            button.rect.width,
+            button.rect.height,
+        );
+        // ref: `IsButtonDown` -- the label and the art shift by one pixel
+        let (dx, dy) = if button.is_down { (1, 1) } else { (0, 0) };
+        let mut image_x = x + dx;
+        let repeat = (w - art.button_left.0 - art.button_right.0) / art.button_middle.0.max(1);
+        canvas.draw_image(IMAGE_BUTTON_LEFT, image_x, y + dy);
+        image_x += art.button_left.0;
+        for _ in 0..repeat {
+            canvas.draw_image(IMAGE_BUTTON_MIDDLE, image_x, y + dy);
+            image_x += art.button_middle.0;
+        }
+        canvas.draw_image(IMAGE_BUTTON_RIGHT, image_x, y + dy);
+
+        canvas.set_font(Some(FONT_BUTTON));
+        let text_width = canvas.text_width(&label);
+        let ascent = canvas.font_ascent();
+        let text_x = x + (w - text_width) / 2 + 1 + dx;
+        let text_y = y + (h - ascent / 6 - 1 + ascent) / 2 - 4 + dy;
+        canvas.draw_text(&label, text_x, text_y, BUTTON_LABEL_COLOR);
+        canvas.set_font(None);
+    }
+
+    fn button_text(&self, which: usize) -> Option<String> {
+        let (yes, no) = self.button_label();
+        match which {
+            0 => yes.map(str::to_string),
+            _ => no.map(str::to_string),
+        }
+    }
+
+    /// The box's own hit test. // ref: `Widget::Contains`
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        rect_contains(self.bounds, x, y)
+    }
+
+    /// Hover update. // ref: `ButtonWidget::Update`'s `mIsOver`
+    pub fn update_mouse(&mut self, x: i32, y: i32) {
+        if let Some(button) = self.yes_button.as_mut() {
+            button.is_over = button.contains(x, y);
+        }
+        if let Some(button) = self.no_button.as_mut() {
+            button.is_over = button.contains(x, y);
+        }
+    }
+
+    /// Press. // ref: `ButtonWidget::MouseDown`
+    pub fn mouse_down(&mut self, x: i32, y: i32) -> bool {
+        self.update_mouse(x, y);
+        let mut hit = false;
+        if let Some(button) = self.yes_button.as_mut() {
+            if button.contains(x, y) {
+                button.is_down = true;
+                hit = true;
+            }
+        }
+        if let Some(button) = self.no_button.as_mut() {
+            if button.contains(x, y) {
+                button.is_down = true;
+                hit = true;
+            }
+        }
+        hit
+    }
+
+    /// Release. Returns the answer when a button completed its click.
+    /// // ref: `ButtonWidget::MouseUp` -> `ButtonDepress` -> `Dialog::ButtonDepress`
+    pub fn mouse_up(&mut self, x: i32, y: i32) -> DialogResult {
+        self.update_mouse(x, y);
+        let mut result = DialogResult::Pending;
+        if let Some(button) = self.yes_button.as_mut() {
+            let was_down = button.is_down;
+            button.is_down = false;
+            if was_down && button.contains(x, y) {
+                result = DialogResult::Yes;
+            }
+        }
+        if result == DialogResult::Pending {
+            if let Some(button) = self.no_button.as_mut() {
+                let was_down = button.is_down;
+                button.is_down = false;
+                if was_down && button.contains(x, y) {
+                    result = DialogResult::No;
+                }
+            }
+        }
+        if result != DialogResult::Pending {
+            self.result = result;
+        }
+        result
+    }
+
+    /// ref: `LawnDialog::KeyDown` (214-239) -- space/return/'y' answer yes,
+    /// escape/'n' answer no (escape alone answers the single button).
+    pub fn key_down(&mut self, key: u32) -> DialogResult {
+        const KEYCODE_ESCAPE: u32 = 0x1B;
+        const KEYCODE_SPACE: u32 = 0x20;
+        const KEYCODE_RETURN: u32 = 0x0D;
+        let mut result = DialogResult::Pending;
+        if key == KEYCODE_SPACE || key == KEYCODE_RETURN || key == b'y' as u32 || key == b'Y' as u32
+        {
+            result = DialogResult::Yes;
+        } else if key == KEYCODE_ESCAPE || key == b'n' as u32 || key == b'N' as u32 {
+            if self.no_button.is_some() {
+                result = DialogResult::No;
+            } else if key == KEYCODE_ESCAPE && self.yes_button.is_some() {
+                result = DialogResult::Yes;
+            }
+        }
+        if result != DialogResult::Pending {
+            self.result = result;
+        }
+        result
+    }
+}
+
+/// ref: 253-265 -- a non-positive extra width clamps to zero, otherwise it
+/// rounds up to whole middle tiles.
+fn round_up_tiles(extra: i32, tile: i32) -> i32 {
+    if extra <= 0 {
+        0
+    } else if tile > 0 {
+        let remainder = extra % tile;
+        if remainder != 0 {
+            extra + tile - remainder
+        } else {
+            extra
+        }
+    } else {
+        extra
+    }
+}
+
+/// The wrapped height of `text` in `width`. // ref: `GetWordWrappedHeight`
+fn canvas_wrapped_height(canvas: &mut dyn Canvas, text: &str, width: i32) -> i32 {
+    let lines = wrap_lines(canvas, text, width);
+    lines.len() as i32 * canvas.font_line_height()
+}
+
+/// Draw a left-aligned word-wrapped block. // ref: `WriteWordWrapped`
+fn draw_word_wrapped(canvas: &mut dyn Canvas, text: &str, x: i32, y: i32, width: i32, color: u32) {
+    let lines = wrap_lines(canvas, text, width);
+    let offset = canvas.wrapped_text_offset();
+    let line_height = canvas.font_line_height();
+    let mut pen_y = y + offset;
+    for line in lines {
+        canvas.draw_text(&line, x, pen_y, color);
+        pen_y += line_height;
+    }
+}
+
+/// Split `text` into the lines `WriteWordWrapped` would paint.
+///
+/// The C++ breaks on spaces and honours explicit `\n`; a word wider than the
+/// box gets a line of its own, which is what the original does too.
+pub fn wrap_lines(canvas: &mut dyn Canvas, text: &str, width: i32) -> Vec<String> {
+    let mut out = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let candidate = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if canvas.text_width(&candidate) <= width || line.is_empty() {
+                line = candidate;
+            } else {
+                out.push(std::mem::take(&mut line));
+                line = word.to_string();
+            }
+        }
+        out.push(line);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn laid_out(header: &str, lines: &str, mode: ButtonMode) -> LawnDialog {
+        let mut dialog = LawnDialog::new(0, header, lines, "", mode);
+        dialog.layout(&RoughFonts, (0, 0), (400, 300));
+        dialog
+    }
+
+    #[test]
+    fn a_message_box_has_one_centred_button() {
+        // ref: `LawnMessageBox(..., "[DIALOG_BUTTON_OK]", "", BUTTONS_FOOTER)`
+        let mut dialog = LawnDialog::new(
+            48,
+            "[MODE_LOCKED]",
+            "[MINIGAME_LOCKED_MESSAGE]",
+            "[DIALOG_BUTTON_OK]",
+            ButtonMode::Footer,
+        );
+        dialog.layout(&RoughFonts, (0, 0), (400, 300));
+        let yes = dialog.yes_button.expect("one button");
+        assert!(
+            dialog.no_button.is_none(),
+            "footer mode has a single button"
+        );
+        assert_eq!(yes.id, ID_YES);
+        // it is centred in the button area: x = mContentInsets.mLeft - 5
+        // (the button rects are absolute, so the dialog origin comes along)
+        let area_x = dialog.bounds.x + 36 - 5;
+        let area_width = dialog.bounds.width - 46 - 36 + 8;
+        let centre_of_button = yes.rect.x + yes.rect.width / 2;
+        let centre_of_area = area_x + area_width / 2;
+        assert!((centre_of_button - centre_of_area).abs() <= 2);
+    }
+
+    #[test]
+    fn a_yes_no_box_splits_the_button_row() {
+        let dialog = laid_out("[QUIT_HEADER]", "[QUIT_MESSAGE]", ButtonMode::YesNo);
+        let yes = dialog.yes_button.unwrap();
+        let no = dialog.no_button.unwrap();
+        assert_eq!(yes.id, ID_YES);
+        assert_eq!(no.id, ID_NO);
+        assert!(yes.rect.x < no.rect.x, "yes sits left of no");
+        assert_eq!(yes.rect.y, no.rect.y);
+        assert!(!yes.contains(no.rect.x + 1, no.rect.y + 1));
+    }
+
+    #[test]
+    fn the_box_width_rounds_up_to_whole_tiles() {
+        // ref: 112-119 -- the width never leaves a partial middle tile
+        let dialog = laid_out(
+            "[MODE_LOCKED]",
+            "[MINIGAME_LOCKED_MESSAGE]",
+            ButtonMode::Footer,
+        );
+        let leftover = (dialog.bounds.width - (107 + 120 + 93)) % 93;
+        assert_eq!(
+            leftover, 0,
+            "width {} is a whole number of tiles",
+            dialog.bounds.width
+        );
+    }
+
+    #[test]
+    fn the_box_never_shrinks_below_its_art() {
+        let dialog = laid_out("", "", ButtonMode::None);
+        assert!(dialog.bounds.width >= 107 + 120 + 93);
+        assert!(dialog.bounds.height >= 97 + 112 + DIALOG_HEADER_OFFSET);
+    }
+
+    #[test]
+    fn clicking_yes_answers_yes_and_clicking_no_answers_no() {
+        let mut dialog = laid_out("[QUIT_HEADER]", "[QUIT_MESSAGE]", ButtonMode::YesNo);
+        let yes = dialog.yes_button.unwrap().rect;
+        let no = dialog.no_button.unwrap().rect;
+        assert!(dialog.mouse_down(yes.x + 5, yes.y + 5));
+        assert_eq!(dialog.mouse_up(yes.x + 5, yes.y + 5), DialogResult::Yes);
+        assert!(dialog.result.is_yes());
+
+        let mut dialog = laid_out("[QUIT_HEADER]", "[QUIT_MESSAGE]", ButtonMode::YesNo);
+        assert!(dialog.mouse_down(no.x + 5, no.y + 5));
+        assert_eq!(dialog.mouse_up(no.x + 5, no.y + 5), DialogResult::No);
+        assert!(dialog.result.is_no());
+    }
+
+    #[test]
+    fn releasing_outside_the_button_answers_nothing() {
+        let mut dialog = laid_out("h", "b", ButtonMode::YesNo);
+        let yes = dialog.yes_button.unwrap().rect;
+        assert!(dialog.mouse_down(yes.x + 5, yes.y + 5));
+        assert_eq!(
+            dialog.mouse_up(yes.x + 5, yes.y + 200),
+            DialogResult::Pending
+        );
+    }
+
+    #[test]
+    fn escape_answers_the_only_button_but_not_a_yes_no_box() {
+        // ref: 227-236
+        let mut single = LawnDialog::new(0, "h", "b", "[DIALOG_BUTTON_OK]", ButtonMode::Footer);
+        single.layout(&RoughFonts, (0, 0), (400, 300));
+        assert!(single.yes_button.is_some(), "footer mode builds one button");
+        assert_eq!(single.key_down(0x1B), DialogResult::Yes);
+
+        let mut pair = laid_out("h", "b", ButtonMode::YesNo);
+        assert_eq!(pair.key_down(0x1B), DialogResult::No);
+    }
+
+    #[test]
+    fn space_and_return_answer_yes() {
+        let mut dialog = laid_out("h", "b", ButtonMode::YesNo);
+        assert_eq!(dialog.key_down(0x20), DialogResult::Yes);
+        let mut dialog = laid_out("h", "b", ButtonMode::YesNo);
+        assert_eq!(dialog.key_down(0x0D), DialogResult::Yes);
+    }
+
+    #[test]
+    fn a_tall_bottom_lifts_the_button_row() {
+        let mut plain = laid_out("h", "b", ButtonMode::YesNo);
+        let mut tall = laid_out("h", "b", ButtonMode::YesNo);
+        tall.tall_bottom = true;
+        tall.resize_buttons();
+        let plain_y = plain.yes_button.unwrap().rect.y;
+        let tall_y = tall.yes_button.unwrap().rect.y;
+        assert_eq!(tall_y, plain_y + 5);
+        let _ = &mut plain;
+    }
+
+    #[test]
+    fn wrapping_breaks_on_spaces_and_honours_newlines() {
+        struct Fixed;
+        impl Canvas for Fixed {
+            fn fill_rect(&mut self, _: Rect, _: u32) {}
+            fn draw_text(&mut self, _: &str, _: i32, _: i32, _: u32) {}
+            fn text_width(&self, text: &str) -> i32 {
+                text.chars().count() as i32 * 10
+            }
+        }
+        let mut canvas = Fixed;
+        let lines = wrap_lines(&mut canvas, "one two three four", 80);
+        assert_eq!(lines, vec!["one two", "three", "four"]);
+        let lines = wrap_lines(
+            &mut canvas,
+            "a
+b",
+            200,
+        );
+        assert_eq!(lines, vec!["a", "b"]);
+    }
+}

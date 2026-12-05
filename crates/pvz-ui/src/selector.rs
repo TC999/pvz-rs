@@ -287,6 +287,10 @@ impl SelectorState {
 /// The strings the locked-mode message uses. // ref: GameSelector.cpp:1183
 pub const MODE_LOCKED_HEADER: &str = "[MODE_LOCKED]";
 pub const MINIGAME_LOCKED_BODY: &str = "[MINIGAME_LOCKED_MESSAGE]";
+/// ref: GameSelector.cpp:1188
+pub const PUZZLE_LOCKED_BODY: &str = "[PUZZLE_LOCKED_MESSAGE]";
+/// ref: GameSelector.cpp:1193
+pub const SURVIVAL_LOCKED_BODY: &str = "[SURVIVAL_LOCKED_MESSAGE]";
 
 #[cfg(test)]
 mod tests {

@@ -124,3 +124,177 @@ fn the_background_map_follows_the_areas() {
         pvz_core::enums::BackgroundType::Background5Roof
     );
 }
+
+// =====================================================================
+// The selector doors beyond adventure
+// =====================================================================
+
+use pvz_app::scene::{selector_button_clicked, DialogIntent};
+use pvz_ui::selector::SelectorButton;
+
+fn to_selector() -> AppSession {
+    let mut s = AppSession::new(None, false, false);
+    let mut events = Vec::new();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut events);
+    s
+}
+
+#[test]
+fn the_minigame_door_opens_the_challenge_screen() {
+    // ref: GameSelector.cpp:1202-1205
+    let mut s = to_selector();
+    // unlock minigames so the door is live
+    let mut profile = pvz_core::save::player::PlayerInfo::new();
+    profile.level = 20;
+    profile.has_unlocked_minigames = 1;
+    s.player = Some(profile);
+    s.sync_selector();
+
+    let mut events = Vec::new();
+    assert!(selector_button_clicked(
+        &mut s,
+        SelectorButton::Minigame,
+        &mut events
+    ));
+    assert_eq!(
+        s.scene,
+        Scene::Overlay(pvz_app::scene::OverlayKind::Challenge)
+    );
+    let screen = s.challenge.as_ref().expect("a challenge screen");
+    assert_eq!(
+        screen.page,
+        pvz_core::enums::ChallengePage::ChallengePageChallenge
+    );
+}
+
+#[test]
+fn a_locked_mode_door_answers_with_the_locked_message() {
+    // ref: GameSelector.cpp:1181-1195
+    let mut s = to_selector();
+    let mut events = Vec::new();
+    assert!(selector_button_clicked(
+        &mut s,
+        SelectorButton::Puzzle,
+        &mut events
+    ));
+    let modal = s.dialog.as_ref().expect("the locked box");
+    assert_eq!(modal.dialog.header, "[MODE_LOCKED]");
+    assert_eq!(modal.dialog.lines, "[PUZZLE_LOCKED_MESSAGE]");
+    // the scene did not change: the door was refused
+    assert_eq!(s.scene, Scene::Selector);
+}
+
+#[test]
+fn the_change_user_sign_opens_the_profile_picker() {
+    // ref: GameSelector.cpp:1224-1226
+    let mut s = to_selector();
+    s.profiles = vec!["Dave".to_string(), "Penny".to_string()];
+    let mut events = Vec::new();
+    assert!(selector_button_clicked(
+        &mut s,
+        SelectorButton::ChangeUser,
+        &mut events
+    ));
+    let picker = s.user_dialog.as_ref().expect("the picker");
+    assert_eq!(picker.num_users, 2);
+}
+
+#[test]
+fn switching_profiles_rebuilds_the_selector() {
+    // ref: LawnApp::FinishUserDialog (736-758)
+    let mut s = to_selector();
+    s.profiles = vec!["Dave".to_string(), "Penny".to_string()];
+    assert!(s.switch_user("Penny"));
+    assert_eq!(s.player.as_ref().unwrap().name, "Penny");
+    // an unknown name is refused
+    assert!(!s.switch_user("Nobody"));
+    assert_eq!(s.player.as_ref().unwrap().name, "Penny");
+}
+
+#[test]
+fn deleting_the_current_profile_falls_back_to_another() {
+    // ref: LawnApp::FinishConfirmDeleteUserDialog (882-923)
+    let mut s = to_selector();
+    s.profiles = vec!["Dave".to_string(), "Penny".to_string()];
+    s.switch_user("Dave");
+    s.delete_user("Dave");
+    assert_eq!(s.profiles, vec!["Penny".to_string()]);
+    assert_eq!(s.player.as_ref().unwrap().name, "Penny");
+}
+
+#[test]
+fn deleting_the_last_profile_opens_the_create_box() {
+    let mut s = to_selector();
+    s.profiles = vec!["Dave".to_string()];
+    s.switch_user("Dave");
+    s.delete_user("Dave");
+    assert!(s.player.is_none());
+    assert!(s.new_user_dialog.is_some(), "the create box takes over");
+}
+
+#[test]
+fn renaming_a_profile_keeps_it_current() {
+    // ref: LawnApp::FinishRenameUserDialog (935-979)
+    let mut s = to_selector();
+    s.profiles = vec!["Dave".to_string()];
+    s.switch_user("Dave");
+    assert!(s.rename_user("Dave", "Zed"));
+    assert_eq!(s.profiles, vec!["Zed".to_string()]);
+    assert_eq!(s.player.as_ref().unwrap().name, "Zed");
+    // a duplicate name is refused
+    s.profiles.push("Penny".to_string());
+    assert!(!s.rename_user("Zed", "Penny"));
+    assert_eq!(s.player.as_ref().unwrap().name, "Zed");
+}
+
+#[test]
+fn the_quit_box_asks_before_leaving() {
+    // ref: LawnApp::ConfirmQuit (1770-1777)
+    let mut s = to_selector();
+    s.open_quit_confirm();
+    let modal = s.dialog.as_ref().expect("the quit box");
+    assert_eq!(modal.dialog.header, "[QUIT_HEADER]");
+    assert_eq!(modal.on_yes, DialogIntent::Quit);
+
+    let yes = modal.dialog.yes_button.expect("a yes button").rect;
+    let mut modal = s.dialog.take().unwrap();
+    modal.dialog.mouse_down(yes.x + 5, yes.y + 5);
+    let result = modal.dialog.mouse_up(yes.x + 5, yes.y + 5);
+    s.dialog = Some(modal);
+    assert_eq!(s.resolve_dialog(result), DialogIntent::Quit);
+    assert!(s.dialog.is_none(), "the box closed");
+}
+
+#[test]
+fn the_quit_box_cancel_keeps_the_selector() {
+    let mut s = to_selector();
+    s.open_quit_confirm();
+    assert_eq!(
+        s.resolve_dialog(pvz_ui::dialog::DialogResult::No),
+        DialogIntent::Dismiss
+    );
+    assert_eq!(s.scene, Scene::Selector);
+}
+
+#[test]
+fn the_challenge_screen_plays_a_tile() {
+    let mut s = to_selector();
+    s.open_challenge(pvz_core::enums::ChallengePage::ChallengePageChallenge);
+    let index = pvz_core::challenge_defs::challenge_index(
+        pvz_core::enums::GameMode::GamemodeChallengeWarAndPeas,
+    )
+    .unwrap();
+    let rect = pvz_ui::challenge_screen::tile_rect(index);
+    let mut screen = s.challenge.take().unwrap();
+    let action = {
+        let facts = s.challenge_facts();
+        screen.mouse_up(&facts, rect.x + 10, rect.y + 10)
+    };
+    s.challenge = Some(screen);
+    assert_eq!(
+        action,
+        pvz_ui::challenge_screen::ChallengeAction::Play(
+            pvz_core::enums::GameMode::GamemodeChallengeWarAndPeas
+        )
+    );
+}

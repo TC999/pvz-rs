@@ -19,7 +19,7 @@
 
 use pvz_core::board::Board;
 use pvz_core::cutscene::{compute_durations, Cutscene, IntroFacts};
-use pvz_core::enums::{GameMode, SeedType};
+use pvz_core::enums::{ChallengePage, GameMode, SeedType};
 use pvz_core::save::player::PlayerInfo;
 use pvz_ui::seed_chooser::{ChooserContext, SeedChooserScreen};
 use pvz_ui::selector::{AppFacts, SelectorButton, SelectorState};
@@ -58,6 +58,8 @@ pub enum OverlayKind {
     Achievements,
     /// ref: GameSelector.cpp:929-930 -- the zombatar door
     Zombatar,
+    /// ref: LawnApp::ShowChallengeScreen -- the minigame/puzzle/survival tiles
+    Challenge,
 }
 
 /// Why the previous scene ended -- drives the transition table.
@@ -128,6 +130,49 @@ pub struct AppSession {
     pub crazy_dave: pvz_ui::crazy_dave::CrazyDave,
     /// ref: the Dave reanimation's mLoopCount, fed by the app layer
     pub dave_loop_count: i32,
+    /// the challenge screen the minigame/puzzle/survival doors open
+    pub challenge: Option<pvz_ui::challenge_screen::ChallengeScreen>,
+    /// the message box on screen right now, if any
+    pub dialog: Option<ModalDialog>,
+    /// the profile picker (the "change user" wood sign)
+    pub user_dialog: Option<pvz_ui::user_dialog::UserDialog>,
+    /// the create / rename box
+    pub new_user_dialog: Option<pvz_ui::user_dialog::NewUserDialog>,
+    /// every profile in users.dat, in the C++ map order
+    pub profiles: Vec<String>,
+    /// the name the user dialogs are acting on (the pending delete target)
+    pub pending_user: Option<String>,
+}
+
+/// A message box the scene machine is holding open.
+///
+/// The C++ runs `LawnMessageBox` inline and blocks on `WaitForResult`; a scene
+/// machine cannot block, so the box carries what to do with its answer.
+#[derive(Debug, Clone)]
+pub struct ModalDialog {
+    pub dialog: pvz_ui::dialog::LawnDialog,
+    /// what to do when the box closes with YES
+    pub on_yes: DialogIntent,
+    /// what to do when it closes with NO / cancel
+    pub on_no: DialogIntent,
+}
+
+/// The follow-up a modal box runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogIntent {
+    None,
+    /// ref: `[REPLAY_LEVEL_HEADER]` -> rewind the adventure to level 24
+    ResetAdventureForReplay,
+    /// the quit confirmed: leave the app
+    Quit,
+    /// `FinishUserDialog(true)` -- switch to `session.pending_user`
+    SwitchUser,
+    /// `FinishConfirmDeleteUserDialog(true)`
+    DeleteUser,
+    /// `FinishRenameUserDialog(true)` -- start the rename box
+    RenameUser,
+    /// dismiss the box only
+    Dismiss,
 }
 
 impl AppSession {
@@ -169,6 +214,12 @@ impl AppSession {
             zombatar: None,
             crazy_dave: pvz_ui::crazy_dave::CrazyDave::default(),
             dave_loop_count: 0,
+            challenge: None,
+            dialog: None,
+            user_dialog: None,
+            new_user_dialog: None,
+            profiles: Vec::new(),
+            pending_user: None,
         }
     }
 
@@ -424,6 +475,11 @@ pub fn selector_button_clicked(
     _events: &mut Vec<SceneEvent>,
 ) -> bool {
     use pvz_ui::selector::SelectorButton;
+    // ref: 1181-1195 -- a dimmed mode answers with the "[MODE_LOCKED]" note
+    if let Some(body) = locked_mode_body(&session.selector, button) {
+        session.open_mode_locked(body);
+        return true;
+    }
     match button {
         // ref: 1227-1240 -- the store overlay (the tree-of-wisdom shortcut
         // needs the store batch)
@@ -472,15 +528,291 @@ pub fn selector_button_clicked(
             session.scene = Scene::Overlay(OverlayKind::Zombatar);
             true
         }
-        // ref: 1214-1216 -- the quit confirm dialog lands with its batch
+        // ref: 1214-1216 -- the quit confirm box
         SelectorButton::Quit => {
-            tracing::debug!("quit confirm (dialog batch pending)");
+            session.open_quit_confirm();
+            true
+        }
+        // ref: 1224-1226 -- the "change user" wood sign
+        SelectorButton::ChangeUser => {
+            session.open_user_dialog();
+            true
+        }
+        // ref: 1202-1213 -- the three mode doors open the challenge screen
+        SelectorButton::Minigame => {
+            session.open_challenge(ChallengePage::ChallengePageChallenge);
+            true
+        }
+        SelectorButton::Puzzle => {
+            session.open_challenge(ChallengePage::ChallengePagePuzzle);
+            true
+        }
+        SelectorButton::Survival => {
+            session.open_challenge(ChallengePage::ChallengePageSurvival);
             true
         }
         other => {
-            tracing::debug!(?other, "selector door (batch pending)");
+            tracing::debug!(?other, "selector door");
             false
         }
+    }
+}
+
+impl AppSession {
+    /// The facts the challenge rules read. // ref: the `mApp->` reads in
+    /// ChallengeScreen.cpp:254-391
+    pub fn challenge_facts(&self) -> pvz_core::challenge_defs::ChallengeFacts<'_> {
+        pvz_core::challenge_defs::ChallengeFacts {
+            profile: self.player.as_ref(),
+            has_finished_adventure: self
+                .player
+                .as_ref()
+                .map(|p| p.finished_adventure > 0)
+                .unwrap_or(false),
+            is_trial_stage_locked: self.trial_locked,
+            game_mode: self.game_mode,
+            in_level_intro: self.scene == Scene::LevelIntro,
+            cheat_enable_challenges: self.cheat_keys,
+        }
+    }
+
+    /// ref: `LawnApp::ShowChallengeScreen` (506-514) -- the three mode doors
+    /// replace the selector with the challenge screen.
+    pub fn open_challenge(&mut self, page: pvz_core::enums::ChallengePage) {
+        let mut screen = pvz_ui::challenge_screen::ChallengeScreen::new(page);
+        // ref: 186-208 -- a page with a fresh unlock shakes its lock
+        let facts = self.challenge_facts();
+        if let Some(profile) = self.player.as_ref() {
+            let is_izombie = page == pvz_core::enums::ChallengePage::ChallengePagePuzzle
+                && profile.has_new_izombie != 0
+                && profile.has_new_scary_potter == 0;
+            let has_new = match page {
+                pvz_core::enums::ChallengePage::ChallengePageSurvival => {
+                    profile.has_new_survival != 0
+                }
+                pvz_core::enums::ChallengePage::ChallengePageChallenge => {
+                    profile.has_new_mini_game != 0
+                }
+                pvz_core::enums::ChallengePage::ChallengePagePuzzle => {
+                    profile.has_new_scary_potter != 0 || profile.has_new_izombie != 0
+                }
+                _ => false,
+            };
+            if has_new {
+                screen.set_unlock_challenge_index(&facts, is_izombie);
+            }
+        }
+        self.challenge = Some(screen);
+        self.scene = Scene::Overlay(OverlayKind::Challenge);
+        self.scene_age = 0;
+    }
+
+    /// ref: `LawnApp::ConfirmQuit` (1770-1777) -- `[QUIT_HEADER]` /
+    /// `[QUIT_MESSAGE]` with an OK/Cancel pair.
+    pub fn open_quit_confirm(&mut self) {
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            QUIT_DIALOG_ID,
+            "[QUIT_HEADER]",
+            "[QUIT_MESSAGE]",
+            "",
+            pvz_ui::dialog::ButtonMode::OkCancel,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::Quit,
+            on_no: DialogIntent::Dismiss,
+        });
+    }
+
+    /// ref: `LawnApp::LawnMessageBox(DIALOG_MESSAGE, "[MODE_LOCKED]", ...)`
+    /// (GameSelector.cpp:1181-1195) -- the locked-mode note.
+    pub fn open_mode_locked(&mut self, body: &str) {
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            MESSAGE_DIALOG_ID,
+            "[MODE_LOCKED]",
+            body,
+            "[DIALOG_BUTTON_OK]",
+            pvz_ui::dialog::ButtonMode::Footer,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::Dismiss,
+            on_no: DialogIntent::Dismiss,
+        });
+    }
+
+    /// ref: `LawnApp::DoUserDialog` (726-734) -- the profile picker.
+    pub fn open_user_dialog(&mut self) {
+        let current = self.player.as_ref().map(|p| p.name.clone());
+        let mut dialog = pvz_ui::user_dialog::UserDialog::new(current.as_deref(), &self.profiles);
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (400, 300));
+        self.user_dialog = Some(dialog);
+    }
+
+    /// ref: `LawnApp::DoCreateUserDialog` (760-767)
+    pub fn open_create_user_dialog(&mut self) {
+        let mut dialog = pvz_ui::user_dialog::NewUserDialog::new(false, "");
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (400, 300));
+        self.new_user_dialog = Some(dialog);
+    }
+
+    /// ref: `LawnApp::DoRenameUserDialog` (925-933)
+    pub fn open_rename_user_dialog(&mut self, name: &str) {
+        let mut dialog = pvz_ui::user_dialog::NewUserDialog::new(true, name);
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (400, 300));
+        self.new_user_dialog = Some(dialog);
+    }
+
+    /// ref: `LawnApp::DoConfirmDeleteUserDialog` (869-880)
+    pub fn open_delete_user_confirm(&mut self, name: &str) {
+        let body = format!("This will permanently remove '{name}' from the player roster!");
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            CONFIRM_DELETE_DIALOG_ID,
+            "Are You Sure?",
+            body,
+            "",
+            pvz_ui::dialog::ButtonMode::YesNo,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.pending_user = Some(name.to_string());
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::DeleteUser,
+            on_no: DialogIntent::Dismiss,
+        });
+    }
+
+    /// Apply a modal box's answer. // ref: `LawnApp::ButtonDepress` (1791+)
+    pub fn resolve_dialog(&mut self, result: pvz_ui::dialog::DialogResult) -> DialogIntent {
+        let Some(modal) = self.dialog.take() else {
+            return DialogIntent::None;
+        };
+        let intent = if result.is_yes() {
+            modal.on_yes
+        } else {
+            modal.on_no
+        };
+        match intent {
+            DialogIntent::SwitchUser => {
+                if let Some(name) = self.pending_user.take() {
+                    self.switch_user(&name);
+                }
+            }
+            DialogIntent::DeleteUser => {
+                if let Some(name) = self.pending_user.take() {
+                    self.delete_user(&name);
+                }
+            }
+            DialogIntent::RenameUser => {
+                if let Some(name) = self.pending_user.take() {
+                    self.open_rename_user_dialog(&name);
+                }
+            }
+            _ => {}
+        }
+        intent
+    }
+
+    /// ref: `LawnApp::FinishUserDialog` (736-758) -- make `name` current.
+    pub fn switch_user(&mut self, name: &str) -> bool {
+        if !self.profiles.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+        let mut info = PlayerInfo::new();
+        info.name = name.to_string();
+        // the real profile comes from users.dat; until the loader lands the
+        // session keeps a fresh record under the chosen name
+        self.player = Some(info);
+        self.sync_selector();
+        true
+    }
+
+    /// ref: `LawnApp::FinishConfirmDeleteUserDialog` (882-923)
+    pub fn delete_user(&mut self, name: &str) {
+        let was_current = self
+            .player
+            .as_ref()
+            .map(|p| p.name.eq_ignore_ascii_case(name))
+            .unwrap_or(false);
+        self.profiles.retain(|p| !p.eq_ignore_ascii_case(name));
+        if was_current {
+            self.player = None;
+            let next = self.profiles.first().cloned();
+            if let Some(next) = next {
+                self.switch_user(&next);
+            }
+        }
+        if let Some(dialog) = self.user_dialog.as_mut() {
+            dialog.finish_delete_user();
+        }
+        self.sync_selector();
+        if self.player.is_none() {
+            self.open_create_user_dialog();
+        }
+    }
+
+    /// ref: `LawnApp::FinishRenameUserDialog` (935-979)
+    pub fn rename_user(&mut self, old: &str, new: &str) -> bool {
+        if new.is_empty() {
+            return false;
+        }
+        if self.profiles.iter().any(|p| p.eq_ignore_ascii_case(new)) {
+            return false;
+        }
+        let Some(slot) = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.eq_ignore_ascii_case(old))
+        else {
+            return false;
+        };
+        *slot = new.to_string();
+        if let Some(player) = self.player.as_mut() {
+            if player.name.eq_ignore_ascii_case(old) {
+                player.name = new.to_string();
+            }
+        }
+        if let Some(dialog) = self.user_dialog.as_mut() {
+            dialog.finish_rename_user(new);
+        }
+        self.sync_selector();
+        true
+    }
+
+    /// ref: `GameSelector::ClickedAdventure` (1126-1143) -- the trial replay
+    /// rewind the confirm box gates.
+    pub fn reset_adventure_for_replay(&mut self) {
+        if let Some(player) = self.player.as_mut() {
+            player.level = 24;
+            player.finished_adventure = 0;
+        }
+        self.level = 24;
+        self.sync_selector();
+    }
+}
+
+/// ref: the `Dialogs` ids the selector uses (ConstEnums.h:268-323)
+pub const QUIT_DIALOG_ID: i32 = 13;
+pub const MESSAGE_DIALOG_ID: i32 = 48;
+pub const CONFIRM_DELETE_DIALOG_ID: i32 = 31;
+
+/// The "[MODE_LOCKED]" body a dimmed door answers with, if any.
+/// // ref: GameSelector.cpp:1181-1195
+pub fn locked_mode_body(
+    selector: &SelectorState,
+    button: pvz_ui::selector::SelectorButton,
+) -> Option<&'static str> {
+    use pvz_ui::selector::SelectorButton;
+    if !selector.click_is_blocked(button) {
+        return None;
+    }
+    match button {
+        SelectorButton::Minigame => Some(pvz_ui::selector::MINIGAME_LOCKED_BODY),
+        SelectorButton::Puzzle => Some(pvz_ui::selector::PUZZLE_LOCKED_BODY),
+        SelectorButton::Survival => Some(pvz_ui::selector::SURVIVAL_LOCKED_BODY),
+        _ => None,
     }
 }
 

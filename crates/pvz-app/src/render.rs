@@ -355,8 +355,191 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         Scene::Overlay(OverlayKind::Zombatar) => {
             draw_zombatar_over(session, store, &mut list, canvas);
         }
+        Scene::Overlay(OverlayKind::Challenge) => {
+            draw_challenge_over(session, store, &mut list, canvas);
+        }
+    }
+    // the modal message box paints over everything the scene drew
+    if let Some(modal) = session.dialog.as_ref() {
+        draw_modal_dialog(store, &mut list, canvas, &modal.dialog);
+    }
+    if let Some(dialog) = session.user_dialog.as_ref() {
+        draw_user_dialog(store, &mut list, canvas, dialog);
+    }
+    if let Some(dialog) = session.new_user_dialog.as_ref() {
+        draw_new_user_dialog(store, &mut list, canvas, dialog);
     }
     list
+}
+
+/// The challenge screen through the render canvas bridge.
+/// // ref: ChallengeScreen::Draw (566-589)
+fn draw_challenge_over(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(screen) = session.challenge.as_ref() else {
+        return;
+    };
+    for id in pvz_ui::challenge_screen::scene_images() {
+        store.ensure_resolved(id);
+    }
+    for font in [
+        pvz_ui::challenge_screen::FONT_TITLE,
+        pvz_ui::challenge_screen::FONT_TROPHY_COUNT,
+        pvz_ui::challenge_screen::FONT_TILE,
+        pvz_ui::challenge_screen::FONT_RECORD,
+        pvz_ui::challenge_screen::FONT_RECORD_OUTLINE,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+    let facts = session.challenge_facts();
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    let lookup = |key: &str| store.strings().translate(key);
+    let strings = pvz_ui::challenge_screen::ChallengeStrings { lookup: &lookup };
+    pvz_ui::challenge_screen::draw_screen(&mut rc, screen, &facts, &strings);
+}
+
+/// The dialog metrics backed by the decoded bitmap fonts.
+/// // ref: `LawnDialog::CalcSize` reads `mHeaderFont`/`mLinesFont`
+pub struct CanvasFontMetrics<'a> {
+    store: &'a AssetStore,
+}
+
+impl pvz_ui::dialog::DialogFonts for CanvasFontMetrics<'_> {
+    fn header_width(&self, text: &str) -> i32 {
+        self.store
+            .font(pvz_ui::dialog::FONT_HEADER)
+            .map(|f| f.string_width(text))
+            .unwrap_or_else(|| text.chars().count() as i32 * 12)
+    }
+    fn header_ascent(&self) -> i32 {
+        self.store
+            .font(pvz_ui::dialog::FONT_HEADER)
+            .and_then(|f| f.layers.first())
+            .map(|l| l.ascent)
+            .unwrap_or(20)
+    }
+    fn header_ascent_padding(&self) -> i32 {
+        self.store
+            .font(pvz_ui::dialog::FONT_HEADER)
+            .and_then(|f| f.layers.first())
+            .map(|l| l.ascent_padding)
+            .unwrap_or(4)
+    }
+    fn header_height(&self) -> i32 {
+        self.store
+            .font(pvz_ui::dialog::FONT_HEADER)
+            .and_then(|f| f.layers.first())
+            .map(|l| l.default_height)
+            .unwrap_or(26)
+    }
+    fn lines_line_spacing(&self) -> i32 {
+        self.store
+            .font(pvz_ui::dialog::FONT_LINES)
+            .and_then(|f| f.layers.first())
+            .map(|l| l.default_height)
+            .unwrap_or(16)
+    }
+    fn wrapped_height(&self, text: &str, width: i32) -> i32 {
+        let line_height = self.lines_line_spacing();
+        let Some(font) = self.store.font(pvz_ui::dialog::FONT_LINES) else {
+            let per_line = (width.max(1) / 8).max(1) as usize;
+            let lines = text.chars().count().div_ceil(per_line).max(1) as i32;
+            return lines * line_height;
+        };
+        // a greedy word wrap with the real advances
+        let mut lines = 0i32;
+        for paragraph in text.split('\n') {
+            let mut current = String::new();
+            for word in paragraph.split(' ') {
+                let candidate = if current.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{current} {word}")
+                };
+                if font.string_width(&candidate) <= width || current.is_empty() {
+                    current = candidate;
+                } else {
+                    lines += 1;
+                    current = word.to_string();
+                }
+            }
+            lines += 1;
+        }
+        lines.max(1) * line_height
+    }
+}
+
+/// The modal message box. // ref: LawnDialog::Draw (304-387)
+fn draw_modal_dialog(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    dialog: &pvz_ui::dialog::LawnDialog,
+) {
+    for id in pvz_ui::dialog::scene_images() {
+        store.ensure_resolved(id);
+    }
+    for font in [
+        pvz_ui::dialog::FONT_HEADER,
+        pvz_ui::dialog::FONT_LINES,
+        pvz_ui::dialog::FONT_BUTTON,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+    // ref: LawnDialog::LawnDialog 47-48 -- the text is localized before layout
+    let translate = |text: &str| store.strings().translate(text);
+    let mut localized = dialog.clone();
+    localized.translate_with(&translate);
+    // ref: LawnDialog::CalcSize -- the C++ measures the real fonts, so the
+    // box is laid out again once they are decoded (the store opened it with
+    // the rough metrics)
+    localized.relayout(&CanvasFontMetrics { store });
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    localized.draw(&mut rc);
+}
+
+fn draw_user_dialog(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    dialog: &pvz_ui::user_dialog::UserDialog,
+) {
+    for id in pvz_ui::dialog::scene_images() {
+        store.ensure_resolved(id);
+    }
+    store.ensure_font_decoded(pvz_ui::user_dialog::FONT_LIST);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    dialog.draw(&mut rc);
+}
+
+fn draw_new_user_dialog(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    dialog: &pvz_ui::user_dialog::NewUserDialog,
+) {
+    for id in pvz_ui::dialog::scene_images() {
+        store.ensure_resolved(id);
+    }
+    store.ensure_font_decoded(pvz_ui::user_dialog::FONT_LIST);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    dialog.draw(&mut rc);
 }
 
 /// The selector backdrop reanimation. // ref: GameSelector::Draw (544-595) +
@@ -1143,7 +1326,41 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
                 store.ensure_font_decoded(font);
             }
         }
+        Scene::Overlay(OverlayKind::Challenge) => {
+            // ref: ChallengeScreen::ChallengeScreen 128-131 -- DelayLoad_ChallengeScreen
+            for id in pvz_ui::challenge_screen::scene_images() {
+                store.ensure_resolved(id);
+            }
+            for font in [
+                pvz_ui::challenge_screen::FONT_TITLE,
+                pvz_ui::challenge_screen::FONT_TROPHY_COUNT,
+                pvz_ui::challenge_screen::FONT_TILE,
+                pvz_ui::challenge_screen::FONT_RECORD,
+                pvz_ui::challenge_screen::FONT_RECORD_OUTLINE,
+            ] {
+                store.ensure_font_decoded(font);
+            }
+        }
         _ => {}
+    }
+
+    // a modal box can sit over any scene, so its art registers whatever the
+    // scene is (the sprite table is copied after this function returns)
+    if session.dialog.is_some()
+        || session.user_dialog.is_some()
+        || session.new_user_dialog.is_some()
+    {
+        for id in pvz_ui::dialog::scene_images() {
+            store.ensure_resolved(id);
+        }
+        for font in [
+            pvz_ui::dialog::FONT_HEADER,
+            pvz_ui::dialog::FONT_LINES,
+            pvz_ui::dialog::FONT_BUTTON,
+            pvz_ui::user_dialog::FONT_LIST,
+        ] {
+            store.ensure_font_decoded(font);
+        }
     }
 }
 

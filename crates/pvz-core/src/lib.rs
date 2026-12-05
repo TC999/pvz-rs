@@ -4,6 +4,7 @@ pub mod board;
 pub mod board_services;
 pub mod board_update;
 pub mod challenge;
+pub mod challenge_defs;
 pub mod coin;
 pub mod constants;
 pub mod curve;

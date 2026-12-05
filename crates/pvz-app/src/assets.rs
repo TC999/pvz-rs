@@ -61,6 +61,9 @@ pub struct AssetStore {
     /// several live reanimations from one definition
     /// // ref: GameSelector::GameSelector 305-336
     reanim_instances: HashMap<String, pvz_reanim::Reanimation>,
+    /// the `[KEY]` -> text table every screen draws through
+    /// // ref: LawnApp.cpp:1640 `PvzpStringListLoad("Properties/LawnStrings.txt")`
+    strings: pvz_asset::StringTable,
 }
 
 impl AssetStore {
@@ -81,6 +84,7 @@ impl AssetStore {
             reanims: HashMap::new(),
             reanim_defs: HashMap::new(),
             reanim_instances: HashMap::new(),
+            strings: pvz_asset::StringTable::new(),
         }
     }
 
@@ -125,7 +129,33 @@ impl AssetStore {
         };
         store.register_manifest(&manifest);
         store.register_fonts(&manifest);
+        store.load_strings();
         store
+    }
+
+    /// Load `properties/LawnStrings.txt`.
+    ///
+    /// // ref: LawnApp.cpp:1640 -- the C++ loads the string list before the
+    /// localized properties, so a properties file can override a string.
+    fn load_strings(&mut self) {
+        let source = pvz_asset::ResourceSource {
+            pak: self.pak.as_ref(),
+            dir: self.res_dir.as_deref(),
+        };
+        let Some(bytes) = source.image_bytes("properties/LawnStrings.txt") else {
+            tracing::warn!("no properties/LawnStrings.txt; screen text stays as keys");
+            return;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if !self.strings.load_file(&text) {
+            tracing::warn!("properties/LawnStrings.txt did not parse cleanly");
+        }
+        tracing::info!(strings = self.strings.len(), "string table loaded");
+    }
+
+    /// The localization table. // ref: `PvzpStringTranslate`
+    pub fn strings(&self) -> &pvz_asset::StringTable {
+        &self.strings
     }
 
     /// The pak-plus-folder image source.

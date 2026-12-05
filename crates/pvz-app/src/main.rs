@@ -71,6 +71,8 @@ struct App {
     last_scene: Option<pvz_app::scene::Scene>,
     /// the last cursor position in window pixels (CanvasMoved feeds it)
     last_mouse: (f64, f64),
+    /// set when the quit box was confirmed; the loop exits on the next tick
+    quit_requested: bool,
 }
 
 impl App {
@@ -113,6 +115,7 @@ impl App {
             demo_player: None,
             last_scene: None,
             last_mouse: (0.0, 0.0),
+            quit_requested: false,
         })
     }
 
@@ -314,6 +317,243 @@ impl App {
         pvz_ui::selector::hit_test_static_button(right.0, right.1, mx, my)
     }
 
+    /// A key while a modal box or a name field is up. Returns `true` when it
+    /// was consumed.
+    /// // ref: LawnDialog::KeyDown (214-239) + EditWidget::KeyChar
+    fn key_pressed(&mut self, event: &winit::event::KeyEvent) -> bool {
+        use winit::keyboard::{Key, NamedKey};
+        let code = key_code(event);
+        let text = match &event.logical_key {
+            Key::Character(chars) => chars.chars().next(),
+            _ => None,
+        };
+
+        if self.scene.dialog.is_some() {
+            let result = self
+                .scene
+                .dialog
+                .as_mut()
+                .map(|modal| modal.dialog.key_down(code))
+                .unwrap_or(pvz_ui::dialog::DialogResult::Pending);
+            if result != pvz_ui::dialog::DialogResult::Pending {
+                let intent = self.scene.resolve_dialog(result);
+                if intent == pvz_app::scene::DialogIntent::Quit {
+                    self.quit_requested = true;
+                }
+            }
+            return true;
+        }
+        if self.scene.new_user_dialog.is_some() {
+            let Some(dialog) = self.scene.new_user_dialog.as_mut() else {
+                return true;
+            };
+            if let Some(ch) = text {
+                if !matches!(event.logical_key, Key::Named(NamedKey::Space)) {
+                    dialog.key_char(ch);
+                    return true;
+                }
+            }
+            if matches!(event.logical_key, Key::Named(NamedKey::Space)) {
+                dialog.key_char(' ');
+                return true;
+            }
+            if matches!(event.logical_key, Key::Named(NamedKey::Backspace)) {
+                dialog.backspace();
+                return true;
+            }
+            let rename_mode = dialog.rename_mode;
+            if let Some(name) = dialog.key_down(code) {
+                self.finish_new_user_dialog(rename_mode, &name);
+            } else if code == 0x1B {
+                self.scene.new_user_dialog = None;
+            }
+            return true;
+        }
+        if self.scene.user_dialog.is_some() {
+            if code == 0x1B {
+                self.scene.user_dialog = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The keys the scene itself handles. // ref: GameSelector::KeyDown (969-1049)
+    fn scene_key(&mut self, key: &winit::keyboard::Key) {
+        use winit::keyboard::{Key, NamedKey};
+        match self.scene.scene {
+            pvz_app::scene::Scene::Selector => {
+                if matches!(key, Key::Named(NamedKey::Escape)) {
+                    // ref: 971-975 -- escape asks before quitting
+                    self.scene.open_quit_confirm();
+                }
+            }
+            pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge) => {
+                let code = match key {
+                    Key::Named(NamedKey::Escape) => 0x1B,
+                    _ => return,
+                };
+                let action = self
+                    .scene
+                    .challenge
+                    .as_mut()
+                    .map(|screen| screen.key_down(code))
+                    .unwrap_or(pvz_ui::challenge_screen::ChallengeAction::None);
+                if action == pvz_ui::challenge_screen::ChallengeAction::BackToMenu {
+                    self.scene.challenge = None;
+                    self.scene.scene = pvz_app::scene::Scene::Selector;
+                    self.scene.scene_age = 0;
+                    self.scene.sync_selector();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A press on the challenge screen.
+    /// // ref: ChallengeScreen::MouseDown (749-769)
+    fn challenge_press(&mut self, mx: i32, my: i32) {
+        let Some(screen) = self.scene.challenge.as_mut() else {
+            return;
+        };
+        // the five-click limbo unlock measures gaps against the app clock
+        screen.update_count = self.frame_counter as u32;
+        screen.mouse_down(mx, my);
+    }
+
+    /// A release on the challenge screen: a tile starts its mode.
+    /// // ref: ChallengeScreen::ButtonDepress (644-665)
+    fn challenge_release(&mut self, mx: i32, my: i32) {
+        // the facts borrow the session's player, so take the screen out while
+        // the call runs and put it back afterwards
+        let Some(mut screen) = self.scene.challenge.take() else {
+            return;
+        };
+        let action = {
+            let facts = self.scene.challenge_facts();
+            screen.mouse_up(&facts, mx, my)
+        };
+        self.scene.challenge = Some(screen);
+        match action {
+            pvz_ui::challenge_screen::ChallengeAction::None => {}
+            pvz_ui::challenge_screen::ChallengeAction::BackToMenu => {
+                self.scene.challenge = None;
+                self.scene.scene = pvz_app::scene::Scene::Selector;
+                self.scene.scene_age = 0;
+                self.scene.sync_selector();
+            }
+            pvz_ui::challenge_screen::ChallengeAction::Play(mode) => {
+                // ref: 655-656 -- `PreNewGame(mode, true)`
+                self.scene.challenge = None;
+                self.scene.game_mode = mode;
+                self.scene.level = self.scene.player.as_ref().map(|p| p.level).unwrap_or(1);
+                self.scene.pre_new_game();
+            }
+        }
+    }
+
+    /// A press while a modal box (or a user dialog) is up. Returns `true` when
+    /// the box swallowed it.
+    /// // ref: WidgetManager dispatch -- a modal dialog owns the click
+    fn press_modal(&mut self, mx: i32, my: i32) -> bool {
+        if let Some(modal) = self.scene.dialog.as_mut() {
+            modal.dialog.mouse_down(mx, my);
+            return true;
+        }
+        if let Some(dialog) = self.scene.user_dialog.as_mut() {
+            let clicks = 1;
+            match dialog.mouse_down(mx, my, clicks) {
+                pvz_ui::user_dialog::UserAction::Create => {
+                    self.scene.open_create_user_dialog();
+                }
+                pvz_ui::user_dialog::UserAction::Rename => {
+                    if let Some(name) = dialog.selected_name().map(str::to_string) {
+                        self.scene.open_rename_user_dialog(&name);
+                    }
+                }
+                pvz_ui::user_dialog::UserAction::Delete => {
+                    if let Some(name) = dialog.selected_name().map(str::to_string) {
+                        self.scene.open_delete_user_confirm(&name);
+                    }
+                }
+                pvz_ui::user_dialog::UserAction::Select => {
+                    if let Some(name) = dialog.selected_name().map(str::to_string) {
+                        self.scene.switch_user(&name);
+                        self.scene.user_dialog = None;
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if self.scene.new_user_dialog.is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// A release while a modal box is up. Returns `true` when it was consumed.
+    fn release_modal(&mut self, mx: i32, my: i32) -> bool {
+        if self.scene.dialog.is_some() {
+            let result = self
+                .scene
+                .dialog
+                .as_mut()
+                .map(|modal| modal.dialog.mouse_up(mx, my))
+                .unwrap_or(pvz_ui::dialog::DialogResult::Pending);
+            if result != pvz_ui::dialog::DialogResult::Pending {
+                let intent = self.scene.resolve_dialog(result);
+                if intent == pvz_app::scene::DialogIntent::Quit {
+                    self.quit_requested = true;
+                }
+            }
+            return true;
+        }
+        if let Some(dialog) = self.scene.user_dialog.as_mut() {
+            let action = dialog.mouse_up(mx, my);
+            match action {
+                pvz_ui::user_dialog::UserAction::Select => {
+                    if let Some(name) = dialog.selected_name().map(str::to_string) {
+                        self.scene.switch_user(&name);
+                    }
+                    self.scene.user_dialog = None;
+                }
+                pvz_ui::user_dialog::UserAction::Cancel => {
+                    self.scene.user_dialog = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
+            let rename_mode = dialog.rename_mode;
+            if let Some(name) = dialog.mouse_up(mx, my) {
+                self.finish_new_user_dialog(rename_mode, &name);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// ref: `LawnApp::FinishCreateUserDialog` (769-835) /
+    /// `FinishRenameUserDialog` (935-979)
+    fn finish_new_user_dialog(&mut self, rename_mode: bool, name: &str) {
+        self.scene.new_user_dialog = None;
+        if name.is_empty() {
+            return;
+        }
+        if rename_mode {
+            let old = self.scene.pending_user.clone();
+            if let Some(old) = old {
+                self.scene.rename_user(&old, name);
+            }
+        } else {
+            self.scene.profiles.push(name.to_string());
+            self.scene.switch_user(name);
+            self.scene.user_dialog = None;
+        }
+    }
+
     /// The last cursor position mapped into the 800x600 game canvas.
     fn canvas_mouse(&self) -> (i32, i32) {
         let Some(state) = self.window_state.as_ref() else {
@@ -444,6 +684,10 @@ impl ApplicationHandler for App {
             } => {
                 tracing::debug!(scene = ?self.scene.scene, "mouse press");
                 let (mx, my) = self.canvas_mouse();
+                // a modal box owns every click while it is up
+                if self.press_modal(mx, my) {
+                    return;
+                }
                 // ref: the scene click routing (rewritten) -- the title's start
                 // button and the selector's adventure door advance the flow
                 match self.scene.scene {
@@ -461,21 +705,12 @@ impl ApplicationHandler for App {
                     }
                     pvz_app::scene::Scene::Selector => {
                         // ref: TrackButton (919-931) -- the static doors ride the
-                        // BG_Right track; its live translation positions them
-                        let (tx, ty) = self
-                            .assets
-                            .reanim_get_mut(pvz_app::render::SELECTOR_REANIM)
-                            .and_then(|reanim| {
-                                let ft = reanim.frame_time();
-                                reanim
-                                    .find_track_index("SelectorScreen_BG_Right")
-                                    .map(|idx| reanim.current_transform(idx, &ft))
-                            })
-                            .map(|t| (t.trans_x, t.trans_y))
-                            .unwrap_or((0.0, 0.0));
-                        let door = pvz_ui::selector::hit_test_static_button(tx, ty, mx, my);
-                        tracing::debug!(mx, my, tx, ty, ?door, "selector click");
+                        // BG_Right track and the wood signs ride their own tracks,
+                        // so the probe resolves both (the same call the hover uses)
+                        let door = self.selector_door_at(mx, my);
+                        tracing::debug!(mx, my, ?door, "selector click");
                         if let Some(door) = door {
+                            self.scene.selector_down = Some(door);
                             let mut events = Vec::new();
                             if door == pvz_ui::selector::SelectorButton::Adventure
                                 || pvz_app::scene::selector_button_clicked(
@@ -484,13 +719,18 @@ impl ApplicationHandler for App {
                                     &mut events,
                                 )
                             {
-                                pvz_app::scene::apply_exit(
-                                    &mut self.scene,
-                                    pvz_app::scene::SceneExit::AdventureSelected,
-                                    &mut Vec::new(),
-                                );
+                                if door == pvz_ui::selector::SelectorButton::Adventure {
+                                    pvz_app::scene::apply_exit(
+                                        &mut self.scene,
+                                        pvz_app::scene::SceneExit::AdventureSelected,
+                                        &mut Vec::new(),
+                                    );
+                                }
                             }
                         }
+                    }
+                    pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge) => {
+                        self.challenge_press(mx, my);
                     }
                     _ => {}
                 }
@@ -512,6 +752,16 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let (mx, my) = self.canvas_mouse();
+                if self.release_modal(mx, my) {
+                    return;
+                }
+                self.scene.selector_down = None;
+                if self.scene.scene
+                    == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge)
+                {
+                    self.challenge_release(mx, my);
+                    return;
+                }
                 if self.scene.scene == pvz_app::scene::Scene::SeedChoosing {
                     if self.scene.chooser_mouse_up(mx, my) {
                         // ref: ButtonDepress(Start) -> the bank committed;
@@ -523,6 +773,17 @@ impl ApplicationHandler for App {
                         );
                     }
                 }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                // ref: WidgetManager::KeyDown -- the focused widget gets the key
+                // first; a modal box and the name field both take it whole
+                if event.state != winit::event::ElementState::Pressed {
+                    return;
+                }
+                if self.key_pressed(&event) {
+                    return;
+                }
+                self.scene_key(&event.logical_key);
             }
             WindowEvent::Resized(size) => {
                 let Some(state) = self.window_state.as_mut() else {
@@ -538,6 +799,14 @@ impl ApplicationHandler for App {
                 self.settings.preferred_y = position.y;
             }
             WindowEvent::RedrawRequested => {
+                if self.quit_requested {
+                    // ref: LawnApp::ButtonDepress(DIALOG_QUIT) -> the app closes
+                    self.persist_settings();
+                    let dir = self.data_dir.clone();
+                    let _ = self.persist_demo(&dir);
+                    event_loop.exit();
+                    return;
+                }
                 self.frame_counter += 1;
                 // ref: LawnApp::Update -- one 10 ms logic tick per 10 ms of
                 // elapsed time, NOT per fixed number of redraws.
@@ -679,6 +948,20 @@ impl ApplicationHandler for App {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+/// The key as the C++ `KeyCode` the dialogs compare against.
+/// // ref: `misc/KeyCodes.h` -- escape 0x1B, return 0x0D, space 0x20
+fn key_code(event: &winit::event::KeyEvent) -> u32 {
+    use winit::keyboard::{Key, NamedKey};
+    match &event.logical_key {
+        Key::Named(NamedKey::Escape) => 0x1B,
+        Key::Named(NamedKey::Enter) => 0x0D,
+        Key::Named(NamedKey::Space) => 0x20,
+        Key::Named(NamedKey::Backspace) => 0x08,
+        Key::Character(chars) => chars.chars().next().map(|c| c as u32).unwrap_or(0),
+        _ => 0,
     }
 }
 

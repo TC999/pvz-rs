@@ -176,6 +176,32 @@ fn apply_scene(session: &mut AppSession, which: &str) {
         "award" => {
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Help);
         }
+        "challenge" => {
+            session.open_challenge(pvz_core::enums::ChallengePage::ChallengePageChallenge);
+        }
+        "challenge_survival" => {
+            session.open_challenge(pvz_core::enums::ChallengePage::ChallengePageSurvival);
+        }
+        "challenge_puzzle" => {
+            session.open_challenge(pvz_core::enums::ChallengePage::ChallengePagePuzzle);
+        }
+        "quit" => {
+            session.scene = Scene::Selector;
+            session.open_quit_confirm();
+        }
+        "mode_locked" => {
+            session.scene = Scene::Selector;
+            session.open_mode_locked("[MINIGAME_LOCKED_MESSAGE]");
+        }
+        "user" => {
+            session.scene = Scene::Selector;
+            session.profiles = vec!["Dave".to_string(), "Penny".to_string()];
+            session.open_user_dialog();
+        }
+        "new_user" => {
+            session.scene = Scene::Selector;
+            session.open_create_user_dialog();
+        }
         other => {
             eprintln!("unknown scene {other:?}; using title");
             apply_scene(session, "title");
