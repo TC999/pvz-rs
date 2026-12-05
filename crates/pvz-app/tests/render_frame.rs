@@ -83,6 +83,178 @@ fn the_title_screen_draws_its_backdrop_logo_bar_and_label() {
 }
 
 #[test]
+fn the_selector_clouds_paint_behind_the_gravestone() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    // let the backdrop open and the signs slide in
+    for _ in 0..400 {
+        let _ = render::build_frame(&mut session, &mut store, canvas());
+        if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
+            reanim.update();
+        }
+        store.update_reanim_instances();
+    }
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let first_batch = |needle: &str| {
+        list.batches.iter().position(|batch| {
+            batch
+                .sprite
+                .and_then(|index| list.sprites.get(index as usize))
+                .map(|sprite| sprite.id == needle)
+                .unwrap_or(false)
+        })
+    };
+    let sky = first_batch("IMAGE_REANIM_SELECTORSCREEN_BG").expect("the sky draws");
+    let cloud = first_batch("IMAGE_REANIM_SELECTORSCREEN_CLOUD1")
+        .or_else(|| first_batch("IMAGE_REANIM_SELECTORSCREEN_CLOUD2"))
+        .expect("a cloud draws");
+    let gravestone =
+        first_batch("IMAGE_REANIM_SELECTORSCREEN_BG_RIGHT").expect("the gravestone draws");
+    // ref: GameSelector.cpp:551-554 -- group 1 (the sky) then the clouds then
+    // the normal group (the gravestone and the signs)
+    assert!(sky < cloud, "the sky is under the clouds");
+    assert!(
+        cloud < gravestone,
+        "the clouds must be behind the gravestone (cloud {cloud}, stone {gravestone})"
+    );
+}
+
+#[test]
+fn the_selector_backdrop_splits_its_render_groups() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let reanim = store
+        .reanim_get_mut(render::SELECTOR_REANIM)
+        .expect("the backdrop loads");
+    let groups: Vec<i32> = reanim
+        .track_instances
+        .iter()
+        .map(|t| t.render_group)
+        .collect();
+    // ref: 296-298 -- the leaf and the flowers have their own instances, so
+    // their tracks are hidden in the backdrop; the BG sheet is group 1
+    assert!(
+        groups.iter().any(|g| *g == pvz_reanim::RENDER_GROUP_HIDDEN),
+        "the leaf/flower tracks are hidden"
+    );
+    assert!(
+        groups
+            .iter()
+            .any(|g| *g == pvz_ui::selector::SELECTOR_BG_GROUP),
+        "the BG sheet is its own group"
+    );
+}
+
+#[test]
+fn the_achievements_pedestal_fits_on_the_canvas() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let pedestal_id = "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL";
+    let batch = list
+        .batches
+        .iter()
+        .find(|batch| {
+            batch
+                .sprite
+                .and_then(|index| list.sprites.get(index as usize))
+                .map(|sprite| sprite.id == pedestal_id)
+                .unwrap_or(false)
+        })
+        .expect("the pedestal draws");
+    let quad = &batch.quads[0];
+    // canvas space -> pixels, y down
+    let to_px = |x: f32, y: f32| ((x + 1.0) * 0.5 * 800.0, (1.0 - y) * 0.5 * 600.0);
+    let (_, top) = to_px(quad.quad.corners[0].0, quad.quad.corners[0].1);
+    let (_, bottom) = to_px(quad.quad.corners[2].0, quad.quad.corners[2].1);
+    let (top, bottom) = (top.min(bottom), top.max(bottom));
+    // ref: 177 -- Resize(20, mHeight - pedestalH - 35); the art is 165 tall,
+    // so the whole block sits above the 600 px canvas edge
+    assert!(
+        top >= 0.0,
+        "the pedestal must not start off-screen (top {top})"
+    );
+    assert!(
+        bottom <= 600.0 + 0.5,
+        "the pedestal must not run past the canvas (bottom {bottom})"
+    );
+}
+
+#[test]
+fn hovering_the_selector_does_not_restart_its_animation() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    // let the intro finish and the signs settle
+    for _ in 0..400 {
+        let _ = render::build_frame(&mut session, &mut store, canvas());
+        if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
+            reanim.update();
+        }
+    }
+    let before = {
+        let reanim = store.reanim_get_mut(render::SELECTOR_REANIM).unwrap();
+        (
+            reanim.current_layer().map(str::to_string),
+            reanim.anim_time,
+            reanim.loop_count,
+        )
+    };
+    assert_eq!(
+        before.0.as_deref(),
+        Some(pvz_ui::selector::SELECTOR_SIGN_ANIM)
+    );
+
+    // ref: TrackButton (936-945) only *reads* the track transforms. The port
+    // used to go through reanim_mut_with, which restarted anim_open on every
+    // mouse move.
+    for _ in 0..20 {
+        let reanim = store.reanim_get_mut(render::SELECTOR_REANIM).unwrap();
+        let ft = reanim.frame_time();
+        let _ = reanim
+            .find_track_index("SelectorScreen_BG_Right")
+            .map(|idx| reanim.current_transform(idx, &ft));
+        if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
+            reanim.update();
+        }
+    }
+    let after = {
+        let reanim = store.reanim_get_mut(render::SELECTOR_REANIM).unwrap();
+        (
+            reanim.current_layer().map(str::to_string),
+            reanim.anim_time,
+            reanim.loop_count,
+        )
+    };
+    assert_eq!(
+        after.0, before.0,
+        "the hover probe must not switch the animation layer"
+    );
+    assert!(
+        after.1 > before.1 || (after.1 == 1.0 && before.1 == 1.0),
+        "the animation keeps running (before {}, after {})",
+        before.1,
+        after.1
+    );
+}
+
+#[test]
 fn the_selector_signs_slide_in_and_swap_on_hover() {
     let Some(pak) = pak() else {
         return;

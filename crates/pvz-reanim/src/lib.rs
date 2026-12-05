@@ -554,6 +554,41 @@ impl Reanimation {
             .position(|t| t.name.eq_ignore_ascii_case(name))
     }
 
+    /// Show only one track, hiding every other. // ref: ShowOnlyTrack (1260-1266)
+    pub fn show_only_track(&mut self, name: &str) {
+        for (idx, track) in self.definition.tracks.iter().enumerate() {
+            self.track_instances[idx].render_group = if track.name.eq_ignore_ascii_case(name) {
+                RENDER_GROUP_NORMAL
+            } else {
+                RENDER_GROUP_HIDDEN
+            };
+        }
+    }
+
+    /// Put one track in a render group, leaving the rest alone.
+    /// // ref: AssignRenderGroupToTrack (1268-1276) — only the first exact match
+    pub fn assign_render_group_to_track(&mut self, name: &str, group: i32) {
+        for (idx, track) in self.definition.tracks.iter().enumerate() {
+            if track.name.eq_ignore_ascii_case(name) {
+                self.track_instances[idx].render_group = group;
+                return;
+            }
+        }
+    }
+
+    /// Put every track whose name starts with `prefix` in a render group.
+    /// // ref: AssignRenderGroupToPrefix (1278-1286)
+    pub fn assign_render_group_to_prefix(&mut self, prefix: &str, group: i32) {
+        for (idx, track) in self.definition.tracks.iter().enumerate() {
+            // ref: 1284 -- the name must be at least as long as the prefix
+            if track.name.len() >= prefix.len()
+                && track.name[..prefix.len()].eq_ignore_ascii_case(prefix)
+            {
+                self.track_instances[idx].render_group = group;
+            }
+        }
+    }
+
     pub fn track_exists(&self, name: &str) -> bool {
         self.find_track_index(name).is_some()
     }
@@ -825,6 +860,61 @@ mod tests {
 <t><x>10</x><y>0</y><f>1</f></t>
 <t><x>20</x><y>0</y><f>-1</f></t>
 </track>";
+
+    /// ref: AssignRenderGroupToTrack / AssignRenderGroupToPrefix / ShowOnlyTrack
+    /// (Reanimator.cpp:1260-1286) — the selector splits its backdrop into two
+    /// groups so the clouds can paint between them.
+    #[test]
+    fn render_group_assignment_matches_the_cpp() {
+        const TWO_TRACKS: &str = "<fps>12</fps>
+<track><name>SelectorScreen_BG</name>
+<t><x>0</x><y>0</y><f>0</f><i>IMG_BG</i></t>
+</track>
+<track><name>SelectorScreen_BG_Right</name>
+<t><x>0</x><y>0</y><f>0</f><i>IMG_RIGHT</i></t>
+</track>
+<track><name>flower1</name>
+<t><x>0</x><y>0</y><f>0</f><i>IMG_FLOWER</i></t>
+</track>";
+        let def = parse_reanim(TWO_TRACKS).unwrap();
+        let mut r = Reanimation::new(def);
+        r.frame_start = 0;
+        r.frame_count = 1;
+        r.anim_time = 0.0;
+
+        // everything starts in the normal group
+        assert!(r
+            .track_instances
+            .iter()
+            .all(|t| t.render_group == RENDER_GROUP_NORMAL));
+        assert_eq!(r.draw_commands(1).len(), 0);
+
+        // ref: 1268-1276 -- only the first exact match moves, so
+        // "SelectorScreen_BG_Right" must stay in group 0
+        r.assign_render_group_to_track("SelectorScreen_BG", 1);
+        let g0 = r.draw_commands(RENDER_GROUP_NORMAL);
+        let g1 = r.draw_commands(1);
+        assert_eq!(g1.len(), 1, "only the exact BG track moves");
+        assert_eq!(g1[0].image.as_deref(), Some("IMG_BG"));
+        assert_eq!(g0.len(), 2, "BG_Right and flower1 stay in the normal group");
+
+        // ref: 1278-1286 -- the prefix form matches every track that starts
+        // with the prefix, case-insensitively
+        r.assign_render_group_to_prefix("flower", RENDER_GROUP_HIDDEN);
+        let g0 = r.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(g0.len(), 1, "the flower is hidden");
+        assert_eq!(g0[0].image.as_deref(), Some("IMG_RIGHT"));
+
+        // ShowOnlyTrack hides everything but one track // ref: 1260-1266
+        let mut r2 = Reanimation::new(parse_reanim(TWO_TRACKS).unwrap());
+        r2.frame_start = 0;
+        r2.frame_count = 1;
+        r2.anim_time = 0.0;
+        r2.show_only_track("flower1");
+        let cmds = r2.draw_commands(RENDER_GROUP_NORMAL);
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].image.as_deref(), Some("IMG_FLOWER"));
+    }
 
     #[test]
     fn frame_time_basic() {

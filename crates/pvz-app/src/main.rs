@@ -259,12 +259,11 @@ impl App {
     /// // ref: TrackButton (936-945) + the wood-sign track names (929-930)
     fn selector_door_at(&mut self, mx: i32, my: i32) -> Option<pvz_ui::selector::SelectorButton> {
         let (t2, t3, right) = {
-            let Some(reanim) = self.assets.reanim_mut_with(
-                pvz_app::render::SELECTOR_REANIM,
-                "anim_open",
-                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-                30.0,
-            ) else {
+            // The hover probe only *reads* the backdrop: going through
+            // `reanim_mut_with` would switch the running animation back to
+            // `anim_open` and restart the whole intro every time the mouse
+            // moved (ref: PlayReanim resets mAnimTime).
+            let Some(reanim) = self.assets.reanim_get_mut(pvz_app::render::SELECTOR_REANIM) else {
                 return None;
             };
             let ft = reanim.frame_time();
@@ -437,12 +436,7 @@ impl ApplicationHandler for App {
                         // BG_Right track; its live translation positions them
                         let (tx, ty) = self
                             .assets
-                            .reanim_mut_with(
-                                pvz_app::render::SELECTOR_REANIM,
-                                "anim_open",
-                                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-                                30.0,
-                            )
+                            .reanim_get_mut(pvz_app::render::SELECTOR_REANIM)
                             .and_then(|reanim| {
                                 let ft = reanim.frame_time();
                                 reanim

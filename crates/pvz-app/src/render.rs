@@ -206,6 +206,21 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             );
             just_loaded = true;
         }
+        // ref: 296-298 -- the backdrop splits into two render groups: the big
+        // "SelectorScreen_BG" sheet (sky, hills, lawn) goes to group 1 and is
+        // painted *before* the clouds, everything else (the wooden signs, the
+        // gravestone, the buttons) stays in the normal group on top. The leaf
+        // and the flowers have their own instances, so their tracks are hidden
+        // in the backdrop. Without this split every track lands in group 0 and
+        // the clouds paint over the gravestone.
+        if let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) {
+            reanim.assign_render_group_to_prefix("flower", pvz_reanim::RENDER_GROUP_HIDDEN);
+            reanim.assign_render_group_to_prefix("leaf", pvz_reanim::RENDER_GROUP_HIDDEN);
+            reanim.assign_render_group_to_track(
+                "SelectorScreen_BG",
+                pvz_ui::selector::SELECTOR_BG_GROUP,
+            );
+        }
         // ref: 846 -- once the doors have landed the signs slide in with
         // `anim_sign`; without it woodsign1/2/3 never become visible
         if !just_loaded {
@@ -535,15 +550,22 @@ fn draw_selector(
             ry + 360.0,
         );
     }
-    // ref: 177 -- Resize(20, mHeight - pedestal height - 35); the pedestal is
-    // 83 px tall, the app canvas is 600
+    // ref: 177 -- Resize(20, mTheApp->mHeight - IMAGE->mHeight - 35). The
+    // pedestal art is 139x165, so the 83 px the port used to hard-code pushed
+    // its bottom 47 px past the canvas. Read the real height instead.
+    let pedestal_id = "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL";
+    store.ensure_resolved(pedestal_id);
+    let pedestal_h = store
+        .size_of(pedestal_id)
+        .map(|(_, h)| h as f32)
+        .unwrap_or(165.0);
     draw_button_at(
         store,
         list,
         &canvas,
-        "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
+        pedestal_id,
         20.0,
-        600.0 - 83.0 - 35.0,
+        pvz_render::Canvas::GAME_HEIGHT - pedestal_h - 35.0,
     );
 
     // the track transform the static buttons ride on // ref: 558-562

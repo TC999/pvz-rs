@@ -704,6 +704,11 @@ pub const WOODSIGN3_SIZE: (i32, i32) = (279, 83);
 pub const SELECTOR_OPEN_ANIM: &str = "anim_open";
 pub const SELECTOR_SIGN_ANIM: &str = "anim_sign";
 
+/// ref: 298 -- `AssignRenderGroupToTrack("SelectorScreen_BG", 1)`. Group 1 is
+/// painted before the cloud instances, so the clouds stay behind the gravestone
+/// and the signs (which live in the normal group).
+pub const SELECTOR_BG_GROUP: i32 = 1;
+
 /// Which wood-sign door contains the point, if any.
 pub fn hit_test_wood_sign(
     t2: (f32, f32),
