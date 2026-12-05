@@ -7,7 +7,8 @@
 use std::path::Path;
 
 use pvz_app::paths::{
-    app_data_dir, app_data_path, load_settings, save_settings, DEFAULT_REGISTRY_KEY, REGISTRY_FILE,
+    app_data_dir, app_data_path, load_settings, save_settings, APP_NAME, DEFAULT_REGISTRY_KEY,
+    REGISTRY_FILE,
 };
 use pvz_core::save::registry::{value_type, Registry};
 use pvz_core::settings::Settings;
@@ -104,12 +105,14 @@ fn an_empty_registry_key_writes_nothing() {
 fn the_savedir_switch_wins_over_the_os_folder() {
     let custom = Path::new("D:/pvz-saves");
     assert_eq!(app_data_dir(Some(custom)), custom.to_path_buf());
-    // without the switch the path is non-empty and names the app
+    // Without the switch the path is non-empty and names the app. Read the
+    // name from APP_NAME rather than repeating it here: this test pins the
+    // *resolution rule*, not the brand, so renaming the app must not break it.
     let default = app_data_dir(None);
     let text = default.to_string_lossy().to_string();
     assert!(!text.is_empty());
     assert!(
-        text.contains("PvZPortable") || text.contains("savedata"),
-        "unexpected default folder: {text}"
+        text.ends_with(APP_NAME) || text.ends_with("savedata"),
+        "the default folder must be named after the app ({APP_NAME}): {text}"
     );
 }

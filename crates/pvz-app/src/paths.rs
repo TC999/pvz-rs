@@ -5,6 +5,12 @@
 //! `registry.regemu` inside it (SexyAppBase.cpp:3407-3434, README "Per-user
 //! writable files"). `-savedir` overrides the whole directory.
 //!
+//! The port deliberately uses its own org/app pair ([ORG_NAME]/[APP_NAME])
+//! instead of the C++ values: the two builds are separate applications and
+//! must not share one save folder, or their `user*.dat` files would overwrite
+//! each other. The resolution *rule* is unchanged; only the brand differs.
+//! A player moving from the C++ build can point `-savedir` at the old folder.
+//!
 //! Behaviour note: the C++ only enables the registry emulation when the
 //! loaded properties define a `RegistryKey` string (SexyAppBase.cpp:1322-1325);
 //! `properties/default.xml` in this repository does not, so the C++ build
@@ -19,8 +25,8 @@ use pvz_core::save::registry::Registry;
 use pvz_core::settings::Settings;
 
 /// ref: SDL_GetPrefPath's app/org pair.
-pub const ORG_NAME: &str = "io.github.wszqkzqk";
-pub const APP_NAME: &str = "PvZPortable";
+pub const ORG_NAME: &str = "io.github.tc999";
+pub const APP_NAME: &str = "PvZ-rs";
 
 /// ref: the settings file name inside the app data folder.
 pub const REGISTRY_FILE: &str = "registry.regemu";
