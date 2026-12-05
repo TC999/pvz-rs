@@ -37,16 +37,14 @@ fn main() {
     // backdrop plays anim_open once and holds, so its last frame is the one the
     // player sees
     if which.starts_with("selector") {
-        if let Some(reanim) = store.reanim_mut_with(
-            pvz_app::render::SELECTOR_REANIM,
-            "anim_open",
-            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-            30.0,
-        ) {
-            // anim_open runs at rate 30 over 706 frames: full playback needs
-            // 706 / 30 / 0.01 = ~2353 logic ticks; fewer leaves the clouds
-            // mid-flight on the tombstone
-            for _ in 0..2400 {
+        // anim_open runs at rate 30 over 706 frames, then anim_sign slides the
+        // wood signs in (ref: GameSelector.cpp:295 / 846). Driving the real
+        // frame builder keeps that hand-off: a bare anim_open playback would
+        // stop before the signs ever appear.
+        let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
+        for _ in 0..2600 {
+            let _ = pvz_app::render::build_frame(&mut session, &mut store, canvas);
+            if let Some(reanim) = store.reanim_get_mut(pvz_app::render::SELECTOR_REANIM) {
                 reanim.update();
             }
         }
@@ -113,6 +111,16 @@ fn apply_scene(session: &mut AppSession, which: &str) {
         }
         "selector" => {
             session.scene = Scene::Selector;
+        }
+        // ref: GameSelector.cpp:932-933 -- the cursor is on the "change user"
+        // wood sign, so that track swaps in its pressed art
+        "selector_hover" => {
+            session.scene = Scene::Selector;
+            session.selector_hover = Some(pvz_ui::selector::SelectorButton::ChangeUser);
+        }
+        "selector_hover_zombatar" => {
+            session.scene = Scene::Selector;
+            session.selector_hover = Some(pvz_ui::selector::SelectorButton::Zombatar);
         }
         "board" => {
             session.scene = Scene::Playing;

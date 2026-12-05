@@ -409,6 +409,72 @@ fn the_selector_signs_slide_in_and_swap_on_hover() {
     );
 }
 
+/// The hover swap must keep the sign on screen.
+///
+/// The pressed wood-sign art is not named by the backdrop reanimation, so it is
+/// only registered when the selector's resource group loads it (ref:
+/// GameSelector.cpp:65-69). An undecoded sprite measures 0x0 and its quad is
+/// degenerate: the cursor used to erase the very sign it was hovering.
+#[test]
+fn the_hovered_wood_sign_keeps_a_drawable_quad() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+
+    // warm the selector up so the backdrop and its signs are on screen
+    for _ in 0..200 {
+        let _ = render::build_frame(&mut session, &mut store, canvas());
+        if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
+            reanim.update();
+        }
+    }
+
+    for (sign, hover) in [
+        (
+            pvz_ui::selector::WoodSign::ChangeUser,
+            pvz_ui::selector::SelectorButton::ChangeUser,
+        ),
+        (
+            pvz_ui::selector::WoodSign::Zombatar,
+            pvz_ui::selector::SelectorButton::Zombatar,
+        ),
+    ] {
+        // the pressed art is decoded with the scene, before the hover happens
+        let (press_w, press_h) = store
+            .size_of(sign.press_image())
+            .unwrap_or_else(|| panic!("{sign:?}: the pressed art must be decoded"));
+
+        session.selector_hover = Some(hover);
+        let list = render::build_frame(&mut session, &mut store, canvas());
+        let mut quads = 0;
+        for batch in &list.batches {
+            let Some(sprite) = list.batch_sprite(batch) else {
+                continue;
+            };
+            if sprite.id != sign.press_image() {
+                continue;
+            }
+            for batched in &batch.quads {
+                // the corners are already in NDC; map them back to canvas pixels
+                let [bl, br, _, tl] = batched.quad.corners;
+                let width = (br.0 - bl.0).abs() * canvas().width * 0.5;
+                let height = (tl.1 - bl.1).abs() * canvas().height * 0.5;
+                assert!(
+                    width > press_w as f32 * 0.5 && height > press_h as f32 * 0.5,
+                    "{sign:?} hovered: the pressed art drew a {width}x{height} quad \
+                     (the sprite is {press_w}x{press_h})"
+                );
+                quads += 1;
+            }
+        }
+        assert!(quads > 0, "{sign:?} hovered: the pressed art must be drawn");
+    }
+    session.selector_hover = None;
+}
+
 #[test]
 fn the_selector_draws_the_backdrop_animation_in_two_render_groups() {
     let Some(pak) = pak() else {

@@ -82,6 +82,14 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 "IMAGE_SELECTORSCREEN_ZENGARDEN",
                 "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
             ]);
+            // ref: GameSelector.cpp:65-69 -- the constructor loads the
+            // "DelayLoad_Selector" resource group before anything is drawn, which
+            // is what gives the pressed wood-sign art a cel size. The backdrop
+            // reanimation only names the plain art, so without these two the
+            // hover swap replaces the sign with a zero-sized (invisible) quad.
+            for sign in pvz_ui::selector::WoodSign::ALL {
+                ids.push(sign.press_image());
+            }
         }
         Scene::LevelIntro | Scene::Playing => {
             ids.extend([
@@ -584,13 +592,32 @@ fn draw_selector(
     };
     // ref: 932-933 -- the wood-sign hover swaps in the pressed art through a
     // track image override, so it has to be set before the draw commands are
-    // collected
+    // collected.
+    //
+    // The override is only applied once the pressed art has a cel size. A
+    // freshly registered but not yet decoded image measures 0x0, and building a
+    // quad from it yields a degenerate (invisible) one -- the sign would vanish
+    // under the cursor instead of showing its pressed pose. The C++ never hits
+    // this: its pressed art is loaded up front with the "DelayLoad_Selector"
+    // resource group (GameSelector.cpp:65-69). The port keeps the sign's own art
+    // until the pressed art is really there.
+    let sign_overrides = {
+        let mut out = [(pvz_ui::selector::WoodSign::ChangeUser, None); 2];
+        for (slot, sign) in pvz_ui::selector::WoodSign::ALL.into_iter().enumerate() {
+            let image = session.wood_sign_override(sign).filter(|id| {
+                store
+                    .size_of(id)
+                    .is_some_and(|(width, height)| width > 0 && height > 0)
+            });
+            out[slot] = (sign, image);
+        }
+        out
+    };
     if let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) {
-        for sign in pvz_ui::selector::WoodSign::ALL {
-            let override_image = session.wood_sign_override(sign);
+        for (sign, image) in sign_overrides {
             if let Some(index) = reanim.find_track_index(sign.track()) {
                 if let Some(instance) = reanim.track_instances.get_mut(index) {
-                    instance.image_override = override_image.map(str::to_string);
+                    instance.image_override = image.map(str::to_string);
                 }
             }
         }
