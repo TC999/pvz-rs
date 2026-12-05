@@ -13,7 +13,9 @@
 
 use anyhow::Result;
 use pvz_app::assets::AssetStore;
+use pvz_app::clock::LogicClock;
 use std::path::PathBuf;
+use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -39,6 +41,17 @@ struct App {
     /// every image resources.xml declares, plus the decoded textures
     assets: AssetStore,
     frame_counter: u64,
+    /// Turns elapsed wall time into logic ticks.
+    ///
+    /// // ref: mUpdateFTimeAcc (SexyAppBase.cpp:2492-2507) -- the C++ feeds
+    /// the accumulator the real elapsed milliseconds and runs one 10 ms logic
+    /// update per accumulated tick, so the game runs at a fixed 100 Hz no
+    /// matter what the display does. The port used to hard-code "one tick per
+    /// 6 redraws", which assumed 60 fps and ran the game at 25 Hz on a 151 fps
+    /// display -- a quarter of the original speed.
+    clock: LogicClock,
+    /// When the clock last sampled the wall time.
+    last_tick_time: Instant,
     /// the M5 scene machine (title -> selector -> intro -> chooser -> playing)
     scene: pvz_app::scene::AppSession,
     /// the persisted settings loaded from registry.regemu (M6)
@@ -82,6 +95,8 @@ impl App {
             window_state: None,
             assets,
             frame_counter: 0,
+            clock: LogicClock::new(),
+            last_tick_time: Instant::now(),
             // ref: LawnApp::LawnApp -- the app boots to SCENE_LOADING (title);
             // the profile loads in M4's save layer (None keeps the new-game flow)
             scene: pvz_app::scene::AppSession::new(None, false, false),
@@ -511,9 +526,24 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.frame_counter += 1;
-                // ref: LawnApp::Update -- one 10 ms logic tick per 6 redraws
-                // (~60 fps against the 10 ms tick)
-                if self.frame_counter.is_multiple_of(6) {
+                // ref: LawnApp::Update -- one 10 ms logic tick per 10 ms of
+                // elapsed time, NOT per fixed number of redraws.
+                //
+                // ref: SexyAppBase::UpdateFTimeAcc (2492-2507) + Process
+                // (2698-2704): the C++ accumulates the real elapsed
+                // milliseconds and runs one tick per 10 ms it has banked, so
+                // the game runs at a fixed 100 Hz whether the display manages
+                // 30 fps or 240. The port used to run a tick every 6 redraws,
+                // which silently tied the game speed to the frame rate: on a
+                // 151 fps display the game ran at 25 Hz, a quarter speed.
+                let now = Instant::now();
+                // microseconds, not milliseconds: truncating each frame gap to
+                // whole milliseconds would drop up to 1 ms per frame, which
+                // at 151 fps is 151 ms of game time lost every second
+                let elapsed_us = now.duration_since(self.last_tick_time).as_micros() as u64;
+                self.last_tick_time = now;
+                let ticks = self.clock.advance(elapsed_us);
+                for _ in 0..ticks {
                     self.logic_tick();
                 }
 
@@ -530,6 +560,7 @@ impl ApplicationHandler for App {
                 if std::env::var_os("PVZ_TRACE_FRAMES").is_some() && self.frame_counter % 30 == 1 {
                     tracing::debug!(
                         frame = self.frame_counter,
+                        ticks = self.clock.tick_count,
                         scene = ?self.scene.scene,
                         title_state = ?self.scene.title.title_state,
                         quads = list.quad_count(),
