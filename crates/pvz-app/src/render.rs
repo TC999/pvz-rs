@@ -1245,9 +1245,14 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
     wanted.sort_unstable();
     wanted.dedup();
     for path in wanted {
-        // ref: Plant.cpp:165-167 / Zombie.cpp:905 -- the body reanimation
-        // idles at 12 fps until the entity's own state machine drives it
-        store.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0);
+        // Only a first load picks the idle: an entity whose state machine has
+        // already switched the animation must keep it. Going through
+        // `reanim_mut_with` unconditionally would snap every walking zombie
+        // back to `anim_idle` each frame.
+        // ref: Plant.cpp:165-167 / Zombie.cpp:905
+        if store.reanim_get_mut(path).is_none() {
+            store.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0);
+        }
     }
 }
 
