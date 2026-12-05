@@ -119,6 +119,13 @@ pub struct Board {
     pub lawn_mowers: DataArray<LawnMower>,
     /// ref: mGridItems (Board.cpp:82) — capacity 128
     pub grid_items: DataArray<GridItem>,
+    /// ref: mRand (Board.h) — the board's deterministic MTRand.
+    ///
+    /// The entity logic asks the board for random numbers (`Sexy::Rand`), so
+    /// the generator has to live on the board and keep its state between
+    /// ticks -- a fresh generator per call would make the whole game
+    /// non-deterministic (AGENTS.md 5.4).
+    pub rand: crate::rng::MTRand,
 }
 
 /// ref: the six `DataArrayInitialize` capacities (Board.cpp:77-82)
@@ -135,6 +142,7 @@ impl Board {
     pub fn new(background: BackgroundType, game_mode: GameMode) -> Self {
         let mut base = BoardBase::new();
         base.background = background;
+        let rand_seed = base.board_rand_seed as u32;
         Self {
             stage: StageFlags::from_background(background),
             game_mode,
@@ -145,6 +153,10 @@ impl Board {
             coins: DataArray::new(MAX_COINS, "coins"),
             lawn_mowers: DataArray::new(MAX_LAWN_MOWERS, "lawnmowers"),
             grid_items: DataArray::new(MAX_GRID_ITEMS, "griditems"),
+            // ref: Board::mRand -- seeded from the board's own seed field so a
+            // replay of the same level produces the same sequence
+            // (AGENTS.md 5.4)
+            rand: crate::rng::MTRand::with_seed(rand_seed),
         }
     }
 

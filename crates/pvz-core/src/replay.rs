@@ -277,6 +277,16 @@ impl ProjectileBoard for Simulation {
             })
             .collect()
     }
+    fn zombie_effects_damage(
+        &self,
+        zombie_index: usize,
+        flags: crate::zombie::DamageRangeBits,
+    ) -> bool {
+        let Some(zombie) = self.zombies.get(zombie_index) else {
+            return false;
+        };
+        zombie.effected_by_damage(flags)
+    }
     fn plant_row_is_pool(&self, _row: i32) -> bool {
         false
     }

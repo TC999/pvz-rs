@@ -1,6 +1,8 @@
 //! PvZ-Portable Rust rewrite — `pvz-core`
 
 pub mod board;
+pub mod board_services;
+pub mod board_update;
 pub mod challenge;
 pub mod coin;
 pub mod constants;

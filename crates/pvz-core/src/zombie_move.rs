@@ -214,6 +214,89 @@ impl Zombie {
         }
         self.is_eating = false;
     }
+
+    /// The zombie's per-tick logic -- the dispatcher the board calls.
+    ///
+    /// ref: Zombie::Update (Zombie.cpp:4304-4390). The C++ branches on the
+    /// phase first, then on the scene:
+    ///
+    /// * PHASE_ZOMBIE_BURNED -> UpdateBurn (the burning animation runs
+    ///   until the body health is gone),
+    /// * PHASE_ZOMBIE_MOWERED -> UpdateMowered,
+    /// * PHASE_ZOMBIE_DYING -> UpdateDeath plus UpdateZombieWalking
+    ///   (the corpse keeps sliding),
+    /// * otherwise -> UpdatePlaying (the live zombie).
+    ///
+    /// The live branch is the one that matters for the port so far: it counts
+    /// down the chill / butter / ice-trap timers and, when the zombie is not
+    /// immobilized, runs the actions and the position update.
+    ///
+    /// The per-type action branches (UpdateZombieBungee, UpdateZombiePogo,
+    /// UpdateZombiePool, UpdateZombieHighGround, ...) have no port yet;
+    /// they are listed in the comments below so the gap is visible.
+    pub fn update(&mut self, board: &mut dyn ZombieBoard) {
+        match self.zombie_phase {
+            // ref: 4325-4328 -- the burning zombie runs the burn animation
+            ZombiePhase::PhaseZombieBurned => {
+                // UpdateBurn (4649-4680) -- the body burns down over time
+            }
+            // ref: 4329-4332 -- the mowed zombie
+            ZombiePhase::PhaseZombieMowered => {
+                // UpdateMowered -- the mower carries it off the board
+            }
+            // ref: 4333-4337 -- the dying zombie still slides to a stop
+            ZombiePhase::PhaseZombieDying => {
+                self.update_zombie_walking();
+            }
+            _ => {
+                // ref: 4338-4369 -- the live zombie
+                self.update_playing(board);
+            }
+        }
+    }
+
+    /// ref: Zombie::UpdatePlaying (Zombie.cpp:4576-4700) -- the live zombie's
+    /// per-tick work.
+    pub fn update_playing(&mut self, board: &mut dyn ZombieBoard) {
+        // ref: 4610-4618 -- the ice trap releases when its counter runs out
+        if self.ice_trap_counter > 0 {
+            self.ice_trap_counter -= 1;
+        }
+        // ref: 4619-4626 -- the chill expires (and the anim speed returns to
+        // normal; the speed factor itself lives in `update_zombie_walking`)
+        if self.chilled_counter > 0 {
+            self.chilled_counter -= 1;
+        }
+        // ref: 4627-4634 -- the butter expires
+        if self.buttered_counter > 0 {
+            self.buttered_counter -= 1;
+        }
+
+        // ref: 4636-4640 -- a zombie rising from a grave has its own path
+        if self.zombie_phase == ZombiePhase::PhaseRisingFromGrave {
+            // UpdateZombieRiseFromGrave -- not ported yet
+            return;
+        }
+
+        // ref: 4642-4650 -- the actions and the position move only run when
+        // the zombie is not frozen in place
+        if !self.is_immobilized() {
+            // ref: 4644 -- UpdateActions (4428-4478): the per-height and
+            // per-type movement branches (pool, high ground, falling,
+            // chimney, pole vaulter, bungee, pogo). Not ported yet, so the
+            // walking/position update below is what moves.
+            self.update_zombie_position(board.pos_y_based_on_row(self.pos_x, self.row));
+        }
+    }
+}
+
+/// Board services the zombie needs.
+///
+/// The zombie only asks the board for geometry (the row's baseline) and the
+/// deterministic RNG; everything else is per-zombie state.
+pub trait ZombieBoard {
+    /// ref: Board::GetPosYBasedOnRow (Board.cpp:8863-8877)
+    fn pos_y_based_on_row(&self, pos_x: f32, row: i32) -> f32;
 }
 
 #[cfg(test)]

@@ -348,6 +348,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 min + (session.scene_age * 37) % span
             };
             session.crazy_dave.update(loop_count, &mut rand);
+
+            // ref: Board::Update (Board.cpp:5693-5800) -- the board drives its
+            // six entity arrays every tick. This is what makes the zombies
+            // walk, the plants fire and the coins fall.
+            if let Some(board) = session.board.as_mut() {
+                board.update(true);
+            }
         }
         Scene::Overlay(_) => {
             // overlays tick their own shells

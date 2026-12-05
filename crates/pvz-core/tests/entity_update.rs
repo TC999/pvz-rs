@@ -1,0 +1,186 @@
+//! The board drives its entities: the zombies walk, the plants fire.
+//!
+//! These pin the wiring that the C++ `Board::UpdateGameObjects`
+//! (Board.cpp:4953-5001) sets up: the board walks its six entity arrays in
+//! order and hands each entity the board services it asks for.
+//!
+//! The entity logic itself was translated earlier; what was missing was the
+//! driver -- the board never called any of it, so the zombies stood still.
+
+use pvz_core::board::Board;
+use pvz_core::enums::{
+    BackgroundType, GameMode, HelmType, SeedType, ShieldType, ZombieHeight, ZombiePhase, ZombieType,
+};
+use pvz_core::plant::PlantState;
+
+/// A plain zombie on the given row.
+fn zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
+    pvz_core::zombie::Zombie {
+        zombie_type: ZombieType::ZombieNormal,
+        zombie_phase: ZombiePhase::PhaseZombieNormal,
+        zombie_height: ZombieHeight::HeightZombieNormal,
+        pos_x: x,
+        pos_y: 80.0,
+        vel_x: 0.25,
+        vel_z: 0.0,
+        row,
+        altitude: 0.0,
+        dead: false,
+        has_head: true,
+        has_arm: true,
+        has_object: false,
+        in_pool: false,
+        on_high_ground: false,
+        is_eating: false,
+        mind_controlled: false,
+        body_health: 200,
+        body_max_health: 200,
+        helm_type: HelmType::HelmtypeNone,
+        helm_health: 0,
+        helm_max_health: 0,
+        shield_type: ShieldType::ShieldtypeNone,
+        shield_health: 0,
+        shield_max_health: 0,
+        flying_health: 0,
+        flying_max_health: 0,
+        just_got_shot_counter: 0,
+        shield_just_got_shot_counter: 0,
+        shield_recoil_counter: 0,
+        chilled_counter: 0,
+        buttered_counter: 0,
+        ice_trap_counter: 0,
+        blowing_away: false,
+        target_col: -1,
+        width: 40,
+        height: 40,
+        render_order: 0,
+    }
+}
+
+/// A ready peashooter on the given row.
+fn peashooter(row: i32, col: i32) -> pvz_core::plant::Plant {
+    let mut plant = pvz_core::plant::Plant::new(SeedType::SeedPeashooter, row, col, 100, 80);
+    plant.state = PlantState::Ready;
+    plant
+}
+
+#[test]
+fn the_board_walks_its_zombies() {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let _ = board.zombies.alloc(zombie(700.0, 0));
+
+    let start = board.zombies.get_at(0).expect("the zombie is there").pos_x;
+    for _ in 0..100 {
+        board.update(true);
+    }
+    let end = board.zombies.get_at(0).expect("the zombie is there").pos_x;
+
+    // ref: UpdateZombieWalking (Zombie.cpp:4104-4217) -- the zombie walks
+    // left at its velocity, 0.25 px per tick.
+    assert_eq!(
+        (start - end).round() as i32,
+        25,
+        "100 ticks at 0.25 px/tick is 25 px"
+    );
+}
+
+#[test]
+fn the_board_counts_its_own_ticks() {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    for _ in 0..10 {
+        board.update(true);
+    }
+    // ref: mMainCounter++ (Board.cpp:5654) -- the board counts its ticks.
+    assert_eq!(board.base.main_counter, 10);
+}
+
+#[test]
+fn a_ready_plant_shoots_at_a_zombie_in_its_row() {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let _ = board.zombies.alloc(zombie(700.0, 0));
+    let _ = board.plants.alloc(peashooter(0, 0));
+
+    board.update(true);
+
+    assert_eq!(
+        board.projectiles.len(),
+        1,
+        "the peashooter fires a pea at the zombie in its row"
+    );
+    let pea = board.projectiles.get_at(0).expect("the pea is there");
+    assert_eq!(
+        pea.projectile_type,
+        pvz_core::enums::ProjectileType::ProjectilePea
+    );
+    // ref: Plant::GetDamageRangeFlags (Plant.cpp:604-638) -- the pea carries
+    // the plant's damage mask, the DAMAGES_GROUND bit.
+    assert_eq!(pea.damage_range_flags, 1);
+}
+
+#[test]
+fn a_pea_travels_right_and_hits_the_zombie() {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let _ = board.zombies.alloc(zombie(700.0, 0));
+    let _ = board.plants.alloc(peashooter(0, 0));
+
+    let mut hit = false;
+    for _ in 0..200 {
+        board.update(true);
+        if board
+            .zombies
+            .get_at(0)
+            .map(|z| z.body_health)
+            .unwrap_or(200)
+            < 200
+        {
+            hit = true;
+            break;
+        }
+    }
+
+    assert!(hit, "the pea reaches the zombie and damages it");
+    // ref: PROJECTILE_DEFS -- the pea deals 20 damage.
+    assert_eq!(
+        board
+            .zombies
+            .get_at(0)
+            .expect("the zombie is there")
+            .body_health,
+        180
+    );
+}
+
+#[test]
+fn a_plant_does_not_shoot_at_a_zombie_in_another_row() {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let _ = board.zombies.alloc(zombie(700.0, 2));
+    let _ = board.plants.alloc(peashooter(0, 0));
+
+    for _ in 0..50 {
+        board.update(true);
+    }
+
+    assert_eq!(
+        board.projectiles.len(),
+        0,
+        "a row-0 peashooter does not shoot at a row-2 zombie"
+    );
+}
+
+#[test]
+fn a_dead_zombie_is_not_updated() {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let mut corpse = zombie(700.0, 0);
+    corpse.dead = true;
+    let _ = board.zombies.alloc(corpse);
+
+    for _ in 0..50 {
+        board.update(true);
+    }
+
+    assert_eq!(
+        board.zombies.get_at(0).expect("the zombie is there").pos_x,
+        700.0,
+        "a dead zombie stays where it fell"
+    );
+}

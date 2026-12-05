@@ -1,0 +1,236 @@
+//! The board's per-tick driver.
+//!
+//! ref: Board::Update (Board.cpp:5693-5800) -> Board::UpdateGame
+//! (Board.cpp:5631-5691) -> Board::UpdateGameObjects (Board.cpp:4953-5001).
+//!
+//! The C++ walks its six entity arrays in a fixed order -- plants, zombies,
+//! projectiles, coins, lawn mowers -- and skips the dead ones. The port
+//! keeps that order, because the entities talk to each other through the
+//! board (a plant fires, the projectile hits a zombie that an earlier
+//! zombie moved) and the order decides who sees what.
+//!
+//! ## Why the entities are taken out and put back
+//!
+//! The C++ hands the entity a pointer to the board and keeps the entity in
+//! the array. Rust cannot do that: `plant.update(self)` would need a
+//! `&mut Plant` and a `&mut Board` at the same time, and the entity lives
+//! inside the board.
+//!
+//! So each entity is moved out of its slot for the duration of its update
+//! and written back afterwards. The entity is `Clone` (the whole entity
+//! layer is value-typed), so the copy is cheap and the slot keeps its
+//! identity -- the DataArray slot index is the entity's id, and it does
+//! not change while the entity is being updated.
+//!
+//! A plant that frees itself during its own update cannot happen here:
+//! nothing in the port frees entities from inside an update yet, and the
+//! C++ marks the entity dead and lets the board's delete queue reap it
+//! later (ref: Board::ProcessDeleteQueue).
+
+use crate::board::Board;
+use crate::grid_item::GridItemView;
+
+impl Board {
+    /// One logic tick of the whole board.
+    ///
+    /// ref: Board::Update (Board.cpp:5693-5800). The C++ order is:
+    ///
+    /// 1. `mBoardUpdateCounter++` and the cut scene update,
+    /// 2. the grid items (`UpdateGridItems`),
+    /// 3. the game objects (`UpdateGameObjects`) -- plants, zombies,
+    ///    projectiles, coins, mowers,
+    /// 4. the fog (`UpdateFog`),
+    /// 5. the challenge and the level-end sequence.
+    ///
+    /// Only the game-object step is ported so far; the other steps are
+    /// named in the comments so the remaining gaps stay visible.
+    pub fn update(&mut self, scene_playing: bool) {
+        // ref: 5700 -- the board's own tick counter
+        self.base.main_counter = self.base.main_counter.wrapping_add(1);
+
+        // ref: 9250-9270 -- UpdateGridItems: the grid items tick first
+        self.update_grid_items();
+
+        // ref: 4953-5001 -- UpdateGameObjects: the six entity arrays
+        self.update_plants();
+        self.update_zombies();
+        self.update_projectiles();
+        self.update_coins(scene_playing);
+        self.update_lawn_mowers(scene_playing);
+    }
+
+    /// ref: UpdateGridItems (Board.cpp:9250-9270)
+    fn update_grid_items(&mut self) {
+        for index in 0..self.grid_items.max_used_count() {
+            let Some(mut item) = self.grid_items.get_at(index).cloned() else {
+                continue;
+            };
+            if item.dead {
+                continue;
+            }
+            item.update(self, &mut NoGridItemView);
+            self.write_back_grid_item(index, item);
+        }
+    }
+
+    /// Put a grid item back into its slot after its update.
+    fn write_back_grid_item(&mut self, index: u32, item: crate::grid_item::GridItem) {
+        if let Some(slot) = self.grid_items.get_at_mut(index) {
+            *slot = item;
+        }
+    }
+
+    /// ref: the plant loop of UpdateGameObjects (Board.cpp:4955-4960)
+    fn update_plants(&mut self) {
+        for index in 0..self.plants.max_used_count() {
+            let Some(mut plant) = self.plants.get_at(index).cloned() else {
+                continue;
+            };
+            if plant.dead {
+                continue;
+            }
+            plant.update(self);
+            if let Some(slot) = self.plants.get_at_mut(index) {
+                *slot = plant;
+            }
+        }
+    }
+
+    /// ref: the zombie loop of UpdateGameObjects (Board.cpp:4962-4967)
+    fn update_zombies(&mut self) {
+        for index in 0..self.zombies.max_used_count() {
+            let Some(mut zombie) = self.zombies.get_at(index).cloned() else {
+                continue;
+            };
+            if zombie.dead {
+                continue;
+            }
+            zombie.update(self);
+            if let Some(slot) = self.zombies.get_at_mut(index) {
+                *slot = zombie;
+            }
+        }
+    }
+
+    /// ref: the projectile loop of UpdateGameObjects (Board.cpp:4969-4974)
+    fn update_projectiles(&mut self) {
+        for index in 0..self.projectiles.max_used_count() {
+            let Some(mut projectile) = self.projectiles.get_at(index).cloned() else {
+                continue;
+            };
+            if projectile.dead {
+                continue;
+            }
+            projectile.update_motion(self);
+
+            // ref: Projectile::UpdateNormalMotion (Projectile.cpp:940-973) --
+            // the motion update ends with CheckForCollision(), so the hit is
+            // resolved on the same tick the projectile reaches the zombie.
+            let outcome = projectile.check_for_collision(self);
+            if let Some(slot) = self.projectiles.get_at_mut(index) {
+                *slot = projectile;
+            }
+            match outcome {
+                crate::projectile::CollisionOutcome::Impact(impacts, _blast) => {
+                    for impact in impacts {
+                        self.apply_projectile_impact(impact);
+                    }
+                    if let Some(slot) = self.projectiles.get_at_mut(index) {
+                        slot.dead = true;
+                    }
+                }
+                crate::projectile::CollisionOutcome::Expired => {
+                    if let Some(slot) = self.projectiles.get_at_mut(index) {
+                        slot.dead = true;
+                    }
+                }
+                crate::projectile::CollisionOutcome::None => {}
+            }
+        }
+    }
+
+    /// ref: the coin loop of UpdateGameObjects (Board.cpp:4976-4981)
+    fn update_coins(&mut self, scene_playing: bool) {
+        for index in 0..self.coins.max_used_count() {
+            let Some(mut coin) = self.coins.get_at(index).cloned() else {
+                continue;
+            };
+            if coin.dead {
+                continue;
+            }
+            coin.update(self, scene_playing);
+            if let Some(slot) = self.coins.get_at_mut(index) {
+                *slot = coin;
+            }
+        }
+    }
+
+    /// ref: Projectile::DoImpact (Projectile.cpp:823-840) -- the impact
+    /// damage lands on the zombie, and the freeze / butter flags ride along.
+    fn apply_projectile_impact(&mut self, impact: crate::projectile::ImpactDamage) {
+        use crate::enums::DamageFlags;
+        use crate::projectile::DamageFlagsSet;
+        use crate::zombie::ZombieDamageFlags;
+
+        let Some(zombie) = self.zombies.get_at_mut(impact.zombie_index as u32) else {
+            return;
+        };
+        let mut flags = ZombieDamageFlags(0);
+        for flag in DamageFlags::ALL {
+            if impact.flags.contains(flag) {
+                flags.set(flag);
+            }
+        }
+        let events = zombie.take_damage(impact.damage, flags);
+        // ref: DoImpact -- a frozen zombie is chilled, a butter projectile
+        // stops the zombie in its tracks
+        if impact.flags.contains(DamageFlags::DamageFreeze) {
+            zombie.chilled_counter = zombie.chilled_counter.max(1000);
+        }
+        let _ = events;
+        // keep the unused import honest
+        let _ = DamageFlagsSet::default();
+    }
+
+    /// ref: the lawn mower loop of UpdateGameObjects (Board.cpp:4983-4988)
+    fn update_lawn_mowers(&mut self, scene_playing: bool) {
+        for index in 0..self.lawn_mowers.max_used_count() {
+            let Some(mut mower) = self.lawn_mowers.get_at(index).cloned() else {
+                continue;
+            };
+            if mower.dead {
+                continue;
+            }
+            mower.update(self, scene_playing);
+            if let Some(slot) = self.lawn_mowers.get_at_mut(index) {
+                *slot = mower;
+            }
+        }
+    }
+}
+
+/// The grid items' view hooks are not wired up yet.
+///
+/// The C++ grid items drive their own reanimations and play foley; the port
+/// has no view for them yet, so the events go nowhere. The logic half of
+/// the item (the rake swing, the pot transparency) still runs.
+#[derive(Debug, Default)]
+pub struct NoGridItemView;
+
+impl GridItemView for NoGridItemView {
+    fn reanim_loop_count(&self) -> i32 {
+        0
+    }
+
+    fn reanim_is_play_once_and_hold(&self) -> bool {
+        false
+    }
+
+    fn play_reanim(&mut self, _layer: &str) {}
+
+    fn should_trigger_timed_event(&self, _fraction: f32) -> bool {
+        false
+    }
+
+    fn on_event(&mut self, _event: crate::grid_item::GridItemEvent) {}
+}

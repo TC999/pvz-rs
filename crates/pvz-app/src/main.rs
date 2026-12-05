@@ -200,6 +200,14 @@ impl App {
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
         self.note_scene();
+
+        // ref: the `Animate()` call in the C++ entity updates (Zombie.cpp:4368,
+        // Plant.cpp:2870) -- the board entities' reanimations advance with the
+        // logic tick. Without this the zombies stand still even though their
+        // positions move.
+        if let Some(board) = self.scene.board.as_ref() {
+            self.assets.advance_entity_reanims(board);
+        }
         // The title screen must not advance on its own: the C++ waits for the
         // player to press start (TitleScreen.cpp:531-537). `tick` reports
         // `StartPlaying` only once a cutscene is running, so the title never

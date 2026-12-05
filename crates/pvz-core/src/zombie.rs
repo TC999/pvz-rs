@@ -42,6 +42,26 @@ impl DamageRangeBits {
         self.0 |= 1 << flag as u32;
         self
     }
+
+    /// Every real damage range set. // ref: the `1 << NUM_DAMAGE_RANGE_FLAGS`
+    /// mask the C++ uses when a zombie answers "does this hit me?".
+    ///
+    /// This includes `DamagesOnlyMindcontrolled`, so a zombie that is *not*
+    /// mind-controlled answers "no" to it. Use [`Self::ground_only`] for the
+    /// common case of a plain shooter.
+    pub fn from_all() -> Self {
+        DamageRangeFlags::ALL
+            .iter()
+            .fold(Self(0), |bits, flag| bits.with(*flag))
+    }
+
+    /// The default shooter mask: `DAMAGES_GROUND` only.
+    ///
+    /// // ref: Plant::GetDamageRangeFlags (Plant.cpp:604-638) -- the default
+    /// arm of that switch returns 1, which is the `DAMAGES_GROUND` bit.
+    pub fn ground_only() -> Self {
+        Self(0).with(DamageRangeFlags::DamagesGround)
+    }
 }
 
 /// Events the damage pipeline emits for the view/sound layers.

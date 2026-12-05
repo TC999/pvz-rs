@@ -1,0 +1,476 @@
+//! The board services the entities ask for.
+//!
+//! The C++ `Board` is both the entity owner and the service the entity
+//! logic calls back into: a plant asks the board which zombies are alive,
+//! a projectile asks it to apply damage, a coin asks it to add sun. The
+//! port keeps that split -- the entity logic lives in its own module and
+//! talks to the board through a trait -- and this file is the board side of
+//! those calls.
+
+use crate::board::{Board, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
+use crate::coin::{Coin, CoinBoard};
+use crate::enums::{
+    CoinMotion, CoinType, DamageFlags, GameMode, PlantRowType, SeedType, ZombieHeight,
+};
+use crate::grid_item::{GridItemBoard, RakeZombieRef};
+use crate::lawn_mower::{MowerBoard, ZombieRef};
+use crate::plant::{Plant, PlantBoard, PlantTargetZombie};
+use crate::projectile::{ImpactDamage, Projectile, ProjectileBoard, ProjectileZombieRef};
+use crate::rect::Rect;
+use crate::zombie::{Zombie, ZombieDamageFlags};
+use crate::zombie_move::ZombieBoard;
+
+impl Board {
+    /// The live zombies, in scan order.
+    ///
+    /// ref: the `for (Zombie* aZombie : mZombies)` loops -- the C++ iterates
+    /// the DataArray in slot order and skips the dead ones.
+    fn live_zombies(&self) -> Vec<(usize, &Zombie)> {
+        self.zombies
+            .iter()
+            .map(|(id, z)| (id.index() as usize, z))
+            .filter(|(_, z)| !z.dead && !z.is_dead_or_dying())
+            .collect()
+    }
+
+    /// The plants that are alive, in scan order.
+    fn live_plants(&self) -> Vec<(usize, &Plant)> {
+        self.plants
+            .iter()
+            .map(|(id, p)| (id.index() as usize, p))
+            .filter(|(_, p)| !p.dead)
+            .collect()
+    }
+
+    /// Whether a zombie is affected by a damage range.
+    ///
+    /// ref: Zombie::EffectedByDamage (Zombie.cpp:8081-8174) -- the zombie
+    /// answers for itself; the board only passes the flags through.
+    ///
+    /// The default mask is the plain shooter's one (`DAMAGES_GROUND`): the
+    /// full mask includes `DAMAGES_ONLY_MINDCONTROLLED`, which would make
+    /// every ordinary zombie unhittable.
+    fn zombie_effected_by_damage(z: &Zombie) -> bool {
+        z.effected_by_damage(crate::zombie::DamageRangeBits::ground_only())
+    }
+}
+
+// =====================================================================
+// PlantBoard
+// =====================================================================
+
+impl PlantBoard for Board {
+    fn zombies(&self) -> Vec<PlantTargetZombie> {
+        self.live_zombies()
+            .into_iter()
+            .map(|(index, z)| PlantTargetZombie {
+                index,
+                x: z.pos_x as i32,
+                row: z.row,
+                zombie_type: z.zombie_type,
+                phase: z.zombie_phase,
+                has_head: z.has_head,
+                // ref: IsTanglekelpTarget (Zombie.cpp:8424-8440) -- the
+                // full check needs the tangle kelp plant's target id, which
+                // the plant layer does not carry yet; the height check is the
+                // half that does not need it.
+                is_tangle_kelp_target: z.zombie_height == ZombieHeight::HeightDraggedUnder,
+                is_eating: z.is_eating,
+                in_pool: z.in_pool,
+                is_flying: z.is_flying(),
+                target_col: z.target_col,
+                effected_by_damage: Board::zombie_effected_by_damage(z),
+                rect: z.rect(),
+            })
+            .collect()
+    }
+
+    fn zombie_effects_damage(&self, zombie_index: usize, seed_type: SeedType) -> bool {
+        // ref: Plant::GetDamageRangeFlags (Plant.cpp:604-638) -- the plant's
+        // damage mask, then Zombie::EffectedByDamage (Zombie.cpp:8081-8174).
+        let flags = plant_damage_range_flags(seed_type);
+        let Some(zombie) = self.zombies.get_at(zombie_index as u32) else {
+            return false;
+        };
+        zombie.effected_by_damage(flags)
+    }
+
+    fn game_mode(&self) -> GameMode {
+        self.game_mode
+    }
+
+    fn level_award_dropped(&self) -> bool {
+        self.base.level_award_spawned
+    }
+
+    fn is_final_wave(&self) -> bool {
+        self.base.current_wave >= self.base.num_waves
+    }
+
+    fn last_stand_onslaught(&self) -> bool {
+        // ref: mChallenge->mChallengeState != LAST_STAND_ONSLAUGHT -- the
+        // challenge layer does not exist in the port yet, so the pre-
+        // onslaught window is not modelled.
+        true
+    }
+
+    fn add_coin(&mut self, x: i32, y: i32, coin_type: CoinType) {
+        // ref: Board::AddCoin (Board.cpp) -- the coin starts at the given
+        // spot and falls from the sky.
+        let mut coin = Coin::default();
+        coin.initialize(x as f32, y as f32, coin_type, CoinMotion::CoinMotionFromSky);
+        let _ = self.coins.alloc(coin);
+    }
+
+    fn add_projectile(&mut self, projectile: crate::projectile::Projectile) {
+        // ref: mBoard->AddProjectile (Board.cpp) -- the projectile joins the
+        // array and the board owns it from then on.
+        let _ = self.projectiles.alloc(projectile);
+    }
+
+    fn rand(&mut self, range: i32) -> i32 {
+        // ref: Sexy::Rand -- the board MTRand. The generator lives on the
+        // board so the sequence continues across ticks (AGENTS.md 5.4).
+        self.rand.next_bounded(range.max(1) as u32) as i32
+    }
+
+    fn rand_range_i32(&mut self, min: i32, max: i32) -> i32 {
+        min + self.rand(max - min + 1)
+    }
+
+    fn is_izombie_level(&self) -> bool {
+        self.is_izombie_level()
+    }
+
+    fn is_wallnut_bowling(&self) -> bool {
+        self.is_wallnut_bowling_level()
+    }
+
+    fn portal_combat(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengePortalCombat
+    }
+
+    fn portal_can_target(&self, _plant_col: i32, _zombie_index: usize) -> bool {
+        // ref: mChallenge->CanTargetZombieWithPortals -- the portal challenge
+        // is not ported, so every zombie is targetable.
+        true
+    }
+}
+
+// =====================================================================
+// ZombieBoard
+// =====================================================================
+
+impl ZombieBoard for Board {
+    fn pos_y_based_on_row(&self, pos_x: f32, row: i32) -> f32 {
+        Board::pos_y_based_on_row(self, pos_x, row)
+    }
+}
+
+// =====================================================================
+// ProjectileBoard
+// =====================================================================
+
+impl ProjectileBoard for Board {
+    fn zombies(&self) -> Vec<ProjectileZombieRef> {
+        self.live_zombies()
+            .into_iter()
+            .map(|(index, z)| ProjectileZombieRef {
+                index,
+                x: z.pos_x as i32,
+                row: z.row,
+                zombie_type: z.zombie_type,
+                phase: z.zombie_phase,
+                on_high_ground: z.on_high_ground,
+                effected_by_damage: Board::zombie_effected_by_damage(z),
+                // ref: ButteredZombie -- a buttered zombie takes no fire
+                // damage (Projectile.cpp:303)
+                fire_resistant: z.buttered_counter > 0,
+                rect: z.rect(),
+            })
+            .collect()
+    }
+
+    fn zombie_effects_damage(
+        &self,
+        zombie_index: usize,
+        flags: crate::zombie::DamageRangeBits,
+    ) -> bool {
+        // ref: theZombie->EffectedByDamage(theDamageRangeFlags)
+        // (Zombie.cpp:8081-8174)
+        let Some(zombie) = self.zombies.get_at(zombie_index as u32) else {
+            return false;
+        };
+        zombie.effected_by_damage(flags)
+    }
+
+    fn plant_row_is_pool(&self, row: i32) -> bool {
+        self.plant_row(row) == PlantRowType::PlantrowPool
+    }
+
+    fn pixel_to_grid_y(&self, pos_x: f32, pos_y: f32) -> i32 {
+        self.pixel_to_grid_y_keep_on_board(pos_x as i32, pos_y as i32)
+    }
+
+    fn pea_about_to_hit_torchwood(&self, _proj: &Projectile) -> bool {
+        // ref: PeaAboutToHitTorchwood (Projectile.cpp) -- the check scans
+        // the plants of the pea's row for a torchwood in front of it; the
+        // torchwood ability is not ported yet, so nothing blocks the pea.
+        false
+    }
+
+    fn high_gravity(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeHighGravity
+    }
+
+    fn apply_damage(&mut self, impact: ImpactDamage) {
+        // ref: theZombie->TakeDamage(damage, flags) -- the zombie resolves
+        // its own shield / helm / body layers.
+        let Some(zombie) = self.zombies.get_at_mut(impact.zombie_index as u32) else {
+            return;
+        };
+        let mut flags = ZombieDamageFlags(0);
+        for flag in DamageFlags::ALL {
+            if impact.flags.contains(flag) {
+                flags.set(flag);
+            }
+        }
+        let _ = zombie.take_damage(impact.damage, flags);
+    }
+
+    fn apply_butter(&mut self, zombie_index: usize) {
+        // ref: theZombie->ApplyButter()
+        if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
+            zombie.buttered_counter = zombie.buttered_counter.max(1);
+        }
+    }
+
+    fn remove_cold_effects(&mut self, zombie_index: usize) {
+        // ref: theZombie->RemoveColdEffects()
+        if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
+            zombie.chilled_counter = 0;
+        }
+    }
+}
+
+// =====================================================================
+// CoinBoard
+// =====================================================================
+
+impl CoinBoard for Board {
+    fn game_mode(&self) -> GameMode {
+        self.game_mode
+    }
+
+    fn store_dialog_open(&self) -> bool {
+        // ref: mApp->GetDialog(DIALOG_STORE) -- the dialog list does not live
+        // on the board in the port.
+        false
+    }
+
+    fn crazy_dave_talking(&self) -> bool {
+        // ref: mApp->mCrazyDaveState != CRAZY_DAVE_OFF
+        false
+    }
+
+    fn last_stand_onslaught(&self) -> bool {
+        true
+    }
+
+    fn add_sun_money(&mut self, amount: i32) {
+        // ref: mBoard->AddSunMoney
+        self.base.sun_money += amount;
+    }
+
+    fn add_money(&mut self, amount: i32) {
+        // ref: mApp->mPlayerInfo->AddCoins -- the player profile is not on
+        // the board, so the counter lands in the board state.
+        self.base.level_coins_collected += amount.max(0) as u32;
+    }
+
+    fn add_diamond(&mut self) {
+        // ref: mBoard->mDiamondsCollected++
+        self.base.level_coins_collected += 1;
+    }
+
+    fn rand_range_f32(&mut self, min: f32, max: f32) -> f32 {
+        // ref: RandRangeFloat -- derived from the same MTRand
+        let range = (max - min).max(0.0);
+        min + self.rand.next_f32(range)
+    }
+}
+
+// =====================================================================
+// MowerBoard
+// =====================================================================
+
+impl MowerBoard for Board {
+    fn pos_y_based_on_row(&self, pos_x: f32, row: i32) -> f32 {
+        Board::pos_y_based_on_row(self, pos_x, row)
+    }
+
+    fn plant_row(&self, row: i32) -> PlantRowType {
+        Board::plant_row(self, row)
+    }
+
+    fn mower_entered_water(&mut self, row: i32) {
+        // ref: the mower dies in the pool -- the row is marked as mowed
+        self.base.wave_row_got_lawn_mowered[row as usize] = 1;
+    }
+
+    fn mower_triggered(&mut self, row: i32) {
+        // ref: mWaveRowGotLawnMowered
+        self.base.wave_row_got_lawn_mowered[row as usize] = 1;
+    }
+
+    fn collect_mowable_zombies(&mut self, row: i32, attack_rect: &Rect) -> Vec<ZombieRef> {
+        self.live_zombies()
+            .into_iter()
+            .filter(|(_, z)| z.row == row)
+            .map(|(_, z)| ZombieRef {
+                zombie_type: z.zombie_type,
+                phase: z.zombie_phase,
+                has_head: z.has_head,
+                effected_by_damage: Board::zombie_effected_by_damage(z),
+                is_tangle_kelp_target: false,
+                rect: z.rect(),
+            })
+            .filter(|z| {
+                Rect::overlap(&z.rect, attack_rect) > 0
+                    && Rect::overlap(
+                        &Rect::new(z.rect.x, z.rect.y, z.rect.width, 1),
+                        &Rect::new(attack_rect.x, attack_rect.y, attack_rect.width, 1),
+                    ) > 0
+            })
+            .collect()
+    }
+}
+
+// =====================================================================
+// GridItemBoard
+// =====================================================================
+
+impl GridItemBoard for Board {
+    fn plantern_near(&self, grid_x: i32, grid_y: i32) -> bool {
+        // ref: UpdateScaryPot -- a plantern in the eight neighbouring squares
+        // makes the pot transparent.
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let x = grid_x + dx;
+                let y = grid_y + dy;
+                if x < 0 || y < 0 || x as usize >= MAX_GRID_SIZE_X || y as usize >= MAX_GRID_SIZE_Y
+                {
+                    continue;
+                }
+                for (_, plant) in self.live_plants() {
+                    if plant.seed_type == SeedType::SeedPlantern
+                        && plant.plant_col == x
+                        && plant.row == y
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn zombies(&self) -> Vec<RakeZombieRef> {
+        self.live_zombies()
+            .into_iter()
+            .map(|(_, z)| RakeZombieRef {
+                dead_or_dying: z.is_dead_or_dying(),
+                is_bobsled_team_with_sled: z.is_bobsled_team_with_sled(),
+                row: z.row,
+                effected_by_damage: Board::zombie_effected_by_damage(z),
+                rect: z.rect(),
+            })
+            .collect()
+    }
+
+    fn shift_cheat_held(&self) -> bool {
+        false
+    }
+
+    fn rake_damage_zombie(&mut self, zombie_index: usize, damage: i32) {
+        // ref: aZombie->TakeDamage(1800, 0U)
+        if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
+            let _ = zombie.take_damage(damage, ZombieDamageFlags(0));
+        }
+    }
+}
+
+/// ref: Plant::GetDamageRangeFlags (Plant.cpp:604-638) -- the damage mask a
+/// plant shoots with.
+///
+/// The C++ returns a raw bit mask; the port returns the equivalent
+/// [`DamageRangeBits`]. The default arm is 1, the `DAMAGES_GROUND` bit, which
+/// is what a plain pea shoots with.
+pub fn plant_damage_range_flags(seed_type: SeedType) -> crate::zombie::DamageRangeBits {
+    use crate::enums::DamageRangeFlags as F;
+    use crate::zombie::DamageRangeBits;
+
+    let mut bits = DamageRangeBits(0);
+    match seed_type {
+        // ref: 609 -- the cactus shoots at the flying and the ground targets
+        // with its two weapons
+        SeedType::SeedCactus => bits = bits.with(F::DamagesFlying),
+        // ref: 610-614 -- the area plants hit everything
+        SeedType::SeedCherrybomb
+        | SeedType::SeedJalapeno
+        | SeedType::SeedCobcannon
+        | SeedType::SeedDoomshroom => {
+            for flag in F::ALL {
+                bits = bits.with(flag);
+            }
+        }
+        // ref: 615-619 -- the lobbed plants also hit the dying and the
+        // off-ground zombies
+        SeedType::SeedMelonpult
+        | SeedType::SeedCabbagepult
+        | SeedType::SeedKernelpult
+        | SeedType::SeedWintermelon
+        | SeedType::SeedSquash => {
+            bits = bits
+                .with(F::DamagesGround)
+                .with(F::DamagesOffGround)
+                .with(F::DamagesDying);
+        }
+        // ref: 620 -- the potato mine hits nearly everything
+        SeedType::SeedPotatomine => {
+            bits = bits
+                .with(F::DamagesGround)
+                .with(F::DamagesFlying)
+                .with(F::DamagesSubmerged)
+                .with(F::DamagesDog)
+                .with(F::DamagesOffGround)
+                .with(F::DamagesDying);
+        }
+        // ref: 623-629 -- the close-range plants hit the off-ground zombies
+        SeedType::SeedPuffshroom
+        | SeedType::SeedSeashroom
+        | SeedType::SeedFumeshroom
+        | SeedType::SeedGloomshroom
+        | SeedType::SeedChomper => {
+            bits = bits.with(F::DamagesGround).with(F::DamagesOffGround);
+        }
+        // ref: 630-631 -- the cattail also hits the flying zombies
+        SeedType::SeedCattail => {
+            bits = bits
+                .with(F::DamagesGround)
+                .with(F::DamagesFlying)
+                .with(F::DamagesDying);
+        }
+        // ref: 632-633 -- the tangle kelp reaches into the pool
+        SeedType::SeedTanglekelp => {
+            bits = bits.with(F::DamagesGround).with(F::DamagesSubmerged);
+        }
+        // ref: 634-635 -- the giant wallnut also hits the dying zombies
+        SeedType::SeedGiantWallnut => {
+            bits = bits.with(F::DamagesGround).with(F::DamagesDying);
+        }
+        // ref: 636-637 -- the default arm returns 1, the DAMAGES_GROUND bit
+        _ => bits = bits.with(F::DamagesGround),
+    }
+    bits
+}

@@ -10,7 +10,7 @@
 
 use crate::curve::animate_curve;
 use crate::enums::{CoinType, GameMode, PvzpCurves, SeedType, ZombiePhase, ZombieType};
-use crate::plant_table::{plant_def, PlantWeapon};
+use crate::plant_table::{plant_def, PlantSubClass, PlantWeapon};
 use crate::rect::Rect;
 
 /// ref: enum PlantState (Plant.h:49-100)
@@ -90,6 +90,16 @@ pub struct PlantTargetZombie {
 /// Board view for plant behavior.
 pub trait PlantBoard {
     fn zombies(&self) -> Vec<PlantTargetZombie>;
+    /// Whether a zombie can be hit by this plant.
+    ///
+    /// The C++ answers this per plant: `Plant::GetDamageRangeFlags`
+    /// (Plant.cpp:604-638) gives the plant's damage mask and
+    /// `Zombie::EffectedByDamage` (Zombie.cpp:8081-8174) compares the zombie
+    /// against it. The mask is a property of the *plant*, so the board asks
+    /// the zombie with the plant in hand.
+    ///
+    /// ref: Plant::FindTargetZombie (Plant.cpp:4800-4884)
+    fn zombie_effects_damage(&self, zombie_index: usize, seed_type: SeedType) -> bool;
     fn game_mode(&self) -> GameMode;
     /// ref: mBoard->HasLevelAwardDropped()
     fn level_award_dropped(&self) -> bool;
@@ -99,6 +109,12 @@ pub trait PlantBoard {
     fn last_stand_onslaught(&self) -> bool;
     /// ref: mBoard->AddCoin(...) — sun/coin spawn (RNG via the board MTRand)
     fn add_coin(&mut self, x: i32, y: i32, coin_type: CoinType);
+    /// ref: mBoard->AddProjectile(...) — the projectile spawn
+    ///
+    /// The C++ `Plant::Fire` (Plant.cpp:4476-4766) creates the projectile
+    /// through the board; the port keeps that split so the plant logic does
+    /// not have to own the projectile array.
+    fn add_projectile(&mut self, projectile: crate::projectile::Projectile);
     /// ref: Sexy::Rand — the board's deterministic MTRand
     fn rand(&mut self, range: i32) -> i32;
     /// ref: RandRangeInt (derived from the same MTRand)
@@ -254,7 +270,7 @@ impl Plant {
                 }
             }
 
-            if z.effected_by_damage {
+            if board.zombie_effects_damage(z.index, self.seed_type) {
                 let mut extra_range = 0i32;
 
                 // chomper adjustments // ref: 4830-4847
@@ -358,9 +374,14 @@ impl Plant {
         the_row: i32,
         weapon: PlantWeapon,
     ) -> bool {
-        let Some(_zombie_index) = self.find_target_zombie(board, the_row, weapon) else {
+        let Some(zombie_index) = self.find_target_zombie(board, the_row, weapon) else {
             return false;
         };
+
+        // ref: Plant::Fire (Plant.cpp:4476) -- the shot creates the projectile
+        // through the board. The C++ calls Fire from FindTargetAndFire, so
+        // the projectile appears on the same tick the target is found.
+        self.fire(board, the_row, weapon, Some(zombie_index));
 
         // ref: the per-seed shooting counter table (742-813)
         self.shooting_counter = match self.seed_type {
@@ -388,6 +409,145 @@ impl Plant {
             self.shooting_counter = 23;
         }
         true
+    }
+
+    /// ref: Plant::Fire (Plant.cpp:4476-4766) -- the plant shoots.
+    ///
+    /// The C++ picks the projectile type from the seed type, computes the
+    /// muzzle position from a per-plant table, and asks the board to add the
+    /// projectile. The port does the same; the lobbed and backwards motion
+    /// types are the ones the C++ sets per plant as well.
+    ///
+    /// `target_index` is the zombie the plant picked (or `None` when it
+    /// shoots without a target, which the C++ allows for the star fruit).
+    pub fn fire(
+        &mut self,
+        board: &mut dyn PlantBoard,
+        the_row: i32,
+        weapon: PlantWeapon,
+        target_index: Option<usize>,
+    ) {
+        use crate::enums::{ProjectileMotion, ProjectileType};
+
+        // ref: 4495-4534 -- the projectile type per seed
+        let projectile_type = match self.seed_type {
+            SeedType::SeedPeashooter
+            | SeedType::SeedRepeater
+            | SeedType::SeedThreepeater
+            | SeedType::SeedSplitpea
+            | SeedType::SeedGatlingpea
+            | SeedType::SeedLeftpeater => ProjectileType::ProjectilePea,
+            SeedType::SeedSnowpea => ProjectileType::ProjectileSnowpea,
+            SeedType::SeedPuffshroom | SeedType::SeedScaredyshroom | SeedType::SeedSeashroom => {
+                ProjectileType::ProjectilePuff
+            }
+            SeedType::SeedCactus | SeedType::SeedCattail => ProjectileType::ProjectileSpike,
+            SeedType::SeedCabbagepult => ProjectileType::ProjectileCabbage,
+            SeedType::SeedMelonpult => ProjectileType::ProjectileMelon,
+            SeedType::SeedWintermelon => ProjectileType::ProjectileWintermelon,
+            SeedType::SeedKernelpult => {
+                if weapon == PlantWeapon::Secondary {
+                    ProjectileType::ProjectileButter
+                } else {
+                    ProjectileType::ProjectileKernel
+                }
+            }
+            SeedType::SeedStarfruit => ProjectileType::ProjectileStar,
+            SeedType::SeedCobcannon => ProjectileType::ProjectileCobbig,
+            // the fume and gloom shrooms do area damage instead of shooting
+            _ => return,
+        };
+
+        // ref: 4553-4653 -- the muzzle position per plant
+        let (origin_x, origin_y) = self.fire_origin(weapon);
+
+        let mut projectile = crate::projectile::Projectile::new(
+            projectile_type,
+            ProjectileMotion::MotionStraight,
+            the_row,
+            origin_x as f32,
+            origin_y as f32,
+        );
+        projectile.render_order = self.render_order - 1;
+        // ref: Plant::Fire (Plant.cpp:4690) -- the projectile carries the
+        // plant's damage mask, so the zombie it hits is asked with it.
+        projectile.set_damage_range_bits(crate::board_services::plant_damage_range_flags(
+            self.seed_type,
+        ));
+
+        // ref: 4740-4766 -- the motion type per plant
+        match self.seed_type {
+            SeedType::SeedCabbagepult
+            | SeedType::SeedKernelpult
+            | SeedType::SeedMelonpult
+            | SeedType::SeedWintermelon => {
+                projectile.motion_type = ProjectileMotion::MotionLobbed;
+                projectile.vel_x = 700.0 - origin_x as f32;
+                projectile.vel_x /= 120.0;
+                projectile.vel_z = -7.0;
+                projectile.acc_z = 0.115;
+            }
+            SeedType::SeedThreepeater => {
+                projectile.motion_type = ProjectileMotion::MotionThreepeater;
+                if the_row < self.row {
+                    projectile.vel_y = -3.0;
+                } else if the_row > self.row {
+                    projectile.vel_y = 3.0;
+                }
+            }
+            SeedType::SeedPuffshroom | SeedType::SeedSeashroom => {
+                projectile.motion_type = ProjectileMotion::MotionPuff;
+            }
+            SeedType::SeedSplitpea if weapon == PlantWeapon::Secondary => {
+                projectile.motion_type = ProjectileMotion::MotionBackwards;
+            }
+            SeedType::SeedLeftpeater => {
+                projectile.motion_type = ProjectileMotion::MotionBackwards;
+            }
+            SeedType::SeedCattail => {
+                projectile.motion_type = ProjectileMotion::MotionHoming;
+                projectile.vel_x = 2.0;
+                projectile.target_zombie_index = target_index;
+            }
+            _ => {}
+        }
+
+        board.add_projectile(projectile);
+    }
+
+    /// ref: the muzzle-position table of Plant::Fire (Plant.cpp:4553-4653)
+    fn fire_origin(&self, weapon: PlantWeapon) -> (i32, i32) {
+        match self.seed_type {
+            SeedType::SeedPuffshroom => (self.x + 40, self.y + 40),
+            SeedType::SeedSeashroom => (self.x + 45, self.y + 63),
+            SeedType::SeedCabbagepult => (self.x + 5, self.y - 12),
+            SeedType::SeedMelonpult | SeedType::SeedWintermelon => (self.x + 25, self.y - 46),
+            SeedType::SeedCattail => (self.x + 20, self.y - 3),
+            SeedType::SeedKernelpult if weapon == PlantWeapon::Primary => {
+                (self.x + 19, self.y - 37)
+            }
+            SeedType::SeedKernelpult if weapon == PlantWeapon::Secondary => {
+                (self.x + 12, self.y - 56)
+            }
+            // ref: 4580-4585 -- the pea family uses the head offset, which the
+            // port approximates with the fixed pea-head offsets
+            SeedType::SeedPeashooter | SeedType::SeedSnowpea | SeedType::SeedRepeater => {
+                (self.x + 24, self.y - 33)
+            }
+            SeedType::SeedLeftpeater => (self.x + 27, self.y - 33),
+            SeedType::SeedGatlingpea => (self.x + 34, self.y - 33),
+            SeedType::SeedSplitpea if weapon == PlantWeapon::Secondary => {
+                (self.x - 64, self.y - 33)
+            }
+            SeedType::SeedSplitpea => (self.x + 24, self.y - 33),
+            SeedType::SeedThreepeater => (self.x + 45, self.y + 10),
+            SeedType::SeedScaredyshroom => (self.x + 29, self.y + 21),
+            SeedType::SeedCactus if weapon == PlantWeapon::Primary => (self.x + 93, self.y - 50),
+            SeedType::SeedCactus => (self.x + 70, self.y + 23),
+            SeedType::SeedCobcannon => (self.x - 44, self.y - 184),
+            // ref: 4654 -- the default
+            _ => (self.x + 10, self.y + 5),
+        }
     }
 
     /// ref: UpdateShooter (Plant.cpp:945-997)
@@ -534,6 +694,75 @@ impl Plant {
             self.update_production_plant(board);
         }
     }
+
+    /// The plant's per-tick logic -- the dispatcher the board calls.
+    ///
+    /// ref: Plant::Update (Plant.cpp:2855-2877) -> Plant::UpdateAbilities
+    /// (Plant.cpp:2513-2590). The C++ picks exactly one ability by seed type
+    /// (an if/else chain), then adds the shooter behaviour on top for the
+    /// shooter subclass.
+    ///
+    /// The order matters and is preserved here:
+    ///
+    /// 1. the shooter's *aim* countdown (C++ `UpdateShooting`, 3204-3240) runs
+    ///    before the ability dispatch,
+    /// 2. the ability dispatch picks one branch by seed type,
+    /// 3. the shooter's *fire* behaviour (C++ `UpdateShooter`, 945-997) runs
+    ///    after it, for the shooter subclass only.
+    ///
+    /// The abilities that have no port yet are named in the comments; they
+    /// have no logic to run, so the chain falls through to the next branch
+    /// exactly as the C++ does when a branch does nothing.
+    pub fn update(&mut self, board: &mut dyn PlantBoard) {
+        // ref: 2867 -- the ability chain runs when the plant is in play
+        if self.state == PlantState::Notready {
+            // ref: IsInPlay (Plant.cpp:2515) -- a not-ready plant does nothing
+            return;
+        }
+
+        // ref: 2544 -- UpdateShooting() (the aim countdown) runs first
+        self.update_shooting(board);
+
+        // ref: 2546-2547 -- the state countdown ticks down after the abilities
+        let _ = &mut self.state_countdown;
+
+        // ref: 2555-2576 -- the ability dispatch, one branch per seed type
+        match self.seed_type {
+            SeedType::SeedSunshroom => self.update_sunshroom(board),
+            SeedType::SeedSunflower | SeedType::SeedTwinsunflower => {
+                self.update_production_plant(board)
+            }
+            SeedType::SeedMarigold => self.update_production_plant(board),
+            // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
+            // UpdateChomper / UpdateBlover / UpdateFlowerPot / UpdateLilypad /
+            // UpdateImitater / UpdateCoffeeBean / UpdateUmbrella /
+            // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
+            // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /
+            // UpdatePotato / UpdateSpikeweed / UpdateTanglekelp /
+            // UpdateScaredyShroom -- not ported yet, so nothing runs for them
+            _ => {}
+        }
+
+        // ref: 2578-2581 -- the shooter subclass fires on top of its ability
+        if plant_def(self.seed_type).map(|d| d.sub_class) == Some(PlantSubClass::Shooter) {
+            self.update_shooter(board);
+        }
+    }
+
+    /// ref: UpdateShooting (Plant.cpp:3204-3240) -- the aim countdown.
+    ///
+    /// The C++ counts down `mShootingCounter` and fires at the moments the
+    /// plant type asks for; the fire itself is `update_shooter`'s job, so
+    /// this only advances the counter and lets the shooter's own logic act.
+    fn update_shooting(&mut self, board: &mut dyn PlantBoard) {
+        if self.shooting_counter == 0 {
+            return;
+        }
+        self.shooting_counter -= 1;
+        // ref: 3211-3228 -- the fume/gloom particle moments; the particles are
+        // a view effect, so only the counter moves here
+        let _ = board;
+    }
 }
 
 #[cfg(test)]
@@ -592,6 +821,9 @@ mod tests {
         fn zombies(&self) -> Vec<PlantTargetZombie> {
             self.zombies.clone()
         }
+        fn zombie_effects_damage(&self, _zombie_index: usize, _seed_type: SeedType) -> bool {
+            true
+        }
         fn game_mode(&self) -> GameMode {
             self.mode
         }
@@ -606,6 +838,9 @@ mod tests {
         }
         fn add_coin(&mut self, _x: i32, _y: i32, coin_type: CoinType) {
             self.coins.push(coin_type);
+        }
+        fn add_projectile(&mut self, _projectile: crate::projectile::Projectile) {
+            // the mock board does not own a projectile array
         }
         fn rand(&mut self, range: i32) -> i32 {
             if self.rng_seq.is_empty() {

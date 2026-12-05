@@ -136,6 +136,19 @@ impl DamageFlagsSet {
 pub trait ProjectileBoard {
     /// Live zombies in scan order. // ref: the mZombies loops
     fn zombies(&self) -> Vec<ProjectileZombieRef>;
+    /// Whether a zombie is affected by a damage mask.
+    ///
+    /// // ref: theZombie->EffectedByDamage(theDamageRangeFlags)
+    /// (Zombie.cpp:8081-8174) -- the projectile carries the mask the
+    /// shooting plant gave it, so the zombie has to be asked with that mask.
+    /// The boolean on [`ProjectileZombieRef`] is the mask-free answer and
+    /// cannot stand in for it: the mind-control bit alone decides whether a
+    /// zombie is hittable at all.
+    fn zombie_effects_damage(
+        &self,
+        zombie_index: usize,
+        flags: crate::zombie::DamageRangeBits,
+    ) -> bool;
     /// ref: mPlantRow[row]
     fn plant_row_is_pool(&self, row: i32) -> bool;
     /// ref: PixelToGridYKeepOnBoard
@@ -170,6 +183,14 @@ pub struct Projectile {
     pub rotation: f32,
     pub rotation_speed: f32,
     pub on_high_ground: bool,
+    /// ref: mDamageRangeFlags (Projectile.cpp:81) -- the damage mask the
+    /// shooting plant gave the projectile.
+    ///
+    /// The C++ sets it in `Plant::Fire` (Plant.cpp:4690):
+    /// `aProjectile->mDamageRangeFlags = GetDamageRangeFlags(thePlantWeapon)`.
+    /// The projectile asks the zombie whether it is affected by *this* mask,
+    /// so the mask has to travel with the projectile rather than being
+    /// computed by the board.
     pub damage_range_flags: i32,
     pub cob_target_x: f32,
     pub cob_target_row: i32,
@@ -224,6 +245,20 @@ impl Projectile {
     /// ref: GetProjectileDef — the matching row of PROJECTILE_DEFS
     pub fn def(&self) -> ProjectileDefinition {
         PROJECTILE_DEFS[self.projectile_type as usize]
+    }
+
+    /// The damage mask as a bit set.
+    ///
+    /// // ref: mDamageRangeFlags (Projectile.cpp:81) -- the C++ keeps the mask
+    /// as a raw int and the zombie tests the bits against it, so the port
+    /// stores the int (the save layer reads it) and converts on demand.
+    pub fn damage_range_bits(&self) -> crate::zombie::DamageRangeBits {
+        crate::zombie::DamageRangeBits(self.damage_range_flags as u32)
+    }
+
+    /// Set the damage mask from a bit set.
+    pub fn set_damage_range_bits(&mut self, bits: crate::zombie::DamageRangeBits) {
+        self.damage_range_flags = bits.0 as i32;
     }
 
     /// ref: GetProjectileRect (1167-1195)
@@ -314,7 +349,7 @@ impl Projectile {
             return false;
         }
 
-        z.effected_by_damage && Rect::overlap(&proj_rect, &z.rect) >= 0
+        Rect::overlap(&proj_rect, &z.rect) >= 0
     }
 
     /// ref: FindCollisionTarget (224-262). Returns the index of the
@@ -328,7 +363,12 @@ impl Projectile {
         let mut best: Option<(usize, i32)> = None;
         for z in board.zombies() {
             let boss_or_row = z.zombie_type == ZombieType::ZombieBoss || z.row == self.row;
-            if !boss_or_row || !z.effected_by_damage {
+            if !boss_or_row {
+                continue;
+            }
+            // ref: FindCollisionTarget (Projectile.cpp:249-251) -- the zombie
+            // is asked with the projectile's own damage mask.
+            if !board.zombie_effects_damage(z.index, self.damage_range_bits()) {
                 continue;
             }
             // snorkel underwater is untouchable
@@ -793,6 +833,14 @@ mod tests {
     impl ProjectileBoard for TestBoard {
         fn zombies(&self) -> Vec<ProjectileZombieRef> {
             self.zombies.clone()
+        }
+        fn zombie_effects_damage(
+            &self,
+            _zombie_index: usize,
+            _flags: crate::zombie::DamageRangeBits,
+        ) -> bool {
+            // the mock zombies are always hittable
+            true
         }
         fn plant_row_is_pool(&self, row: i32) -> bool {
             self.pool_rows.contains(&row)
