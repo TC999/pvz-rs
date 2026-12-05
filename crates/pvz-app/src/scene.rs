@@ -140,6 +140,11 @@ pub struct AppSession {
     pub new_user_dialog: Option<pvz_ui::user_dialog::NewUserDialog>,
     /// every profile in users.dat, in the C++ map order
     pub profiles: Vec<String>,
+    /// the on-disk profile store behind `profiles`/`player`
+    pub profile_store: Option<crate::profile_store::ProfileStore>,
+    /// ref: `mPlayerInfo->mNeedsMessageOnGameSelector` -- the completion note
+    /// the selector shows once, after the doors have landed
+    pub pending_selector_message: bool,
     /// the name the user dialogs are acting on (the pending delete target)
     pub pending_user: Option<String>,
 }
@@ -219,7 +224,76 @@ impl AppSession {
             user_dialog: None,
             new_user_dialog: None,
             profiles: Vec::new(),
+            profile_store: None,
+            pending_selector_message: false,
             pending_user: None,
+        }
+    }
+
+    /// Boot from `userdata/users.dat`.
+    ///
+    /// ref: `LawnApp::Init` (LawnApp.cpp:1191-1201) -- load the list, take the
+    /// `CurUser` the registry remembers, fall back to the first profile in map
+    /// order, and leave `player` empty when there is nobody at all (which is
+    /// what makes the selector ask for a new user).
+    pub fn boot_with_store(self, store: crate::profile_store::ProfileStore) -> Self {
+        self.boot_with_store_and_user(store, None)
+    }
+
+    /// The same boot, but honouring the `CurUser` the registry remembers.
+    ///
+    /// ref: `LawnApp::Init` (1193-1201) -- `CurUser` wins, and only when it
+    /// names a profile that still exists does the fallback run.
+    pub fn boot_with_store_and_user(
+        mut self,
+        mut store: crate::profile_store::ProfileStore,
+        remembered: Option<&str>,
+    ) -> Self {
+        match store.load() {
+            Ok(found) => tracing::info!(
+                dir = %store.dir().display(),
+                profiles = store.manager().len(),
+                found,
+                "profile list loaded"
+            ),
+            Err(err) => tracing::warn!(%err, "could not read users.dat"),
+        }
+        self.profiles = store.names();
+        // ref: 1194-1196 -- the remembered name, if the list still has it
+        let remembered = remembered.filter(|name| {
+            store
+                .manager()
+                .profiles()
+                .keys()
+                .any(|k| k.as_str().eq_ignore_ascii_case(name))
+        });
+        self.player = match remembered {
+            Some(name) => store.get_profile(name),
+            // ref: 1198-1201 -- otherwise the first profile in map order
+            None => store.get_any_profile(),
+        };
+        self.pending_selector_message = self
+            .player
+            .as_ref()
+            .map(|p| p.needs_message_on_game_selector != 0)
+            .unwrap_or(false);
+        self.profile_store = Some(store);
+        self.sync_selector();
+        self
+    }
+
+    /// ref: `LawnApp::WriteCurrentUserConfig` (329-335) -- persist the current
+    /// profile's details.
+    pub fn persist_player(&mut self) {
+        let Some(store) = self.profile_store.as_ref() else {
+            return;
+        };
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        match store.save_player(player) {
+            Ok(bytes) => tracing::debug!(bytes, name = %player.name, "user record saved"),
+            Err(err) => tracing::warn!(%err, "could not save the user record"),
         }
     }
 
@@ -330,7 +404,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::Selector => {
-            // the selector is event-driven; nothing to tick
+            // ref: GameSelector.cpp:853-865 -- once the doors have landed, a
+            // completed adventure raises its one-shot note
+            if session.scene_age > SELECTOR_SIGN_SETTLE_TICKS {
+                session.take_selector_message();
+            }
         }
         Scene::LevelIntro | Scene::SeedChoosing => {
             // ref: CutScene::Update -- the shell already owns the flags
@@ -643,6 +721,36 @@ impl AppSession {
         });
     }
 
+    /// ref: GameSelector.cpp:853-865 -- the one-shot "[ADVENTURE_COMPLETE_*]"
+    /// note, shown the first time the selector lands after the final level.
+    ///
+    /// Returns `true` when the note was raised (the caller clears the flag).
+    pub fn take_selector_message(&mut self) -> bool {
+        if !self.pending_selector_message {
+            return false;
+        }
+        // ref: 855-856 -- the flag clears and the profile is written back
+        self.pending_selector_message = false;
+        if let Some(player) = self.player.as_mut() {
+            player.needs_message_on_game_selector = 0;
+        }
+        self.persist_player();
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            MESSAGE_DIALOG_ID,
+            "[ADVENTURE_COMPLETE_HEADER]",
+            "[ADVENTURE_COMPLETE_BODY]",
+            "[DIALOG_BUTTON_OK]",
+            pvz_ui::dialog::ButtonMode::Footer,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::Dismiss,
+            on_no: DialogIntent::Dismiss,
+        });
+        true
+    }
+
     /// ref: `LawnApp::DoUserDialog` (726-734) -- the profile picker.
     pub fn open_user_dialog(&mut self) {
         let current = self.player.as_ref().map(|p| p.name.clone());
@@ -716,14 +824,27 @@ impl AppSession {
     }
 
     /// ref: `LawnApp::FinishUserDialog` (736-758) -- make `name` current.
+    ///
+    /// `ProfileMgr::GetProfile` loads the record's details as part of the
+    /// lookup, so switching users really switches progress.
     pub fn switch_user(&mut self, name: &str) -> bool {
         if !self.profiles.iter().any(|p| p.eq_ignore_ascii_case(name)) {
             return false;
         }
-        let mut info = PlayerInfo::new();
-        info.name = name.to_string();
-        // the real profile comes from users.dat; until the loader lands the
-        // session keeps a fresh record under the chosen name
+        // ref: 743-752 -- `mProfileMgr->GetProfile(name)`, which loads details
+        let info = match self.profile_store.as_mut() {
+            Some(store) => match store.get_profile(name) {
+                Some(info) => info,
+                None => return false,
+            },
+            // no store (a headless test): fall back to a fresh record
+            None => {
+                let mut info = PlayerInfo::new();
+                info.name = name.to_string();
+                info
+            }
+        };
+        self.pending_selector_message = info.needs_message_on_game_selector != 0;
         self.player = Some(info);
         self.sync_selector();
         true
@@ -736,10 +857,22 @@ impl AppSession {
             .as_ref()
             .map(|p| p.name.eq_ignore_ascii_case(name))
             .unwrap_or(false);
-        self.profiles.retain(|p| !p.eq_ignore_ascii_case(name));
+        // ref: 901 -- `mProfileMgr->DeleteProfile(name)`, which also erases the
+        // profile's user<N>.dat and every game save it owns
+        match self.profile_store.as_mut() {
+            Some(store) => {
+                store.delete_profile(name);
+                self.profiles = store.names();
+            }
+            None => self.profiles.retain(|p| !p.eq_ignore_ascii_case(name)),
+        }
         if was_current {
             self.player = None;
-            let next = self.profiles.first().cloned();
+            // ref: 905-910 -- the next profile in map order, else nobody
+            let next = match self.profile_store.as_mut() {
+                Some(store) => store.get_any_profile().map(|p| p.name),
+                None => self.profiles.first().cloned(),
+            };
             if let Some(next) = next {
                 self.switch_user(&next);
             }
@@ -761,14 +894,25 @@ impl AppSession {
         if self.profiles.iter().any(|p| p.eq_ignore_ascii_case(new)) {
             return false;
         }
-        let Some(slot) = self
-            .profiles
-            .iter_mut()
-            .find(|p| p.eq_ignore_ascii_case(old))
-        else {
-            return false;
-        };
-        *slot = new.to_string();
+        // ref: 954-969 -- `RenameProfile` then `Save`
+        match self.profile_store.as_mut() {
+            Some(store) => {
+                if !store.rename_profile(old, new) {
+                    return false;
+                }
+                self.profiles = store.names();
+            }
+            None => {
+                let Some(slot) = self
+                    .profiles
+                    .iter_mut()
+                    .find(|p| p.eq_ignore_ascii_case(old))
+                else {
+                    return false;
+                };
+                *slot = new.to_string();
+            }
+        }
         if let Some(player) = self.player.as_mut() {
             if player.name.eq_ignore_ascii_case(old) {
                 player.name = new.to_string();
@@ -792,6 +936,13 @@ impl AppSession {
         self.sync_selector();
     }
 }
+
+/// How long the selector waits before the one-shot completion note.
+///
+/// `anim_open` runs 706 frames at rate 30 (GameSelector.cpp:295) and the sign
+/// animation follows at the same rate (846); this is comfortably past both, so
+/// the note never covers the slide-in.
+pub const SELECTOR_SIGN_SETTLE_TICKS: i32 = 2600;
 
 /// ref: the `Dialogs` ids the selector uses (ConstEnums.h:268-323)
 pub const QUIT_DIALOG_ID: i32 = 13;

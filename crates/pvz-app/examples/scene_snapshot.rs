@@ -198,6 +198,22 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             session.profiles = vec!["Dave".to_string(), "Penny".to_string()];
             session.open_user_dialog();
         }
+        "user_saved" => {
+            // boot from a real users.dat so the picker shows what was loaded
+            let dir = std::env::temp_dir().join("pvz-rs-snapshot-profiles");
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut store = pvz_app::profile_store::ProfileStore::new(&dir);
+            let _ = store.load();
+            let mut dave = store.add_profile("Dave").unwrap();
+            dave.level = 12;
+            let _ = store.save_player(&dave);
+            let _ = store.add_profile("Penny");
+            let _ = store.save();
+            let store = pvz_app::profile_store::ProfileStore::new(&dir);
+            *session = pvz_app::scene::AppSession::new(None, false, false).boot_with_store(store);
+            session.scene = Scene::Selector;
+            session.open_user_dialog();
+        }
         "new_user" => {
             session.scene = Scene::Selector;
             session.open_create_user_dialog();

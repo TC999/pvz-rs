@@ -92,6 +92,13 @@ impl App {
         // disk (properties/partner_logo.jpg is not a pak entry).
         let assets = AssetStore::open_with_dir(pak_path.as_deref(), Some(res_dir.as_path()));
         tracing::info!(sprites = assets.sprites().len(), "sprite table registered");
+        // ref: LawnApp::Init (1191-1201) -- the profile list loads before the
+        // title screen exists, so the selector already knows who is playing
+        let store = pvz_app::profile_store::ProfileStore::new(&data_dir);
+        // ref: LawnApp.cpp:1194 -- `RegistryReadString("CurUser", ...)`
+        let remembered = pvz_app::paths::read_current_user(&data_dir, &settings);
+        let session = pvz_app::scene::AppSession::new(None, false, false)
+            .boot_with_store_and_user(store, remembered.as_deref());
         Ok(Self {
             window: None,
             window_state: None,
@@ -99,9 +106,8 @@ impl App {
             frame_counter: 0,
             clock: LogicClock::new(),
             last_tick_time: Instant::now(),
-            // ref: LawnApp::LawnApp -- the app boots to SCENE_LOADING (title);
-            // the profile loads in M4's save layer (None keeps the new-game flow)
-            scene: pvz_app::scene::AppSession::new(None, false, false),
+            // ref: LawnApp::LawnApp -- the app boots to SCENE_LOADING (title)
+            scene: session,
             settings,
             data_dir,
             settings_saved: false,
@@ -136,6 +142,31 @@ impl App {
                 "settings saved"
             ),
             Err(err) => tracing::warn!(%err, "could not save settings"),
+        }
+    }
+
+    /// ref: `LawnApp::WriteCurrentUserConfig` -- remember the active profile
+    /// name under `CurUser` so the next launch resumes it.
+    fn persist_current_user(&mut self) {
+        let Some(player) = self.scene.player.as_ref() else {
+            return;
+        };
+        if self.settings.registry_key.is_empty() {
+            return;
+        }
+        let mut registry = pvz_core::save::registry::Registry::new();
+        self.settings
+            .write_current_user(&mut registry, &player.name);
+        if let Err(err) = std::fs::create_dir_all(&self.data_dir) {
+            tracing::warn!(%err, "could not create the data directory");
+            return;
+        }
+        let bytes = registry.to_bytes();
+        if let Err(err) = std::fs::write(
+            pvz_app::paths::app_data_path(&self.data_dir, pvz_app::paths::REGISTRY_FILE),
+            &bytes,
+        ) {
+            tracing::warn!(%err, "could not remember the current user");
         }
     }
 
@@ -216,6 +247,12 @@ impl App {
         // `StartPlaying` only once a cutscene is running, so the title never
         // produces it -- but the intro's own end check does, and that is the
         // one transition the shell applies.
+        // ref: LawnApp::WriteCurrentUserConfig -- a profile-affecting scene
+        // event persists the record and remembers who is playing
+        if events.contains(&pvz_app::scene::SceneEvent::PersistProfile) {
+            self.scene.persist_player();
+            self.persist_current_user();
+        }
         if events.contains(&pvz_app::scene::SceneEvent::StartPlaying)
             && self.scene.scene != pvz_app::scene::Scene::Title
         {
@@ -486,10 +523,8 @@ impl App {
             }
             return true;
         }
-        if self.scene.new_user_dialog.is_some() {
-            return true;
-        }
-        false
+        // a name field is up: it owns the click even though it has no hit rect
+        self.scene.new_user_dialog.is_some()
     }
 
     /// A release while a modal box is up. Returns `true` when it was consumed.
@@ -548,9 +583,21 @@ impl App {
                 self.scene.rename_user(&old, name);
             }
         } else {
-            self.scene.profiles.push(name.to_string());
+            // ref: LawnApp.cpp:807-823 -- AddProfile, save the list, then make
+            // the new record current
+            match self.scene.profile_store.as_mut() {
+                Some(store) => {
+                    if store.add_profile(name).is_none() {
+                        tracing::warn!(%name, "a profile with that name already exists");
+                        return;
+                    }
+                    self.scene.profiles = store.names();
+                }
+                None => self.scene.profiles.push(name.to_string()),
+            }
             self.scene.switch_user(name);
             self.scene.user_dialog = None;
+            self.scene.persist_player();
         }
     }
 

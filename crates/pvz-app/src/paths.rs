@@ -143,6 +143,19 @@ pub fn find_pak(dir: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// The profile name `registry.regemu` remembers, if any.
+///
+/// ref: `LawnApp.cpp:1194` -- `RegistryReadString("CurUser", &aCurUser)`. A
+/// missing or unreadable registry simply has nobody remembered.
+pub fn read_current_user(dir: &Path, settings: &Settings) -> Option<String> {
+    if settings.registry_key.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(app_data_path(dir, REGISTRY_FILE)).ok()?;
+    let registry = Registry::from_bytes(&bytes).ok()?.registry;
+    settings.read_current_user(&registry)
+}
+
 /// The full path of one app-data file.
 pub fn app_data_path(dir: &Path, relative: &str) -> PathBuf {
     dir.join(relative.replace('\\', "/"))

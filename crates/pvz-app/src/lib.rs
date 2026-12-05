@@ -8,5 +8,6 @@ pub mod cli;
 pub mod clock;
 pub mod demo;
 pub mod paths;
+pub mod profile_store;
 pub mod render;
 pub mod scene;
