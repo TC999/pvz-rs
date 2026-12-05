@@ -460,25 +460,37 @@ impl AssetStore {
         self.reanim_instances.get_mut(key)
     }
 
-    /// Set each named instance's overlay matrix (the attach offset), then
-    /// return its draw commands for one frame.
+    /// Set the selected instances' overlay matrices (the attach offset), then
+    /// return their draw commands for one frame.
     ///
     /// `overlay_for` receives the instance's tag (the part after `path#`),
     /// so the caller can give the leaf its track offset while the clouds stay
     /// in screen space.
+    ///
+    /// `tag_filter` selects **which** instances this call draws. It is not
+    /// optional on purpose: every instance spawned from one definition shares
+    /// this map, so an unfiltered call would draw the clouds a second time --
+    /// and the selector calls this twice per frame, the second time after the
+    /// gravestone. // ref: GameSelector.cpp:551-554 draws the clouds between the
+    /// two render groups, 677-679 draws only the leaf and the flowers after the
+    /// normal group.
     pub fn instance_draw_commands(
         &mut self,
         path: &str,
+        tag_filter: &dyn Fn(&str) -> bool,
         overlay_for: &dyn Fn(&str) -> pvz_reanim::Matrix3,
     ) -> Vec<pvz_reanim::DrawCommand> {
         let prefix = format!("{}#", path);
         let mut out = Vec::new();
         for (key, inst) in self.reanim_instances.iter_mut() {
-            if key.starts_with(&prefix) {
-                let tag = &key[prefix.len()..];
-                inst.overlay_matrix = overlay_for(tag);
-                out.extend(inst.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+            let Some(tag) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            if !tag_filter(tag) {
+                continue;
             }
+            inst.overlay_matrix = overlay_for(tag);
+            out.extend(inst.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
         }
         out
     }

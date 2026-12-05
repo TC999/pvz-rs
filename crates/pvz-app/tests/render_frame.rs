@@ -121,6 +121,54 @@ fn the_selector_clouds_paint_behind_the_gravestone() {
         cloud < gravestone,
         "the clouds must be behind the gravestone (cloud {cloud}, stone {gravestone})"
     );
+
+    // Every cloud batch, not just the first one: the leaf/flower pass used to
+    // call the instance draw unfiltered, which painted all six clouds a second
+    // time *after* the normal group. Checking only the first occurrence hid
+    // that -- the clouds reappeared over the tombstone.
+    // ref: 552-553 draws the clouds once, before 554.
+    let last_cloud = list
+        .batches
+        .iter()
+        .enumerate()
+        .filter(|(_, batch)| {
+            batch
+                .sprite
+                .and_then(|index| list.sprites.get(index as usize))
+                .is_some_and(|sprite| sprite.id.starts_with("IMAGE_REANIM_SELECTORSCREEN_CLOUD"))
+        })
+        .map(|(index, _)| index)
+        .max()
+        .expect("the clouds draw");
+    assert!(
+        last_cloud < gravestone,
+        "no cloud may paint over the gravestone (last cloud {last_cloud}, stone {gravestone})"
+    );
+
+    // and each cloud is drawn exactly once per frame
+    for cloud_id in [
+        "IMAGE_REANIM_SELECTORSCREEN_CLOUD1",
+        "IMAGE_REANIM_SELECTORSCREEN_CLOUD2",
+        "IMAGE_REANIM_SELECTORSCREEN_CLOUD4",
+        "IMAGE_REANIM_SELECTORSCREEN_CLOUD5",
+        "IMAGE_REANIM_SELECTORSCREEN_CLOUD6",
+        "IMAGE_REANIM_SELECTORSCREEN_CLOUD7",
+    ] {
+        let draws = list
+            .batches
+            .iter()
+            .filter(|batch| {
+                batch
+                    .sprite
+                    .and_then(|index| list.sprites.get(index as usize))
+                    .is_some_and(|sprite| sprite.id == cloud_id)
+            })
+            .count();
+        assert!(
+            draws <= 1,
+            "{cloud_id} must be drawn at most once per frame, drew {draws} times"
+        );
+    }
 }
 
 #[test]

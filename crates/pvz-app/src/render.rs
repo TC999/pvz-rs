@@ -32,6 +32,12 @@ pub const BOARD_OFFSET: i32 = 220;
 /// // ref: GameSelector.cpp:80 mSelectorReanim
 pub const SELECTOR_REANIM: &str = "reanim/SelectorScreen.reanim";
 
+/// The tag every selector cloud instance is registered under, so the draw pass
+/// can select exactly the six cloud instances. The leaf and the flowers share
+/// the same store and must not be caught by this prefix.
+/// // ref: GameSelector.cpp:305-320 anim_cloud1/2/4/5/6/7
+pub const SELECTOR_CLOUD_TAG: &str = "anim_cloud";
+
 /// The image a background type paints. // ref: Board.cpp:5853-5866
 pub fn background_image(background: BackgroundType) -> Option<&'static str> {
     match background {
@@ -440,8 +446,15 @@ fn draw_selector(
             );
         }
         // clouds live in screen space: AddReanimation(0.5, 0.5) puts them at
-        // the origin, so the overlay stays identity
-        store.instance_draw_commands(SELECTOR_REANIM, &|_| pvz_reanim::Matrix3::identity())
+        // the origin, so the overlay stays identity. Only the clouds go here --
+        // the leaf and the flowers belong to the normal group below, and an
+        // unfiltered call would also redraw the clouds on top of the gravestone.
+        // ref: 552-553 draws exactly mCloudReanimID[0..6]
+        store.instance_draw_commands(
+            SELECTOR_REANIM,
+            &|tag| tag.starts_with(SELECTOR_CLOUD_TAG),
+            &|_| pvz_reanim::Matrix3::identity(),
+        )
     };
     let sprite_of = |id: &str| store.sprite_of(id);
     pvz_render::build_reanim_list(
@@ -505,13 +518,18 @@ fn draw_selector(
         let flower_overlay = right
             .map(|(tx, ty)| pvz_reanim::Matrix3::translation(tx, ty))
             .unwrap_or(pvz_reanim::Matrix3::identity());
-        let cmds = store.instance_draw_commands(SELECTOR_REANIM, &|tag| {
-            if tag == "leaf" {
-                leaf_overlay
-            } else {
-                flower_overlay
-            }
-        });
+        let cmds = store.instance_draw_commands(
+            SELECTOR_REANIM,
+            // every remaining instance (the leaf, the three flowers)
+            &|tag| !tag.starts_with(SELECTOR_CLOUD_TAG),
+            &|tag| {
+                if tag == "leaf" {
+                    leaf_overlay
+                } else {
+                    flower_overlay
+                }
+            },
+        );
         let sprite_of = |id: &str| store.sprite_of(id);
         pvz_render::build_reanim_list(
             list,
