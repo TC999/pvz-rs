@@ -189,6 +189,8 @@ pub enum DialogIntent {
     DeleteUser,
     /// `FinishRenameUserDialog(true)` -- start the rename box
     RenameUser,
+    /// ref: `ZombatarWidget::MouseUp` (1423-1424) -- `DeleteCurrent`
+    DeleteZombatar,
     /// the store's `answer_dialog` -- a purchase confirm or one of its notes
     StoreAnswer {
         accepted: bool,
@@ -510,8 +512,14 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 board.update(true);
             }
         }
-        Scene::Overlay(_) => {
-            // overlays tick their own shells
+        Scene::Overlay(kind) => {
+            // ref: `AchievementsWidget::Update` (82-106) -- the scroll decays by
+            // one per tick, so the panel only moves while something drives it
+            if kind == OverlayKind::Achievements {
+                if let Some(list) = session.achievements.as_mut() {
+                    list.update(600);
+                }
+            }
         }
     }
     if pending_chooser && session.chooser.is_none() {
@@ -907,6 +915,67 @@ impl AppSession {
         self.pending_user = Some(name.to_string());
     }
 
+    /// ref: `ZombatarWidget::ShowMaxHeadsMessage` (471-475) -- the head list is
+    /// full. The C++ passes raw English here (it has no `[KEY]`), so the box
+    /// carries the same literal text.
+    pub fn open_zombatar_limit(&mut self) {
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            MESSAGE_DIALOG_ID,
+            "Zombatar Limit Reached",
+            "This profile already has the maximum number of saved Zombatars.",
+            "[DIALOG_BUTTON_OK]",
+            pvz_ui::dialog::ButtonMode::Footer,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::Dismiss,
+            on_no: DialogIntent::Dismiss,
+            store_step: None,
+        });
+    }
+
+    /// ref: `ZombatarWidget::MouseUp` (1414-1425) -- the delete confirm box.
+    pub fn open_zombatar_delete_confirm(&mut self) {
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            ZOMBATAR_DELETE_DIALOG_ID,
+            "[ZOMBATAR_DELETE_HEADER]",
+            "[ZOMBATAR_DELETE_BODY]",
+            "[ZOMBATAR_DELETE_BUTTON]",
+            pvz_ui::dialog::ButtonMode::YesNo,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::DeleteZombatar,
+            on_no: DialogIntent::Dismiss,
+            store_step: None,
+        });
+    }
+
+    /// ref: `ZombatarWidget::DeleteCurrent` (572-602) -- drop the head the list
+    /// is showing and clamp the cursor onto what is left.
+    pub fn delete_current_zombatar(&mut self) {
+        let index = self.zombatar.as_ref().map(|s| s.current_index).unwrap_or(0);
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let mut heads = pvz_core::zombatar::ZombatarHeads {
+            data: player.zombatar_data.clone(),
+        };
+        heads.delete_current(index);
+        let count = heads.head_count() as i32;
+        player.zombatar_data = heads.data;
+        self.persist_player();
+        if let Some(screen) = self.zombatar.as_mut() {
+            screen.current_index = if count <= 0 { 0 } else { index.min(count - 1) };
+            // ref: 1440-1442 -- an empty list drops back to the create sheet
+            if count <= 0 {
+                screen.change_state(pvz_ui::zombatar_screen::ZombatarState::Create);
+            }
+        }
+    }
+
     /// ref: `LawnApp::DoConfirmDeleteUserDialog` (869-880)
     ///
     /// The C++ formats `DELETE_USER_WARNING` with the profile name through
@@ -962,6 +1031,7 @@ impl AppSession {
                     self.open_rename_user_dialog(&name);
                 }
             }
+            DialogIntent::DeleteZombatar => self.delete_current_zombatar(),
             DialogIntent::StoreAnswer { accepted } => {
                 // ref: StoreScreen.cpp:958-1036 -- the store owns the answer
                 if let Some(mut screen) = self.store.take() {
@@ -1109,6 +1179,8 @@ pub use pvz_ui::user_dialog::{CREATE_USER_DIALOG_ID, RENAME_USER_DIALOG_ID, USER
 pub const CONFIRM_DELETE_DIALOG_ID: i32 = 31;
 pub const CREATE_NAME_ERROR_DIALOG_ID: i32 = 33;
 pub const RENAME_NAME_ERROR_DIALOG_ID: i32 = 34;
+/// ref: ConstEnums.h -- DIALOG_ZOMBATAR_DELETE
+pub const ZOMBATAR_DELETE_DIALOG_ID: i32 = 62;
 
 /// ref: LawnApp.cpp:876 -- `GetFormattedString("DELETE_USER_WARNING", ...)`
 pub const DELETE_USER_WARNING: &str = "[DELETE_USER_WARNING]";

@@ -578,6 +578,20 @@ impl App {
             // ref: NewOptionsDialog has no key handler of its own; the dialog
             // base answers ESC with the OK button
             Scene::Overlay(OverlayKind::Options) if escape => self.scene.close_overlay(),
+            // ref: ZombatarWidget::KeyDown (1521-1539) -- escape backs out one
+            // level at a time: confirm sheet -> create sheet -> selector
+            Scene::Overlay(OverlayKind::Zombatar) if escape => {
+                let action = self
+                    .scene
+                    .zombatar
+                    .as_mut()
+                    .map(|screen| screen.escape())
+                    .unwrap_or(pvz_ui::zombatar_screen::ZombatarClick::None);
+                if action == pvz_ui::zombatar_screen::ZombatarClick::Close {
+                    self.scene.zombatar = None;
+                    self.scene.close_overlay();
+                }
+            }
             // ref: AwardScreen.cpp:452-472 -- space/return continue, escape
             // takes the menu button (both end at the selector for a help note)
             Scene::Overlay(OverlayKind::Help)
@@ -593,55 +607,57 @@ impl App {
 
     /// A release on the zombatar editor.
     ///
-    /// The editor is still the state-only shell (its hit rects live in
-    /// `zombatar_screen`, the click routing lands with the widget batch), so
-    /// this only handles the one thing it already models: the back/cancel
-    /// state and the confirm sheet.
-    /// // ref: ZombatarWidget::MouseUp (ZombatarWidget.cpp:250-330)
+    /// The hit rects and the state machine both live in `pvz_ui::zombatar_screen`
+    /// (`visible_buttons` / `hit_test_button` / `click`), so this only applies
+    /// the two actions that need the session: writing the accepted head to the
+    /// profile and leaving the overlay.
+    /// // ref: ZombatarWidget::MouseUp (1393-1427) + ButtonDepress (1433-1519)
     fn zombatar_release(&mut self, mx: i32, my: i32) {
-        use pvz_ui::zombatar_screen::{
-            ZombatarState, CONFIRM_ACCEPT_LABEL_X, CONFIRM_BACK_LABEL_X, CONFIRM_LABEL_Y,
-        };
+        use pvz_ui::zombatar_screen::ZombatarClick;
         let Some(mut screen) = self.scene.zombatar.take() else {
             return;
         };
-        let label_hit =
-            |x: i32, y: i32, cx: i32| (x - cx).abs() < 90 && (y - CONFIRM_LABEL_Y).abs() < 40;
-        match screen.state {
-            ZombatarState::Confirm => {
-                if label_hit(mx, my, CONFIRM_ACCEPT_LABEL_X) {
-                    // ref: 316-330 -- the accepted sheet is written to the
-                    // profile and the editor closes
-                    if let Some(player) = self.scene.player.as_mut() {
-                        // ref: ZombatarWidget.cpp:316-330 -- the accepted sheet
-                        // is appended to mZombatarData
-                        let mut heads = pvz_core::zombatar::ZombatarHeads {
-                            data: player.zombatar_data.clone(),
-                        };
-                        heads.save_draft(&screen.draft);
+        let heads = self
+            .scene
+            .player
+            .as_ref()
+            .map(|p| p.zombatar_data.clone())
+            .unwrap_or_default();
+        let head_count = pvz_core::zombatar::ZombatarHeads { data: heads }.head_count() as i32;
+        let action = screen.click(head_count, mx, my);
+        self.scene.zombatar = Some(screen);
+        match action {
+            ZombatarClick::None => {}
+            // ref: 1440-1442 -- BackToSelector
+            ZombatarClick::Close => {
+                self.scene.zombatar = None;
+                self.scene.close_overlay();
+            }
+            // ref: 1462-1466 -- SaveDraft appends the record and the sheet
+            // falls back to the saved-head list
+            ZombatarClick::Accept => {
+                let draft = self.scene.zombatar.as_ref().map(|s| s.draft);
+                if let (Some(draft), Some(player)) = (draft, self.scene.player.as_mut()) {
+                    let mut heads = pvz_core::zombatar::ZombatarHeads {
+                        data: player.zombatar_data.clone(),
+                    };
+                    if heads.save_draft(&draft).is_some() {
                         player.zombatar_data = heads.data;
                         player.zombatar_accepted = 1;
                     }
-                    self.scene.persist_player();
-                    self.scene.zombatar = None;
-                    self.scene.close_overlay();
-                    return;
                 }
-                if label_hit(mx, my, CONFIRM_BACK_LABEL_X) {
-                    screen.change_state(ZombatarState::FromConfirm);
+                self.scene.persist_player();
+                if let Some(screen) = self.scene.zombatar.as_mut() {
+                    screen.change_state(pvz_ui::zombatar_screen::ZombatarState::List);
+                    screen.current_index = screen.current_index.max(0);
                 }
             }
-            ZombatarState::Create => {
-                // ref: the back arrow leaves the editor
-                if mx < 100 && my < 100 {
-                    self.scene.zombatar = None;
-                    self.scene.close_overlay();
-                    return;
-                }
-            }
-            _ => {}
+            // ref: 471-475 -- "Zombatar Limit Reached"
+            ZombatarClick::MaxHeads => self.scene.open_zombatar_limit(),
+            // ref: 1414-1425 -- the delete confirm box
+            ZombatarClick::Delete => self.scene.open_zombatar_delete_confirm(),
+            ZombatarClick::State | ZombatarClick::Page(_) | ZombatarClick::Draft => {}
         }
-        self.scene.zombatar = Some(screen);
     }
 
     /// A press on the store: the bubble, an item, or one of its three buttons.
@@ -919,6 +935,72 @@ impl App {
             window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         } else {
             window.set_fullscreen(None);
+        }
+    }
+
+    /// Keep the overlay screens' hover state in step with the cursor.
+    ///
+    /// // ref: `WidgetManager::MouseMove` -- every widget updates its `mIsOver`
+    /// before the frame draws, which is what gives the buttons their highlight.
+    fn overlay_hover(&mut self) {
+        use pvz_app::scene::{OverlayKind, Scene};
+        let (mx, my) = self.canvas_mouse();
+        match self.scene.scene {
+            // ref: `ZombatarWidget::MouseMove` (1281-1331) -- the tab, grid and
+            // swatch under the cursor light up
+            Scene::Overlay(OverlayKind::Zombatar) => {
+                if let Some(screen) = self.scene.zombatar.as_mut() {
+                    let metrics = screen.metrics;
+                    screen.hover_tab = -1;
+                    screen.hover_grid_cell = -1;
+                    screen.hover_color_cell = -1;
+                    if screen.state == pvz_ui::zombatar_screen::ZombatarState::Create {
+                        for i in 0..pvz_core::zombatar::NUM_ZOMBATAR_PAGES as i32 {
+                            let rect = pvz_ui::zombatar_screen::category_rect(i, &metrics);
+                            if contains(rect, mx, my) {
+                                screen.hover_tab = i;
+                                break;
+                            }
+                        }
+                        let count = screen.visible_items();
+                        for i in 0..count {
+                            let rect = pvz_ui::zombatar_screen::item_hit_rect(i, &metrics);
+                            if contains(rect, mx, my) {
+                                screen.hover_grid_cell = i;
+                                break;
+                            }
+                        }
+                        if screen.hover_grid_cell < 0 && screen.allows_none() {
+                            let rect = pvz_ui::zombatar_screen::item_hit_rect(count, &metrics);
+                            if contains(rect, mx, my) {
+                                screen.hover_grid_cell = count;
+                            }
+                        }
+                        if screen.allows_colors() {
+                            let colors = if screen.page == pvz_core::zombatar::ZombatarPage::Skin {
+                                pvz_core::zombatar::SKIN_COLOR_COUNT
+                            } else {
+                                pvz_core::zombatar::PART_COLOR_COUNT
+                            };
+                            for i in 0..colors {
+                                let rect = pvz_ui::zombatar_screen::color_rect(i, &metrics);
+                                if contains(rect, mx, my) {
+                                    screen.hover_color_cell = i;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // ref: `AchievementsWidget::MouseMove` (102-103) -- the delete label
+            Scene::Overlay(OverlayKind::Achievements) => {
+                if let Some(list) = self.scene.achievements.as_mut() {
+                    let rect = pvz_ui::achievements::BACK_BUTTON;
+                    list.pressed_more = list.pressed_more && contains(rect, mx, my);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1346,6 +1428,23 @@ impl ApplicationHandler for App {
                     _ => {}
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // ref: `AchievementsWidget::MouseWheel` (213-220) -- the wheel
+                // re-arms the scroll and picks its direction; every other
+                // screen in the M5 flow ignores it
+                if self.scene.scene
+                    == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Achievements)
+                {
+                    let up = match delta {
+                        winit::event::MouseScrollDelta::LineDelta(_, y) => y > 0.0,
+                        winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y > 0.0,
+                    };
+                    if let Some(list) = self.scene.achievements.as_mut() {
+                        list.scroll_value = pvz_ui::achievements::DEFAULT_SCROLL_VALUE;
+                        list.scroll_direction = if up { 1 } else { -1 };
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse = (position.x, position.y);
                 // ref: WidgetManager::MouseMove -- the selector's doors track
@@ -1356,6 +1455,7 @@ impl ApplicationHandler for App {
                 } else {
                     self.scene.selector_hover = None;
                 }
+                self.overlay_hover();
             }
             WindowEvent::MouseInput {
                 button: winit::event::MouseButton::Left,
@@ -1564,6 +1664,11 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// Half-open point test for a `(x, y, w, h)` rect.
+fn contains(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 && y < rect.1 + rect.3
 }
 
 /// The key as the C++ `KeyCode` the dialogs compare against.

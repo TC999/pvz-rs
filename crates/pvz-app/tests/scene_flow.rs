@@ -301,3 +301,71 @@ fn the_challenge_screen_plays_a_tile() {
         )
     );
 }
+// =====================================================================
+// The overlay controls
+// =====================================================================
+
+#[test]
+fn the_options_panel_controls_are_clickable_and_map_to_volumes() {
+    // ref: NewOptionsDialog.cpp:69-78 -- the widgets write straight into the
+    // app's volumes, so the panel must not be a read-only picture
+    use pvz_ui::options_draw::{
+        control_rect, hit_test_control, slider_value_at, OptionsControl, OptionsLayout,
+    };
+    let layout = OptionsLayout::new(true);
+    let rect = control_rect(OptionsControl::MusicVolume, &layout);
+    assert_eq!(
+        hit_test_control(&layout, rect.x + 60, rect.y + 5),
+        Some(OptionsControl::MusicVolume)
+    );
+    // a mid-slot click maps to a mid volume, not to 0
+    let mid = slider_value_at(OptionsControl::MusicVolume, &layout, rect.x + 56);
+    assert!((0.3..0.7).contains(&mid), "mid-slot value was {mid}");
+}
+
+#[test]
+fn the_zombatar_editor_walks_its_own_buttons() {
+    // ref: ZombatarWidget::ButtonDepress (1433-1519)
+    use pvz_ui::zombatar_screen::{ZombatarClick, ZombatarState, BACK_RECT, FINISHED_RECT};
+    let mut s = to_selector();
+    let mut screen = pvz_ui::zombatar_screen::ZombatarScreen::default();
+    assert_eq!(screen.state, ZombatarState::Create);
+
+    // the create sheet's finished button arms the confirm slide
+    let (x, y, w, h) = FINISHED_RECT;
+    assert_eq!(screen.click(0, x + w / 2, y + h / 2), ZombatarClick::State);
+    assert_eq!(screen.state, ZombatarState::ToConfirm);
+
+    // the back button leaves
+    screen.change_state(ZombatarState::Create);
+    let (bx, by, bw, bh) = BACK_RECT;
+    assert_eq!(
+        screen.click(0, bx + bw / 2, by + bh / 2),
+        ZombatarClick::Close
+    );
+    s.zombatar = Some(screen);
+}
+
+#[test]
+fn deleting_a_zombatar_head_keeps_the_cursor_valid() {
+    // ref: ZombatarWidget::DeleteCurrent (572-602)
+    let mut s = to_selector();
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.name = "Dave".into();
+    let mut heads = pvz_core::zombatar::ZombatarHeads::new();
+    let draft = pvz_core::zombatar::ZombatarDraft::reset();
+    heads.save_draft(&draft);
+    heads.save_draft(&draft);
+    player.zombatar_data = heads.data;
+    s.player = Some(player);
+    s.zombatar = Some(pvz_ui::zombatar_screen::ZombatarScreen::default());
+    if let Some(screen) = s.zombatar.as_mut() {
+        screen.current_index = 1;
+    }
+    s.delete_current_zombatar();
+    let heads = pvz_core::zombatar::ZombatarHeads {
+        data: s.player.as_ref().unwrap().zombatar_data.clone(),
+    };
+    assert_eq!(heads.head_count(), 1);
+    assert_eq!(s.zombatar.as_ref().unwrap().current_index, 0);
+}

@@ -481,6 +481,33 @@ pub fn color_base_for_mode(mode: ColorMode) -> i32 {
     core_color_base(mode)
 }
 // =====================================================================
+// What a press asked for
+// =====================================================================
+
+/// What one press on the editor asked the caller to do.
+///
+/// The screen cannot write the profile or close the overlay by itself (it holds
+/// no session), so the two actions that need either are reported up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZombatarClick {
+    /// nothing under the cursor
+    None,
+    /// a button changed the sheet's own state
+    State,
+    /// a tab or a page button changed the visible page
+    Page(ZombatarPage),
+    /// a grid cell or a swatch edited the draft
+    Draft,
+    /// the confirm sheet accepted: the caller writes the record
+    Accept,
+    /// ref: `ShowMaxHeadsMessage` -- the head list is full
+    MaxHeads,
+    /// ref: 1414-1425 -- the list's "Delete?" label
+    Delete,
+    /// ref: `BackToSelector` -- leave the editor
+    Close,
+}
+// =====================================================================
 // The widget state
 // =====================================================================
 
@@ -494,6 +521,145 @@ pub enum ZombatarState {
     ToConfirm,
     /// slide-out from CONFIRM back to CREATE
     FromConfirm,
+}
+
+/// The editor's buttons. // ref: `ZombatarWidget.h` ZOMBATAR_BTN_* (id 3000..=3008)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZombatarButton {
+    Back,
+    ConfirmBack,
+    View,
+    Finished,
+    New,
+    PrevPortrait,
+    NextPortrait,
+    PrevPage,
+    NextPage,
+}
+
+impl ZombatarButton {
+    pub const ALL: [ZombatarButton; 9] = [
+        ZombatarButton::Back,
+        ZombatarButton::ConfirmBack,
+        ZombatarButton::View,
+        ZombatarButton::Finished,
+        ZombatarButton::New,
+        ZombatarButton::PrevPortrait,
+        ZombatarButton::NextPortrait,
+        ZombatarButton::PrevPage,
+        ZombatarButton::NextPage,
+    ];
+
+    /// ref: `ZOMBATAR_BTN_BACK` = 3000, counting up
+    pub fn id(self) -> i32 {
+        3000 + self as i32
+    }
+}
+
+/// ref: the `Resize` calls in the ctor (ZombatarWidget.cpp:297-330) and the
+/// confirm sheet's accept button (1276).
+pub const BACK_RECT: (i32, i32, i32, i32) = (278, 528, 98, 26);
+pub const VIEW_RECT: (i32, i32, i32, i32) = (65, 472, 115, 26);
+pub const FINISHED_RECT: (i32, i32, i32, i32) = (445, 472, 103, 26);
+pub const ACCEPT_RECT: (i32, i32, i32, i32) = (155, 345, 103, 26);
+pub const CONFIRM_BACK_RECT: (i32, i32, i32, i32) = (385, 345, 98, 26);
+pub const NEW_RECT: (i32, i32, i32, i32) = (195, 395, 234, 39);
+pub const PREV_PORTRAIT_RECT: (i32, i32, i32, i32) = (120, 398, 33, 38);
+pub const NEXT_PORTRAIT_RECT: (i32, i32, i32, i32) = (467, 398, 33, 38);
+pub const PREV_PAGE_RECT: (i32, i32, i32, i32) = (175, 372, 33, 38);
+pub const NEXT_PAGE_RECT: (i32, i32, i32, i32) = (497, 372, 33, 38);
+/// ref: `ZOMBATAR_LIST_DELETE_RECT_*` -- the "Delete?" label's hit rect
+pub const LIST_DELETE_RECT: (i32, i32, i32, i32) = (351, 161, 60, 20);
+
+/// The buttons on screen right now, in the C++' visibility order.
+///
+/// // ref: `UpdateButtonState` (1247-1279) -- each button is shown only in the
+/// states it makes sense in, and the finished button doubles as the accept
+/// button of the confirm sheet (moved by `Resize`, not swapped).
+pub fn visible_buttons(
+    state: ZombatarState,
+    head_count: i32,
+    current: i32,
+    max_sub_pages: i32,
+) -> Vec<ZombatarButton> {
+    let create = state == ZombatarState::Create;
+    let list = state == ZombatarState::List;
+    let confirm = state == ZombatarState::Confirm;
+    let transition = matches!(state, ZombatarState::ToConfirm | ZombatarState::FromConfirm);
+    let mut out = Vec::new();
+    if create || list || confirm || transition {
+        out.push(ZombatarButton::Back);
+    }
+    if confirm {
+        out.push(ZombatarButton::ConfirmBack);
+    }
+    if create && head_count > 0 {
+        out.push(ZombatarButton::View);
+    }
+    if create || confirm || transition {
+        out.push(ZombatarButton::Finished);
+    }
+    if list {
+        out.push(ZombatarButton::New);
+        if head_count > 1 && current > 0 {
+            out.push(ZombatarButton::PrevPortrait);
+        }
+        if head_count > 1 && current + 1 < head_count {
+            out.push(ZombatarButton::NextPortrait);
+        }
+    }
+    // ref: 1258 + 1267-1268 -- the page arrows only exist on a paged tab
+    if create && max_sub_pages > 0 {
+        out.push(ZombatarButton::PrevPage);
+        out.push(ZombatarButton::NextPage);
+    }
+    out
+}
+
+/// The hit rect of one button, already placed for the state.
+/// // ref: 1276-1278 -- the finished button moves onto the confirm sheet
+pub fn button_rect(button: ZombatarButton, state: ZombatarState) -> (i32, i32, i32, i32) {
+    match button {
+        ZombatarButton::Back => BACK_RECT,
+        ZombatarButton::ConfirmBack => CONFIRM_BACK_RECT,
+        ZombatarButton::View => VIEW_RECT,
+        ZombatarButton::Finished => {
+            if state == ZombatarState::Confirm {
+                ACCEPT_RECT
+            } else {
+                FINISHED_RECT
+            }
+        }
+        ZombatarButton::New => NEW_RECT,
+        ZombatarButton::PrevPortrait => PREV_PORTRAIT_RECT,
+        ZombatarButton::NextPortrait => NEXT_PORTRAIT_RECT,
+        ZombatarButton::PrevPage => PREV_PAGE_RECT,
+        ZombatarButton::NextPage => NEXT_PAGE_RECT,
+    }
+}
+
+fn rect_has(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 && y < rect.1 + rect.3
+}
+
+/// Which button the point lands on, if any.
+/// // ref: the widget manager's front-to-back walk (WidgetContainer.cpp:153-164)
+pub fn hit_test_button(
+    state: ZombatarState,
+    head_count: i32,
+    current: i32,
+    max_sub_pages: i32,
+    x: i32,
+    y: i32,
+) -> Option<ZombatarButton> {
+    // the finished/accept button is the one that moves, so test it before the
+    // back row it can overlap on the create sheet
+    for button in visible_buttons(state, head_count, current, max_sub_pages) {
+        if rect_has(button_rect(button, state), x, y) {
+            return Some(button);
+        }
+    }
+    None
 }
 
 /// The editor's own state. // ref: the `ZombatarWidget` fields
@@ -582,6 +748,202 @@ impl ZombatarScreen {
     /// The current grid page's item count.
     pub fn visible_items(&self) -> i32 {
         sub_page_item_count(self.page, self.sub_page)
+    }
+
+    /// ref: `GetMaxSubPages` (1247-1259) -- recomputed whenever the page or the
+    /// item table changes.
+    pub fn max_sub_pages(&self) -> i32 {
+        let total = self.page.item_count();
+        if total > GRID_PAGE {
+            (total - 1) / GRID_PAGE
+        } else {
+            0
+        }
+    }
+
+    /// The saved-head list, for the buttons that walk it.
+    pub fn head_count(&self, data: Option<&Vec<u8>>) -> i32 {
+        let Some(data) = data else {
+            return 0;
+        };
+        pvz_core::zombatar::ZombatarHeads { data: data.clone() }.head_count() as i32
+    }
+
+    /// ref: `HandleGridClick` (1333-1360) -- a grid cell selects its part; a
+    /// page with no colour mode pins the colour to NONE.
+    pub fn grid_click(&mut self, x: i32, y: i32) -> bool {
+        if self.state != ZombatarState::Create {
+            return false;
+        }
+        let metrics = self.metrics;
+        let count = self.visible_items();
+        for i in 0..count {
+            if rect_has(item_hit_rect(i, &metrics), x, y) {
+                let index = self.part_index_for_cell(i);
+                self.draft.part[self.page as usize] = index;
+                if get_part_color_mode(self.page, index) == ColorMode::None {
+                    self.draft.color[self.page as usize] = pvz_core::zombatar::PART_COLOR_NONE_1;
+                }
+                return true;
+            }
+        }
+        // ref: 1316 + the "none" cell one past the last item
+        if self.allows_none() && rect_has(item_hit_rect(count, &metrics), x, y) {
+            self.draft.part[self.page as usize] = pvz_core::zombatar::PART_COLOR_NONE_1;
+            return true;
+        }
+        false
+    }
+
+    /// ref: `HandleColorClick` (1362-1391) -- a swatch recolours the selection.
+    /// The skin page edits the skin slot; every other page edits its own slot,
+    /// but only while the selected part actually takes a colour.
+    pub fn color_click(&mut self, x: i32, y: i32) -> bool {
+        if self.state != ZombatarState::Create || !self.allows_colors() {
+            return false;
+        }
+        let metrics = self.metrics;
+        let count = if self.page == ZombatarPage::Skin {
+            pvz_core::zombatar::SKIN_COLOR_COUNT
+        } else {
+            pvz_core::zombatar::PART_COLOR_COUNT
+        };
+        for i in 0..count {
+            if rect_has(color_rect(i, &metrics), x, y) {
+                self.draft.color[self.page as usize] = i;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// ref: `MouseUp` (1393-1427) + `ButtonDepress` (1433-1519) -- one press
+    /// answered, in the order the widget manager dispatches it (the buttons
+    /// first, then the sheet's own areas).
+    pub fn click(&mut self, head_count: i32, x: i32, y: i32) -> ZombatarClick {
+        let max_sub_pages = self.max_sub_pages();
+        if let Some(button) = hit_test_button(
+            self.state,
+            head_count,
+            self.current_index,
+            max_sub_pages,
+            x,
+            y,
+        ) {
+            return self.press_button(button, head_count);
+        }
+        // ref: 1400-1410 -- the tab strip, the parts grid and the swatches
+        if self.state == ZombatarState::Create {
+            for i in 0..NUM_ZOMBATAR_PAGES as i32 {
+                if rect_has(category_rect(i, &self.metrics), x, y) {
+                    self.change_page(ZombatarPage::ALL[i as usize]);
+                    return ZombatarClick::Page(self.page);
+                }
+            }
+            if self.grid_click(x, y) || self.color_click(x, y) {
+                return ZombatarClick::Draft;
+            }
+        } else if self.state == ZombatarState::List
+            && head_count > 0
+            && rect_has(LIST_DELETE_RECT, x, y)
+        {
+            // ref: 1414-1425 -- the delete box is the caller's (it needs the
+            // profile), so hand the request up
+            return ZombatarClick::Delete;
+        }
+        ZombatarClick::None
+    }
+
+    /// ref: `ButtonDepress` (1433-1519)
+    fn press_button(&mut self, button: ZombatarButton, head_count: i32) -> ZombatarClick {
+        match button {
+            // ref: 1440-1442 -- BackToSelector
+            ZombatarButton::Back => ZombatarClick::Close,
+            // ref: 1444-1447
+            ZombatarButton::ConfirmBack => {
+                if self.state == ZombatarState::Confirm {
+                    self.change_state(ZombatarState::FromConfirm);
+                }
+                ZombatarClick::State
+            }
+            // ref: 1449-1452
+            ZombatarButton::View => {
+                self.draft = pvz_core::zombatar::ZombatarDraft::reset();
+                self.change_state(ZombatarState::List);
+                ZombatarClick::State
+            }
+            // ref: 1454-1467
+            ZombatarButton::Finished => {
+                if self.state == ZombatarState::Create {
+                    self.change_state(ZombatarState::ToConfirm);
+                    ZombatarClick::State
+                } else if self.state == ZombatarState::Confirm {
+                    // the caller writes the record; it closes the sheet itself
+                    ZombatarClick::Accept
+                } else {
+                    ZombatarClick::None
+                }
+            }
+            // ref: 1469-1481
+            ZombatarButton::New => {
+                if head_count < pvz_core::save::player::MAX_ZOMBATAR_HEADS as i32 {
+                    self.draft = pvz_core::zombatar::ZombatarDraft::reset();
+                    self.change_page(ZombatarPage::Skin);
+                    self.change_state(ZombatarState::Create);
+                    ZombatarClick::State
+                } else {
+                    ZombatarClick::MaxHeads
+                }
+            }
+            // ref: 1483-1499
+            ZombatarButton::PrevPortrait | ZombatarButton::NextPortrait => {
+                let delta = if button == ZombatarButton::PrevPortrait {
+                    -1
+                } else {
+                    1
+                };
+                let next = self.current_index + delta;
+                if (0..head_count).contains(&next) {
+                    self.current_index = next;
+                    ZombatarClick::State
+                } else {
+                    ZombatarClick::None
+                }
+            }
+            // ref: 1501-1517
+            ZombatarButton::PrevPage | ZombatarButton::NextPage => {
+                let delta = if button == ZombatarButton::PrevPage {
+                    -1
+                } else {
+                    1
+                };
+                let next = self.sub_page + delta;
+                if (0..=self.max_sub_pages()).contains(&next) {
+                    self.sub_page = next;
+                    self.hover_grid_cell = -1;
+                    ZombatarClick::State
+                } else {
+                    ZombatarClick::None
+                }
+            }
+        }
+    }
+
+    /// ref: `KeyDown` (1521-1539) -- escape backs out one level at a time.
+    pub fn escape(&mut self) -> ZombatarClick {
+        match self.state {
+            // ref: 1528-1531 -- reverse the slide from where it is
+            ZombatarState::ToConfirm => {
+                self.change_state(ZombatarState::FromConfirm);
+                self.transition_timer = TRANSITION_TICKS - self.transition_timer;
+                ZombatarClick::State
+            }
+            ZombatarState::Confirm => {
+                self.change_state(ZombatarState::FromConfirm);
+                ZombatarClick::State
+            }
+            _ => ZombatarClick::Close,
+        }
     }
 
     /// ref: `PageAllowsNone` (656-659)
@@ -1401,6 +1763,171 @@ mod tests {
         assert_eq!(grid_align(ZombatarPage::Hats, 7), ALIGN_TOP);
         assert_eq!(grid_align(ZombatarPage::Hats, 9), 0);
         assert_eq!(grid_align(ZombatarPage::FacialHair, 21), ALIGN_BOTTOM);
+    }
+
+    #[test]
+    fn every_editor_button_has_a_reachable_hit_rect() {
+        // ref: UpdateButtonState (1247-1279) -- each button is only live in
+        // the states it belongs to, and its centre must find it back
+        for (state, heads, current) in [
+            (ZombatarState::Create, 0, 0),
+            (ZombatarState::List, 3, 1),
+            (ZombatarState::Confirm, 3, 1),
+        ] {
+            let max_pages = if state == ZombatarState::Create { 1 } else { 0 };
+            for button in visible_buttons(state, heads, current, max_pages) {
+                let (x, y, w, h) = button_rect(button, state);
+                let hit = hit_test_button(state, heads, current, max_pages, x + w / 2, y + h / 2);
+                assert_eq!(hit, Some(button), "{button:?} in {state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_confirm_sheet_moves_the_finished_button() {
+        // ref: 1276-1278 -- the same widget is re-Resized onto the sheet
+        assert_eq!(
+            button_rect(ZombatarButton::Finished, ZombatarState::Create),
+            FINISHED_RECT
+        );
+        assert_eq!(
+            button_rect(ZombatarButton::Finished, ZombatarState::Confirm),
+            ACCEPT_RECT
+        );
+        // and the create sheet's accept spot is not a button while confirming
+        let (x, y, w, h) = FINISHED_RECT;
+        assert_ne!(
+            hit_test_button(ZombatarState::Confirm, 1, 0, 0, x + w / 2, y + h / 2),
+            Some(ZombatarButton::Finished)
+        );
+    }
+
+    #[test]
+    fn buttons_that_do_not_apply_are_not_live() {
+        // ref: 1260-1268
+        let list = visible_buttons(ZombatarState::List, 1, 0, 0);
+        assert!(list.contains(&ZombatarButton::New));
+        assert!(
+            !list.contains(&ZombatarButton::Finished),
+            "the list has no accept"
+        );
+        // a single head cannot page through portraits
+        assert!(!list.contains(&ZombatarButton::NextPortrait));
+        // the view button only exists on the create sheet with a saved head
+        assert!(!visible_buttons(ZombatarState::Create, 0, 0, 0).contains(&ZombatarButton::View));
+        assert!(visible_buttons(ZombatarState::Create, 1, 0, 0).contains(&ZombatarButton::View));
+    }
+
+    #[test]
+    fn a_tab_click_switches_the_page() {
+        // ref: 1400-1407
+        let mut screen = ZombatarScreen::default();
+        let metrics = screen.metrics;
+        let (x, y, w, h) = category_rect(ZombatarPage::Hats as i32, &metrics);
+        let action = screen.click(0, x + w / 2, y + h / 2);
+        assert_eq!(action, ZombatarClick::Page(ZombatarPage::Hats));
+        assert_eq!(screen.page, ZombatarPage::Hats);
+    }
+
+    #[test]
+    fn a_grid_click_selects_a_part_and_a_swatch_recolours_it() {
+        // ref: HandleGridClick (1333-1360) + HandleColorClick (1362-1391)
+        let mut screen = ZombatarScreen::default();
+        screen.change_page(ZombatarPage::Hair);
+        let metrics = screen.metrics;
+        let (x, y, w, h) = item_hit_rect(0, &metrics);
+        assert_eq!(screen.click(0, x + w / 2, y + h / 2), ZombatarClick::Draft);
+        assert_eq!(screen.draft.part[ZombatarPage::Hair as usize], 0);
+
+        let (cx, cy, cw, ch) = color_rect(3, &metrics);
+        assert_eq!(
+            screen.click(0, cx + cw / 2, cy + ch / 2),
+            ZombatarClick::Draft
+        );
+        assert_eq!(screen.draft.color[ZombatarPage::Hair as usize], 3);
+    }
+
+    #[test]
+    fn the_finished_button_walks_create_through_the_confirm_sheet() {
+        // ref: 1454-1467 -- create -> TO_CONFIRM, then the accept is reported up
+        let mut screen = ZombatarScreen::default();
+        let (x, y, w, h) = FINISHED_RECT;
+        assert_eq!(screen.click(0, x + w / 2, y + h / 2), ZombatarClick::State);
+        assert_eq!(screen.state, ZombatarState::ToConfirm);
+        screen.change_state(ZombatarState::Confirm);
+        let (ax, ay, aw, ah) = ACCEPT_RECT;
+        assert_eq!(
+            screen.click(0, ax + aw / 2, ay + ah / 2),
+            ZombatarClick::Accept
+        );
+    }
+
+    #[test]
+    fn back_leaves_and_escape_walks_back_one_level() {
+        // ref: 1440-1442 + KeyDown (1521-1539)
+        let mut screen = ZombatarScreen::default();
+        let (x, y, w, h) = BACK_RECT;
+        assert_eq!(screen.click(0, x + w / 2, y + h / 2), ZombatarClick::Close);
+
+        let mut screen = ZombatarScreen::default();
+        screen.change_state(ZombatarState::Confirm);
+        assert_eq!(screen.escape(), ZombatarClick::State);
+        assert_eq!(screen.state, ZombatarState::FromConfirm);
+        screen.change_state(ZombatarState::Create);
+        assert_eq!(screen.escape(), ZombatarClick::Close);
+    }
+
+    #[test]
+    fn the_page_buttons_stop_at_the_ends() {
+        // ref: 1501-1517 -- the sub-page counter clamps instead of wrapping
+        let mut screen = ZombatarScreen::default();
+        screen.change_page(ZombatarPage::FacialHair);
+        let (x, y, w, h) = PREV_PAGE_RECT;
+        assert_eq!(
+            screen.click(0, x + w / 2, y + h / 2),
+            ZombatarClick::None,
+            "already on the first sub-page"
+        );
+        let (nx, ny, nw, nh) = NEXT_PAGE_RECT;
+        assert_eq!(
+            screen.click(0, nx + nw / 2, ny + nh / 2),
+            ZombatarClick::State
+        );
+        assert_eq!(screen.sub_page, 1);
+        assert_eq!(
+            screen.click(0, nx + nw / 2, ny + nh / 2),
+            ZombatarClick::None,
+            "the last sub-page"
+        );
+    }
+
+    #[test]
+    fn a_full_head_list_refuses_a_new_sheet() {
+        // ref: 1469-1480 -- CanSaveNewHead gates the NEW button
+        let mut screen = ZombatarScreen::default();
+        screen.change_state(ZombatarState::List);
+        let (x, y, w, h) = NEW_RECT;
+        assert_eq!(
+            screen.click(
+                pvz_core::save::player::MAX_ZOMBATAR_HEADS as i32,
+                x + w / 2,
+                y + h / 2
+            ),
+            ZombatarClick::MaxHeads
+        );
+        assert_eq!(screen.click(0, x + w / 2, y + h / 2), ZombatarClick::State);
+        assert_eq!(screen.state, ZombatarState::Create);
+    }
+
+    #[test]
+    fn the_list_delete_label_asks_the_shell() {
+        // ref: 1414-1425 -- the confirm box belongs to the caller
+        let mut screen = ZombatarScreen::default();
+        screen.change_state(ZombatarState::List);
+        let (x, y, w, h) = LIST_DELETE_RECT;
+        assert_eq!(screen.click(2, x + w / 2, y + h / 2), ZombatarClick::Delete);
+        // with no saved head the label does nothing
+        assert_eq!(screen.click(0, x + w / 2, y + h / 2), ZombatarClick::None);
     }
 
     #[test]
