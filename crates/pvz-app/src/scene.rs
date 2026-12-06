@@ -154,6 +154,9 @@ pub struct AppSession {
     pub pending_selector_message: bool,
     /// the name the user dialogs are acting on (the pending delete target)
     pub pending_user: Option<String>,
+    /// ref: `mSelectorState == SELECTOR_NEW_USER` -- the selector is parked
+    /// waiting for a first profile, so the create box owns the screen
+    pub selector_new_user: bool,
 }
 
 /// A message box the scene machine is holding open.
@@ -243,6 +246,7 @@ impl AppSession {
             profile_store: None,
             pending_selector_message: false,
             pending_user: None,
+            selector_new_user: false,
         }
     }
 
@@ -420,9 +424,14 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::Selector => {
+            // ref: GameSelector.cpp:836-843 -- with no profile the selector
+            // parks in SELECTOR_NEW_USER and puts the create box up. The port
+            // keeps asking every tick, so a cancel on a first run reopens it
+            // instead of leaving a selector with no player.
+            session.ensure_new_user_dialog();
             // ref: GameSelector.cpp:853-865 -- once the doors have landed, a
             // completed adventure raises its one-shot note
-            if session.scene_age > SELECTOR_SIGN_SETTLE_TICKS {
+            if session.player.is_some() && session.scene_age > SELECTOR_SIGN_SETTLE_TICKS {
                 session.take_selector_message();
             }
         }
@@ -790,6 +799,93 @@ impl AppSession {
         let mut dialog = pvz_ui::user_dialog::UserDialog::new(current.as_deref(), &self.profiles);
         dialog.layout(&pvz_ui::dialog::RoughFonts, (400, 300));
         self.user_dialog = Some(dialog);
+        // ref: GameSelector.cpp:836-843 -- the selector only leaves
+        // SELECTOR_NEW_USER once the create box is gone
+        self.selector_new_user = false;
+    }
+
+    /// Whether the selector is still waiting for a first profile.
+    ///
+    /// // ref: `SelectorAnimState::SELECTOR_NEW_USER` (GameSelector.cpp:836-843,
+    /// 868-874) -- with no `mPlayerInfo` the selector opens the create box and
+    /// parks itself in SELECTOR_NEW_USER; it only moves on (and plays
+    /// `anim_sign`) once `DIALOG_CREATEUSER` is gone.
+    pub fn awaiting_new_user(&self) -> bool {
+        self.player.is_none()
+    }
+
+    /// The per-tick half of SELECTOR_NEW_USER: with nobody playing and no box
+    /// up, put the create box back on screen.
+    ///
+    /// // ref: GameSelector.cpp:868-874 -- the C++ keeps the state until
+    /// `GetDialog(DIALOG_CREATEUSER) == nullptr`, then plays the sign. The port
+    /// reopens the box instead of blocking the selector, so a cancel on a first
+    /// run lands back on the box rather than on a selector nobody can use.
+    pub fn ensure_new_user_dialog(&mut self) -> bool {
+        if !self.awaiting_new_user() {
+            self.selector_new_user = false;
+            return false;
+        }
+        if self.new_user_dialog.is_some() || self.user_dialog.is_some() {
+            return false;
+        }
+        self.selector_new_user = true;
+        self.open_create_user_dialog();
+        true
+    }
+
+    /// ref: `LawnApp::FinishNameError` (981-990) -- dismiss the warning and
+    /// hand the focus back to the name field that raised it.
+    pub fn open_name_error(&mut self, rename_mode: bool) {
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            if rename_mode {
+                RENAME_NAME_ERROR_DIALOG_ID
+            } else {
+                CREATE_NAME_ERROR_DIALOG_ID
+            },
+            "[ENTER_YOUR_NAME]",
+            "[USER_ERROR_MESSAGE]",
+            "[DIALOG_BUTTON_OK]",
+            pvz_ui::dialog::ButtonMode::Footer,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::Dismiss,
+            on_no: DialogIntent::Dismiss,
+            store_step: None,
+        });
+        // the warning steals the focus, so a held OK must not complete on the
+        // release that dismisses it
+        if let Some(name_box) = self.new_user_dialog.as_mut() {
+            name_box.release_buttons();
+        }
+    }
+
+    /// ref: `LawnApp::LawnMessageBox(DIALOG_CREATEUSERERROR/…, "[NAME_CONFLICT]",
+    /// "[ENTER_UNIQUE_PLAYER_NAME]", …)` (LawnApp.cpp:810-819, 957-966)
+    pub fn open_name_conflict(&mut self, rename_mode: bool) {
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            if rename_mode {
+                RENAME_NAME_ERROR_DIALOG_ID
+            } else {
+                CREATE_NAME_ERROR_DIALOG_ID
+            },
+            "[NAME_CONFLICT]",
+            "[ENTER_UNIQUE_PLAYER_NAME]",
+            "[DIALOG_BUTTON_OK]",
+            pvz_ui::dialog::ButtonMode::Footer,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::Dismiss,
+            on_no: DialogIntent::Dismiss,
+            store_step: None,
+        });
+        if let Some(name_box) = self.new_user_dialog.as_mut() {
+            name_box.release_buttons();
+        }
     }
 
     /// ref: `LawnApp::DoCreateUserDialog` (760-767)
@@ -800,18 +896,32 @@ impl AppSession {
     }
 
     /// ref: `LawnApp::DoRenameUserDialog` (925-933)
+    ///
+    /// The C++ reads the old name back off the picker (`aUserDialog->GetSelName`,
+    /// 949) when the box is answered; a scene machine cannot reach into another
+    /// box that way, so the target is remembered here.
     pub fn open_rename_user_dialog(&mut self, name: &str) {
         let mut dialog = pvz_ui::user_dialog::NewUserDialog::new(true, name);
         dialog.layout(&pvz_ui::dialog::RoughFonts, (400, 300));
         self.new_user_dialog = Some(dialog);
+        self.pending_user = Some(name.to_string());
     }
 
     /// ref: `LawnApp::DoConfirmDeleteUserDialog` (869-880)
+    ///
+    /// The C++ formats `DELETE_USER_WARNING` with the profile name through
+    /// `GetFormattedString`; the port keeps the `%s` slot and fills it here so
+    /// the rendered box reads the same as the original.
     pub fn open_delete_user_confirm(&mut self, name: &str) {
-        let body = format!("This will permanently remove '{name}' from the player roster!");
+        let body = pvz_ui::user_dialog::localized(
+            &|key: &str| key.to_string(),
+            DELETE_USER_WARNING,
+            DELETE_USER_WARNING_DEFAULT,
+        )
+        .replacen("%s", name, 1);
         let mut dialog = pvz_ui::dialog::LawnDialog::new(
             CONFIRM_DELETE_DIALOG_ID,
-            "Are You Sure?",
+            "[ARE_YOU_SURE]",
             body,
             "",
             pvz_ui::dialog::ButtonMode::YesNo,
@@ -922,7 +1032,10 @@ impl AppSession {
             dialog.finish_delete_user();
         }
         self.sync_selector();
+        // ref: 913-916 -- nobody left means the create box takes over, and the
+        // selector parks in SELECTOR_NEW_USER until it is answered
         if self.player.is_none() {
+            self.selector_new_user = true;
             self.open_create_user_dialog();
         }
     }
@@ -988,7 +1101,19 @@ pub const SELECTOR_SIGN_SETTLE_TICKS: i32 = 2600;
 /// ref: the `Dialogs` ids the selector uses (ConstEnums.h:268-323)
 pub const QUIT_DIALOG_ID: i32 = 13;
 pub const MESSAGE_DIALOG_ID: i32 = 48;
+/// ref: ConstEnums.h:299-304 -- DIALOG_USERDIALOG 29, DIALOG_CREATEUSER 30,
+/// DIALOG_CONFIRMDELETEUSER 31, DIALOG_RENAMEUSER 32, and the two name-error
+/// boxes that follow them. The three the user dialogs own are re-exported from
+/// `pvz-ui` so the boxes and the shell cannot disagree about them.
+pub use pvz_ui::user_dialog::{CREATE_USER_DIALOG_ID, RENAME_USER_DIALOG_ID, USER_DIALOG_ID};
 pub const CONFIRM_DELETE_DIALOG_ID: i32 = 31;
+pub const CREATE_NAME_ERROR_DIALOG_ID: i32 = 33;
+pub const RENAME_NAME_ERROR_DIALOG_ID: i32 = 34;
+
+/// ref: LawnApp.cpp:876 -- `GetFormattedString("DELETE_USER_WARNING", ...)`
+pub const DELETE_USER_WARNING: &str = "[DELETE_USER_WARNING]";
+pub const DELETE_USER_WARNING_DEFAULT: &str =
+    "This will permanently remove '%s' from the player roster!";
 
 /// The "[MODE_LOCKED]" body a dimmed door answers with, if any.
 /// // ref: GameSelector.cpp:1181-1195

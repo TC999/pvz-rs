@@ -31,6 +31,147 @@ fn a_first_run_boots_with_nobody_and_the_selector_asks_for_a_user() {
 }
 
 #[test]
+fn the_selector_puts_the_create_user_box_up_when_nobody_is_playing() {
+    // ref: GameSelector.cpp:836-843 -- `mPlayerInfo == nullptr` opens
+    // DIALOG_CREATEUSER and parks the selector in SELECTOR_NEW_USER
+    let dir = temp_dir("auto-create");
+    let store = ProfileStore::new(&dir);
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::tick(&mut session, 1.0, &mut events);
+
+    assert!(session.selector_new_user, "the selector is parked");
+    let name_box = session
+        .new_user_dialog
+        .as_ref()
+        .expect("the create box is up");
+    assert_eq!(
+        name_box.box_dialog.id,
+        pvz_app::scene::CREATE_USER_DIALOG_ID
+    );
+    assert_eq!(
+        name_box.box_dialog.header,
+        pvz_ui::user_dialog::NEW_USER_HEADER
+    );
+    assert!(!name_box.rename_mode);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cancelled_first_run_box_comes_back() {
+    // ref: GameSelector.cpp:868-874 -- the state only leaves SELECTOR_NEW_USER
+    // once the create box is gone, so the port re-opens it while nobody plays
+    let dir = temp_dir("reopen");
+    let store = ProfileStore::new(&dir);
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::tick(&mut session, 1.0, &mut events);
+    assert!(session.new_user_dialog.is_some());
+
+    // the player cancels: the box closes ...
+    session.new_user_dialog = None;
+    // ... and the very next check puts it back, because there is still nobody
+    assert!(
+        session.ensure_new_user_dialog(),
+        "the box comes straight back"
+    );
+    assert!(session.new_user_dialog.is_some());
+    // a second call is a no-op while the box is up
+    assert!(!session.ensure_new_user_dialog());
+    let _ = &mut events;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_profile_in_users_dat_suppresses_the_create_box() {
+    // ref: GameSelector.cpp:844-848 -- with a profile the selector plays
+    // `anim_sign` and never opens the create box
+    let dir = temp_dir("has-user");
+    let mut store = ProfileStore::new(&dir);
+    store.load().unwrap();
+    store.add_profile("Dave");
+    store.save().unwrap();
+
+    let store = ProfileStore::new(&dir);
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::tick(&mut session, 1.0, &mut events);
+    assert!(session.new_user_dialog.is_none());
+    assert!(!session.selector_new_user);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creating_the_first_profile_closes_the_box_and_ends_the_wait() {
+    // ref: LawnApp.cpp:807-833 -- AddProfile, save, make current, kill both
+    // boxes and re-sync the selector
+    let dir = temp_dir("create-first");
+    let mut store = ProfileStore::new(&dir);
+    store.load().unwrap();
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::tick(&mut session, 1.0, &mut events);
+    assert!(session.new_user_dialog.is_some());
+
+    // the shell's create path: add, save, switch
+    let info = session.profile_store.as_mut().unwrap().add_profile("Dave");
+    assert!(info.is_some(), "a fresh name is accepted");
+    session.profiles = session.profile_store.as_ref().unwrap().names();
+    assert!(session.switch_user("Dave"));
+    session.new_user_dialog = None;
+    session.selector_new_user = false;
+
+    pvz_app::scene::tick(&mut session, 1.0, &mut events);
+    assert!(session.new_user_dialog.is_none(), "the box stays closed");
+    assert_eq!(session.player.as_ref().unwrap().name, "Dave");
+    // the profile reached users.dat
+    let mut reopened = ProfileStore::new(&dir);
+    reopened.load().unwrap();
+    assert_eq!(reopened.names(), vec!["Dave".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_name_warning_box_uses_the_lawn_strings() {
+    // ref: LawnApp.cpp:777-800 -- `[ENTER_YOUR_NAME]` / `[USER_ERROR_MESSAGE]`
+    let mut session = AppSession::new(None, false, false);
+    session.open_name_error(false);
+    let modal = session.dialog.as_ref().expect("a warning box");
+    assert_eq!(modal.dialog.header, "[ENTER_YOUR_NAME]");
+    assert_eq!(modal.dialog.lines, "[USER_ERROR_MESSAGE]");
+    assert_eq!(modal.dialog.id, pvz_app::scene::CREATE_NAME_ERROR_DIALOG_ID);
+
+    session.dialog = None;
+    session.open_name_conflict(true);
+    let modal = session.dialog.as_ref().expect("a conflict box");
+    assert_eq!(modal.dialog.header, "[NAME_CONFLICT]");
+    assert_eq!(modal.dialog.lines, "[ENTER_UNIQUE_PLAYER_NAME]");
+    assert_eq!(modal.dialog.id, pvz_app::scene::RENAME_NAME_ERROR_DIALOG_ID);
+}
+
+#[test]
+fn the_delete_warning_names_the_profile() {
+    // ref: LawnApp.cpp:869-880 -- `GetFormattedString(DELETE_USER_WARNING, ...)`
+    let mut session = AppSession::new(None, false, false);
+    session.open_delete_user_confirm("Penny");
+    let modal = session.dialog.as_ref().expect("the confirm box");
+    assert_eq!(modal.dialog.header, "[ARE_YOU_SURE]");
+    assert!(
+        modal.dialog.lines.contains("'Penny'"),
+        "the name is substituted into the warning: {:?}",
+        modal.dialog.lines
+    );
+    assert!(
+        !modal.dialog.lines.contains("%s"),
+        "the format slot is filled"
+    );
+}
+
+#[test]
 fn the_profile_list_and_progress_come_back_after_a_restart() {
     let dir = temp_dir("restart");
 

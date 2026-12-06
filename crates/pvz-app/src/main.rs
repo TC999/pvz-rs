@@ -73,6 +73,9 @@ struct App {
     last_mouse: (f64, f64),
     /// set when the quit box was confirmed; the loop exits on the next tick
     quit_requested: bool,
+    /// the previous press, for the double-click count the user dialog needs
+    /// // ref: WidgetManager::MouseDown's `theClickCount`
+    last_click: Option<(Instant, (i32, i32))>,
 }
 
 /// The store's answers, collected while it drives its state machine.
@@ -159,6 +162,7 @@ impl App {
             last_scene: None,
             last_mouse: (0.0, 0.0),
             quit_requested: false,
+            last_click: None,
         })
     }
 
@@ -270,6 +274,11 @@ impl App {
                 .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
+        // ref: EditWidget's blink counter -- the caret toggles on the logic
+        // tick, not on the frame rate
+        if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
+            dialog.tick();
+        }
         self.note_scene();
 
         // ref: the `Animate()` call in the C++ entity updates (Zombie.cpp:4368,
@@ -432,10 +441,17 @@ impl App {
                 return true;
             }
             let rename_mode = dialog.rename_mode;
-            if let Some(name) = dialog.key_down(code) {
-                self.finish_new_user_dialog(rename_mode, &name);
-            } else if code == 0x1B {
-                self.scene.new_user_dialog = None;
+            match dialog.key_down(code) {
+                pvz_ui::user_dialog::NameAnswer::Accepted(name) => {
+                    self.finish_new_user_dialog(rename_mode, &name)
+                }
+                // ref: LawnApp.cpp:789-804 -- a cancel on a first run keeps the
+                // box (and raises the name warning); once a profile exists the
+                // box just closes
+                pvz_ui::user_dialog::NameAnswer::Cancelled => {
+                    self.cancel_new_user_dialog(rename_mode);
+                }
+                pvz_ui::user_dialog::NameAnswer::Pending => {}
             }
             return true;
         }
@@ -894,8 +910,10 @@ impl App {
             modal.dialog.mouse_down(mx, my);
             return true;
         }
+        // ref: WidgetManager::MouseDown -- the click count decides whether the
+        // list only selects or also accepts (UserDialog.cpp:159-166)
+        let clicks = self.click_count(mx, my);
         if let Some(dialog) = self.scene.user_dialog.as_mut() {
-            let clicks = 1;
             match dialog.mouse_down(mx, my, clicks) {
                 pvz_ui::user_dialog::UserAction::Create => {
                     self.scene.open_create_user_dialog();
@@ -914,6 +932,7 @@ impl App {
                     if let Some(name) = dialog.selected_name().map(str::to_string) {
                         self.scene.switch_user(&name);
                         self.scene.user_dialog = None;
+                        self.persist_current_user();
                     }
                 }
                 _ => {}
@@ -921,11 +940,49 @@ impl App {
             return true;
         }
         // a name field is up: it owns the click even though it has no hit rect
-        self.scene.new_user_dialog.is_some()
+        if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
+            // ref: ButtonWidget::MouseDown -- the OK/CANCEL pair has to see the
+            // press, or the matching release never completes the click
+            dialog.box_dialog.mouse_down(mx, my);
+            return true;
+        }
+        false
+    }
+
+    /// The click count the widget manager would report: 2 for a second press
+    /// within the double-click window and near the same spot, else 1.
+    ///
+    /// // ref: `WidgetManager::MouseDown(x, y, theClickCount)` -- the C++ gets
+    /// the count from the platform layer; the port derives it here because
+    /// winit reports raw presses only.
+    fn click_count(&mut self, mx: i32, my: i32) -> i32 {
+        const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+        const SLOP: i32 = 4;
+        let now = Instant::now();
+        let clicks = match self.last_click {
+            Some((at, (x, y)))
+                if now.duration_since(at) <= DOUBLE_CLICK
+                    && (mx - x).abs() <= SLOP
+                    && (my - y).abs() <= SLOP =>
+            {
+                2
+            }
+            _ => 1,
+        };
+        // a triple press counts as a fresh single, like the C++ table
+        self.last_click = if clicks == 2 {
+            None
+        } else {
+            Some((now, (mx, my)))
+        };
+        clicks
     }
 
     /// A release while a modal box is up. Returns `true` when it was consumed.
     fn release_modal(&mut self, mx: i32, my: i32) -> bool {
+        // a name box's press only counts once its release lands on the same
+        // button, so the release has to be offered even when a message box
+        // (the name warning) sits on top of it
         if self.scene.dialog.is_some() {
             let result = self
                 .scene
@@ -947,6 +1004,7 @@ impl App {
                 pvz_ui::user_dialog::UserAction::Select => {
                     if let Some(name) = dialog.selected_name().map(str::to_string) {
                         self.scene.switch_user(&name);
+                        self.persist_current_user();
                     }
                     self.scene.user_dialog = None;
                 }
@@ -959,8 +1017,14 @@ impl App {
         }
         if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
             let rename_mode = dialog.rename_mode;
-            if let Some(name) = dialog.mouse_up(mx, my) {
-                self.finish_new_user_dialog(rename_mode, &name);
+            match dialog.mouse_up(mx, my) {
+                pvz_ui::user_dialog::NameAnswer::Accepted(name) => {
+                    self.finish_new_user_dialog(rename_mode, &name)
+                }
+                pvz_ui::user_dialog::NameAnswer::Cancelled => {
+                    self.cancel_new_user_dialog(rename_mode);
+                }
+                pvz_ui::user_dialog::NameAnswer::Pending => {}
             }
             return true;
         }
@@ -969,33 +1033,69 @@ impl App {
 
     /// ref: `LawnApp::FinishCreateUserDialog` (769-835) /
     /// `FinishRenameUserDialog` (935-979)
+    ///
+    /// The C++ branches on `isYes` and on the typed name: an empty name raises
+    /// `DIALOG_CREATEUSERERROR`, a duplicate raises the `[NAME_CONFLICT]` box,
+    /// and only a fresh, unique name creates the record and makes it current.
     fn finish_new_user_dialog(&mut self, rename_mode: bool, name: &str) {
-        self.scene.new_user_dialog = None;
+        // ref: 777-800 -- an empty name keeps the box up and explains why
         if name.is_empty() {
+            self.scene.open_name_error(rename_mode);
             return;
         }
+        self.scene.new_user_dialog = None;
         if rename_mode {
             let old = self.scene.pending_user.clone();
-            if let Some(old) = old {
-                self.scene.rename_user(&old, name);
-            }
-        } else {
-            // ref: LawnApp.cpp:807-823 -- AddProfile, save the list, then make
-            // the new record current
-            match self.scene.profile_store.as_mut() {
-                Some(store) => {
-                    if store.add_profile(name).is_none() {
-                        tracing::warn!(%name, "a profile with that name already exists");
-                        return;
+            match old {
+                Some(old) => {
+                    // ref: 955-966 -- a clash keeps the rename box and warns
+                    if !self.scene.rename_user(&old, name) {
+                        self.scene.open_rename_user_dialog(&old);
+                        self.scene.open_name_conflict(true);
                     }
-                    self.scene.profiles = store.names();
                 }
-                None => self.scene.profiles.push(name.to_string()),
+                None => tracing::warn!("the rename box had no target profile"),
             }
-            self.scene.switch_user(name);
-            self.scene.user_dialog = None;
-            self.scene.persist_player();
+            return;
         }
+        // ref: LawnApp.cpp:807-823 -- AddProfile, save the list, then make
+        // the new record current
+        match self.scene.profile_store.as_mut() {
+            Some(store) => {
+                if store.add_profile(name).is_none() {
+                    // ref: 808-819 -- a duplicate name raises the conflict box
+                    self.scene.open_create_user_dialog();
+                    if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
+                        dialog.edit_text = name.to_string();
+                    }
+                    self.scene.open_name_conflict(false);
+                    return;
+                }
+                self.scene.profiles = store.names();
+            }
+            None => self.scene.profiles.push(name.to_string()),
+        }
+        self.scene.switch_user(name);
+        // ref: 825-826 -- both boxes close once the profile exists
+        self.scene.user_dialog = None;
+        self.scene.selector_new_user = false;
+        self.scene.persist_player();
+        // ref: `RegistryWriteString("CurUser", ...)` (LawnApp.cpp:317) -- the
+        // next launch resumes this profile
+        self.persist_current_user();
+    }
+
+    /// A cancel / escape on the create or rename box.
+    ///
+    /// // ref: LawnApp.cpp:789-804 -- `mPlayerInfo == nullptr` (a first run) turns
+    /// a cancel into the name warning, because the game cannot continue without
+    /// a profile; otherwise the box just closes (804).
+    fn cancel_new_user_dialog(&mut self, rename_mode: bool) {
+        if !rename_mode && self.scene.player.is_none() {
+            self.scene.open_name_error(false);
+            return;
+        }
+        self.scene.new_user_dialog = None;
     }
 
     /// The last cursor position mapped into the 800x600 game canvas.

@@ -237,26 +237,46 @@ mod tests {
 
     #[test]
     fn the_options_draw_backdrop_and_four_labels() {
+        // ref: NewOptionsDialog.cpp:175 + CenterDialog (LawnApp.cpp:1947-1950)
+        // -- the panel is centred, so the backdrop lands at (188, 51) and the
+        // labels carry the same origin offset
         let layout = OptionsLayout::new(true);
         let mut rec = Recorder::default();
         draw_options(&mut rec, &layout, 0.85, 0.85, true, true);
-        assert!(rec
-            .images
-            .contains(&(IMAGE_OPTIONS_MENUBACK.to_string(), 0, 0)));
-        // the four labels, right-aligned
-        assert!(rec.texts.iter().any(|(t, _, y)| t == "Music" && *y == 145));
-        assert!(rec
-            .texts
-            .iter()
-            .any(|(t, _, y)| t == "Sound FX" && *y == 177));
-        assert!(rec
-            .texts
-            .iter()
-            .any(|(t, _, y)| t == "3D Acceleration" && *y == 212));
-        assert!(rec
-            .texts
-            .iter()
-            .any(|(t, _, y)| t == "Full Screen" && *y == 249));
+        assert!(rec.images.contains(&(
+            IMAGE_OPTIONS_MENUBACK.to_string(),
+            DIALOG_ORIGIN.0,
+            DIALOG_ORIGIN.1
+        )));
+        // the four labels, right-aligned on their columns
+        let at = |label: &str| {
+            rec.texts
+                .iter()
+                .find(|(t, _, _)| t == label)
+                .map(|(_, x, y)| (*x, *y))
+        };
+        let right_aligned = |column: i32, text: &str, row: i32| {
+            (
+                DIALOG_ORIGIN.0 + column - text.chars().count() as i32 * 6,
+                DIALOG_ORIGIN.1 + row,
+            )
+        };
+        assert_eq!(
+            at("Music"),
+            Some(right_aligned(SLIDER_LABELS_X, "Music", 145))
+        );
+        assert_eq!(
+            at("Sound FX"),
+            Some(right_aligned(SLIDER_LABELS_X, "Sound FX", 177))
+        );
+        assert_eq!(
+            at("3D Acceleration"),
+            Some(right_aligned(CHECKBOX_LABELS_X, "3D Acceleration", 212))
+        );
+        assert_eq!(
+            at("Full Screen"),
+            Some(right_aligned(CHECKBOX_LABELS_X, "Full Screen", 249))
+        );
     }
 
     #[test]
@@ -276,10 +296,19 @@ mod tests {
 
     #[test]
     fn the_sliders_and_checkboxes_draw_their_controls() {
+        // ref: 150-153 -- the controls are Sexy widgets in the C++, so their
+        // art is drawn with images, not fills; the recorder counts images
         let layout = OptionsLayout::new(false);
         let mut rec = Recorder::default();
         draw_options(&mut rec, &layout, 0.5, 1.0, false, false);
-        // two slider tracks + two thumbs + two checkbox boxes
-        assert!(rec.fills.len() >= 6, "slider tracks, thumbs, checkboxes");
+        let count = |id: &str| rec.images.iter().filter(|(i, _, _)| i == id).count();
+        assert_eq!(count(IMAGE_OPTIONS_SLIDERSLOT), 2, "two slider tracks");
+        assert_eq!(count(IMAGE_OPTIONS_SLIDERKNOB2), 2, "two thumbs");
+        assert_eq!(count(IMAGE_OPTIONS_CHECKBOX0), 2, "two checkboxes");
+        // the second checkbox starts checked (fullscreen), so its overlay draws
+        assert_eq!(count(IMAGE_OPTIONS_CHECKBOX1), 1);
+        // the OK / back-to-game button closes the panel
+        assert_eq!(count(IMAGE_OPTIONS_BACKTOGAMEBUTTON0), 1);
+        let _ = &rec.fills;
     }
 }

@@ -190,6 +190,21 @@ impl DialogFonts for RoughFonts {
 // The dialog
 // =====================================================================
 
+/// The labels the C++ puts on the buttons for a given mode.
+///
+/// // ref: Dialog.cpp:76-85 -- the C++ assigns the four `DIALOG_*_STRING`
+/// globals, which are plain English literals and never go through the
+/// localization table; only a footer box takes its label from `GetString`.
+pub fn default_button_labels(mode: ButtonMode) -> Option<(String, Option<String>)> {
+    match mode {
+        ButtonMode::None => None,
+        ButtonMode::YesNo => Some(("YES".to_string(), Some("NO".to_string()))),
+        ButtonMode::OkCancel => Some(("OK".to_string(), Some("CANCEL".to_string()))),
+        // ref: 87-91 -- footer mode takes its single label from the footer
+        ButtonMode::Footer => None,
+    }
+}
+
 /// ref: `Dialog::BUTTONS_*` (Dialog.h:59-65)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ButtonMode {
@@ -258,6 +273,14 @@ pub struct LawnDialog {
     pub footer: String,
     /// ref: `mButtonMode`
     pub button_mode: ButtonMode,
+    /// The YES/NO (or OK/CANCEL) labels the buttons carry.
+    ///
+    /// // ref: `mYesButton->mLabel = DIALOG_YES_STRING` (Dialog.cpp:76-85) -- the
+    /// C++ keeps the labels on the buttons and only the footer comes from the
+    /// `[KEY]` string. The port stores them so `translate_with` can localize
+    /// them; `[DIALOG_BUTTON_OK]`-style keys in `footer` are localized the same
+    /// way, with the English default kept as the fallback.
+    pub button_labels: Option<(String, Option<String>)>,
     /// ref: `mTallBottom`
     pub tall_bottom: bool,
     /// ref: `mVerticalCenterText` (LawnDialog.cpp:46)
@@ -297,6 +320,7 @@ impl LawnDialog {
             lines: lines.into(),
             footer: footer.into(),
             button_mode,
+            button_labels: default_button_labels(button_mode),
             tall_bottom: false,
             vertical_center_text: true,
             space_after_header: 10,
@@ -327,11 +351,12 @@ impl LawnDialog {
     }
 
     /// ref: 1000/1001 -- the ids the C++ hands its buttons
+    ///
+    /// // ref: Dialog.cpp:76-91 -- a YES/NO or OK/CANCEL pair carries the
+    /// `DIALOG_*_STRING` labels, a footer box its own `mDialogFooter`.
     pub fn button_label(&self) -> (Option<&str>, Option<&str>) {
         match self.button_mode {
             ButtonMode::None => (None, None),
-            ButtonMode::YesNo => (Some("YES"), Some("NO")),
-            ButtonMode::OkCancel => (Some("OK"), Some("CANCEL")),
             ButtonMode::Footer => {
                 if self.footer.is_empty() {
                     (None, None)
@@ -339,6 +364,15 @@ impl LawnDialog {
                     (Some(self.footer.as_str()), None)
                 }
             }
+            _ => match self.button_labels.as_ref() {
+                Some((yes, no)) => (Some(yes.as_str()), no.as_deref()),
+                // the C++ globals are English literals, so an unset pair still
+                // answers with the same words
+                None => match self.button_mode {
+                    ButtonMode::YesNo => (Some("YES"), Some("NO")),
+                    _ => (Some("OK"), Some("CANCEL")),
+                },
+            },
         }
     }
 
@@ -485,6 +519,14 @@ impl LawnDialog {
         self.header = translate(&self.header);
         self.lines = translate(&self.lines);
         self.footer = translate(&self.footer);
+        // ref: Dialog.cpp:76-85 -- the pair labels are strings of their own, so
+        // they are localized next to the header and the body
+        if let Some((yes, no)) = self.button_labels.as_mut() {
+            *yes = translate(yes);
+            if let Some(no) = no.as_mut() {
+                *no = translate(no);
+            }
+        }
     }
 
     /// Draw the box at its own position. // ref: `LawnDialog::Draw` (304-387)

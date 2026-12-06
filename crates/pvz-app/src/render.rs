@@ -305,6 +305,11 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         }
         // ref: 846 -- once the doors have landed the signs slide in with
         // `anim_sign`; without it woodsign1/2/3 never become visible
+        // ref: 805-848 -- once `anim_open` has played through, the C++ hides the
+        // backdrop's door tracks, clears every `mBtnNoDraw` and leaves
+        // SELECTOR_OPEN. With a profile it then plays `anim_sign` and goes
+        // SELECTOR_IDLE; with nobody playing it parks in SELECTOR_NEW_USER and
+        // opens the create box instead, so the signs never slide in.
         if !just_loaded {
             let play_signs = store
                 .reanim_get_mut(SELECTOR_REANIM)
@@ -314,13 +319,15 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 })
                 .unwrap_or(false);
             if play_signs {
-                store.reanim_mut_with(
-                    SELECTOR_REANIM,
-                    pvz_ui::selector::SELECTOR_SIGN_ANIM,
-                    pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-                    30.0,
-                );
-                // ref: 846-847 -- the same branch moves mSelectorState off
+                if !session.selector_new_user {
+                    store.reanim_mut_with(
+                        SELECTOR_REANIM,
+                        pvz_ui::selector::SELECTOR_SIGN_ANIM,
+                        pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                        30.0,
+                    );
+                }
+                // ref: 806-848 -- the same branch moves mSelectorState off
                 // SELECTOR_OPEN, which is the flag the button draw hangs on
                 session.selector_landed = true;
             }
@@ -595,12 +602,25 @@ fn draw_user_dialog(
     for id in pvz_ui::dialog::scene_images() {
         store.ensure_resolved(id);
     }
-    store.ensure_font_decoded(pvz_ui::user_dialog::FONT_LIST);
+    for font in [
+        pvz_ui::dialog::FONT_HEADER,
+        pvz_ui::dialog::FONT_LINES,
+        pvz_ui::dialog::FONT_BUTTON,
+        pvz_ui::user_dialog::FONT_LIST,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+    // ref: UserDialog.cpp:41-51 -- every label is a GetString lookup, and the
+    // box is measured with the real fonts once they are decoded
+    let translate = |text: &str| store.strings().translate(text);
+    let mut localized = dialog.clone();
+    localized.localize(&translate);
+    localized.layout(&CanvasFontMetrics { store }, (400, 300));
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    dialog.draw(&mut rc);
+    localized.draw(&mut rc);
 }
 
 fn draw_new_user_dialog(
@@ -612,12 +632,24 @@ fn draw_new_user_dialog(
     for id in pvz_ui::dialog::scene_images() {
         store.ensure_resolved(id);
     }
-    store.ensure_font_decoded(pvz_ui::user_dialog::FONT_LIST);
+    for font in [
+        pvz_ui::dialog::FONT_HEADER,
+        pvz_ui::dialog::FONT_LINES,
+        pvz_ui::dialog::FONT_BUTTON,
+        pvz_ui::user_dialog::FONT_LIST,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+    // ref: NewUserDialog.cpp:28-36 -- the header and the prompt are lookups
+    let translate = |text: &str| store.strings().translate(text);
+    let mut localized = dialog.clone();
+    localized.localize(&translate);
+    localized.layout(&CanvasFontMetrics { store }, (400, 300));
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    dialog.draw(&mut rc);
+    localized.draw(&mut rc);
 }
 
 /// The selector backdrop reanimation. // ref: GameSelector::Draw (544-595) +
@@ -928,7 +960,10 @@ fn draw_selector_doors(
         };
         // ref: IsPointVisible / Update 249-252 -- a hover only counts while no
         // box is up, so the door does not light up behind a message box
-        let is_over = hover == Some(button) && session.dialog.is_none();
+        let is_over = hover == Some(button)
+            && session.dialog.is_none()
+            && session.new_user_dialog.is_none()
+            && session.user_dialog.is_none();
         let image = if is_over { highlight } else { normal };
         // ref: SyncButtons 407-442 -- a locked mode door is tinted grey; the
         // same colour rides onto its reanimation track

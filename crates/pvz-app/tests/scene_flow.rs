@@ -230,6 +230,9 @@ fn deleting_the_last_profile_opens_the_create_box() {
     s.delete_user("Dave");
     assert!(s.player.is_none());
     assert!(s.new_user_dialog.is_some(), "the create box takes over");
+    // ref: LawnApp.cpp:913-916 -- and the selector parks in NEW_USER
+    assert!(s.selector_new_user);
+    assert!(s.awaiting_new_user());
 }
 
 #[test]
