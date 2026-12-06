@@ -2,9 +2,10 @@
 //!
 //! Clean-room rewrite of `NewOptionsDialog::Draw` (NewOptionsDialog.cpp:173-201):
 //! the backdrop plus four right-aligned labels (music / sound FX sliders,
-//! hardware acceleration / fullscreen checkboxes). The sliders and checkboxes
-//! themselves are Sexy controls — the port paints their track/box placeholders
-//! until the widget batch wires them.
+//! hardware acceleration / fullscreen checkboxes). The sliders, the checkboxes
+//! and the back-to-game button are Sexy controls in the C++; the port paints
+//! their art by hand (`Slider::Draw`, `Checkbox::Draw`, `NewLawnButton::Draw`),
+//! including the button's own label.
 
 use crate::widget::Canvas;
 use pvz_core::rect::Rect;
@@ -14,12 +15,36 @@ pub const IMAGE_OPTIONS_MENUBACK: &str = "IMAGE_OPTIONS_MENUBACK";
 
 /// ref: FONT_DWARVENTODCRAFT18 (195-198)
 pub const FONT_DWARVENTODCRAFT18: &str = "FONT_DWARVENTODCRAFT18";
+/// ref: `mBackToGameButton->SetFont(FONT_DWARVENTODCRAFT36GREENINSET)` (64)
+pub const FONT_DWARVENTODCRAFT36GREENINSET: &str = "FONT_DWARVENTODCRAFT36GREENINSET";
+/// ref: `mBackToGameButton->mHiliteFont = FONT_DWARVENTODCRAFT36BRIGHTGREENINSET` (67)
+pub const FONT_DWARVENTODCRAFT36BRIGHTGREENINSET: &str = "FONT_DWARVENTODCRAFT36BRIGHTGREENINSET";
 
 /// ref: aTextColor (188)
 pub const LABEL_COLOR: u32 = 0xFF_6B_6D_91;
 
 /// ref: GetInteger("OPTION_DLG_SLIDER_LABELS_OFFSET_X", 186) (190)
 pub const SLIDER_LABELS_X: i32 = 186;
+
+// The label keys and their English fallbacks. // ref: 195-198 `GetString(...)`
+pub const MUSIC_LABEL_KEY: &str = "OPTIONS_MUSIC_LABEL";
+pub const MUSIC_LABEL_DEFAULT: &str = "Music";
+pub const SOUND_FX_LABEL_KEY: &str = "OPTIONS_SOUNDFX";
+pub const SOUND_FX_LABEL_DEFAULT: &str = "Sound FX";
+pub const ACCEL_LABEL_KEY: &str = "OPTIONS_3D_ACCELERATION";
+pub const ACCEL_LABEL_DEFAULT: &str = "3D Acceleration";
+pub const FULL_SCREEN_LABEL_KEY: &str = "OPTIONS_FULL_SCREEN";
+pub const FULL_SCREEN_LABEL_DEFAULT: &str = "Full Screen";
+
+/// One label: the localized override when the string table knows the key, the
+/// English default otherwise. // ref: `GetString(key, def)`
+fn label_text(translate: &dyn Fn(&str) -> String, key: &str, default: &str) -> String {
+    match translate(&format!("[{key}]")) {
+        text if text == format!("[{key}]") => default.to_string(),
+        text if text.starts_with("<Missing ") => default.to_string(),
+        text => text,
+    }
+}
 /// ref: GetInteger("OPTION_DLG_CHECKBOX_LABELS_OFFSET_X", 274) (191)
 pub const CHECKBOX_LABELS_X: i32 = 274;
 
@@ -51,6 +76,19 @@ impl OptionsLayout {
             BACK_TO_GAME_ART.0,
             BACK_TO_GAME_ART.1,
         )
+    }
+
+    /// The label the button draws.
+    ///
+    /// // ref: 83 -- the selector variant relabels it "[DIALOG_BUTTON_OK]";
+    /// in-game it keeps the "[BACK_TO_GAME]" it was built with (52). The caller
+    /// localizes the key, so this stays a marker.
+    pub fn back_to_game_label(&self) -> &'static str {
+        if self.from_game_selector {
+            "[DIALOG_BUTTON_OK]"
+        } else {
+            "[BACK_TO_GAME]"
+        }
     }
 
     /// Where the backdrop sits on the canvas.
@@ -88,11 +126,112 @@ impl OptionsLayout {
     }
 }
 
+/// The four controls the panel owns, in the C++'s z-order.
+/// // ref: AddedToManager (121-132) -- sliders and checkboxes, no buttons here
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionsControl {
+    MusicVolume,
+    SfxVolume,
+    HardwareAcceleration,
+    Fullscreen,
+}
+
+impl OptionsControl {
+    pub const ALL: [OptionsControl; 4] = [
+        OptionsControl::MusicVolume,
+        OptionsControl::SfxVolume,
+        OptionsControl::HardwareAcceleration,
+        OptionsControl::Fullscreen,
+    ];
+}
+
+/// The slider travel: the slot width minus the knob, i.e. where the knob's
+/// left edge can sit. // ref: `Slider`'s `mValue` range over the slot
+pub const SLIDER_TRAVEL: i32 = SLIDER_SLOT.0 - SLIDER_KNOB.0;
+
+/// The rect of one control, already offset by the opener.
+/// // ref: Resize (150-165) -- the selector variant pushes each row down
+pub fn control_rect(control: OptionsControl, layout: &OptionsLayout) -> Rect {
+    let (ox, oy) = DIALOG_ORIGIN;
+    match control {
+        // ref: 150 -- `mMusicVolumeSlider->Resize(199, 116, 135, 40)`
+        OptionsControl::MusicVolume => Rect::new(
+            ox + 199,
+            oy + 116 + layout.music_offset(),
+            SLIDER_SLOT.0,
+            SLIDER_KNOB.1,
+        ),
+        // ref: 151
+        OptionsControl::SfxVolume => Rect::new(
+            ox + 199,
+            oy + 143 + layout.sfx_offset(),
+            SLIDER_SLOT.0,
+            SLIDER_KNOB.1,
+        ),
+        // ref: 152 -- `Resize(283, 175, 46, 45)`
+        OptionsControl::HardwareAcceleration => Rect::new(
+            ox + CHECKBOX_POS[0].0,
+            oy + CHECKBOX_POS[0].1 + layout.accel_offset(),
+            46,
+            45,
+        ),
+        // ref: 153
+        OptionsControl::Fullscreen => Rect::new(
+            ox + CHECKBOX_POS[1].0,
+            oy + CHECKBOX_POS[1].1 + layout.fullscreen_offset(),
+            46,
+            45,
+        ),
+    }
+}
+
+/// Which control the point lands on. The checkboxes are tested first: on the
+/// selector panel the fullscreen row overlaps the accelerator row's box.
+/// // ref: the widget z-order (121-132)
+pub fn hit_test_control(layout: &OptionsLayout, x: i32, y: i32) -> Option<OptionsControl> {
+    for control in [
+        OptionsControl::Fullscreen,
+        OptionsControl::HardwareAcceleration,
+        OptionsControl::MusicVolume,
+        OptionsControl::SfxVolume,
+    ] {
+        let rect = control_rect(control, layout);
+        // a slider's hit area is its whole slot row, not just the 10 px art
+        let height = if matches!(
+            control,
+            OptionsControl::MusicVolume | OptionsControl::SfxVolume
+        ) {
+            SLIDER_SLOT.1.max(SLIDER_KNOB.1)
+        } else {
+            rect.height
+        };
+        if x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + height {
+            return Some(control);
+        }
+    }
+    None
+}
+
+/// Where the knob sits for a 0..1 value. // ref: `Slider::Draw`
+pub fn knob_x(control: OptionsControl, layout: &OptionsLayout, value: f64) -> i32 {
+    let rect = control_rect(control, layout);
+    rect.x + (value.clamp(0.0, 1.0) * SLIDER_TRAVEL as f64) as i32
+}
+
+/// The value a click at `x` sets on a slider. // ref: `Slider::MouseDown/MouseDrag`
+pub fn slider_value_at(control: OptionsControl, layout: &OptionsLayout, x: i32) -> f64 {
+    let rect = control_rect(control, layout);
+    let travel = SLIDER_TRAVEL.max(1) as f64;
+    ((x - rect.x) as f64 / travel).clamp(0.0, 1.0)
+}
+
 /// Draw one options frame.
 ///
 /// `music_volume`/`sfx_volume` are 0..1; `hardware_accel`/`fullscreen`/
 /// `windowed` mirror the checkbox states (fullscreen checked when not
-/// windowed). // ref: Draw (173-201)
+/// windowed). `translate` localizes the button label, which the C++ resolves
+/// once through `SetLabel` (GameButton.cpp:289-292).
+/// // ref: Draw (173-201)
 pub fn draw_options(
     canvas: &mut dyn Canvas,
     layout: &OptionsLayout,
@@ -100,6 +239,7 @@ pub fn draw_options(
     sfx_volume: f64,
     hardware_accel: bool,
     windowed: bool,
+    translate: &dyn Fn(&str) -> String,
 ) {
     // ref: 175 -- the backdrop, centred by CenterDialog (LawnApp.cpp:1947-1950)
     canvas.draw_image(IMAGE_OPTIONS_MENUBACK, DIALOG_ORIGIN.0, DIALOG_ORIGIN.1);
@@ -107,38 +247,41 @@ pub fn draw_options(
     // the labels are dialog-local; `CenterDialog` offsets the whole panel
     let (ox, oy) = DIALOG_ORIGIN;
     canvas.set_font(Some(FONT_DWARVENTODCRAFT18));
+    // ref: 195-198 -- each label is `GetString(KEY, default)`, right-aligned on
+    // its column, so a localized properties file overrides the English text
+    let label = |key: &str, default: &str| label_text(translate, key, default);
     // ref: 195 -- Music, right-aligned at the slider labels column
-    let label = "Music";
-    let w = canvas.text_width(label);
+    let text = label(MUSIC_LABEL_KEY, MUSIC_LABEL_DEFAULT);
+    let w = canvas.text_width(&text);
     canvas.draw_text(
-        label,
+        &text,
         ox + SLIDER_LABELS_X - w,
         oy + 140 + layout.music_offset(),
         LABEL_COLOR,
     );
     // ref: 196 -- Sound FX
-    let label = "Sound FX";
-    let w = canvas.text_width(label);
+    let text = label(SOUND_FX_LABEL_KEY, SOUND_FX_LABEL_DEFAULT);
+    let w = canvas.text_width(&text);
     canvas.draw_text(
-        label,
+        &text,
         ox + SLIDER_LABELS_X - w,
         oy + 167 + layout.sfx_offset(),
         LABEL_COLOR,
     );
     // ref: 197 -- 3D Acceleration
-    let label = "3D Acceleration";
-    let w = canvas.text_width(label);
+    let text = label(ACCEL_LABEL_KEY, ACCEL_LABEL_DEFAULT);
+    let w = canvas.text_width(&text);
     canvas.draw_text(
-        label,
+        &text,
         ox + CHECKBOX_LABELS_X - w,
         oy + 197 + layout.accel_offset(),
         LABEL_COLOR,
     );
     // ref: 198 -- Full Screen
-    let label = "Full Screen";
-    let w = canvas.text_width(label);
+    let text = label(FULL_SCREEN_LABEL_KEY, FULL_SCREEN_LABEL_DEFAULT);
+    let w = canvas.text_width(&text);
     canvas.draw_text(
-        label,
+        &text,
         ox + CHECKBOX_LABELS_X - w,
         oy + 229 + layout.fullscreen_offset(),
         LABEL_COLOR,
@@ -169,6 +312,35 @@ pub fn draw_options(
     // ref: 49-67 + 157 -- the OK / back-to-game button under the panel
     let back = layout.back_to_game_rect();
     canvas.draw_image(IMAGE_OPTIONS_BACKTOGAMEBUTTON0, back.x, back.y);
+    draw_back_to_game_label(canvas, back, layout, translate);
+}
+
+/// The button's own label, centred on its art.
+///
+/// // ref: `NewLawnButton::Draw` (GameButton.cpp:338-403) -- the offsets are
+/// the ones `DoNewOptions` sets up (58-67): `mTextOffsetX/-Y` of -2/-5,
+/// `mTranslateX/Y` of 1, the white label colour and the 36 px inset font. The
+/// baseline is `(mHeight - ascent/6 + ascent - 1) / 2`, the same formula the
+/// port already uses for the dialog's stone buttons.
+pub const BACK_TO_GAME_LABEL_COLOR: u32 = 0xFF_FF_FF_FF;
+
+fn draw_back_to_game_label(
+    canvas: &mut dyn Canvas,
+    back: Rect,
+    layout: &OptionsLayout,
+    translate: &dyn Fn(&str) -> String,
+) {
+    canvas.set_font(Some(FONT_DWARVENTODCRAFT36GREENINSET));
+    let label = translate(layout.back_to_game_label());
+    let text_width = canvas.text_width(&label);
+    let ascent = canvas.font_ascent();
+    // ref: 344-345 -- aFontX = mTextOffsetX + mTranslateX, likewise for Y.
+    // NewOptionsDialog zeroes the translate pair the factory set (58-59), so
+    // only the text offsets apply.
+    let x = back.x - 2 + (back.width - text_width) / 2;
+    let y = back.y - 5 + (back.height - ascent / 6 + ascent - 1) / 2;
+    canvas.draw_text(&label, x, y, BACK_TO_GAME_LABEL_COLOR);
+    canvas.set_font(None);
 }
 
 /// ref: IMAGE_OPTIONS_SLIDERSLOT is 135x10, IMAGE_OPTIONS_SLIDERKNOB2 22x29
@@ -235,6 +407,16 @@ mod tests {
         fn set_font(&mut self, _f: Option<&str>) {}
     }
 
+    /// The stand-in for the string table: `[KEY]` markers resolve, plain text
+    /// passes through. // ref: PvzpStringTranslate
+    fn translate(text: &str) -> String {
+        match text {
+            "[DIALOG_BUTTON_OK]" => "OK".to_string(),
+            "[BACK_TO_GAME]" => "Back To Game".to_string(),
+            other => other.to_string(),
+        }
+    }
+
     #[test]
     fn the_options_draw_backdrop_and_four_labels() {
         // ref: NewOptionsDialog.cpp:175 + CenterDialog (LawnApp.cpp:1947-1950)
@@ -242,7 +424,7 @@ mod tests {
         // labels carry the same origin offset
         let layout = OptionsLayout::new(true);
         let mut rec = Recorder::default();
-        draw_options(&mut rec, &layout, 0.85, 0.85, true, true);
+        draw_options(&mut rec, &layout, 0.85, 0.85, true, true, &translate);
         assert!(rec.images.contains(&(
             IMAGE_OPTIONS_MENUBACK.to_string(),
             DIALOG_ORIGIN.0,
@@ -295,12 +477,79 @@ mod tests {
     }
 
     #[test]
+    fn every_control_is_clickable_at_its_own_centre() {
+        // ref: Resize (150-165) -- each widget owns the rect it was given
+        for from_selector in [false, true] {
+            let layout = OptionsLayout::new(from_selector);
+            for control in OptionsControl::ALL {
+                let rect = control_rect(control, &layout);
+                let hit =
+                    hit_test_control(&layout, rect.x + rect.width / 2, rect.y + rect.height / 2);
+                assert_eq!(hit, Some(control), "{control:?} selector={from_selector}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slider_click_maps_to_a_volume() {
+        // ref: Slider's value range -- the knob's left edge rides the slot
+        let layout = OptionsLayout::new(false);
+        let rect = control_rect(OptionsControl::MusicVolume, &layout);
+        assert_eq!(
+            slider_value_at(OptionsControl::MusicVolume, &layout, rect.x),
+            0.0
+        );
+        assert_eq!(
+            slider_value_at(OptionsControl::MusicVolume, &layout, rect.x + SLIDER_TRAVEL),
+            1.0
+        );
+        // a click past either end clamps
+        assert_eq!(
+            slider_value_at(OptionsControl::MusicVolume, &layout, rect.x - 50),
+            0.0
+        );
+        assert_eq!(
+            slider_value_at(OptionsControl::MusicVolume, &layout, rect.x + 500),
+            1.0
+        );
+    }
+
+    #[test]
+    fn the_selector_panel_pushes_the_rows_down() {
+        // ref: 159-165 -- the selector variant shifts by 5/10/15/20
+        let plain = OptionsLayout::new(false);
+        let tall = OptionsLayout::new(true);
+        for control in OptionsControl::ALL {
+            let a = control_rect(control, &plain);
+            let b = control_rect(control, &tall);
+            assert_eq!(a.x, b.x, "{control:?} keeps its column");
+            assert!(b.y > a.y, "{control:?} moves down on the selector panel");
+        }
+    }
+
+    #[test]
+    fn the_knob_follows_the_value() {
+        let layout = OptionsLayout::new(false);
+        let rect = control_rect(OptionsControl::SfxVolume, &layout);
+        assert_eq!(knob_x(OptionsControl::SfxVolume, &layout, 0.0), rect.x);
+        assert_eq!(
+            knob_x(OptionsControl::SfxVolume, &layout, 1.0),
+            rect.x + SLIDER_TRAVEL
+        );
+        // and a value outside 0..1 clamps instead of leaving the slot
+        assert_eq!(
+            knob_x(OptionsControl::SfxVolume, &layout, 5.0),
+            rect.x + SLIDER_TRAVEL
+        );
+    }
+
+    #[test]
     fn the_sliders_and_checkboxes_draw_their_controls() {
         // ref: 150-153 -- the controls are Sexy widgets in the C++, so their
         // art is drawn with images, not fills; the recorder counts images
         let layout = OptionsLayout::new(false);
         let mut rec = Recorder::default();
-        draw_options(&mut rec, &layout, 0.5, 1.0, false, false);
+        draw_options(&mut rec, &layout, 0.5, 1.0, false, false, &translate);
         let count = |id: &str| rec.images.iter().filter(|(i, _, _)| i == id).count();
         assert_eq!(count(IMAGE_OPTIONS_SLIDERSLOT), 2, "two slider tracks");
         assert_eq!(count(IMAGE_OPTIONS_SLIDERKNOB2), 2, "two thumbs");

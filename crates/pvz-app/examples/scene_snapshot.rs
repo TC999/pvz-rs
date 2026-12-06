@@ -35,8 +35,9 @@ fn main() {
 
     // let a scene's reanimation settle before the snapshot: the selector's
     // backdrop plays anim_open once and holds, so its last frame is the one the
-    // player sees
-    if which.starts_with("selector") {
+    // player sees. The options dialog is a modal *over* the selector
+    // (LawnApp.cpp:610-618), so it needs the same settled backdrop.
+    if which.starts_with("selector") || which == "options" {
         // anim_open runs at rate 30 over 706 frames, then anim_sign slides the
         // wood signs in (ref: GameSelector.cpp:295 / 846). Driving the real
         // frame builder keeps that hand-off: a bare anim_open playback would
@@ -151,6 +152,9 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 pvz_ui::store::StoreIntro::None,
             ));
         }
+        // ref: LawnApp::DoNewOptions (610-618) -- the dialog is added *over*
+        // the selector, so the snapshot has to settle the selector backdrop
+        // first (the draw path drives `anim_open` itself, see `main`)
         "options" => {
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Options);
         }

@@ -108,28 +108,10 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 pvz_ui::title::IMAGE_REANIM_SODROLLCAP,
             ]);
         }
-        Scene::Selector => {
-            // the static buttons and the level numbers overlay
-            // // ref: GameSelector.cpp:563-577 / DrawOverlay 651-659
-            ids.extend([
-                "IMAGE_SELECTORSCREEN_OPTIONS1",
-                "IMAGE_SELECTORSCREEN_HELP1",
-                "IMAGE_SELECTORSCREEN_QUIT1",
-                "IMAGE_SELECTORSCREEN_LEVELNUMBERS",
-                "IMAGE_SELECTORSCREEN_STORE",
-                "IMAGE_SELECTORSCREEN_ALMANAC",
-                "IMAGE_SELECTORSCREEN_ZENGARDEN",
-                "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
-            ]);
-            // ref: GameSelector.cpp:65-69 -- the constructor loads the
-            // "DelayLoad_Selector" resource group before anything is drawn, which
-            // is what gives the pressed wood-sign art a cel size. The backdrop
-            // reanimation only names the plain art, so without these two the
-            // hover swap replaces the sign with a zero-sized (invisible) quad.
-            for sign in pvz_ui::selector::WoodSign::ALL {
-                ids.push(sign.press_image());
-            }
-        }
+        Scene::Selector => ids.extend(selector_scene_images()),
+        // the options dialog is a modal over the selector (LawnApp.cpp:610-618),
+        // so the backdrop behind it needs the selector's art too
+        Scene::Overlay(OverlayKind::Options) => ids.extend(selector_scene_images()),
         Scene::LevelIntro | Scene::Playing => {
             ids.extend([
                 "IMAGE_BACKGROUND1",
@@ -178,6 +160,36 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
             ]);
         }
         Scene::Overlay(_) => {}
+    }
+    ids
+}
+
+/// The images the selector draws with.
+///
+/// Split out because the options dialog is a modal *over* the selector: the
+/// C++ adds it with `AddDialog` and the widget manager keeps painting the
+/// selector underneath (LawnApp.cpp:610-618). The port draws that backdrop by
+/// hand, so it needs the same ids.
+/// // ref: GameSelector.cpp:563-577 / DrawOverlay 651-659
+fn selector_scene_images() -> Vec<&'static str> {
+    let mut ids: Vec<&'static str> = vec![
+        // the static buttons and the level numbers overlay
+        "IMAGE_SELECTORSCREEN_OPTIONS1",
+        "IMAGE_SELECTORSCREEN_HELP1",
+        "IMAGE_SELECTORSCREEN_QUIT1",
+        "IMAGE_SELECTORSCREEN_LEVELNUMBERS",
+        "IMAGE_SELECTORSCREEN_STORE",
+        "IMAGE_SELECTORSCREEN_ALMANAC",
+        "IMAGE_SELECTORSCREEN_ZENGARDEN",
+        "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
+    ];
+    // ref: GameSelector.cpp:65-69 -- the constructor loads the
+    // "DelayLoad_Selector" resource group before anything is drawn, which is what
+    // gives the pressed wood-sign art a cel size. The backdrop reanimation only
+    // names the plain art, so without these two the hover swap replaces the sign
+    // with a zero-sized (invisible) quad.
+    for sign in pvz_ui::selector::WoodSign::ALL {
+        ids.push(sign.press_image());
     }
     ids
 }
@@ -244,8 +256,11 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     }
 
     // a scene that draws a reanimation must load it (and so register its image
-    // ids) before the sprite table is copied below
-    if session.scene == Scene::Selector {
+    // ids) before the sprite table is copied below. The options dialog is a
+    // modal *over* the selector, so it needs the backdrop loaded too.
+    let options_over_selector =
+        session.scene == Scene::Overlay(OverlayKind::Options) && session.board.is_none();
+    if session.scene == Scene::Selector || options_over_selector {
         // ref: GameSelector.cpp:295 -- the backdrop plays its open animation once
         // and holds the last frame, so the doors are in place. A first load
         // starts `anim_open`; an already-loaded backdrop keeps playing.
@@ -401,22 +416,39 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             }
         }
         Scene::Overlay(OverlayKind::Options) => {
-            // ref: NewOptionsDialog::Draw -- the fullscreen options dialog;
-            // the selector opens the tall variant (DoNewOptions(true))
+            // ref: LawnApp::DoNewOptions (610-618) -- the dialog is *added* to
+            // the widget manager instead of replacing the screen, so whatever
+            // opened it keeps painting underneath: the selector for the options
+            // door, the board for the in-game menu. Only the dialog is modal.
+            // Drawing the panel straight onto the clear colour left a flat grey
+            // rectangle where the selector should be.
+            let from_selector = session.board.is_none();
+            if from_selector {
+                draw_selector(session, store, &mut list, canvas);
+            } else {
+                draw_board(session, store, &mut list, canvas, background);
+            }
+            // ref: NewOptionsDialog::Draw -- the dialog itself; the selector
+            // opens the tall variant (DoNewOptions(true))
             let sprite_of = |id: &str| store.sprite_of(id);
             let sizes = |id: &str| store.size_of(id);
             let fonts = |id: &str| store.font(id);
+            let translate = |key: &str| store.strings().translate(key);
             let mut rc =
                 pvz_render::RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
-            let layout = pvz_ui::options_draw::OptionsLayout::new(true);
+            let layout = pvz_ui::options_draw::OptionsLayout::new(from_selector);
+            // ref: 70-75 -- the sliders show `GetMusicVolume()` and
+            // `GetSfxVolume() / 0.65`, both already 0..1; dividing them again
+            // pinned both knobs to the left of the slot
             pvz_ui::options_draw::draw_options(
                 &mut rc,
                 &layout,
-                session.settings.music_volume / 100.0,
-                session.settings.sfx_volume / 65.0 / 100.0,
+                session.settings.music_volume.clamp(0.0, 1.0),
+                (session.settings.sfx_volume / 0.65).clamp(0.0, 1.0),
                 // the port runs on wgpu, so 3D acceleration is always on
                 true,
                 session.settings.is_windowed,
+                &translate,
             );
         }
         Scene::Overlay(OverlayKind::ZenGarden) => {
@@ -1417,7 +1449,14 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
             ] {
                 store.ensure_resolved(id);
             }
-            store.ensure_font_decoded(pvz_ui::options_draw::FONT_DWARVENTODCRAFT18);
+            for font in [
+                pvz_ui::options_draw::FONT_DWARVENTODCRAFT18,
+                // ref: NewOptionsDialog.cpp:64 -- the OK button's own font
+                pvz_ui::options_draw::FONT_DWARVENTODCRAFT36GREENINSET,
+                pvz_ui::options_draw::FONT_DWARVENTODCRAFT36BRIGHTGREENINSET,
+            ] {
+                store.ensure_font_decoded(font);
+            }
         }
         Scene::Overlay(OverlayKind::Store) => {
             // ref: StoreScreen::StoreScreen (82-161) -- the store's art group

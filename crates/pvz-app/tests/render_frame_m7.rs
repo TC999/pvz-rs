@@ -311,6 +311,80 @@ fn every_overlay_draws_its_backdrop() {
     }
 }
 
+/// The options dialog is a modal *over* the selector, so its frame must carry
+/// both the dialog art and the selector backdrop underneath it.
+///
+/// The port used to paint the panel straight onto the clear colour, which left
+/// a flat grey rectangle where the selector should be (the "background mask"
+/// the screenshot showed).
+/// // ref: LawnApp::DoNewOptions (610-618) -- `AddDialog` keeps the screen below
+#[test]
+fn the_options_dialog_draws_over_the_selector() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+    // warm the backdrop up the way the app's logic tick does
+    for _ in 0..2600 {
+        let _ = render::build_frame(&mut session, &mut store, canvas());
+        if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
+            reanim.update();
+        }
+    }
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<&str> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.as_str()))
+        .collect();
+    assert!(
+        ids.contains(&pvz_ui::options_draw::IMAGE_OPTIONS_MENUBACK),
+        "the dialog itself draws (got {ids:?})"
+    );
+    // the selector's backdrop art: the wooden signs, the shop, the options door
+    assert!(
+        ids.iter().any(|id| id.contains("SELECTORSCREEN")),
+        "the selector backdrop stays behind the dialog (got {ids:?})"
+    );
+}
+
+/// The back-to-game button must carry its label: `[DIALOG_BUTTON_OK]` on the
+/// selector panel, `[BACK_TO_GAME]` in game. The port drew the plate alone, so
+/// the panel had no OK at all.
+/// // ref: NewOptionsDialog.cpp:52 + 83 + 64 (`SetFont`)
+#[test]
+fn the_options_ok_button_draws_its_label() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    // the 36 px inset font has to be decoded or the glyph quads resolve to a
+    // zero-sized sprite and the label stays invisible
+    for font in [
+        pvz_ui::options_draw::FONT_DWARVENTODCRAFT36GREENINSET,
+        pvz_ui::options_draw::FONT_DWARVENTODCRAFT36BRIGHTGREENINSET,
+    ] {
+        assert!(store.font(font).is_some(), "{font} must be registered");
+    }
+    // and the key the panel labels itself with must resolve to real text
+    assert_eq!(store.strings().translate("[DIALOG_BUTTON_OK]"), "OK");
+    assert_eq!(store.strings().translate("[BACK_TO_GAME]"), "Back To Game");
+    // the four labels are localized too
+    for key in [
+        "[OPTIONS_MUSIC_LABEL]",
+        "[OPTIONS_SOUNDFX]",
+        "[OPTIONS_3D_ACCELERATION]",
+        "[OPTIONS_FULL_SCREEN]",
+    ] {
+        assert_ne!(store.strings().translate(key), key, "{key} must resolve");
+    }
+}
+
 /// A localised label must reach the screen as text, not as its `[KEY]`.
 #[test]
 fn the_almanac_draws_localized_labels() {

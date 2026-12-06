@@ -137,8 +137,12 @@ impl App {
         let store = pvz_app::profile_store::ProfileStore::new(&data_dir);
         // ref: LawnApp.cpp:1194 -- `RegistryReadString("CurUser", ...)`
         let remembered = pvz_app::paths::read_current_user(&data_dir, &settings);
-        let session = pvz_app::scene::AppSession::new(None, false, false)
+        let mut session = pvz_app::scene::AppSession::new(None, false, false)
             .boot_with_store_and_user(store, remembered.as_deref());
+        // the options panel reads and writes `session.settings`, while the
+        // registry write-back at shutdown reads `App::settings`; boot copies
+        // one into the other so the two can never drift apart
+        session.settings = settings.clone();
         Ok(Self {
             window: None,
             window_state: None,
@@ -173,6 +177,11 @@ impl App {
             return;
         }
         self.settings_saved = true;
+        // the options panel edits `session.settings`; the shell's copy is the
+        // one that gets written, so take the session's values back first
+        self.settings.music_volume = self.scene.settings.music_volume;
+        self.settings.sfx_volume = self.scene.settings.sfx_volume;
+        self.settings.is_windowed = self.scene.settings.is_windowed;
         if self.settings.registry_key.is_empty() {
             return;
         }
@@ -269,7 +278,12 @@ impl App {
         // draws no background, and the selector would lose its sky, hills
         // and lawn. The draw path owns the choice of animation (`anim_open`);
         // the tick only advances what is already playing.
-        if self.scene.scene == pvz_app::scene::Scene::Selector {
+        // The options dialog is a modal over the selector (LawnApp.cpp:610-618),
+        // so its backdrop keeps animating while the panel is up.
+        let options_over_selector = self.scene.scene
+            == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Options)
+            && self.scene.board.is_none();
+        if self.scene.scene == pvz_app::scene::Scene::Selector || options_over_selector {
             self.assets
                 .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
@@ -823,15 +837,7 @@ impl App {
             Scene::Overlay(OverlayKind::Store) => {
                 self.store_release(mx, my);
             }
-            Scene::Overlay(OverlayKind::Options) => {
-                // ref: NewOptionsDialog.cpp:1056-1069 -- the OK button closes
-                if pvz_ui::options_draw::OptionsLayout::new(true)
-                    .back_to_game_rect()
-                    .contains(mx, my)
-                {
-                    self.scene.close_overlay();
-                }
-            }
+            Scene::Overlay(OverlayKind::Options) => self.options_release(mx, my),
             Scene::Overlay(OverlayKind::Achievements) => {
                 let action = self
                     .scene
@@ -857,6 +863,62 @@ impl App {
                 self.scene.close_overlay();
             }
             _ => {}
+        }
+    }
+
+    /// A release on the options panel: the two sliders, the two checkboxes and
+    /// the back-to-game button.
+    ///
+    /// // ref: `Slider::MouseDown/MouseDrag` + `Checkbox::MouseDown`
+    /// (NewOptionsDialog.cpp:69-78, 150-157) -- the widgets write straight into
+    /// the app's volumes and flags, so the port applies each one to `settings`
+    /// and lets the next `persist_settings` write it back.
+    fn options_release(&mut self, mx: i32, my: i32) {
+        use pvz_ui::options_draw::{
+            hit_test_control, slider_value_at, OptionsControl, OptionsLayout,
+        };
+        // the same opener rule the draw path uses: the selector's door opens the
+        // tall variant, an in-game menu (the chooser's options button) the plain
+        // one // ref: DoNewOptions(theFromGameSelector) (610-618)
+        let layout = OptionsLayout::new(self.scene.board.is_none());
+        // ref: 1056-1069 -- the OK button closes the panel
+        if layout.back_to_game_rect().contains(mx, my) {
+            self.scene.close_overlay();
+            return;
+        }
+        let Some(control) = hit_test_control(&layout, mx, my) else {
+            return;
+        };
+        match control {
+            // ref: 69-75 -- the slider writes `GetMusicVolume` / `GetSfxVolume`
+            OptionsControl::MusicVolume => {
+                self.scene.settings.music_volume = slider_value_at(control, &layout, mx);
+            }
+            OptionsControl::SfxVolume => {
+                self.scene.settings.sfx_volume = slider_value_at(control, &layout, mx);
+            }
+            // ref: 77-78 -- `Set3DAccelerated(!checked)`
+            OptionsControl::HardwareAcceleration => {
+                tracing::debug!("3D acceleration toggled (the renderer is always accelerated)");
+            }
+            // ref: 77 -- `mIsWindowed = !checked`
+            OptionsControl::Fullscreen => {
+                self.scene.settings.is_windowed = !self.scene.settings.is_windowed;
+                self.apply_window_mode();
+            }
+        }
+    }
+
+    /// Apply `settings.is_windowed` to the live window.
+    /// // ref: `SexyAppBase::SetScreenMode` -- the C++ re-creates the display
+    fn apply_window_mode(&mut self) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if self.scene.settings.is_windowed {
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        } else {
+            window.set_fullscreen(None);
         }
     }
 
