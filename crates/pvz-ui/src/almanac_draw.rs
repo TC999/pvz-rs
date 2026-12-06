@@ -79,6 +79,66 @@ fn ground_image(ground: PlantGround) -> &'static str {
     }
 }
 
+/// Draw a localized string with its `{FORMAT}` control codes, word-wrapped
+/// into `width` pixels.
+/// // ref: PvzpDrawStringWrapped + PvzpWriteString (PvzpStringFile.cpp:227-298,
+/// 311-500)
+#[allow(clippy::too_many_arguments)]
+fn draw_formatted_block(
+    canvas: &mut dyn Canvas,
+    text: &str,
+    left: i32,
+    top: i32,
+    width: i32,
+    font: &str,
+    line_height: i32,
+    default_color: u32,
+) {
+    let runs = crate::string_format::parse_runs(text, default_color);
+    canvas.set_font(Some(font));
+    let mut pen_x = left;
+    let mut pen_y = top;
+    for run in runs {
+        // split on spaces so the wrap can break between words; a newline is a
+        // hard break (PvzpStringFormatFlag::PVZP_FORMAT_IGNORE_NEWLINES off)
+        let mut word = String::new();
+        let mut pieces: Vec<(String, bool)> = Vec::new();
+        for ch in run.text.chars() {
+            if ch == '\n' {
+                if !word.is_empty() {
+                    pieces.push((std::mem::take(&mut word), false));
+                }
+                pieces.push((String::new(), true));
+            } else if ch == ' ' {
+                if !word.is_empty() {
+                    pieces.push((std::mem::take(&mut word), false));
+                }
+                pieces.push((" ".to_string(), false));
+            } else {
+                word.push(ch);
+            }
+        }
+        if !word.is_empty() {
+            pieces.push((word, false));
+        }
+        for (piece, newline) in pieces {
+            if newline {
+                pen_x = left;
+                pen_y += line_height + run.line_spacing_offset;
+                continue;
+            }
+            let advance = canvas.text_width(&piece);
+            if piece != " " && pen_x > left && pen_x + advance > left + width {
+                pen_x = left;
+                pen_y += line_height;
+            }
+            canvas.draw_text(&piece, pen_x, pen_y, run.color);
+            pen_x += advance;
+        }
+    }
+    canvas.set_font(None);
+}
+
 /// Draw one almanac frame.
 ///
 /// `has_seed_type` mirrors `mApp->HasSeedType` (only owned seeds show their
@@ -88,7 +148,23 @@ pub fn draw_almanac(
     dialog: &AlmanacDialog,
     has_seed_type: &dyn Fn(SeedType) -> bool,
 ) {
-    let (title, font, title_y, colour) = page_title(dialog.open_page);
+    // ref: the C++ passes every label through PvzpStringTranslate, so
+    // "[SUBURBAN_ALMANAC_INDEX]" reaches the screen as "Suburban Almanac"
+    draw_almanac_with(canvas, dialog, has_seed_type, &|key: &str| key.to_string())
+}
+
+/// The same, with a localization lookup.
+/// // ref: PvzpStringTranslate (PvzpStringFile.cpp:67-197)
+pub fn draw_almanac_with(
+    canvas: &mut dyn Canvas,
+    dialog: &AlmanacDialog,
+    has_seed_type: &dyn Fn(SeedType) -> bool,
+    translate: &dyn Fn(&str) -> String,
+) {
+    let (title_key, font, title_y, colour) = page_title(dialog.open_page);
+    // ref: PvzpStringTranslate -- the keys reach the screen as their text
+    let title = translate(title_key);
+    let title = title.as_str();
     match dialog.open_page {
         AlmanacPage::AlmanacPageIndex => {
             // ref: 259-260
@@ -134,22 +210,39 @@ pub fn draw_almanac(
             canvas.draw_image(IMAGE_ALMANAC_PLANTCARD, 459, 86);
             if let Some(card) = plant_card_text(dialog.selected_seed) {
                 // ref: 338 -- the name, centred at 617
+                let name = translate(&card.name_key);
                 canvas.set_font(Some(FONT_DWARVENTODCRAFT18YELLOW));
-                let w = canvas.text_width(&card.name_key);
-                canvas.draw_text(&card.name_key, 617 - w / 2, 288, 0xFF_FF_FF_FF);
+                let w = canvas.text_width(&name);
+                canvas.draw_text(&name, 617 - w / 2, 288, 0xFF_FF_FF_FF);
                 canvas.set_font(None);
-                // ref: 339 -- the description block
+                // ref: 339 -- the description block, wrapped into the card's
+                // 258x230 text box. The raw string carries {SHORTLINE} /
+                // {KEYWORD} / {STAT} / {FLAVOR} control codes, so it is parsed
+                // into coloured runs first (PvzpWriteString, 256-297).
+                let description = translate(&card.description_key);
                 canvas.set_font(Some(FONT_BRIANNETOD12));
-                canvas.draw_text(&card.description_key, 485, 309, 0xFF_28_32_5A);
+                draw_formatted_block(
+                    canvas,
+                    &description,
+                    485,
+                    309,
+                    258,
+                    FONT_BRIANNETOD12,
+                    14,
+                    0xFF_28_32_5A,
+                );
                 // ref: 341-353 -- the cost / recharge lines (hidden on Imitater)
                 if let Some(cost) = card.cost {
-                    canvas.draw_text(&format!("[COST]: {}", cost), 485, 520, 0xFF_FF_FF_FF);
-                    let wait = match card.recharge {
+                    let cost_label = translate("[COST]");
+                    canvas.draw_text(&format!("{cost_label}: {cost}"), 485, 520, 0xFF_FF_FF_FF);
+                    let wait_key = match card.recharge {
                         crate::almanac::Recharge::Short => "[WAIT_TIME_SHORT]",
                         crate::almanac::Recharge::Long => "[WAIT_TIME_LONG]",
                         crate::almanac::Recharge::VeryLong => "[WAIT_TIME_VERY_LONG]",
                     };
-                    canvas.draw_text(&format!("[WAIT_TIME]: {}", wait), 600, 520, 0xFF_28_32_5A);
+                    let wait = translate(wait_key);
+                    let wait_label = translate("[WAIT_TIME]");
+                    canvas.draw_text(&format!("{wait_label}: {wait}"), 600, 520, 0xFF_28_32_5A);
                 }
                 canvas.set_font(None);
             }
@@ -179,7 +272,7 @@ pub fn draw_almanac(
     // ref: 516-519 -- the close / index / plant / zombie buttons; the port
     // paints a labelled placeholder panel per button until the button batch
     // wires their images
-    for (button, label) in [
+    for (button, label_key) in [
         (&dialog.close_button, "[CLOSE_BUTTON]"),
         (&dialog.index_button, "[ALMANAC_INDEX]"),
         (&dialog.plant_button, "[VIEW_PLANTS]"),
@@ -188,6 +281,8 @@ pub fn draw_almanac(
         if button.no_draw {
             continue;
         }
+        let label = translate(label_key);
+        let label = label.as_str();
         canvas.fill_rect(
             pvz_core::rect::Rect::new(button.x, button.y, button.width, button.height),
             0xFF_3A_2A_1E,

@@ -75,6 +75,43 @@ struct App {
     quit_requested: bool,
 }
 
+/// The store's answers, collected while it drives its state machine.
+///
+/// // ref: the `mApp->` calls StoreScreen makes: PlaySample (547-612),
+/// WriteCurrentUserConfig (1075), GiveAchievement(Morticulturalist) (1071),
+/// AddCoins (PlayerInfo.cpp:301-305).
+#[derive(Debug, Default)]
+struct StoreShell {
+    sounds: Vec<pvz_ui::store::StoreSound>,
+    write_user: bool,
+    morticulturalist: bool,
+    coins: i32,
+}
+
+impl pvz_ui::store::StoreResponses for StoreShell {
+    fn play_sound(&mut self, sound: pvz_ui::store::StoreSound) {
+        self.sounds.push(sound);
+    }
+    fn crazy_dave_talk(&mut self, _message_index: i32) {}
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        false
+    }
+    fn crazy_dave_stop(&mut self) {}
+    fn set_cursor(&mut self, _hand: bool) {}
+    fn seed_bank_update_width(&mut self) {}
+    fn write_user_config(&mut self) {
+        self.write_user = true;
+    }
+    fn give_achievement_morticulturalist(&mut self) {
+        self.morticulturalist = true;
+    }
+    fn add_coins(&mut self, amount: i32) {
+        self.coins += amount;
+    }
+    fn crazy_dave_enter(&mut self) {}
+    fn set_needs_magic_taco_reward(&mut self, _value: bool) {}
+}
+
 impl App {
     fn new(
         pak_path: Option<PathBuf>,
@@ -326,32 +363,28 @@ impl App {
     /// positions the click routing uses.
     /// // ref: TrackButton (936-945) + the wood-sign track names (929-930)
     fn selector_door_at(&mut self, mx: i32, my: i32) -> Option<pvz_ui::selector::SelectorButton> {
-        let (t2, t3, right) = {
-            // The hover probe only *reads* the backdrop: going through
-            // `reanim_mut_with` would switch the running animation back to
-            // `anim_open` and restart the whole intro every time the mouse
-            // moved (ref: PlayReanim resets mAnimTime).
-            let Some(reanim) = self.assets.reanim_get_mut(pvz_app::render::SELECTOR_REANIM) else {
-                return None;
-            };
-            let ft = reanim.frame_time();
-            let translation = |name: &str| {
-                reanim
-                    .find_track_index(name)
-                    .map(|idx| reanim.current_transform(idx, &ft))
-                    .map(|t| (t.trans_x, t.trans_y))
-                    .unwrap_or((0.0, 0.0))
-            };
-            (
-                translation("woodsign2"),
-                translation("woodsign3"),
-                translation("SelectorScreen_BG_Right"),
-            )
+        // The hover probe only *reads* the backdrop: going through
+        // `reanim_mut_with` would switch the running animation back to
+        // `anim_open` and restart the whole intro every time the mouse moved
+        // (ref: PlayReanim resets mAnimTime).
+        let Some(geometry) = self.selector_geometry() else {
+            return None;
         };
-        if let Some(door) = pvz_ui::selector::hit_test_wood_sign(t2, t3, mx, my) {
-            return Some(door);
-        }
-        pvz_ui::selector::hit_test_static_button(right.0, right.1, mx, my)
+        pvz_ui::selector::hit_test_door(&geometry.tracks, &geometry.signs, geometry.right, mx, my)
+    }
+
+    /// Every tracked position the selector's doors ride on.
+    ///
+    /// // ref: TrackButton (GameSelector.cpp:919-931) -- eleven doors, each one
+    /// moved to a reanimation track's live translation every Update. The four
+    /// big mode doors used to be left out of the probe entirely, which is why
+    /// they highlighted on hover but ignored the click.
+    fn selector_geometry(&mut self) -> Option<pvz_app::render::SelectorGeometry> {
+        let show_start = self.scene.selector.show_start_button;
+        let reanim = self
+            .assets
+            .reanim_get_mut(pvz_app::render::SELECTOR_REANIM)?;
+        Some(pvz_app::render::SelectorGeometry::read(reanim, show_start))
     }
 
     /// A key while a modal box or a name field is up. Returns `true` when it
@@ -425,6 +458,9 @@ impl App {
                     self.scene.open_quit_confirm();
                 }
             }
+            // the challenge screen keeps its own key table (it also handles
+            // the limbo five-click); every other overlay goes through
+            // `overlay_key`
             pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge) => {
                 let code = match key {
                     Key::Named(NamedKey::Escape) => 0x1B,
@@ -438,10 +474,371 @@ impl App {
                     .unwrap_or(pvz_ui::challenge_screen::ChallengeAction::None);
                 if action == pvz_ui::challenge_screen::ChallengeAction::BackToMenu {
                     self.scene.challenge = None;
-                    self.scene.scene = pvz_app::scene::Scene::Selector;
-                    self.scene.scene_age = 0;
-                    self.scene.sync_selector();
+                    self.scene.close_overlay();
                 }
+            }
+            pvz_app::scene::Scene::Overlay(_) => {
+                self.overlay_key(key);
+            }
+            _ => {}
+        }
+    }
+
+    /// The keys one of the non-challenge overlays answers.
+    ///
+    /// // ref: AlmanacDialog.cpp:670-682, StoreScreen.cpp:865-880,
+    /// AchievementsScreen.cpp:176-189 (and the option dialog's OK/Back).
+    fn overlay_key(&mut self, key: &winit::keyboard::Key) {
+        use pvz_app::scene::{OverlayKind, Scene};
+        use winit::keyboard::{Key, NamedKey};
+        let escape = matches!(key, Key::Named(NamedKey::Escape));
+        match self.scene.scene {
+            Scene::Overlay(OverlayKind::Almanac { .. }) => {
+                if !escape {
+                    return;
+                }
+                let Some(mut dialog) = self.scene.almanac.take() else {
+                    return;
+                };
+                let result = dialog.key_down(0x1B);
+                self.scene.almanac = Some(dialog);
+                // ref: 670-682 -- ESC leaves the index page to the selector and
+                // a sub-page back to the index
+                if result == pvz_ui::almanac::AlmanacMouseUp::Close {
+                    self.scene.close_overlay();
+                }
+            }
+            Scene::Overlay(OverlayKind::Store) => {
+                let Some(mut screen) = self.scene.store.take() else {
+                    return;
+                };
+                let code = match key {
+                    Key::Named(NamedKey::Escape) => 0x1B,
+                    Key::Named(NamedKey::Space) => 0x20,
+                    Key::Named(NamedKey::Enter) => 0x0D,
+                    _ => {
+                        self.scene.store = Some(screen);
+                        return;
+                    }
+                };
+                let mut responses = StoreShell::default();
+                screen.key_down(&mut self.scene, &mut responses, code);
+                self.scene.store = Some(screen);
+                self.finish_store(&responses);
+            }
+            Scene::Overlay(OverlayKind::Achievements) => {
+                // ref: 176-189 -- up/down scroll, escape leaves
+                let list_key = match key {
+                    Key::Named(NamedKey::Escape) => pvz_ui::achievements::ListKey::Escape,
+                    Key::Named(NamedKey::ArrowUp) => pvz_ui::achievements::ListKey::Up,
+                    Key::Named(NamedKey::ArrowDown) => pvz_ui::achievements::ListKey::Down,
+                    _ => return,
+                };
+                let action = self
+                    .scene
+                    .achievements
+                    .as_mut()
+                    .map(|list| list.key_down(list_key))
+                    .unwrap_or(pvz_ui::achievements::ListAction::None);
+                if action == pvz_ui::achievements::ListAction::Back {
+                    self.scene.achievements = None;
+                    self.scene.close_overlay();
+                }
+            }
+            // ref: NewOptionsDialog has no key handler of its own; the dialog
+            // base answers ESC with the OK button
+            Scene::Overlay(OverlayKind::Options) if escape => self.scene.close_overlay(),
+            // ref: AwardScreen.cpp:452-472 -- space/return continue, escape
+            // takes the menu button (both end at the selector for a help note)
+            Scene::Overlay(OverlayKind::Help)
+                if escape
+                    || matches!(key, Key::Named(NamedKey::Space))
+                    || matches!(key, Key::Named(NamedKey::Enter)) =>
+            {
+                self.scene.close_overlay()
+            }
+            _ => {}
+        }
+    }
+
+    /// A release on the zombatar editor.
+    ///
+    /// The editor is still the state-only shell (its hit rects live in
+    /// `zombatar_screen`, the click routing lands with the widget batch), so
+    /// this only handles the one thing it already models: the back/cancel
+    /// state and the confirm sheet.
+    /// // ref: ZombatarWidget::MouseUp (ZombatarWidget.cpp:250-330)
+    fn zombatar_release(&mut self, mx: i32, my: i32) {
+        use pvz_ui::zombatar_screen::{
+            ZombatarState, CONFIRM_ACCEPT_LABEL_X, CONFIRM_BACK_LABEL_X, CONFIRM_LABEL_Y,
+        };
+        let Some(mut screen) = self.scene.zombatar.take() else {
+            return;
+        };
+        let label_hit =
+            |x: i32, y: i32, cx: i32| (x - cx).abs() < 90 && (y - CONFIRM_LABEL_Y).abs() < 40;
+        match screen.state {
+            ZombatarState::Confirm => {
+                if label_hit(mx, my, CONFIRM_ACCEPT_LABEL_X) {
+                    // ref: 316-330 -- the accepted sheet is written to the
+                    // profile and the editor closes
+                    if let Some(player) = self.scene.player.as_mut() {
+                        // ref: ZombatarWidget.cpp:316-330 -- the accepted sheet
+                        // is appended to mZombatarData
+                        let mut heads = pvz_core::zombatar::ZombatarHeads {
+                            data: player.zombatar_data.clone(),
+                        };
+                        heads.save_draft(&screen.draft);
+                        player.zombatar_data = heads.data;
+                        player.zombatar_accepted = 1;
+                    }
+                    self.scene.persist_player();
+                    self.scene.zombatar = None;
+                    self.scene.close_overlay();
+                    return;
+                }
+                if label_hit(mx, my, CONFIRM_BACK_LABEL_X) {
+                    screen.change_state(ZombatarState::FromConfirm);
+                }
+            }
+            ZombatarState::Create => {
+                // ref: the back arrow leaves the editor
+                if mx < 100 && my < 100 {
+                    self.scene.zombatar = None;
+                    self.scene.close_overlay();
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.scene.zombatar = Some(screen);
+    }
+
+    /// A press on the store: the bubble, an item, or one of its three buttons.
+    /// // ref: StoreScreen::MouseDown (StoreScreen.cpp:1130-1164)
+    fn store_press(&mut self, mx: i32, my: i32) {
+        let Some(mut screen) = self.scene.store.take() else {
+            return;
+        };
+        let mut responses = StoreShell::default();
+        let outcome = screen.mouse_down(&mut self.scene, &mut responses, mx, my);
+        self.scene.store = Some(screen);
+        if outcome != pvz_ui::store::MouseDownOutcome::Ignored {
+            // ref: 958-960 -- a purchase asks the shell for the confirm box
+            self.sync_store_dialog();
+        }
+        self.finish_store(&responses);
+    }
+
+    /// A release on the store: the three buttons commit here.
+    /// // ref: ButtonDepress (StoreScreen.cpp:832-863)
+    fn store_release(&mut self, mx: i32, my: i32) {
+        let Some(mut screen) = self.scene.store.take() else {
+            return;
+        };
+        let mut responses = StoreShell::default();
+        screen.refresh_button_hover(mx, my);
+        for (id, button) in [
+            (pvz_ui::store::StoreButtonId::Back, screen.back_button),
+            (pvz_ui::store::StoreButtonId::Prev, screen.prev_button),
+            (pvz_ui::store::StoreButtonId::Next, screen.next_button),
+        ] {
+            if !button.disabled
+                && mx >= button.x
+                && mx < button.x + button.width
+                && my >= button.y
+                && my < button.y + button.height
+            {
+                screen.button_depress(&mut self.scene, &mut responses, id);
+                break;
+            }
+        }
+        let result = screen.result;
+        self.scene.store = Some(screen);
+        self.finish_store(&responses);
+        match result {
+            // ref: 834-835 -- Back closes the store
+            pvz_ui::store::StoreResult::BackToMenu => {
+                self.scene.store = None;
+                self.scene.close_overlay();
+            }
+            // ref: 1017-1036 -- the tree-of-wisdom shortcut starts its board
+            pvz_ui::store::StoreResult::GoToTreeNow => {
+                self.scene.store = None;
+                self.scene.game_mode = pvz_core::enums::GameMode::GamemodeTreeOfWisdom;
+                self.scene.pre_new_game();
+            }
+            // ref: 781-785 -- the trial unlock returns to the menu
+            pvz_ui::store::StoreResult::PurchasedFullVersion => {
+                self.scene.store = None;
+                self.scene.close_overlay();
+            }
+            pvz_ui::store::StoreResult::None => {}
+        }
+    }
+
+    /// Apply what the store asked the shell for (sounds, the profile write, the
+    /// achievement) and open its pending box.
+    fn finish_store(&mut self, responses: &StoreShell) {
+        for sound in &responses.sounds {
+            tracing::debug!(?sound, "store sound");
+        }
+        if responses.write_user {
+            self.scene.persist_player();
+        }
+        if responses.morticulturalist {
+            if let Some(player) = self.scene.player.as_mut() {
+                let id = pvz_ui::achievements::achievement_id::MORTICULTURALIST;
+                pvz_ui::achievements::give_achievement(&mut player.earned_achievements, id);
+            }
+        }
+        self.sync_store_dialog();
+    }
+
+    /// Mirror the store's pending box onto the scene's modal dialog.
+    /// // ref: the `WaitForResult` boxes at StoreScreen.cpp:936-1036
+    fn sync_store_dialog(&mut self) {
+        let Some(screen) = self.scene.store.as_ref() else {
+            return;
+        };
+        let Some(pending) = screen.pending_dialog else {
+            return;
+        };
+        // an existing box for the same step stays put
+        if let Some(modal) = self.scene.dialog.as_ref() {
+            if modal.store_step == Some(pending) {
+                return;
+            }
+        }
+        let (header, body, mode) = match pending {
+            pvz_ui::store::PendingStoreDialog::NotEnoughMoney => (
+                "[NOT_ENOUGH_MONEY]",
+                "[NOT_ENOUGH_MONEY_BODY]",
+                pvz_ui::dialog::ButtonMode::Footer,
+            ),
+            pvz_ui::store::PendingStoreDialog::PurchaseConfirm { .. } => (
+                "[BUY_THIS_ITEM]",
+                "[BUY_THIS_ITEM_BODY]",
+                pvz_ui::dialog::ButtonMode::YesNo,
+            ),
+            pvz_ui::store::PendingStoreDialog::Upgraded { .. } => (
+                "[MORE_SLOTS]",
+                "[MORE_SLOTS_BODY]",
+                pvz_ui::dialog::ButtonMode::Footer,
+            ),
+            pvz_ui::store::PendingStoreDialog::VisitTree => (
+                "[VISIT_TREE_HEADER]",
+                "[VISIT_TREE_BODY]",
+                pvz_ui::dialog::ButtonMode::YesNo,
+            ),
+            pvz_ui::store::PendingStoreDialog::FullVersionOnly => (
+                "[FULL_VERSION_ONLY]",
+                "[FULL_VERSION_ONLY_BODY]",
+                pvz_ui::dialog::ButtonMode::Footer,
+            ),
+            pvz_ui::store::PendingStoreDialog::BuyPvz => (
+                "[BUY_PVZ_HEADER]",
+                "[BUY_PVZ_BODY]",
+                pvz_ui::dialog::ButtonMode::YesNo,
+            ),
+        };
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            pvz_app::scene::MESSAGE_DIALOG_ID,
+            header,
+            body,
+            "",
+            mode,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.scene.dialog = Some(pvz_app::scene::ModalDialog {
+            dialog,
+            on_yes: pvz_app::scene::DialogIntent::StoreAnswer { accepted: true },
+            on_no: pvz_app::scene::DialogIntent::StoreAnswer { accepted: false },
+            store_step: Some(pending),
+        });
+    }
+
+    /// A press on one of the non-challenge overlays.
+    ///
+    /// // ref: the MouseDown of each screen: AlmanacDialog.cpp:647-668,
+    /// StoreScreen.cpp:1130-1164, NewOptionsDialog's widgets, AwardScreen.cpp:
+    /// 575-581 and AchievementsScreen.cpp:191-198.
+    fn overlay_press(&mut self, mx: i32, my: i32) {
+        match self.scene.scene {
+            pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Almanac { .. }) => {
+                let Some(mut dialog) = self.scene.almanac.take() else {
+                    return;
+                };
+                // the dialog only reads the reveal table; no mutating ctx is
+                // needed for a press
+                dialog.mouse_down(&self.scene, mx, my);
+                self.scene.almanac = Some(dialog);
+            }
+            pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Store) => {
+                self.store_press(mx, my);
+            }
+            pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Achievements) => {
+                // ref: AchievementsScreen.cpp:191-198 -- the press only marks
+                // the widget; the release routes
+                if let Some(list) = self.scene.achievements.as_mut() {
+                    list.pressed_more = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A release on one of the non-challenge overlays.
+    fn overlay_release(&mut self, mx: i32, my: i32) {
+        use pvz_app::scene::{OverlayKind, Scene};
+        match self.scene.scene {
+            Scene::Overlay(OverlayKind::Almanac { .. }) => {
+                let Some(mut dialog) = self.scene.almanac.take() else {
+                    return;
+                };
+                let result = dialog.mouse_up(mx, my);
+                self.scene.almanac = Some(dialog);
+                // ref: AlmanacDialog.cpp:643/675 -- the close button kills the
+                // dialog and control returns to the selector
+                if result == pvz_ui::almanac::AlmanacMouseUp::Close {
+                    self.scene.close_overlay();
+                }
+            }
+            Scene::Overlay(OverlayKind::Store) => {
+                self.store_release(mx, my);
+            }
+            Scene::Overlay(OverlayKind::Options) => {
+                // ref: NewOptionsDialog.cpp:1056-1069 -- the OK button closes
+                if pvz_ui::options_draw::OptionsLayout::new(true)
+                    .back_to_game_rect()
+                    .contains(mx, my)
+                {
+                    self.scene.close_overlay();
+                }
+            }
+            Scene::Overlay(OverlayKind::Achievements) => {
+                let action = self
+                    .scene
+                    .achievements
+                    .as_mut()
+                    .map(|list| list.mouse_up(mx, my))
+                    .unwrap_or(pvz_ui::achievements::ListAction::None);
+                // ref: AchievementsScreen.cpp:199-211 + SlideTo(0, 0)
+                if action == pvz_ui::achievements::ListAction::Back {
+                    self.scene.achievements = None;
+                    self.scene.close_overlay();
+                }
+            }
+            Scene::Overlay(OverlayKind::Help) => {
+                // ref: AwardScreen.cpp:583-597 -- any click on the note
+                // continues; the help note returns to the selector
+                self.scene.close_overlay();
+            }
+            Scene::Overlay(OverlayKind::Zombatar) => {
+                self.zombatar_release(mx, my);
+            }
+            Scene::Overlay(OverlayKind::ZenGarden) => {
+                self.scene.close_overlay();
             }
             _ => {}
         }
@@ -779,6 +1176,11 @@ impl ApplicationHandler for App {
                     pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge) => {
                         self.challenge_press(mx, my);
                     }
+                    // every other overlay answers the mouse itself; the press
+                    // is routed in `overlay_press`
+                    pvz_app::scene::Scene::Overlay(_) => {
+                        self.overlay_press(mx, my);
+                    }
                     _ => {}
                 }
             }
@@ -807,6 +1209,10 @@ impl ApplicationHandler for App {
                     == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge)
                 {
                     self.challenge_release(mx, my);
+                    return;
+                }
+                if matches!(self.scene.scene, pvz_app::scene::Scene::Overlay(_)) {
+                    self.overlay_release(mx, my);
                     return;
                 }
                 if self.scene.scene == pvz_app::scene::Scene::SeedChoosing {

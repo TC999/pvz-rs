@@ -98,6 +98,9 @@ pub struct AppSession {
     pub chooser: Option<SeedChooserScreen>,
     /// the almanac dialog (built when the selector's almanac door opens)
     pub almanac: Option<pvz_ui::almanac::AlmanacDialog>,
+    /// ref: `gZombieDefeated` -- which zombies the almanac has revealed. The C++
+    /// rebuilds it in `AlmanacInitForPlayer` from the profile's kill counters.
+    pub almanac_state: pvz_ui::almanac::AlmanacState,
     /// the store screen (built when the selector's store door opens)
     pub store: Option<pvz_ui::store::StoreScreen>,
     /// the persisted settings (the options dialog reads/writes these)
@@ -122,6 +125,10 @@ pub struct AppSession {
     pub selector_hover: Option<pvz_ui::selector::SelectorButton>,
     /// ref: mIsDown -- the door is held but not yet released
     pub selector_down: Option<pvz_ui::selector::SelectorButton>,
+    /// ref: `mSelectorState != SELECTOR_OPEN` -- the open animation has landed
+    /// and the doors are the buttons' job (GameSelector.cpp:805-848). The C++
+    /// flips it once and never back, so it is a latch and not a derived flag.
+    pub selector_landed: bool,
     /// the achievement list (built when the pedestal opens)
     pub achievements: Option<pvz_ui::achievements::AchievementsList>,
     /// the zombatar editor (built when the wood-sign door opens)
@@ -160,6 +167,9 @@ pub struct ModalDialog {
     pub on_yes: DialogIntent,
     /// what to do when it closes with NO / cancel
     pub on_no: DialogIntent,
+    /// the store step this box answers, when the store raised it
+    /// // ref: `mWaitForDialog` (StoreScreen.cpp:947-1036)
+    pub store_step: Option<pvz_ui::store::PendingStoreDialog>,
 }
 
 /// The follow-up a modal box runs.
@@ -176,6 +186,10 @@ pub enum DialogIntent {
     DeleteUser,
     /// `FinishRenameUserDialog(true)` -- start the rename box
     RenameUser,
+    /// the store's `answer_dialog` -- a purchase confirm or one of its notes
+    StoreAnswer {
+        accepted: bool,
+    },
     /// dismiss the box only
     Dismiss,
 }
@@ -204,6 +218,7 @@ impl AppSession {
             board: None,
             chooser: None,
             almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
+            almanac_state: pvz_ui::almanac::AlmanacState::default(),
             store: None,
             settings: pvz_core::settings::Settings::new(crate::paths::DEFAULT_REGISTRY_KEY),
             cutscene: None,
@@ -215,6 +230,7 @@ impl AppSession {
             scene_age: 0,
             selector_hover: None,
             selector_down: None,
+            selector_landed: false,
             achievements: None,
             zombatar: None,
             crazy_dave: pvz_ui::crazy_dave::CrazyDave::default(),
@@ -700,6 +716,7 @@ impl AppSession {
             dialog,
             on_yes: DialogIntent::Quit,
             on_no: DialogIntent::Dismiss,
+            store_step: None,
         });
     }
 
@@ -718,6 +735,7 @@ impl AppSession {
             dialog,
             on_yes: DialogIntent::Dismiss,
             on_no: DialogIntent::Dismiss,
+            store_step: None,
         });
     }
 
@@ -747,8 +765,23 @@ impl AppSession {
             dialog,
             on_yes: DialogIntent::Dismiss,
             on_no: DialogIntent::Dismiss,
+            store_step: None,
         });
         true
+    }
+
+    /// Leave an overlay and go back to whatever opened it.
+    ///
+    /// // ref: the close paths of the five screens: `KillAlmanacDialog`
+    /// (AlmanacDialog.cpp:643/675), `StoreScreen`'s Back button
+    /// (StoreScreen.cpp:834-835), `KillNewOptionsDialog` (NewOptionsDialog.cpp:
+    /// 1056-1069), `AwardScreen`'s menu/continue (AwardScreen.cpp:583-597) and
+    /// the challenge screen's back arrow (ChallengeScreen.cpp:644-665). All of
+    /// them end at the selector, which is what the port does here.
+    pub fn close_overlay(&mut self) {
+        self.scene = Scene::Selector;
+        self.scene_age = 0;
+        self.sync_selector();
     }
 
     /// ref: `LawnApp::DoUserDialog` (726-734) -- the profile picker.
@@ -789,6 +822,7 @@ impl AppSession {
             dialog,
             on_yes: DialogIntent::DeleteUser,
             on_no: DialogIntent::Dismiss,
+            store_step: None,
         });
     }
 
@@ -816,6 +850,13 @@ impl AppSession {
             DialogIntent::RenameUser => {
                 if let Some(name) = self.pending_user.take() {
                     self.open_rename_user_dialog(&name);
+                }
+            }
+            DialogIntent::StoreAnswer { accepted } => {
+                // ref: StoreScreen.cpp:958-1036 -- the store owns the answer
+                if let Some(mut screen) = self.store.take() {
+                    screen.answer_dialog(self, &mut NullStoreResponses, accepted);
+                    self.store = Some(screen);
                 }
             }
             _ => {}
@@ -1316,6 +1357,78 @@ impl ChooserContext for AppSession {
 // The store context: reads the session the way StoreScreen touches
 // mApp-> / mPlayerInfo->
 // =====================================================================
+
+// =====================================================================
+// The almanac context: the reads AlmanacDialog makes of mApp-> / mPlayerInfo->
+// =====================================================================
+
+impl pvz_ui::almanac::AlmanacContext for AppSession {
+    fn has_seed_type(&self, seed: pvz_core::enums::SeedType) -> bool {
+        pvz_ui::seed_chooser::ChooserContext::has_seed_type(self, seed)
+    }
+
+    fn player_level(&self) -> i32 {
+        self.player.as_ref().map(|p| p.level).unwrap_or(0)
+    }
+
+    fn finished_adventure_count(&self) -> u32 {
+        self.player
+            .as_ref()
+            .map(|p| p.finished_adventure)
+            .unwrap_or(0)
+    }
+
+    fn has_finished_adventure(&self) -> bool {
+        self.finished_adventure_count() > 0
+    }
+
+    fn is_trial_stage_locked(&self) -> bool {
+        self.trial_locked
+    }
+
+    /// ref: LawnApp::CanSpawnYetis (LawnApp.cpp:2414-2418)
+    fn can_spawn_yetis(&self) -> bool {
+        let Some(player) = self.player.as_ref() else {
+            return false;
+        };
+        pvz_ui::almanac::AlmanacContext::has_finished_adventure(self)
+            && (player.finished_adventure >= 2
+                || player.level
+                    >= pvz_core::zombie_defs::zombie_def(pvz_core::enums::ZombieType::ZombieYeti)
+                        .map(|d| d.starting_level)
+                        .unwrap_or(99))
+    }
+
+    /// ref: the `gZombieDefeated` table `AlmanacInitForPlayer` rebuilds from
+    /// the profile's kill counters (AlmanacDialog.cpp:684-693).
+    fn zombie_defeated(&self, zombie: pvz_core::enums::ZombieType) -> bool {
+        self.almanac_state.zombie_defeated[zombie as usize]
+    }
+}
+
+/// The shell's answers to the store when the caller has nothing to route.
+///
+/// The real shell (the app) uses its own implementation so sounds, the profile
+/// write and the achievement reach the outside world; this one keeps the pure
+/// scene machine (tests, headless replay) working without a window.
+#[derive(Debug, Default)]
+pub struct NullStoreResponses;
+
+impl pvz_ui::store::StoreResponses for NullStoreResponses {
+    fn play_sound(&mut self, _sound: pvz_ui::store::StoreSound) {}
+    fn crazy_dave_talk(&mut self, _message_index: i32) {}
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        false
+    }
+    fn crazy_dave_stop(&mut self) {}
+    fn set_cursor(&mut self, _hand: bool) {}
+    fn seed_bank_update_width(&mut self) {}
+    fn write_user_config(&mut self) {}
+    fn give_achievement_morticulturalist(&mut self) {}
+    fn add_coins(&mut self, _amount: i32) {}
+    fn crazy_dave_enter(&mut self) {}
+    fn set_needs_magic_taco_reward(&mut self, _value: bool) {}
+}
 
 impl pvz_ui::store::StoreContext for AppSession {
     fn is_trial_stage_locked(&self) -> bool {

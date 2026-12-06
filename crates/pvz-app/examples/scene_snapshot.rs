@@ -122,6 +122,19 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             session.scene = Scene::Selector;
             session.selector_hover = Some(pvz_ui::selector::SelectorButton::Zombatar);
         }
+        // ref: NewLawnButton::Draw 370 -- a hovered door swaps in its highlight
+        "selector_hover_adventure" => {
+            session.scene = Scene::Selector;
+            session.selector_hover = Some(pvz_ui::selector::SelectorButton::Adventure);
+        }
+        "selector_hover_options" => {
+            session.scene = Scene::Selector;
+            session.selector_hover = Some(pvz_ui::selector::SelectorButton::Options);
+        }
+        // ref: SyncButtons 407-442 -- the three mode doors are grey when locked
+        "selector_locked" => {
+            session.scene = Scene::Selector;
+        }
         "board" => {
             session.scene = Scene::Playing;
             session.pre_new_game();

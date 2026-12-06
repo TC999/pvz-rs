@@ -29,9 +29,33 @@ pub struct OptionsLayout {
     pub from_game_selector: bool,
 }
 
+/// ref: IMAGE_OPTIONS_MENUBACK is 423x498; `CenterDialog` puts it at
+/// `((800 - w) / 2, (600 - h) / 2)` = (188, 51) (LawnApp.cpp:1947-1950).
+pub const DIALOG_ORIGIN: (i32, i32) = (188, 51);
+/// ref: `mBackToGameButton->Resize(30, 381, ...)` (NewOptionsDialog.cpp:157)
+/// with the 360x100 IMAGE_OPTIONS_BACKTOGAMEBUTTON0 art.
+pub const BACK_TO_GAME_ART: (i32, i32) = (360, 100);
+pub const BACK_TO_GAME_POS: (i32, i32) = (30, 381);
+
 impl OptionsLayout {
     pub fn new(from_game_selector: bool) -> Self {
         Self { from_game_selector }
+    }
+
+    /// Where the OK / back-to-game button sits on the canvas.
+    /// // ref: 157 + CenterDialog (LawnApp.cpp:1947-1950)
+    pub fn back_to_game_rect(&self) -> Rect {
+        Rect::new(
+            DIALOG_ORIGIN.0 + BACK_TO_GAME_POS.0,
+            DIALOG_ORIGIN.1 + BACK_TO_GAME_POS.1,
+            BACK_TO_GAME_ART.0,
+            BACK_TO_GAME_ART.1,
+        )
+    }
+
+    /// Where the backdrop sits on the canvas.
+    pub fn origin(&self) -> (i32, i32) {
+        DIALOG_ORIGIN
     }
 
     fn music_offset(&self) -> i32 {
@@ -74,20 +98,22 @@ pub fn draw_options(
     layout: &OptionsLayout,
     music_volume: f64,
     sfx_volume: f64,
-    _hardware_accel: bool,
+    hardware_accel: bool,
     windowed: bool,
 ) {
-    // ref: 175 -- the backdrop
-    canvas.draw_image(IMAGE_OPTIONS_MENUBACK, 0, 0);
+    // ref: 175 -- the backdrop, centred by CenterDialog (LawnApp.cpp:1947-1950)
+    canvas.draw_image(IMAGE_OPTIONS_MENUBACK, DIALOG_ORIGIN.0, DIALOG_ORIGIN.1);
 
+    // the labels are dialog-local; `CenterDialog` offsets the whole panel
+    let (ox, oy) = DIALOG_ORIGIN;
     canvas.set_font(Some(FONT_DWARVENTODCRAFT18));
     // ref: 195 -- Music, right-aligned at the slider labels column
     let label = "Music";
     let w = canvas.text_width(label);
     canvas.draw_text(
         label,
-        SLIDER_LABELS_X - w,
-        140 + layout.music_offset(),
+        ox + SLIDER_LABELS_X - w,
+        oy + 140 + layout.music_offset(),
         LABEL_COLOR,
     );
     // ref: 196 -- Sound FX
@@ -95,8 +121,8 @@ pub fn draw_options(
     let w = canvas.text_width(label);
     canvas.draw_text(
         label,
-        SLIDER_LABELS_X - w,
-        167 + layout.sfx_offset(),
+        ox + SLIDER_LABELS_X - w,
+        oy + 167 + layout.sfx_offset(),
         LABEL_COLOR,
     );
     // ref: 197 -- 3D Acceleration
@@ -104,8 +130,8 @@ pub fn draw_options(
     let w = canvas.text_width(label);
     canvas.draw_text(
         label,
-        CHECKBOX_LABELS_X - w,
-        197 + layout.accel_offset(),
+        ox + CHECKBOX_LABELS_X - w,
+        oy + 197 + layout.accel_offset(),
         LABEL_COLOR,
     );
     // ref: 198 -- Full Screen
@@ -113,56 +139,74 @@ pub fn draw_options(
     let w = canvas.text_width(label);
     canvas.draw_text(
         label,
-        CHECKBOX_LABELS_X - w,
-        229 + layout.fullscreen_offset(),
+        ox + CHECKBOX_LABELS_X - w,
+        oy + 229 + layout.fullscreen_offset(),
         LABEL_COLOR,
     );
     canvas.set_font(None);
 
-    // the slider tracks + checkbox boxes: Sexy controls the C++ adds as
-    // widgets; the port paints their geometry in place
+    // ref: 150-153 -- the two sliders and the two checkboxes, all dialog-local
     draw_slider(
         canvas,
-        SLIDER_LABELS_X + 10,
-        146 + layout.music_offset(),
+        ox + 199,
+        oy + 116 + layout.music_offset(),
         music_volume,
     );
-    draw_slider(
+    draw_slider(canvas, ox + 199, oy + 143 + layout.sfx_offset(), sfx_volume);
+    draw_checkbox(
         canvas,
-        SLIDER_LABELS_X + 10,
-        173 + layout.sfx_offset(),
-        sfx_volume,
+        ox + CHECKBOX_POS[0].0,
+        oy + CHECKBOX_POS[0].1 + layout.accel_offset(),
+        hardware_accel,
     );
     draw_checkbox(
         canvas,
-        CHECKBOX_LABELS_X + 10,
-        201 + layout.accel_offset(),
-        true,
-    );
-    draw_checkbox(
-        canvas,
-        CHECKBOX_LABELS_X + 10,
-        233 + layout.fullscreen_offset(),
+        ox + CHECKBOX_POS[1].0,
+        oy + CHECKBOX_POS[1].1 + layout.fullscreen_offset(),
         !windowed,
     );
+
+    // ref: 49-67 + 157 -- the OK / back-to-game button under the panel
+    let back = layout.back_to_game_rect();
+    canvas.draw_image(IMAGE_OPTIONS_BACKTOGAMEBUTTON0, back.x, back.y);
 }
 
-/// One slider track with its thumb at `value` (0..1).
+/// ref: IMAGE_OPTIONS_SLIDERSLOT is 135x10, IMAGE_OPTIONS_SLIDERKNOB2 22x29
+/// (NewOptionsDialog.cpp:69-75 + `Resize(199, 116, 135, 40)` at 150-151).
+pub const SLIDER_SLOT: (i32, i32) = (135, 10);
+pub const SLIDER_KNOB: (i32, i32) = (22, 29);
+/// ref: 152-153 -- `Resize(283, 175, 46, 45)` / `Resize(284, 206, 46, 45)`
+pub const CHECKBOX_POS: [(i32, i32); 2] = [(283, 175), (284, 206)];
+
+/// One slider: the slot image with the knob at `value` (0..1).
+/// // ref: Sexy::Slider::Draw -- the knob rides the slot's usable width
 fn draw_slider(canvas: &mut dyn Canvas, x: i32, y: i32, value: f64) {
-    // track
-    canvas.fill_rect(Rect::new(x, y + 6, 180, 6), 0xFF_2E_30_48);
-    // thumb
-    let thumb_x = x + ((value.clamp(0.0, 1.0) * 172.0) as i32);
-    canvas.fill_rect(Rect::new(thumb_x, y, 8, 18), 0xFF_6B_6D_91);
+    canvas.draw_image(IMAGE_OPTIONS_SLIDERSLOT, x, y);
+    let travel = (SLIDER_SLOT.0 - SLIDER_KNOB.0).max(1) as f64;
+    let knob_x = x + (value.clamp(0.0, 1.0) * travel) as i32;
+    canvas.draw_image(
+        IMAGE_OPTIONS_SLIDERKNOB2,
+        knob_x,
+        y - (SLIDER_KNOB.1 - SLIDER_SLOT.1) / 2,
+    );
 }
 
-/// One checkbox square with a tick when checked.
+/// One checkbox: the unchecked art with the checked art on top when set.
+/// // ref: Sexy::Checkbox::Draw -- IMAGE_OPTIONS_CHECKBOX0/1
 fn draw_checkbox(canvas: &mut dyn Canvas, x: i32, y: i32, checked: bool) {
-    canvas.fill_rect(Rect::new(x, y, 18, 18), 0xFF_2E_30_48);
+    canvas.draw_image(IMAGE_OPTIONS_CHECKBOX0, x, y);
     if checked {
-        canvas.fill_rect(Rect::new(x + 3, y + 3, 12, 12), 0xFF_6B_6D_91);
+        canvas.draw_image(IMAGE_OPTIONS_CHECKBOX1, x, y);
     }
 }
+
+/// ref: the slider/checkbox art the dialog loads (NewOptionsDialog.cpp:69-78)
+pub const IMAGE_OPTIONS_SLIDERSLOT: &str = "IMAGE_OPTIONS_SLIDERSLOT";
+pub const IMAGE_OPTIONS_SLIDERKNOB2: &str = "IMAGE_OPTIONS_SLIDERKNOB2";
+pub const IMAGE_OPTIONS_CHECKBOX0: &str = "IMAGE_OPTIONS_CHECKBOX0";
+pub const IMAGE_OPTIONS_CHECKBOX1: &str = "IMAGE_OPTIONS_CHECKBOX1";
+pub const IMAGE_OPTIONS_BACKTOGAMEBUTTON0: &str = "IMAGE_OPTIONS_BACKTOGAMEBUTTON0";
+pub const IMAGE_OPTIONS_BACKTOGAMEBUTTON2: &str = "IMAGE_OPTIONS_BACKTOGAMEBUTTON2";
 
 #[cfg(test)]
 mod tests {

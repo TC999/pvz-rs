@@ -25,6 +25,12 @@ impl Rect {
         (a.x + a.width).min(b.x + b.width) - a.x.max(b.x)
     }
 
+    /// Half-open point test, like the C++ `Rect::Contains`.
+    /// // ref: Rect.h `Contains`
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
     /// ref: GetCircleRectOverlap (Board.cpp:8945-8952)
     pub fn circle_overlaps(circle_x: i32, circle_y: i32, radius: i32, rect: &Rect) -> bool {
         let near_x = circle_x.clamp(rect.x, rect.x + rect.width);

@@ -178,12 +178,23 @@ impl ImageCatalog {
     /// falls back to the mask and paints it white, which is what the glyph
     /// colour multiply then tints.
     pub fn resolve_glyph_image(source: &dyn ImageSource, base: &str) -> Option<String> {
+        Self::resolve_glyph_image_ex(source, base).map(|(path, _)| path)
+    }
+
+    /// The same, also reporting whether the file found is an alpha **mask**.
+    ///
+    /// A mask has no colour of its own: its gray level *is* the coverage, so the
+    /// loader has to promote it into the alpha byte and paint the RGB white
+    /// (ImageLib.cpp:1245-1252). A font whose colour sheet exists
+    /// (`DwarvenTodcraft24.png`) keeps its own RGBA and must **not** be masked,
+    /// or every glyph becomes an opaque block of its blue channel.
+    pub fn resolve_glyph_image_ex(source: &dyn ImageSource, base: &str) -> Option<(String, bool)> {
         if let Some(path) = probe_image_path(source, base) {
-            return Some(path);
+            return Some((path, false));
         }
         for candidate in alpha_image_candidates(base) {
             if let Some(path) = probe_image_path(source, &candidate) {
-                return Some(path);
+                return Some((path, true));
             }
         }
         None
@@ -265,14 +276,27 @@ impl ImageCatalog {
     }
 }
 
-/// Paint every pixel white, keeping its alpha.
-/// // ref: ApplyAlphaAsImage (ImageLib.cpp:1245-1252, gAlphaComposeColor = 0xFFFFFF)
+/// Turn a mask image into "opaque colour + the mask's coverage as alpha".
+///
+/// // ref: ApplyAlphaAsImage (ImageLib.cpp:1245-1252) --
+/// `aBits[i] = theBaseColor | ((aBits[i] & 0xFF) << 24)`. The low byte of the
+/// 32-bit ARGB word is the **blue** channel, and that is what the C++ promotes
+/// into the alpha byte. Every shipped mask is grayscale (the font sheets are
+/// PNG colour type 0 / a grayscale palette), so R=G=B and any channel works --
+/// but reading blue keeps the C++'s exact behaviour for a mask that is not.
+///
+/// This used to paint the RGB white and leave the decoded alpha alone, which
+/// made every glyph sheet an opaque white block: `image` decodes an 8-bit gray
+/// PNG with alpha 255, so the mask's own coverage was thrown away.
 fn whiten(mut rgba: Vec<u8>) -> Vec<u8> {
     let (pixels, _) = rgba.as_chunks_mut::<4>();
     for pixel in pixels.iter_mut() {
+        // ref: 1251 -- the base colour is gAlphaComposeColor (0xFFFFFF)
+        let coverage = pixel[2];
         pixel[0] = 0xFF;
         pixel[1] = 0xFF;
         pixel[2] = 0xFF;
+        pixel[3] = coverage;
     }
     rgba
 }

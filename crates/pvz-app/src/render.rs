@@ -19,6 +19,7 @@
 use pvz_core::enums::BackgroundType;
 use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::seed_chooser::ChooserContext;
+use pvz_ui::selector::SelectorButton;
 use pvz_ui::store::StoreContext;
 use pvz_ui::widget::draw_tree;
 
@@ -31,6 +32,44 @@ pub const BOARD_OFFSET: i32 = 220;
 /// The reanimation that draws the selector backdrop.
 /// // ref: GameSelector.cpp:80 mSelectorReanim
 pub const SELECTOR_REANIM: &str = "reanim/SelectorScreen.reanim";
+
+/// Every tracked position the selector's doors ride on, read from the live
+/// backdrop in one pass.
+///
+/// // ref: TrackButton (GameSelector.cpp:919-931) -- every Update moves eleven
+/// buttons onto a reanimation track's current transform, so the click rect and
+/// the painted art always agree. The port reads the same transforms here and
+/// both the hit test and the draw go through them.
+#[derive(Debug, Clone, Copy)]
+pub struct SelectorGeometry {
+    pub tracks: pvz_ui::selector::ModeDoorTracks,
+    pub signs: [(f32, f32); 2],
+    pub right: (f32, f32),
+    /// the transform the welcome text rides (`woodsign1`)
+    pub sign_overlay: Option<pvz_reanim::Matrix3>,
+}
+
+impl SelectorGeometry {
+    pub fn read(reanim: &pvz_reanim::Reanimation, show_start_button: bool) -> Self {
+        let ft = reanim.frame_time();
+        let translation = |name: &str| {
+            reanim
+                .find_track_index(name)
+                .map(|idx| reanim.current_transform(idx, &ft))
+                .map(|t| (t.trans_x, t.trans_y))
+                .unwrap_or((0.0, 0.0))
+        };
+        let sign_overlay = reanim
+            .find_track_index("woodsign1")
+            .map(|idx| reanim.attachment_overlay_matrix(idx));
+        Self {
+            tracks: pvz_ui::selector::ModeDoorTracks::from_lookup(&translation, show_start_button),
+            signs: [translation("woodsign2"), translation("woodsign3")],
+            right: translation("SelectorScreen_BG_Right"),
+            sign_overlay,
+        }
+    }
+}
 
 /// The tag every selector cloud instance is registered under, so the draw pass
 /// can select exactly the six cloud instances. The leaf and the flowers share
@@ -235,6 +274,35 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 pvz_ui::selector::SELECTOR_BG_GROUP,
             );
         }
+        // ref: 806-816 -- once `anim_open` has landed the C++ hides the
+        // backdrop's own door tracks and lets the buttons paint themselves. The
+        // port draws the buttons from the same tracks, so leaving the tracks
+        // visible would paint every door twice (and the locked grey tint would
+        // sit on top of an untinted copy).
+        //
+        // `selector_landed` is the port's `mSelectorState != SELECTOR_OPEN`:
+        // the C++ flips it once and never back, so it cannot be re-derived from
+        // `loop_count` -- playing `anim_sign` resets that counter to 0.
+        let landed = session.selector_landed;
+        if landed {
+            if let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) {
+                for track in pvz_ui::selector::MODE_DOOR_TRACKS {
+                    reanim.assign_render_group_to_track(track, pvz_reanim::RENDER_GROUP_HIDDEN);
+                }
+            }
+        }
+        // ref: SyncButtons 451-466 -- only the door that matches the profile is
+        // in play: a fresh profile shows "start adventure", a levelled one
+        // shows "adventure". The other prefix stays hidden either way (the
+        // landed branch above hides both; this re-hides the unused one only).
+        if let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) {
+            let unused = if session.selector.show_start_button {
+                "SelectorScreen_Adventure_"
+            } else {
+                "SelectorScreen_StartAdventure_"
+            };
+            reanim.assign_render_group_to_prefix(unused, pvz_reanim::RENDER_GROUP_HIDDEN);
+        }
         // ref: 846 -- once the doors have landed the signs slide in with
         // `anim_sign`; without it woodsign1/2/3 never become visible
         if !just_loaded {
@@ -252,6 +320,9 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                     pvz_reanim::ReanimLoopType::PlayOnceAndHold,
                     30.0,
                 );
+                // ref: 846-847 -- the same branch moves mSelectorState off
+                // SELECTOR_OPEN, which is the flag the button draw hangs on
+                session.selector_landed = true;
             }
         }
     }
@@ -325,8 +396,6 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         Scene::Overlay(OverlayKind::Options) => {
             // ref: NewOptionsDialog::Draw -- the fullscreen options dialog;
             // the selector opens the tall variant (DoNewOptions(true))
-            store.ensure_resolved(pvz_ui::options_draw::IMAGE_OPTIONS_MENUBACK);
-            store.ensure_font_decoded(pvz_ui::options_draw::FONT_DWARVENTODCRAFT18);
             let sprite_of = |id: &str| store.sprite_of(id);
             let sizes = |id: &str| store.size_of(id);
             let fonts = |id: &str| store.font(id);
@@ -338,6 +407,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 &layout,
                 session.settings.music_volume / 100.0,
                 session.settings.sfx_volume / 65.0 / 100.0,
+                // the port runs on wgpu, so 3D acceleration is always on
                 true,
                 session.settings.is_windowed,
             );
@@ -573,23 +643,14 @@ fn draw_selector(
     // the track transforms the static buttons and the welcome text ride on.
     // Collected up front so the reanimation borrow is released before the
     // store is read again. // ref: 558-562 / 585
-    let (right, sign_overlay) = {
+    let geometry = {
         let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) else {
             return;
         };
-        let transform_of = |name: &str| {
-            let ft = reanim.frame_time();
-            reanim
-                .find_track_index(name)
-                .map(|idx| reanim.current_transform(idx, &ft))
-        };
-        let right = transform_of("SelectorScreen_BG_Right").map(|t| (t.trans_x, t.trans_y));
-        let sign = transform_of("woodsign1").map(|_| {
-            let idx = reanim.find_track_index("woodsign1").unwrap();
-            reanim.attachment_overlay_matrix(idx)
-        });
-        (right, sign)
+        SelectorGeometry::read(reanim, session.selector.show_start_button)
     };
+    let right = Some(geometry.right);
+    let sign_overlay = geometry.sign_overlay;
     // ref: 932-933 -- the wood-sign hover swaps in the pressed art through a
     // track image override, so it has to be set before the draw commands are
     // collected.
@@ -750,93 +811,24 @@ fn draw_selector(
         );
     }
 
-    // the store / almanac / zen garden buttons and the achievements pedestal
-    // // ref: 266-279 (Resize positions) + TrackButton 923 / 931
-    if let Some((rx, ry)) = right {
-        draw_button_at(
-            store,
-            list,
-            &canvas,
-            "IMAGE_SELECTORSCREEN_STORE",
-            rx + 334.0,
-            ry + 441.0,
-        );
-        draw_button_at(
-            store,
-            list,
-            &canvas,
-            "IMAGE_SELECTORSCREEN_ALMANAC",
-            rx + 256.0,
-            ry + 387.0,
-        );
-        draw_button_at(
-            store,
-            list,
-            &canvas,
-            "IMAGE_SELECTORSCREEN_ZENGARDEN",
-            rx + 100.0,
-            ry + 360.0,
-        );
-    }
-    // ref: 177 -- Resize(20, mTheApp->mHeight - IMAGE->mHeight - 35). The
-    // pedestal art is 139x165, so the 83 px the port used to hard-code pushed
-    // its bottom 47 px past the canvas. Read the real height instead.
-    let pedestal_id = "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL";
-    store.ensure_resolved(pedestal_id);
-    let pedestal_h = store
-        .size_of(pedestal_id)
-        .map(|(_, h)| h as f32)
-        .unwrap_or(165.0);
-    draw_button_at(
-        store,
-        list,
-        &canvas,
-        pedestal_id,
-        20.0,
-        pvz_render::Canvas::GAME_HEIGHT - pedestal_h - 35.0,
-    );
+    // The doors themselves. Once the open animation has landed the C++ hides
+    // the backdrop's own door tracks and lets the buttons paint themselves, so
+    // a hovered door can swap in its highlight art.
+    // // ref: GameSelector::Update 806-816 + TrackButton 919-931
+    draw_selector_doors(session, store, list, &canvas, &geometry);
 
-    // the track transform the static buttons ride on // ref: 558-562
-    if let Some((rx, ry)) = right {
-        // ref: 563-577 -- the whole-image button, its offset and the
-        // track's fractional slide; the offsets are the TrackButton calls
-        // (924-926) plus the button's own mButtonOffsetX/Y
-        draw_button_at(
-            store,
-            list,
-            &canvas,
-            "IMAGE_SELECTORSCREEN_OPTIONS1",
-            rx + 494.0,
-            ry + 434.0 + 15.0,
-        );
-        draw_button_at(
-            store,
-            list,
-            &canvas,
-            "IMAGE_SELECTORSCREEN_HELP1",
-            rx + 576.0,
-            ry + 458.0 + 30.0,
-        );
-        draw_button_at(
-            store,
-            list,
-            &canvas,
-            "IMAGE_SELECTORSCREEN_QUIT1",
-            rx + 644.0 + 5.0,
-            ry + 469.0 + 5.0,
-        );
-        // ref: DrawOverlay 626-661 -- the stage and sub numbers on the
-        // adventure sign, tinted with the adventure button colour
-        let level = session.selector.level;
-        let stage = ((level - 1) / 10 + 1).clamp(1, 6);
-        let sub = level - (stage - 1) * 10;
-        draw_level_number(store, list, &canvas, rx + 486.0, ry + 47.0, stage);
-        if sub < 10 {
-            draw_level_number(store, list, &canvas, rx + 509.0, ry + 50.0, sub);
-        } else if sub == 10 {
-            draw_level_number(store, list, &canvas, rx + 509.0, ry + 50.0, 1);
-            draw_level_number(store, list, &canvas, rx + 518.0, ry + 51.0, 0);
-        }
+    // ref: DrawOverlay 626-661 -- the stage and sub numbers on the adventure
+    // sign, tinted with the adventure button colour
+    let (rx, ry) = right.unwrap_or((0.0, 0.0));
+    let level = session.selector.level;
+    let stage = ((level - 1) / 10 + 1).clamp(1, 6);
+    let sub = level - (stage - 1) * 10;
+    draw_level_number(store, list, &canvas, rx + 486.0, ry + 47.0, stage);
+    if sub < 10 {
+        draw_level_number(store, list, &canvas, rx + 509.0, ry + 50.0, sub);
+    } else if sub == 10 {
+        draw_level_number(store, list, &canvas, rx + 509.0, ry + 50.0, 1);
+        draw_level_number(store, list, &canvas, rx + 518.0, ry + 51.0, 0);
     }
 
     // ref: 580-594 -- the welcome name rides the woodsign1 attachment matrix
@@ -850,6 +842,103 @@ fn draw_selector(
         let local = pvz_reanim::Matrix3::translation(170.5 - width as f32 * 0.5, 102.5);
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
+    }
+}
+
+/// Paint every selector door the way its widget would.
+///
+/// Once `anim_open` has landed, the C++ hides the backdrop's own door tracks
+/// and lets thirteen buttons draw themselves (GameSelector::Update 806-816);
+/// each button swaps to its highlight art when the cursor is over it
+/// (NewLawnButton::Draw 370-373). The port used to paint the normal art
+/// unconditionally, so no door ever answered the mouse.
+///
+/// // ref: GameSelector.cpp:77-281 (art) + 919-933 (tracked positions)
+fn draw_selector_doors(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: &Canvas,
+    geometry: &SelectorGeometry,
+) {
+    let hover = session.selector_hover;
+    let show_start = session.selector.show_start_button;
+
+    // ref: 556-578 -- while the backdrop is still opening, GameSelector::Draw
+    // paints the three static doors by hand on top of the sliding BG_Right
+    // track, and only Store/Almanac are ordinary widgets; every other door has
+    // mBtnNoDraw set until the animation lands (89/108/127/146/165/179).
+    if !session.selector_landed {
+        let (rx, ry) = geometry.right;
+        // the track's fractional slide is added so the doors move with it
+        let fx = rx - rx.trunc();
+        let fy = ry - ry.trunc();
+        // Store/Almanac/the pedestal are ordinary widgets and draw from the
+        // first frame (their ctor never sets mBtnNoDraw); Options/Help/Quit are
+        // painted by hand until the landing clears their mBtnNoDraw.
+        for (button, x, y) in [
+            (SelectorButton::Store, rx + 334.0, ry + 441.0),
+            (SelectorButton::Almanac, rx + 256.0, ry + 387.0),
+            (SelectorButton::Options, rx + 494.0, ry + 434.0 + 15.0),
+            (SelectorButton::Help, rx + 576.0, ry + 458.0 + 30.0),
+            (SelectorButton::Quit, rx + 644.0 + 5.0, ry + 469.0 + 5.0),
+            (
+                SelectorButton::Achievements,
+                20.0,
+                (pvz_ui::selector::BOARD_HEIGHT - pvz_ui::selector::PEDESTAL_SIZE.1 - 35) as f32,
+            ),
+        ] {
+            let door = session.selector.door(button);
+            if !door.visible {
+                continue;
+            }
+            let Some((normal, _)) = pvz_ui::selector::button_art(button, show_start) else {
+                continue;
+            };
+            store.ensure_resolved(normal);
+            draw_button_at_tinted(store, list, canvas, normal, x + fx, y + fy, [1.0, 1.0, 1.0]);
+        }
+        return;
+    }
+
+    for button in SelectorButton::ALL {
+        // the two wood-sign doors are painted by the reanimation tracks
+        let Some((normal, highlight)) = pvz_ui::selector::button_art(button, show_start) else {
+            continue;
+        };
+        let door = session.selector.door(button);
+        if !door.visible {
+            continue;
+        }
+        // the art position: TrackButton's translation plus mButtonOffsetX/Y
+        // (GameButton.cpp:113-121). The four mode doors have no offset, the
+        // static doors each carry their own.
+        let Some((x, y)) = geometry.tracks.origin(button).or_else(|| {
+            pvz_ui::selector::static_button_geoms(geometry.right.0, geometry.right.1)
+                .iter()
+                .find(|g| g.button == button)
+                .map(|g| {
+                    (
+                        g.rect.x as f32 + g.art_offset.0,
+                        g.rect.y as f32 + g.art_offset.1,
+                    )
+                })
+        }) else {
+            continue;
+        };
+        // ref: IsPointVisible / Update 249-252 -- a hover only counts while no
+        // box is up, so the door does not light up behind a message box
+        let is_over = hover == Some(button) && session.dialog.is_none();
+        let image = if is_over { highlight } else { normal };
+        // ref: SyncButtons 407-442 -- a locked mode door is tinted grey; the
+        // same colour rides onto its reanimation track
+        let tint = if door.dimmed {
+            pvz_ui::selector::LOCKED_TINT
+        } else {
+            [1.0, 1.0, 1.0]
+        };
+        store.ensure_resolved(image);
+        draw_button_at_tinted(store, list, canvas, image, x, y, tint);
     }
 }
 
@@ -911,34 +1000,6 @@ fn draw_store_over(
     let Some(screen) = session.store.as_ref() else {
         return;
     };
-    // the almanac-style lazy decode: every image the store draw names
-    for id in [
-        pvz_ui::store_draw::IMAGE_STORE_BACKGROUND,
-        pvz_ui::store_draw::IMAGE_STORE_BACKGROUNDNIGHT,
-        pvz_ui::store_draw::IMAGE_STORE_CAR,
-        pvz_ui::store_draw::IMAGE_STORE_CARCLOSED,
-        pvz_ui::store_draw::IMAGE_STORE_HATCHBACKOPEN,
-        pvz_ui::store_draw::IMAGE_STORE_SIGN,
-        pvz_ui::store_draw::IMAGE_STORE_PRICETAG,
-        pvz_ui::store_draw::IMAGE_COINBANK,
-        pvz_ui::draw_packet::IMAGE_SEEDS,
-        pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
-    ] {
-        store.ensure_resolved(id);
-    }
-    for font in [
-        pvz_ui::store_draw::FONT_BRIANNETOD12,
-        pvz_ui::store_draw::FONT_CONTINUUMBOLD14,
-        pvz_ui::store_draw::FONT_HOUSEOFTERROR16,
-    ] {
-        store.ensure_font_decoded(font);
-    }
-    // the item icons (DrawItemIcon's table)
-    for item in pvz_core::enums::StoreItem::ALL {
-        if let Some((image, _, _)) = pvz_ui::store_draw::item_icon(item) {
-            store.ensure_resolved(image);
-        }
-    }
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
@@ -969,8 +1030,10 @@ fn draw_almanac_over(
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
+    // ref: PvzpStringTranslate -- the C++ translates every label it draws
+    let translate = |key: &str| store.strings().translate(key);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    pvz_ui::almanac_draw::draw_almanac(&mut rc, dialog, has_seed_type);
+    pvz_ui::almanac_draw::draw_almanac_with(&mut rc, dialog, has_seed_type, &translate);
 }
 
 /// The chooser screen drawn through the render canvas bridge.
@@ -989,19 +1052,21 @@ fn draw_chooser_over(
     pvz_ui::seed_chooser_draw::draw_seed_chooser(&mut rc, chooser, draws, has_imitater);
 }
 
-/// One whole-image button at a floating position. // ref: g->DrawImageF (563)
-fn draw_button_at(
+/// One whole-image button at a floating position, with the button colour
+/// multiplied in. // ref: g->DrawImageF (563) + SetColorizeImages (359-373)
+fn draw_button_at_tinted(
     store: &AssetStore,
     list: &mut RenderList,
     canvas: &pvz_render::Canvas,
     id: &str,
     x: f32,
     y: f32,
+    tint: [f32; 3],
 ) {
     let Some(sprite) = store.sprite_of(id) else {
         return;
     };
-    pvz_render::push_image(list, sprite, canvas, x, y, [1.0, 1.0, 1.0], 1.0);
+    pvz_render::push_image(list, sprite, canvas, x, y, tint, 1.0);
 }
 
 /// One cel of IMAGE_SELECTORSCREEN_LEVELNUMBERS. // ref: PvzpDrawImageCelF (651)
@@ -1162,11 +1227,13 @@ fn draw_award_over(
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
     // the fade has finished by the time the player sees the note; the port
     // hands the counter the "done" value
+    // ref: PvzpStringTranslate -- the note text is localized before it draws
     let strings = |key: &str, default: &str| {
-        if default.is_empty() {
-            key.to_string()
-        } else {
+        let text = store.strings().translate(key);
+        if text == key && !default.is_empty() {
             default.to_string()
+        } else {
+            text
         }
     };
     pvz_ui::award::draw_award(&mut rc, award, level, 0, &strings);
@@ -1192,7 +1259,9 @@ fn draw_achievements_over(
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    let strings = |key: &str| key.to_string();
+    // ref: AchievementsScreen.cpp:115-118 -- the names come from
+    // `PvzpStringTranslate(gAchievementList[i].name)`
+    let strings = |key: &str| store.strings().translate(key);
     pvz_ui::achievements::draw_list(&mut rc, screen, &earned, (0, 0), &strings);
 }
 
@@ -1216,11 +1285,14 @@ fn draw_zombatar_over(
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    // ref: ZombatarWidget.cpp:974-994 -- every label goes through
+    // PvzpStringTranslate
     let strings = |key: &str, default: &str| {
-        if default.is_empty() {
-            key.to_string()
-        } else {
+        let text = store.strings().translate(key);
+        if text == key && !default.is_empty() {
             default.to_string()
+        } else {
+            text
         }
     };
     pvz_ui::zombatar_screen::draw_zombatar(&mut rc, screen, &heads, &strings);
@@ -1295,6 +1367,54 @@ fn draw_board_entities(
 /// // ref: PvzpLoadResources -- the C++ loads a screen's group on entry
 fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
     match session.scene {
+        Scene::Overlay(OverlayKind::Options) => {
+            // ref: NewOptionsDialog.cpp:69-78 -- the slider/checkbox/button art
+            // has to be decoded before the sprite table is copied, or the quads
+            // resolve to an out-of-range index and the whole panel stays blank
+            for id in [
+                pvz_ui::options_draw::IMAGE_OPTIONS_MENUBACK,
+                pvz_ui::options_draw::IMAGE_OPTIONS_SLIDERSLOT,
+                pvz_ui::options_draw::IMAGE_OPTIONS_SLIDERKNOB2,
+                pvz_ui::options_draw::IMAGE_OPTIONS_CHECKBOX0,
+                pvz_ui::options_draw::IMAGE_OPTIONS_CHECKBOX1,
+                pvz_ui::options_draw::IMAGE_OPTIONS_BACKTOGAMEBUTTON0,
+                pvz_ui::options_draw::IMAGE_OPTIONS_BACKTOGAMEBUTTON2,
+            ] {
+                store.ensure_resolved(id);
+            }
+            store.ensure_font_decoded(pvz_ui::options_draw::FONT_DWARVENTODCRAFT18);
+        }
+        Scene::Overlay(OverlayKind::Store) => {
+            // ref: StoreScreen::StoreScreen (82-161) -- the store's art group
+            // loads when the dialog opens, before anything draws. The ids have
+            // to be registered before the sprite table is copied below.
+            for id in [
+                pvz_ui::store_draw::IMAGE_STORE_BACKGROUND,
+                pvz_ui::store_draw::IMAGE_STORE_BACKGROUNDNIGHT,
+                pvz_ui::store_draw::IMAGE_STORE_CAR,
+                pvz_ui::store_draw::IMAGE_STORE_CARCLOSED,
+                pvz_ui::store_draw::IMAGE_STORE_HATCHBACKOPEN,
+                pvz_ui::store_draw::IMAGE_STORE_SIGN,
+                pvz_ui::store_draw::IMAGE_STORE_PRICETAG,
+                pvz_ui::store_draw::IMAGE_COINBANK,
+                pvz_ui::draw_packet::IMAGE_SEEDS,
+                pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+            ] {
+                store.ensure_resolved(id);
+            }
+            for font in [
+                pvz_ui::store_draw::FONT_BRIANNETOD12,
+                pvz_ui::store_draw::FONT_CONTINUUMBOLD14,
+                pvz_ui::store_draw::FONT_HOUSEOFTERROR16,
+            ] {
+                store.ensure_font_decoded(font);
+            }
+            for item in pvz_core::enums::StoreItem::ALL {
+                if let Some((image, _, _)) = pvz_ui::store_draw::item_icon(item) {
+                    store.ensure_resolved(image);
+                }
+            }
+        }
         Scene::Overlay(OverlayKind::Help) => {
             let level = session.player.as_ref().map(|p| p.level).unwrap_or(1);
             let award = pvz_core::enums::AwardType::AwardHelpZombienote;

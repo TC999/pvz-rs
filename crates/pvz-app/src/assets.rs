@@ -235,7 +235,8 @@ impl AssetStore {
                 } else {
                     format!("{dir}/{}", layer.image)
                 };
-                let Some(resolved) = ImageCatalog::resolve_glyph_image(&self.source(), &base)
+                let Some((resolved, is_mask)) =
+                    ImageCatalog::resolve_glyph_image_ex(&self.source(), &base)
                 else {
                     continue;
                 };
@@ -246,6 +247,15 @@ impl AssetStore {
                 self.sprites.push(Sprite::new(&image_id, 0, 0));
                 self.sprite_index.insert(image_id.clone(), index);
                 self.font_images.insert(image_id.clone(), resolved);
+                // A glyph sheet that exists only as an alpha mask carries no
+                // colour: its gray level is the coverage and the visible colour
+                // comes from the `DrawString` colour. Without this the glyphs
+                // draw as opaque blocks (alpha 255 everywhere, RGB black).
+                // A font with a real colour sheet (DwarvenTodcraft24.png) keeps
+                // its own RGBA. // ref: ImageLib::GetImage 1297-1307
+                if is_mask {
+                    self.alpha_only.insert(index, true);
+                }
                 layer.image = image_id;
             }
             self.fonts.insert(id, font);

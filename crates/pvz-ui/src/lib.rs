@@ -22,6 +22,7 @@ pub mod seed_chooser_draw;
 pub mod selector;
 pub mod store;
 pub mod store_draw;
+pub mod string_format;
 pub mod title;
 pub mod tooltip;
 pub mod user_dialog;

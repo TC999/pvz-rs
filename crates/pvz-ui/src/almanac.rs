@@ -512,9 +512,13 @@ pub fn plant_card_text(seed: SeedType) -> Option<PlantCardText> {
         3000 => Recharge::Long,
         _ => Recharge::VeryLong,
     };
+    // ref: 336-337 -- the C++ wraps both in brackets before translating:
+    // `Plant::GetNameString` yields "[PEASHOOTER]" and the description key is
+    // `std::format("[{}_DESCRIPTION]", mPlantName)`. Without the brackets
+    // `PvzpStringTranslate` returns the raw key and the card shows no text.
     Some(PlantCardText {
-        name_key: def.name.to_string(),
-        description_key: format!("{}_DESCRIPTION", def.name),
+        name_key: format!("[{}]", def.name),
+        description_key: format!("[{}_DESCRIPTION]", def.name),
         cost,
         recharge,
     })

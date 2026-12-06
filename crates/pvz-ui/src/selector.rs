@@ -544,46 +544,173 @@ mod tests {
 // the port takes the BG_Right track's live translation plus the same offsets.
 // =====================================================================
 
-/// ref: TrackButton offsets (GameSelector.cpp:923-931) + the button's own
-/// mButtonOffsetX/Y (204/219/223/238-239) and Resize sizes.
+/// One door: its click rect and, for the four mode doors, the quad the C++
+/// hit-tests with (`mUsePolygonShape`, GameButton.cpp:405-411).
+///
+/// ref: TrackButton (919-931) + the button's own mButtonOffsetX/Y (204/219/223/
+/// 238-239) and Resize sizes. TrackButton rewrites `mX`/`mY` every frame but
+/// leaves `mWidth`/`mHeight` at the value the constructor's Resize set, so the
+/// rect size below is the *Resize* literal, not the art's pixel size.
 pub struct SelectorButtonGeom {
+    /// ref: the widget rect the hit test uses -- `Rect(mX, mY, mWidth, mHeight)`,
+    /// which is TrackButton's translation plus the TrackButton offset. The
+    /// button's own mButtonOffsetX/Y is *not* part of it (WidgetContainer.cpp:
+    /// 153 tests GetInsetRect, which has no offset).
     pub rect: Rect,
     pub button: SelectorButton,
+    /// ref: `mPolygonShape` in button-local coordinates; `None` = rect hit test
+    pub polygon: Option<[(f32, f32); 4]>,
+    /// ref: `mButtonOffsetX/Y` -- where the art sits relative to `rect`
+    /// (GameButton.cpp:113-121, 208/223/238-239)
+    pub art_offset: (f32, f32),
+}
+
+/// The door art sizes the Resize calls name.
+///
+/// ref: GameSelector.cpp:87/106/125/144 (mode doors: width from the image, a
+/// literal height), 177 (pedestal), 204/219/234/266/279 (static doors).
+pub const ADVENTURE_DOOR_SIZE: (i32, i32) = (329, 125);
+pub const MINIGAME_DOOR_SIZE: (i32, i32) = (313, 130);
+pub const PUZZLE_DOOR_SIZE: (i32, i32) = (286, 121);
+pub const SURVIVAL_DOOR_SIZE: (i32, i32) = (266, 124);
+pub const PEDESTAL_SIZE: (i32, i32) = (139, 165);
+
+/// ref: GameConstants.h BOARD_HEIGHT -- the canvas the selector fills
+pub const BOARD_HEIGHT: i32 = 600;
+
+/// ref: 91-94 -- mPolygonShape for the adventure door
+pub const ADVENTURE_POLYGON: [(f32, f32); 4] =
+    [(7.0, 1.0), (328.0, 30.0), (314.0, 125.0), (1.0, 78.0)];
+/// ref: 110-113
+pub const MINIGAME_POLYGON: [(f32, f32); 4] =
+    [(4.0, 2.0), (312.0, 51.0), (296.0, 130.0), (7.0, 77.0)];
+/// ref: 129-132
+pub const PUZZLE_POLYGON: [(f32, f32); 4] =
+    [(2.0, 0.0), (281.0, 55.0), (268.0, 121.0), (3.0, 60.0)];
+/// ref: 148-151
+pub const SURVIVAL_POLYGON: [(f32, f32); 4] =
+    [(7.0, 1.0), (267.0, 62.0), (257.0, 124.0), (7.0, 57.0)];
+
+/// The four big mode doors, positioned from their own reanimation tracks.
+/// ref: TrackButton 919-922 (each door rides the track named after it, offset 0)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModeDoorTracks {
+    pub adventure: (f32, f32),
+    pub minigame: (f32, f32),
+    pub puzzle: (f32, f32),
+    pub survival: (f32, f32),
+}
+
+/// ref: 919-922 -- the track each mode door is tracked to. The adventure door
+/// swaps its track with its art (SyncButtons 451-466): a fresh profile shows
+/// "start adventure", a profile with a level shows "adventure".
+pub fn mode_door_track(button: SelectorButton, show_start_button: bool) -> &'static str {
+    match button {
+        SelectorButton::Adventure => {
+            if show_start_button {
+                "SelectorScreen_StartAdventure_button"
+            } else {
+                "SelectorScreen_Adventure_button"
+            }
+        }
+        SelectorButton::Minigame => "SelectorScreen_Survival_button",
+        SelectorButton::Puzzle => "SelectorScreen_Challenges_button",
+        SelectorButton::Survival => "SelectorScreen_ZenGarden_button",
+        _ => "",
+    }
+}
+
+impl ModeDoorTracks {
+    /// Resolve the four door origins from a track-name -> translation lookup.
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> (f32, f32), show_start_button: bool) -> Self {
+        let at = |button| lookup(mode_door_track(button, show_start_button));
+        Self {
+            adventure: at(SelectorButton::Adventure),
+            minigame: at(SelectorButton::Minigame),
+            puzzle: at(SelectorButton::Puzzle),
+            survival: at(SelectorButton::Survival),
+        }
+    }
+
+    /// The origin of one door, if it is one of the four.
+    pub fn origin(&self, button: SelectorButton) -> Option<(f32, f32)> {
+        match button {
+            SelectorButton::Adventure => Some(self.adventure),
+            SelectorButton::Minigame => Some(self.minigame),
+            SelectorButton::Puzzle => Some(self.puzzle),
+            SelectorButton::Survival => Some(self.survival),
+            _ => None,
+        }
+    }
+}
+
+pub fn mode_button_geoms(tracks: &ModeDoorTracks) -> [SelectorButtonGeom; 4] {
+    [
+        geom_poly(
+            SelectorButton::Adventure,
+            tracks.adventure,
+            ADVENTURE_DOOR_SIZE,
+            Some(ADVENTURE_POLYGON),
+        ),
+        geom_poly(
+            SelectorButton::Minigame,
+            tracks.minigame,
+            MINIGAME_DOOR_SIZE,
+            Some(MINIGAME_POLYGON),
+        ),
+        geom_poly(
+            SelectorButton::Puzzle,
+            tracks.puzzle,
+            PUZZLE_DOOR_SIZE,
+            Some(PUZZLE_POLYGON),
+        ),
+        geom_poly(
+            SelectorButton::Survival,
+            tracks.survival,
+            SURVIVAL_DOOR_SIZE,
+            Some(SURVIVAL_POLYGON),
+        ),
+    ]
 }
 
 /// The static doors, positioned relative to the BG_Right track translation
 /// `(tx, ty)`. The achievements pedestal is screen-fixed (ref: 177).
 pub fn static_button_geoms(tx: f32, ty: f32) -> [SelectorButtonGeom; 7] {
     [
-        // ref: 924 -- options, mButtonOffsetY 15
-        geom(
+        // ref: 924 + 204-208 -- options: Resize(0, 0, 81, 31 + 23), and the
+        // art is drawn 15 px lower (mButtonOffsetY)
+        geom_with_art_offset(
             SelectorButton::Options,
             tx + 494.0,
-            ty + 434.0 + 15.0,
+            ty + 434.0,
             81.0,
-            53.0,
+            31.0 + 23.0,
+            (0.0, 15.0),
         ),
-        // ref: 925 -- quit, mButtonOffset (5, 5)
-        geom(
+        // ref: 925 + 234-239 -- quit: Resize(0, 0, 47 + 10, 27 + 10), the art
+        // 5 px right and 5 px down
+        geom_with_art_offset(
             SelectorButton::Quit,
-            tx + 644.0 + 5.0,
-            ty + 469.0 + 5.0,
-            70.0,
-            47.0,
+            tx + 644.0,
+            ty + 469.0,
+            47.0 + 10.0,
+            27.0 + 10.0,
+            (5.0, 5.0),
         ),
-        // ref: 926 -- help, mButtonOffsetY 30
-        geom(
+        // ref: 926 + 219-223 -- help: Resize(0, 0, 48, 22 + 33), art 30 px down
+        geom_with_art_offset(
             SelectorButton::Help,
             tx + 576.0,
-            ty + 458.0 + 30.0,
-            71.0,
-            51.0,
+            ty + 458.0,
+            48.0,
+            22.0 + 33.0,
+            (0.0, 30.0),
         ),
-        // ref: 927 -- almanac
-        geom(SelectorButton::Almanac, tx + 256.0, ty + 387.0, 82.0, 99.0),
-        // ref: 928 -- store
-        geom(SelectorButton::Store, tx + 334.0, ty + 441.0, 83.0, 71.0),
-        // ref: 923 -- zen garden
+        // ref: 927 + 279 -- almanac: Resize(327, 428, 99, 99), no offset
+        geom(SelectorButton::Almanac, tx + 256.0, ty + 387.0, 99.0, 99.0),
+        // ref: 928 + 266 -- store: Resize(405, 484, 130, 89), no offset
+        geom(SelectorButton::Store, tx + 334.0, ty + 441.0, 130.0, 89.0),
+        // ref: 923 + 191 -- zen garden: Resize(0, 0, 130, 130), no offset
         geom(
             SelectorButton::ZenGarden,
             tx + 100.0,
@@ -591,15 +718,84 @@ pub fn static_button_geoms(tx: f32, ty: f32) -> [SelectorButtonGeom; 7] {
             130.0,
             130.0,
         ),
-        // ref: 931 -- achievements pedestal (20, height-83-35), screen-fixed
-        geom(SelectorButton::Achievements, 20.0, 482.0, 117.0, 83.0),
+        // ref: 177 -- achievements pedestal: Resize(20, mHeight - 165 - 35,
+        // 139, 165); it does not ride a track, so it is screen-fixed. The port
+        // used to hit-test a 117x83 box at y=482, 84 px below the art.
+        geom(
+            SelectorButton::Achievements,
+            20.0,
+            (BOARD_HEIGHT - PEDESTAL_SIZE.1 - 35) as f32,
+            PEDESTAL_SIZE.0 as f32,
+            PEDESTAL_SIZE.1 as f32,
+        ),
     ]
 }
 
 fn geom(button: SelectorButton, x: f32, y: f32, w: f32, h: f32) -> SelectorButtonGeom {
+    geom_with_art_offset(button, x, y, w, h, (0.0, 0.0))
+}
+
+fn geom_with_art_offset(
+    button: SelectorButton,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    art_offset: (f32, f32),
+) -> SelectorButtonGeom {
     SelectorButtonGeom {
         rect: Rect::new(x as i32, y as i32, w as i32, h as i32),
         button,
+        polygon: None,
+        art_offset,
+    }
+}
+
+fn geom_poly(
+    button: SelectorButton,
+    origin: (f32, f32),
+    size: (i32, i32),
+    polygon: Option<[(f32, f32); 4]>,
+) -> SelectorButtonGeom {
+    SelectorButtonGeom {
+        rect: Rect::new(
+            origin.0 as i32,
+            origin.1 as i32,
+            size.0 as i32,
+            size.1 as i32,
+        ),
+        button,
+        polygon,
+        art_offset: (0.0, 0.0),
+    }
+}
+
+/// ref: PvzpIsPointInPolygon (PvzpCommon.cpp:1229-1244) -- the point has to sit
+/// on the same side of every edge, tested in the order the C++ lists them.
+pub fn point_in_polygon(polygon: &[(f32, f32); 4], x: f32, y: f32) -> bool {
+    for i in 0..polygon.len() {
+        let cur = polygon[i];
+        let nex = polygon[if i == polygon.len() - 1 { 0 } else { i + 1 }];
+        // u = (nex - cur).Perp() = (-dy, dx); SexyVector2::Perp (SexyVector.h:64)
+        let u = (-(nex.1 - cur.1), nex.0 - cur.0);
+        let v = (x - cur.0, y - cur.1);
+        if u.0 * v.0 + u.1 * v.1 < 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the point is inside one door. The C++ widget hit test wants
+/// `GetInsetRect().Contains(x, y)` first, then `IsPointVisible(x - mX, y - mY)`
+/// in button-local space (WidgetContainer.cpp:153-164, GameButton.cpp:405-411).
+pub fn geom_contains(g: &SelectorButtonGeom, x: i32, y: i32) -> bool {
+    if !crate::widget::rect_contains(g.rect, x, y) {
+        return false;
+    }
+    match g.polygon {
+        Some(poly) => point_in_polygon(&poly, (x - g.rect.x) as f32, (y - g.rect.y) as f32),
+        None => true,
     }
 }
 
@@ -607,8 +803,39 @@ fn geom(button: SelectorButton, x: f32, y: f32, w: f32, h: f32) -> SelectorButto
 pub fn hit_test_static_button(tx: f32, ty: f32, x: i32, y: i32) -> Option<SelectorButton> {
     static_button_geoms(tx, ty)
         .iter()
-        .find(|g| crate::widget::rect_contains(g.rect, x, y))
+        .find(|g| geom_contains(g, x, y))
         .map(|g| g.button)
+}
+
+/// Which of the four big mode doors contains the point, if any.
+pub fn hit_test_mode_button(t: &ModeDoorTracks, x: i32, y: i32) -> Option<SelectorButton> {
+    mode_button_geoms(t)
+        .iter()
+        .find(|g| geom_contains(g, x, y))
+        .map(|g| g.button)
+}
+
+/// What sits under one selector point.
+///
+/// This is the single door probe the app layer uses for both hover and click, so
+/// the two can never disagree again. The order is the z-order: the two wood
+/// signs sit in front of the backdrop's static doors, and the four big mode
+/// doors are drawn inside the backdrop.
+/// // ref: GameSelector.cpp:919-933 TrackButton + the widget z-order 352-365
+pub fn hit_test_door(
+    tracks: &ModeDoorTracks,
+    signs: &[(f32, f32); 2],
+    right: (f32, f32),
+    x: i32,
+    y: i32,
+) -> Option<SelectorButton> {
+    if let Some(door) = hit_test_wood_sign(signs[0], signs[1], x, y) {
+        return Some(door);
+    }
+    if let Some(door) = hit_test_mode_button(tracks, x, y) {
+        return Some(door);
+    }
+    hit_test_static_button(right.0, right.1, x, y)
 }
 
 // =====================================================================
@@ -707,6 +934,88 @@ pub const WOODSIGN3_SIZE: (i32, i32) = (279, 83);
 /// in with `anim_sign`.
 pub const SELECTOR_OPEN_ANIM: &str = "anim_open";
 pub const SELECTOR_SIGN_ANIM: &str = "anim_sign";
+
+/// The reanimation tracks that paint the five big doors. Once `anim_open` has
+/// landed the C++ hides them and lets the buttons draw themselves, which is
+/// what gives those doors their hover and pressed art.
+/// // ref: GameSelector::Update 806-816
+pub const MODE_DOOR_TRACKS: [&str; 5] = [
+    "SelectorScreen_Adventure_button",
+    "SelectorScreen_StartAdventure_button",
+    "SelectorScreen_Survival_button",
+    "SelectorScreen_Challenges_button",
+    "SelectorScreen_ZenGarden_button",
+];
+
+/// ref: SyncButtons 451-466 -- the adventure door shows "start adventure" for a
+/// fresh profile and "adventure" once the profile has a level.
+pub const ADVENTURE_BUTTON: &str = "IMAGE_REANIM_SELECTORSCREEN_ADVENTURE_BUTTON";
+pub const ADVENTURE_HIGHLIGHT: &str = "IMAGE_REANIM_SELECTORSCREEN_ADVENTURE_HIGHLIGHT";
+pub const START_ADVENTURE_BUTTON: &str = "IMAGE_REANIM_SELECTORSCREEN_STARTADVENTURE_BUTTON1";
+pub const START_ADVENTURE_HIGHLIGHT: &str = "IMAGE_REANIM_SELECTORSCREEN_STARTADVENTURE_HIGHLIGHT";
+
+/// The normal / hovered art of one door.
+/// // ref: MakeNewButton calls (GameSelector.cpp:77-281) +
+/// SyncButtons 455-457/463-465 for the adventure swap.
+pub fn button_art(
+    button: SelectorButton,
+    show_start_button: bool,
+) -> Option<(&'static str, &'static str)> {
+    let pair = match button {
+        SelectorButton::Adventure => {
+            if show_start_button {
+                (START_ADVENTURE_BUTTON, START_ADVENTURE_HIGHLIGHT)
+            } else {
+                (ADVENTURE_BUTTON, ADVENTURE_HIGHLIGHT)
+            }
+        }
+        SelectorButton::Minigame => (
+            "IMAGE_REANIM_SELECTORSCREEN_SURVIVAL_BUTTON",
+            "IMAGE_REANIM_SELECTORSCREEN_SURVIVAL_HIGHLIGHT",
+        ),
+        SelectorButton::Puzzle => (
+            "IMAGE_REANIM_SELECTORSCREEN_CHALLENGES_BUTTON",
+            "IMAGE_REANIM_SELECTORSCREEN_CHALLENGES_HIGHLIGHT",
+        ),
+        SelectorButton::Survival => (
+            "IMAGE_REANIM_SELECTORSCREEN_VASEBREAKER_BUTTON",
+            "IMAGE_REANIM_SELECTORSCREEN_VASEBREAKER_HIGHLIGHT",
+        ),
+        SelectorButton::Options => (
+            "IMAGE_SELECTORSCREEN_OPTIONS1",
+            "IMAGE_SELECTORSCREEN_OPTIONS2",
+        ),
+        SelectorButton::Help => ("IMAGE_SELECTORSCREEN_HELP1", "IMAGE_SELECTORSCREEN_HELP2"),
+        SelectorButton::Quit => ("IMAGE_SELECTORSCREEN_QUIT1", "IMAGE_SELECTORSCREEN_QUIT2"),
+        SelectorButton::Store => (
+            "IMAGE_SELECTORSCREEN_STORE",
+            "IMAGE_SELECTORSCREEN_STOREHIGHLIGHT",
+        ),
+        SelectorButton::Almanac => (
+            "IMAGE_SELECTORSCREEN_ALMANAC",
+            "IMAGE_SELECTORSCREEN_ALMANACHIGHLIGHT",
+        ),
+        SelectorButton::ZenGarden => (
+            "IMAGE_SELECTORSCREEN_ZENGARDEN",
+            "IMAGE_SELECTORSCREEN_ZENGARDENHIGHLIGHT",
+        ),
+        SelectorButton::Achievements => (
+            "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL",
+            "IMAGE_SELECTORSCREEN_ACHIEVEMENTS_PEDESTAL_PRESS",
+        ),
+        // the two wood-sign doors have no button art at all: their pressed
+        // look comes from a reanimation track image override (932-933)
+        SelectorButton::Zombatar | SelectorButton::ChangeUser => return None,
+    };
+    // ref: NewLawnButton::Draw 370 -- the highlight wins while the cursor is
+    // over the door (a released press leaves both false again)
+    Some(pair)
+}
+
+/// The tint a locked mode door is drawn with.
+/// // ref: SyncButtons 407-442 -- SetBkgColor(128,128,128) greys the door and
+/// the same colour is pushed onto its reanimation track.
+pub const LOCKED_TINT: [f32; 3] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0];
 
 /// ref: 298 -- `AssignRenderGroupToTrack("SelectorScreen_BG", 1)`. Group 1 is
 /// painted before the cloud instances, so the clouds stay behind the gravestone
@@ -855,5 +1164,188 @@ mod wood_sign_tests {
         assert_eq!(SELECTOR_OPEN_ANIM, "anim_open");
         assert_eq!(SELECTOR_SIGN_ANIM, "anim_sign");
         assert_ne!(SELECTOR_OPEN_ANIM, SELECTOR_SIGN_ANIM);
+    }
+}
+
+#[cfg(test)]
+mod mode_door_tests {
+    use super::*;
+
+    /// The four big mode doors are drawn by the backdrop's own tracks, so the
+    /// port used to leave them out of the hit test entirely: hovering lit the
+    /// door up (the hover probe already looked at them) but clicking did
+    /// nothing. // ref: TrackButton 919-922
+    #[test]
+    fn every_mode_door_is_reachable() {
+        let tracks = ModeDoorTracks {
+            adventure: (405.0, 65.0),
+            minigame: (406.0, 173.0),
+            puzzle: (410.0, 257.0),
+            survival: (413.0, 328.0),
+        };
+        for (door, point) in [
+            (SelectorButton::Adventure, (405 + 150, 65 + 60)),
+            (SelectorButton::Minigame, (406 + 150, 173 + 60)),
+            (SelectorButton::Puzzle, (410 + 130, 257 + 55)),
+            (SelectorButton::Survival, (413 + 120, 328 + 55)),
+        ] {
+            assert_eq!(
+                hit_test_mode_button(&tracks, point.0, point.1),
+                Some(door),
+                "{door:?} must answer a click at its centre"
+            );
+        }
+    }
+
+    /// ref: GameButton.cpp:405-411 + PvzpCommon.cpp:1229-1244 -- the mode
+    /// doors use `mPolygonShape`, which is smaller than the art's bounding box
+    /// at the corners.
+    #[test]
+    fn the_mode_doors_hit_test_their_polygon_not_their_box() {
+        // the adventure polygon's first corner is (7, 1) and its fourth is
+        // (1, 78), so the top-left of the rect is outside the shape
+        assert!(!point_in_polygon(&ADVENTURE_POLYGON, 0.5, 0.5));
+        assert!(point_in_polygon(&ADVENTURE_POLYGON, 150.0, 60.0));
+        let tracks = ModeDoorTracks {
+            adventure: (100.0, 100.0),
+            minigame: (0.0, 0.0),
+            puzzle: (0.0, 0.0),
+            survival: (0.0, 0.0),
+        };
+        assert_eq!(hit_test_mode_button(&tracks, 100, 100), None);
+    }
+
+    /// ref: SyncButtons 451-466 -- the adventure door rides one of two tracks
+    /// depending on whether the profile is new.
+    #[test]
+    fn the_adventure_door_follows_its_start_button_state() {
+        assert_eq!(
+            mode_door_track(SelectorButton::Adventure, true),
+            "SelectorScreen_StartAdventure_button"
+        );
+        assert_eq!(
+            mode_door_track(SelectorButton::Adventure, false),
+            "SelectorScreen_Adventure_button"
+        );
+        // the other three never change track
+        for door in [
+            SelectorButton::Minigame,
+            SelectorButton::Puzzle,
+            SelectorButton::Survival,
+        ] {
+            assert_eq!(
+                mode_door_track(door, true),
+                mode_door_track(door, false),
+                "{door:?}"
+            );
+        }
+    }
+
+    /// A fresh profile shows "start adventure", a levelled one "adventure".
+    /// // ref: SyncButtons 455-465
+    #[test]
+    fn the_adventure_art_follows_the_start_button() {
+        assert_eq!(
+            button_art(SelectorButton::Adventure, true),
+            Some((START_ADVENTURE_BUTTON, START_ADVENTURE_HIGHLIGHT))
+        );
+        assert_eq!(
+            button_art(SelectorButton::Adventure, false),
+            Some((ADVENTURE_BUTTON, ADVENTURE_HIGHLIGHT))
+        );
+    }
+
+    /// Every door that paints itself needs both art ids; the two wood signs are
+    /// reanimation tracks and must report `None`. // ref: 77-281
+    #[test]
+    fn every_self_drawn_door_has_a_normal_and_a_highlight_art() {
+        for door in SelectorButton::ALL {
+            match button_art(door, false) {
+                Some((normal, highlight)) => {
+                    assert!(!normal.is_empty(), "{door:?}");
+                    assert!(!highlight.is_empty(), "{door:?}");
+                    assert_ne!(normal, highlight, "{door:?} needs a distinct hover art");
+                }
+                None => assert!(
+                    matches!(door, SelectorButton::Zombatar | SelectorButton::ChangeUser),
+                    "{door:?} has no art at all"
+                ),
+            }
+        }
+    }
+
+    /// The tracked position is the *widget* rect; the art sits at
+    /// mButtonOffsetX/Y from it. // ref: GameButton.cpp:113-121
+    #[test]
+    fn the_art_offset_is_separate_from_the_hit_rect() {
+        let geoms = static_button_geoms(71.0, 41.0);
+        let options = geoms
+            .iter()
+            .find(|g| g.button == SelectorButton::Options)
+            .unwrap();
+        // ref: 924 -- TrackButton's y, no offset; the art draws 15 px lower
+        assert_eq!(options.rect.y, 41 + 434);
+        assert_eq!(options.art_offset, (0.0, 15.0));
+        // the hit rect is the Resize height, not the art's 31
+        assert_eq!(options.rect.height, 31 + 23);
+
+        let quit = geoms
+            .iter()
+            .find(|g| g.button == SelectorButton::Quit)
+            .unwrap();
+        assert_eq!(quit.art_offset, (5.0, 5.0));
+        assert_eq!((quit.rect.width, quit.rect.height), (47 + 10, 27 + 10));
+    }
+
+    /// ref: 177 -- the pedestal is a 139x165 widget at
+    /// `(20, mHeight - 165 - 35)`; the port used to test a 117x83 box 84 px
+    /// below the art, so clicking the pedestal did nothing.
+    #[test]
+    fn the_pedestal_hit_rect_matches_its_art() {
+        let geoms = static_button_geoms(71.0, 41.0);
+        let pedestal = geoms
+            .iter()
+            .find(|g| g.button == SelectorButton::Achievements)
+            .unwrap();
+        assert_eq!(
+            (pedestal.rect.width, pedestal.rect.height),
+            PEDESTAL_SIZE,
+            "the click box is the art's size"
+        );
+        assert_eq!(pedestal.rect.y, BOARD_HEIGHT - PEDESTAL_SIZE.1 - 35);
+        assert_eq!(
+            hit_test_static_button(71.0, 41.0, 20 + 60, pedestal.rect.y + 60),
+            Some(SelectorButton::Achievements)
+        );
+    }
+
+    /// One probe for hover and click, so the two can never disagree again.
+    #[test]
+    fn the_combined_probe_finds_signs_modes_and_static_doors() {
+        let tracks = ModeDoorTracks {
+            adventure: (405.0, 65.0),
+            minigame: (406.0, 173.0),
+            puzzle: (410.0, 257.0),
+            survival: (413.0, 328.0),
+        };
+        // the two signs are passed as their own tracked positions
+        let signs = [(25.0, 126.0), (32.0, 180.0)];
+        let right = (71.0, 41.0);
+
+        // the change-user sign sits at woodsign2 + (24, 10)
+        assert_eq!(
+            hit_test_door(&tracks, &signs, right, 25 + 24 + 20, 126 + 10 + 10),
+            Some(SelectorButton::ChangeUser)
+        );
+        // a mode door
+        assert_eq!(
+            hit_test_door(&tracks, &signs, right, 405 + 150, 65 + 60),
+            Some(SelectorButton::Adventure)
+        );
+        // a static door: the almanac book
+        assert_eq!(
+            hit_test_door(&tracks, &signs, right, 327 + 40, 428 + 40),
+            Some(SelectorButton::Almanac)
+        );
     }
 }
