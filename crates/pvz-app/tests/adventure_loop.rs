@@ -8,6 +8,25 @@ use pvz_app::scene::{
     apply_exit, selector_adventure_clicked, tick, AppSession, Scene, SceneEvent, SceneExit,
 };
 
+/// A profile that has already beaten the adventure, so the levels above the
+/// tutorial (and above the level-7 chooser gate) run straight into play.
+fn veteran_profile(level: i32) -> pvz_core::save::player::PlayerInfo {
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.name = "Dave".into();
+    player.level = level;
+    player.finished_adventure = 1;
+    player
+}
+
+/// Point the running board at another level (the tests build level 1 and then
+/// move the board, because the chooser gate is decided at `pre_new_game`).
+fn retarget_level(s: &mut AppSession, level: i32) {
+    s.level = level;
+    if let Some(board) = s.board.as_mut() {
+        board.base.level = level;
+    }
+}
+
 fn into_playing(level: i32) -> AppSession {
     let mut s = AppSession::new(None, false, false);
     s.level = level;
@@ -93,18 +112,348 @@ fn a_sky_sun_drops_during_play() {
 
 #[test]
 fn the_wave_counter_climbs_to_the_level_total() {
-    // ref: SpawnZombieWave (4949) -- one wave per countdown expiry
+    // ref: SpawnZombieWave (4949) -- one wave per countdown expiry.
+    //
+    // The lawn is undefended here, so every zombie that reaches the house
+    // would end the level (Board::ZombiesWon 5049). The test is about the
+    // wave counter, so the zombies are cleared as they arrive: that is the
+    // same board the C++ would see with a working defence.
     let mut s = into_playing(1);
     let total = s.board.as_ref().unwrap().base.num_waves;
     let mut ticks = 0;
-    while s.board.as_ref().unwrap().base.current_wave < total && ticks < 60000 {
+    let mut seen = 0;
+    while s
+        .board
+        .as_ref()
+        .map(|b| b.base.current_wave)
+        .unwrap_or(total)
+        < total
+        && ticks < 60000
+    {
         tick(&mut s, 1.0, &mut Vec::new());
         ticks += 1;
+        let Some(board) = s.board.as_mut() else { break };
+        let count = board.zombies.max_used_count();
+        for index in 0..count {
+            let alive = board
+                .zombies
+                .get_at(index)
+                .map(|z| !z.dead)
+                .unwrap_or(false);
+            if !alive {
+                continue;
+            }
+            seen += 1;
+            if let Some(slot) = board.zombies.get_at_mut(index) {
+                slot.dead = true;
+            }
+        }
     }
     assert_eq!(
-        s.board.as_ref().unwrap().base.current_wave,
-        total,
+        s.board.as_ref().map(|b| b.base.current_wave),
+        Some(total),
         "all {total} waves spawned within {ticks} ticks"
     );
-    assert!(s.board.as_ref().unwrap().zombies.size() > 0);
+    assert!(seen > 0, "the waves really spawned zombies");
+}
+
+// =====================================================================
+// The level end, through the scene machine (M7-45)
+// =====================================================================
+
+use pvz_app::scene::DialogIntent;
+
+/// Clear the board's zombies the way a working defence would, and keep the
+/// waves coming. Returns the tick count once the level really ended.
+fn play_undefended_until_over(s: &mut AppSession, limit: i32) -> (i32, bool) {
+    let mut ticks = 0;
+    while ticks < limit {
+        tick(s, 1.0, &mut Vec::new());
+        ticks += 1;
+        if s.scene != Scene::Playing {
+            return (ticks, true);
+        }
+    }
+    (ticks, false)
+}
+
+#[test]
+fn a_lost_level_opens_the_game_over_box() {
+    // ref: Board::ZombiesWon (5049-5115) + GameOverDialog -- a zombie that
+    // reaches the house runs the lost cut scene, which ends on the box
+    let mut s = into_playing(1);
+    let (ticks, over) = play_undefended_until_over(&mut s, 20000);
+    assert!(over, "the level ended within {ticks} ticks");
+    assert_eq!(s.scene, Scene::ZombiesWon);
+    assert_eq!(
+        s.board_result,
+        pvz_core::enums::BoardResult::BoardresultLost
+    );
+
+    // the cut scene runs ten ticks a frame to LOST_TIME_END (11000)
+    let mut guard = 0;
+    while s.dialog.is_none() && guard < 2000 {
+        tick(&mut s, 1.0, &mut Vec::new());
+        guard += 1;
+    }
+    let dialog = s.dialog.as_ref().expect("the game-over box is up");
+    assert_eq!(dialog.dialog.header, "[GAME_OVER]");
+    assert_eq!(dialog.on_yes, DialogIntent::TryAgain);
+    assert_eq!(dialog.on_no, DialogIntent::GameOverToMenu);
+}
+
+#[test]
+fn try_again_restarts_the_same_level() {
+    // ref: GameOverDialog::ButtonDepress ID_FOOTER (LawnDialog.cpp:512-516) --
+    // EndLevel builds a fresh board for the same level
+    let mut s = into_playing(1);
+    play_undefended_until_over(&mut s, 20000);
+    s.open_game_over_dialog();
+    s.resolve_dialog(pvz_ui::dialog::DialogResult::Yes);
+    assert_eq!(s.scene, Scene::LevelIntro);
+    let board = s.board.as_ref().expect("a fresh board");
+    assert_eq!(board.base.level, 1);
+    assert_eq!(board.base.main_counter, 0);
+}
+
+#[test]
+fn the_main_menu_plate_leaves_the_board() {
+    // ref: the game-over box's plate (491-511) -- KillBoard + ShowGameSelector
+    let mut s = into_playing(1);
+    play_undefended_until_over(&mut s, 20000);
+    s.open_game_over_dialog();
+    s.resolve_dialog(pvz_ui::dialog::DialogResult::No);
+    assert_eq!(s.scene, Scene::Selector);
+    assert!(s.board.is_none(), "the board is gone");
+}
+
+/// Kill every zombie the moment it spawns, so the waves run to the end
+/// without a defence. This is the C++ board after the last wave is cleared.
+fn kill_zombies(s: &mut AppSession) {
+    let Some(board) = s.board.as_mut() else {
+        return;
+    };
+    let count = board.zombies.max_used_count();
+    for index in 0..count {
+        let alive = board
+            .zombies
+            .get_at(index)
+            .map(|z| !z.dead)
+            .unwrap_or(false);
+        if !alive {
+            continue;
+        }
+        if let Some(slot) = board.zombies.get_at_mut(index) {
+            slot.body_health = 1;
+        }
+    }
+}
+
+#[test]
+fn winning_a_level_advances_the_profile_and_shows_the_award() {
+    // ref: CheckForGameEnd (1396-1435) -- an ordinary adventure level shows
+    // AWARD_FORLEVEL and the profile's level moves on
+    let mut s = into_playing(1);
+    // a first-time level: CheckForGameEnd shows AWARD_FORLEVEL (1408-1411)
+    let mut fresh = pvz_core::save::player::PlayerInfo::new();
+    fresh.name = "Dave".into();
+    fresh.level = 1;
+    s.player = Some(fresh);
+    let mut ticks = 0;
+    // the last wave has to spawn first; kill everything as it arrives
+    while ticks < 40000 && s.scene == Scene::Playing {
+        tick(&mut s, 1.0, &mut Vec::new());
+        ticks += 1;
+        kill_zombies(&mut s);
+        let Some(board) = s.board.as_mut() else {
+            break;
+        };
+        // the board is ready to be won once the last wave is out
+        if board.base.current_wave >= board.base.num_waves
+            && board.base.zombie_countdown > 0
+            && !board.base.level_award_spawned
+        {
+            // finish the last zombie the way a pea would
+            let count = board.zombies.max_used_count();
+            for index in 0..count {
+                let alive = board
+                    .zombies
+                    .get_at(index)
+                    .map(|z| !z.dead)
+                    .unwrap_or(false);
+                if alive {
+                    board.on_zombie_died(index as usize);
+                }
+            }
+        }
+        if board.base.level_award_spawned && board.base.board_fade_out_counter < 0 {
+            // the award dropped: the board fades, then completes
+            pvz_core::level_end::fade_out_level(board, false);
+        }
+    }
+    assert_eq!(
+        s.scene,
+        Scene::Award,
+        "the award screen is up (ticks={ticks})"
+    );
+    let award = s.award.as_ref().expect("an award screen");
+    assert_eq!(award.award_type, pvz_core::enums::AwardType::AwardForlevel);
+    // ref: UpdatePlayerProfileForFinishingLevel (1311-1313) -- level + 1
+    assert_eq!(s.player.as_ref().map(|p| p.level), Some(2));
+}
+
+#[test]
+fn the_award_screen_starts_the_next_level() {
+    // ref: AwardScreen::StartButtonPressed (569-570) -- KillAwardScreen +
+    // PreNewGame(GAMEMODE_ADVENTURE)
+    let mut s = into_playing(1);
+    s.player = Some(veteran_profile(2));
+    s.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+    assert_eq!(s.scene, Scene::Award);
+    s.leave_award_screen(&mut Vec::new());
+    assert_eq!(s.scene, Scene::LevelIntro);
+    assert_eq!(s.board.as_ref().map(|b| b.base.level), Some(2));
+}
+
+#[test]
+fn finishing_the_adventure_rolls_the_profile_over() {
+    // ref: UpdatePlayerProfileForFinishingLevel (1300-1309) -- the final level
+    // resets to 1, bumps mFinishedAdventure and arms the selector note
+    let mut s = into_playing(1);
+    let mut player = veteran_profile(50);
+    player.finished_adventure = 0;
+    s.player = Some(player);
+
+    s.update_profile_for_finishing_level(50);
+    let player = s.player.as_ref().unwrap();
+    assert_eq!(player.level, 1);
+    assert_eq!(player.finished_adventure, 1);
+    assert_eq!(player.needs_message_on_game_selector, 1);
+    // ref: 1308 -- ReportAchievement(HomeSecurity)
+    assert!(player.earned_achievements[pvz_ui::achievements::achievement_id::HOME_SECURITY]);
+}
+
+#[test]
+fn level_34_arms_the_magic_taco() {
+    // ref: 1315-1318
+    let mut s = into_playing(1);
+    let mut player = veteran_profile(34);
+    player.finished_adventure = 0;
+    s.player = Some(player);
+    s.update_profile_for_finishing_level(34);
+    let player = s.player.as_ref().unwrap();
+    assert_eq!(player.level, 35);
+    assert_eq!(player.needs_magic_taco_reward, 1);
+}
+
+#[test]
+fn the_flag_levels_show_their_note() {
+    // ref: 1423-1426 -- 9/19/29/39/49 always raise AWARD_FORLEVEL, even on a
+    // replay (where the plain levels skip straight to the next board)
+    let mut s = into_playing(1);
+    s.player = Some(veteran_profile(9));
+    retarget_level(&mut s, 9);
+    let mut events = Vec::new();
+    s.finish_level(&mut events);
+    assert_eq!(s.scene, Scene::Award);
+    assert_eq!(
+        s.award.as_ref().map(|a| a.award_type),
+        Some(pvz_core::enums::AwardType::AwardForlevel)
+    );
+}
+
+#[test]
+fn a_replayed_ordinary_level_skips_straight_to_the_next_board() {
+    // ref: 1431-1434 -- no award on a replay, PreNewGame instead
+    let mut s = into_playing(1);
+    s.player = Some(veteran_profile(12));
+    retarget_level(&mut s, 12);
+    let mut events = Vec::new();
+    s.finish_level(&mut events);
+    assert_eq!(s.scene, Scene::LevelIntro);
+    assert_eq!(s.board.as_ref().map(|b| b.base.level), Some(13));
+}
+
+// =====================================================================
+// The board's click routing (M7-45)
+// =====================================================================
+
+#[test]
+fn a_seed_packet_is_picked_up_at_its_canvas_position() {
+    // The seed bank draws at its own board coordinates (SeedPacket.cpp:929-993
+    // draws mSeedBank/mSeedPackets with no board offset), so a click at the
+    // packet's canvas rect must pick it up. The shell used to shift the
+    // pointer by +BOARD_OFFSET, which put every click 220 px to the right of
+    // what the player saw.
+    let mut s = into_playing(1);
+    let board = s.board.as_mut().unwrap();
+    let packet = board.seed_packets[0].clone();
+    let x = packet.x + board.seed_bank.x + packet.offset_x + 20;
+    let y = packet.y + board.seed_bank.y + 30;
+    let outcome = pvz_core::gameplay::board_mouse_down(board, x, y);
+    assert_eq!(
+        outcome,
+        pvz_core::gameplay::ClickOutcome::PickedUp { packet: 0 },
+        "the packet under the pointer is picked up"
+    );
+    assert!(board.cursor_plant.is_some());
+}
+
+#[test]
+fn a_picked_up_packet_plants_on_the_square_under_the_pointer() {
+    // ref: Board::MouseDownWithPlant (3585-3864) -- the second click pays for
+    // the seed and puts the plant down
+    let mut s = into_playing(1);
+    let board = s.board.as_mut().unwrap();
+    let packet = board.seed_packets[0].clone();
+    let sun_before = board.base.sun_money;
+    let cost = board.current_plant_cost(packet.packet_type, packet.imitater_type);
+    pvz_core::gameplay::board_mouse_down(
+        board,
+        packet.x + board.seed_bank.x + 20,
+        packet.y + board.seed_bank.y + 30,
+    );
+    let x = board.grid_to_pixel_x(0) + 40;
+    let y = board.grid_to_pixel_y(0, 2) + 40;
+    let outcome = pvz_core::gameplay::board_mouse_down(board, x, y);
+    assert_eq!(
+        outcome,
+        pvz_core::gameplay::ClickOutcome::Planted { col: 0, row: 2 }
+    );
+    assert_eq!(board.plants.size(), 1);
+    assert_eq!(board.base.sun_money, sun_before - cost);
+    assert!(board.cursor_plant.is_none(), "the cursor is empty again");
+}
+
+#[test]
+fn a_collected_sun_is_banked() {
+    // ref: Coin::UpdateCollected + ScoreCoin (Coin.cpp:720-723, 433-441) --
+    // a sun that reaches the counter raises the meter. Without this nothing
+    // could ever be planted.
+    let mut s = into_playing(6);
+    // drop a sun right above the counter and collect it
+    let board = s.board.as_mut().unwrap();
+    let id = board
+        .add_coin_at(
+            300,
+            100,
+            pvz_core::enums::CoinType::CoinSun,
+            pvz_core::enums::CoinMotion::CoinMotionCoin,
+        )
+        .expect("a sun");
+    let sun_before = board.base.sun_money;
+    board
+        .coins
+        .get_at_mut(id.index())
+        .unwrap()
+        .is_being_collected = true;
+    let mut ticks = 0;
+    while board.base.sun_money == sun_before && ticks < 600 {
+        board.update(true);
+        ticks += 1;
+    }
+    assert!(
+        board.base.sun_money > sun_before,
+        "the sun banked after {ticks} ticks"
+    );
 }

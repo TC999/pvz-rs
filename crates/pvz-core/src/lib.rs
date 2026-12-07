@@ -15,6 +15,7 @@ pub mod enums;
 pub mod gameplay;
 pub mod grid_item;
 pub mod lawn_mower;
+pub mod level_end;
 pub mod level_init;
 pub mod plant;
 pub mod plant_table;

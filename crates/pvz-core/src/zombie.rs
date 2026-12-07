@@ -136,6 +136,10 @@ pub struct Zombie {
     /// ref: mZombieAge -- ticks since the zombie spawned (eating cadence,
     /// limp speed and the chill half-speed all read it)
     pub zombie_age: i32,
+    /// ref: mDroppedLoot -- the award/loot has already been handed out, so
+    /// neither DropLoot nor TrySpawnLevelAward may fire again for this zombie
+    /// (Zombie.cpp:7139, 7289).
+    pub dropped_loot: bool,
     /// ref: mAnimTicksPerFrame (12 for a slow zombie, 15 for a fast one)
     pub anim_ticks_per_frame: i32,
 }
@@ -584,6 +588,7 @@ mod tests {
             from_wave: 0,
             zombie_age: 0,
             anim_ticks_per_frame: 12,
+            dropped_loot: false,
         }
     }
 

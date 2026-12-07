@@ -349,6 +349,7 @@ mod tests {
             from_wave: 0,
             zombie_age: 0,
             anim_ticks_per_frame: 12,
+            dropped_loot: false,
         }
     }
 

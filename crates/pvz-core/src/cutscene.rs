@@ -112,6 +112,12 @@ pub struct IntroFacts<'a> {
     pub tree_food_owned: bool,
 }
 
+/// ref: TimeLawnMowerDuration (CutScene.cpp:96) -- how long one mower takes to
+/// roll onto the lawn.
+pub const TIME_LAWN_MOWER_DURATION: i32 = 250;
+/// ref: TimeLawnMowerStart[6] (CutScene.cpp:97) -- the per-row start times.
+pub const TIME_LAWN_MOWER_START: [i32; 6] = [6300, 6250, 6200, 6150, 6100, 6050];
+
 /// ref: IsNonScrollingCutscene (628-642)
 pub fn is_non_scrolling_cutscene(board: &Board) -> bool {
     matches!(
@@ -517,6 +523,28 @@ impl Cutscene {
         if self.cutscene_time >= time_start {
             events.push(CutsceneEvent::StartPlaying);
         }
+    }
+
+    /// ref: the lawn-mower roll-in of `AnimateBoard` (1249-1265).
+    ///
+    /// Each row's mower becomes visible and slides from -80 to -21 once the
+    /// cut scene reaches its start time. The port must run this: a mower left
+    /// parked at its initial -160 never overlaps a zombie, because the zombie
+    /// reaches the house edge (BOARD_EDGE = -100) first and loses the level.
+    /// Returns `(row, pos_x)` for every mower that has started rolling.
+    pub fn lawn_mower_roll_in(&self) -> Vec<(i32, f32)> {
+        let mut rows = Vec::new();
+        for (row, start) in TIME_LAWN_MOWER_START.iter().enumerate() {
+            let start = *start
+                + self.durations.sod_time
+                + self.durations.grave_stone_time
+                + self.durations.crazy_dave_time;
+            if self.cutscene_time > start {
+                let pos_x = self.calc_position(start, start + TIME_LAWN_MOWER_DURATION, -80, -21);
+                rows.push((row as i32, pos_x as f32));
+            }
+        }
+        rows
     }
 
     /// ref: 874-877 -- the initial board pan when scrolled left at start

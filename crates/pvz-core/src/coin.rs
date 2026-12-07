@@ -159,22 +159,29 @@ impl Coin {
         )
     }
 
-    /// ref: Coin::IsLevelAward — trophy/award types
+    /// ref: Coin::IsLevelAward (Coin.cpp:1459-1477) — the fifteen award types.
+    ///
+    /// `COIN_FINAL_SEED_PACKET` is the common one (every ordinary adventure
+    /// level hands it out); the milestone levels swap in the shovel, the
+    /// almanac, the car keys, the taco and the watering can.
     pub fn is_level_award(&self) -> bool {
         matches!(
             self.coin_type,
-            CoinType::CoinTrophy
+            CoinType::CoinFinalSeedPacket
+                | CoinType::CoinTrophy
                 | CoinType::CoinAwardSilverSunflower
                 | CoinType::CoinAwardGoldSunflower
-                | CoinType::CoinAwardMoneyBag
-                | CoinType::CoinAwardBagDiamond
-                | CoinType::CoinAwardPresent
                 | CoinType::CoinShovel
                 | CoinType::CoinCarkeys
                 | CoinType::CoinAlmanac
+                | CoinType::CoinVase
                 | CoinType::CoinWateringCan
                 | CoinType::CoinTaco
                 | CoinType::CoinNote
+                | CoinType::CoinAwardMoneyBag
+                | CoinType::CoinAwardBagDiamond
+                | CoinType::CoinAwardPresent
+                | CoinType::CoinAwardChocolate
         )
     }
 

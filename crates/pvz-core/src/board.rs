@@ -139,6 +139,12 @@ pub struct Board {
     /// !mPlayerInfo->mFinishedAdventure`. `IsFlagWave` (Board.cpp:527) reads
     /// it, so the wave logic needs it on the board.
     pub first_time_adventure: bool,
+    /// ref: `mApp->HasFinishedAdventure()` -- the award table and `CanDropLoot`
+    /// read it, and the board cannot ask the app from inside an entity update.
+    pub finished_adventure: bool,
+    /// ref: `mPlayerInfo->mPurchases[STORE_ITEM_PACKET_UPGRADE]` -- the loot
+    /// roll needs it to pick a diamond over a gold coin (Board.cpp:9123).
+    pub packet_upgrades: i32,
     /// ref: mCursorObject -- the type of the plant the cursor is carrying and
     /// the bank slot it came from (`mType`/`mSeedBankIndex`/`mImitaterType`).
     /// `None` means the cursor is empty (`CURSOR_TYPE_NORMAL`).
@@ -193,6 +199,8 @@ impl Board {
             seed_packets: [crate::seed_bank::SeedPacket::default();
                 crate::constants::SEEDBANK_MAX as usize],
             first_time_adventure: true,
+            finished_adventure: false,
+            packet_upgrades: 0,
             cursor_plant: None,
         }
     }

@@ -59,6 +59,7 @@ fn zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
         from_wave: 0,
         zombie_age: 0,
         anim_ticks_per_frame: 12,
+        dropped_loot: false,
     }
 }
 

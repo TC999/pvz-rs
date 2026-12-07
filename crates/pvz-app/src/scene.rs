@@ -38,6 +38,10 @@ pub enum Scene {
     SeedChoosing,
     /// gameplay (SCENE_PLAYING)
     Playing,
+    /// ref: SCENE_ZOMBIES_WON -- the lost-game cut scene (CutScene.cpp:1455-1522)
+    ZombiesWon,
+    /// ref: SCENE_AWARD -- the level-end award screen (LawnApp.cpp:469-477)
+    Award,
     /// an overlay is up: store/almanac/zen/options return here on close
     Overlay(OverlayKind),
 }
@@ -78,6 +82,10 @@ pub enum SceneExit {
     SeedsChosen,
     /// an overlay closed and control returns to the opener
     OverlayClosed,
+    /// the lost-game cut scene reached its end (CutScene.cpp:1504-1521)
+    ZombiesWonDone,
+    /// the award screen's start button was pressed (AwardScreen.cpp:474-573)
+    AwardDone,
 }
 
 // =====================================================================
@@ -142,6 +150,15 @@ pub struct AppSession {
 
     /// the zombatar editor (built when the wood-sign door opens)
     pub zombatar: Option<pvz_ui::zombatar_screen::ZombatarScreen>,
+    /// ref: mApp->mBoardResult -- how the running board ended. The C++ keeps it
+    /// on the app because the award screen, the continue dialog and the save
+    /// cleanup all read it after the board is gone.
+    pub board_result: pvz_core::enums::BoardResult,
+    /// ref: the zombies-won cut scene's clock (CutScene::mCutsceneTime)
+    pub zombies_won_time: i32,
+    /// ref: mApp->mLastLevelStats -- which zombies died this level, for the
+    /// award screen's level note. `None` when no level has finished yet.
+    pub last_level_award: Option<pvz_core::enums::AwardType>,
     /// ref: mCrazyDaveState and friends (LawnApp.cpp:2452-2940)
     pub crazy_dave: pvz_ui::crazy_dave::CrazyDave,
     /// ref: the Dave reanimation's mLoopCount, fed by the app layer
@@ -206,6 +223,12 @@ pub enum DialogIntent {
     },
     /// dismiss the box only
     Dismiss,
+    /// ref: GameOverDialog::ButtonDepress ID_FOOTER (LawnDialog.cpp:512-516) --
+    /// `EndLevel`: the same level starts again
+    TryAgain,
+    /// ref: the game-over box's main-menu plate (491-511) -- back to the
+    /// selector with no board
+    GameOverToMenu,
 }
 
 impl AppSession {
@@ -250,6 +273,9 @@ impl AppSession {
             pointer: (0, 0),
             mouse_down: false,
             zombatar: None,
+            board_result: pvz_core::enums::BoardResult::BoardresultNone,
+            zombies_won_time: 0,
+            last_level_award: None,
             crazy_dave: pvz_ui::crazy_dave::CrazyDave::default(),
             dave_loop_count: 0,
             challenge: None,
@@ -394,6 +420,10 @@ impl AppSession {
             .as_ref()
             .map(|p| p.finished_adventure == 0)
             .unwrap_or(true);
+        // ref: the two profile facts the loot roll reads (Board.cpp:9123,
+        // 9156) ride on the board so an entity update never needs the app
+        board.finished_adventure = !first_time;
+        board.packet_upgrades = self.packet_upgrades();
         let seeds_available = self
             .player
             .as_ref()
@@ -468,6 +498,217 @@ impl AppSession {
     pub fn start_playing(&mut self) {
         self.scene = Scene::Playing;
         self.scene_age = 0;
+    }
+
+    /// Whether the profile has already beaten the adventure.
+    /// // ref: LawnApp::HasFinishedAdventure -- mPlayerInfo->mFinishedAdventure > 0
+    pub fn has_finished_adventure(&self) -> bool {
+        self.player
+            .as_ref()
+            .map(|p| p.finished_adventure > 0)
+            .unwrap_or(false)
+    }
+
+    /// ref: mPlayerInfo->mPurchases[STORE_ITEM_PACKET_UPGRADE]
+    pub fn packet_upgrades(&self) -> i32 {
+        self.player
+            .as_ref()
+            .map(|p| {
+                p.purchases[pvz_core::enums::StoreItem::StoreItemPacketUpgrade as usize] as i32
+            })
+            .unwrap_or(0)
+    }
+
+    /// ref: LawnApp::CheckForGameEnd (1396-1496) -- the board latched
+    /// mLevelComplete, so the profile is updated and the next screen picked.
+    ///
+    /// The C++ runs this once per frame from UpdateFrames and returns
+    /// immediately unless mBoard->mLevelComplete; the port calls it from the
+    /// tick that set the flag.
+    pub fn finish_level(&mut self, events: &mut Vec<SceneEvent>) {
+        let level = self
+            .board
+            .as_ref()
+            .map(|b| b.base.level)
+            .unwrap_or(self.level);
+        // ref: 1401 -- UpdatePlayerProfileForFinishingLevel first
+        self.update_profile_for_finishing_level(level);
+
+        // ref: 1403-1435 -- the adventure arm
+        if self.game_mode == GameMode::GamemodeAdventure {
+            // ref: 1406 -- KillBoard
+            self.board = None;
+            self.cutscene = None;
+            let first_time = !self.has_finished_adventure();
+            let award = if first_time && level < 50 {
+                // ref: 1408-1411
+                Some(pvz_core::enums::AwardType::AwardForlevel)
+            } else if level == pvz_core::constants::FINAL_LEVEL {
+                // ref: 1412-1422 -- the final level's two notes
+                if self
+                    .player
+                    .as_ref()
+                    .map(|p| p.finished_adventure == 1)
+                    .unwrap_or(false)
+                {
+                    Some(pvz_core::enums::AwardType::AwardForlevel)
+                } else {
+                    Some(pvz_core::enums::AwardType::AwardCreditsZombienote)
+                }
+            } else if matches!(level, 9 | 19 | 29 | 39 | 49) {
+                // ref: 1423-1426
+                Some(pvz_core::enums::AwardType::AwardForlevel)
+            } else if self.has_unshown_achievements() {
+                // ref: 1427-1430
+                Some(pvz_core::enums::AwardType::AwardAchievementonly)
+            } else {
+                None
+            };
+            match award {
+                Some(award) => {
+                    events.push(SceneEvent::LeaveBoard);
+                    self.show_award_screen(award, events);
+                }
+                // ref: 1431-1434 -- PreNewGame: the next level starts at once
+                None => {
+                    events.push(SceneEvent::LeaveBoard);
+                    self.level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
+                    self.pre_new_game();
+                }
+            }
+            return;
+        }
+
+        // ref: 1479-1495 -- every other mode returns to its challenge page;
+        // the challenge screen is M6, so the port goes back to the selector.
+        events.push(SceneEvent::LeaveBoard);
+        self.board = None;
+        self.cutscene = None;
+        self.close_overlay();
+    }
+
+    /// ref: LawnApp::UpdatePlayerProfileForFinishingLevel (1294-1394).
+    ///
+    /// Returns whether a new challenge was unlocked (the C++ uses it to decide
+    /// between the award screen and the challenge list).
+    pub fn update_profile_for_finishing_level(&mut self, level: i32) -> bool {
+        let mut unlocked = false;
+        if self.game_mode == GameMode::GamemodeAdventure {
+            if let Some(player) = self.player.as_mut() {
+                // ref: 1300-1309 -- the final level rolls the adventure over
+                if level == pvz_core::constants::FINAL_LEVEL {
+                    player.set_level(1);
+                    player.finished_adventure = player.finished_adventure.saturating_add(1);
+                    if player.finished_adventure == 1 {
+                        player.needs_message_on_game_selector = 1;
+                    }
+                    // ref: 1308 -- ReportAchievement(HomeSecurity)
+                    let id = pvz_ui::achievements::achievement_id::HOME_SECURITY;
+                    pvz_ui::achievements::give_achievement(&mut player.earned_achievements, id);
+                } else {
+                    // ref: 1311-1313
+                    player.set_level(level + 1);
+                }
+                // ref: 1315-1318 -- the magic taco reward after 3-4
+                if player.finished_adventure == 0 && level == 34 {
+                    player.needs_magic_taco_reward = 1;
+                }
+            }
+        } else {
+            // ref: 1320-1376 -- the challenge records. The trophy table is not
+            // modelled yet, so only the record counter moves.
+            let index = self.game_mode as i32
+                - pvz_core::enums::GameMode::GamemodeSurvivalNormalStage1 as i32;
+            if (0..pvz_core::save::player::CHALLENGE_RECORD_COUNT as i32).contains(&index) {
+                if let Some(player) = self.player.as_mut() {
+                    player.challenge_records[index as usize] =
+                        player.challenge_records[index as usize].wrapping_add(1);
+                }
+            }
+            unlocked = true;
+        }
+        // ref: 1391 -- WriteCurrentUserConfig
+        self.persist_player();
+        unlocked
+    }
+
+    /// ref: HasUnshownAchievements (LawnApp.cpp:83) -- an earned achievement
+    /// the award screen has not reeled yet.
+    pub fn has_unshown_achievements(&self) -> bool {
+        self.player
+            .as_ref()
+            .map(|p| {
+                pvz_ui::achievements::has_unshown(&p.earned_achievements, &p.shown_achievements)
+            })
+            .unwrap_or(false)
+    }
+
+    /// ref: LawnApp::ShowAwardScreen (469-477) -- the level note.
+    pub fn show_award_screen(
+        &mut self,
+        award: pvz_core::enums::AwardType,
+        events: &mut Vec<SceneEvent>,
+    ) {
+        let level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
+        let finished = self.has_finished_adventure();
+        // ref: 58-69 -- the reel marks every earned achievement as shown, so it
+        // only plays once
+        if let Some(player) = self.player.as_mut() {
+            let _ = pvz_ui::achievements::build_reel(
+                &player.earned_achievements,
+                &mut player.shown_achievements,
+            );
+        }
+        self.award = Some(pvz_ui::award::AwardScreen::new(award, level, finished));
+        self.last_level_award = Some(award);
+        self.scene = Scene::Award;
+        self.scene_age = 0;
+        self.board_result = pvz_core::enums::BoardResult::BoardresultWon;
+        events.push(SceneEvent::ShowAward);
+    }
+
+    /// ref: AwardScreen::StartButtonPressed (474-573) -- the note's start
+    /// button. The store/almanac interludes the C++ runs at levels 15/25/35/42
+    /// are M6; the port goes straight to the next level.
+    pub fn leave_award_screen(&mut self, events: &mut Vec<SceneEvent>) {
+        self.award = None;
+        self.mouse_down = false;
+        let level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
+        // ref: 504-518 -- a rolled-over adventure replays from level 1
+        if level == 1 && self.has_finished_adventure() {
+            self.level = 1;
+            self.close_overlay();
+            return;
+        }
+        // ref: 569-570 -- KillAwardScreen + PreNewGame(GAMEMODE_ADVENTURE)
+        self.game_mode = GameMode::GamemodeAdventure;
+        self.level = level;
+        self.pre_new_game();
+        let _ = events;
+    }
+
+    /// ref: Board::ZombiesWon (5049-5115) + GameOverDialog -- the plain
+    /// game-over box the lost cut scene ends on.
+    pub fn open_game_over_dialog(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            GAME_OVER_DIALOG_ID,
+            "[GAME_OVER]",
+            "",
+            "[TRY_AGAIN]",
+            pvz_ui::dialog::ButtonMode::Footer,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            // ref: Dialog::ID_FOOTER (LawnDialog.cpp:512-516) -- EndLevel
+            on_yes: DialogIntent::TryAgain,
+            // ref: the main-menu plate (LawnDialog.cpp:491-511)
+            on_no: DialogIntent::GameOverToMenu,
+            store_step: None,
+        });
     }
 }
 
@@ -556,6 +797,23 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             let in_shovel = false; // the shovel tutorial is M6
             let upsell = false;
             cutscene.update(board, finished, in_shovel, upsell, &mut Vec::new());
+            // ref: CutScene::AnimateBoard (1249-1265) -- the mowers roll onto
+            // the lawn during the intro. Without this they stay parked at
+            // -160, where a zombie walking to BOARD_EDGE (-100) is never
+            // overlapped by the mower and the level is simply lost.
+            let roll_in = cutscene.lawn_mower_roll_in();
+            if let Some(board) = session.board.as_mut() {
+                for (row, pos_x) in roll_in {
+                    for index in 0..board.lawn_mowers.max_used_count() {
+                        if let Some(mower) = board.lawn_mowers.get_at_mut(index) {
+                            if mower.row == row {
+                                mower.visible = true;
+                                mower.pos_x = pos_x;
+                            }
+                        }
+                    }
+                }
+            }
             if cutscene.seed_choosing {
                 if session.scene != Scene::SeedChoosing {
                     pending_chooser = true;
@@ -624,6 +882,100 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 // ref: UpdateProgressMeter (5690)
                 pvz_core::gameplay::update_progress_meter(board);
             }
+
+            // ref: Board::Update (5783-5788) -- the entity and timer step, then
+            // the level-end sequence that latches mLevelComplete
+            let finished = session.has_finished_adventure();
+            let packet_upgrades = session.packet_upgrades();
+            let mut level_complete = false;
+            if let Some(board) = session.board.as_mut() {
+                // ref: 4646-4649 -- CheckForBoardEdge runs inside every live
+                // zombie's UpdatePlaying; the port runs it after the array walk
+                // so a zombie that reaches the house loses the level
+                let zombie_count = board.zombies.max_used_count();
+                let mut reached_house = None;
+                for index in 0..zombie_count {
+                    let alive = board
+                        .zombies
+                        .get_at(index)
+                        .map(|z| !z.dead)
+                        .unwrap_or(false);
+                    if !alive {
+                        continue;
+                    }
+                    if pvz_core::level_end::check_for_board_edge(board, index as usize) {
+                        reached_house = Some(index as usize);
+                        break;
+                    }
+                }
+                if let Some(index) = reached_house {
+                    // ref: Board::ZombiesWon (5049-5115) -- the plain game over
+                    session.board_result = pvz_core::enums::BoardResult::BoardresultLost;
+                    pvz_core::level_end::walk_into_house(board, index);
+                    session.scene = Scene::ZombiesWon;
+                    session.zombies_won_time = 0;
+                    events.push(SceneEvent::MusicChange("LOSE_MUSIC"));
+                } else {
+                    // ref: UpdateLevelEndSequence (1677-1772)
+                    for event in pvz_core::level_end::update_level_end_sequence(board, finished) {
+                        match event {
+                            pvz_core::level_end::LevelEndEvent::LevelComplete => {
+                                level_complete = true
+                            }
+                            pvz_core::level_end::LevelEndEvent::LightFill => {
+                                events.push(SceneEvent::Sound("SOUND_LIGHTFILL"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::MowerScore => {
+                                events.push(SceneEvent::Sound("SOUND_POINTS"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::WinMusic => {
+                                events.push(SceneEvent::MusicChange("WIN_MUSIC"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::FinalFanfare => {
+                                events.push(SceneEvent::Sound("FOLEY_FINAL_FANFARE"))
+                            }
+                        }
+                    }
+                }
+                let _ = packet_upgrades;
+            }
+
+            // ref: LawnApp::CheckForGameEnd (1396-1496) -- the board latched
+            // mLevelComplete, so the level really is over
+            if level_complete {
+                session.finish_level(events);
+            }
+        }
+        Scene::ZombiesWon => {
+            // ref: CutScene::UpdateZombiesWon (1465-1522) -- the brain graphic,
+            // the pan and the game-over dialog, ten cut-scene ticks a frame
+            let survival = session
+                .board
+                .as_ref()
+                .map(|b| b.is_survival_mode())
+                .unwrap_or(false);
+            let mut won_events = Vec::new();
+            pvz_core::cutscene::update_zombies_won(
+                &mut session.zombies_won_time,
+                survival,
+                0,
+                &mut won_events,
+            );
+            if won_events
+                .iter()
+                .any(|e| matches!(e, pvz_core::cutscene::ZombiesWonEvent::GameOver(_)))
+            {
+                session.open_game_over_dialog();
+            }
+        }
+        Scene::Award => {
+            // ref: AwardScreen::Update (425-450)
+            let pointer = session.pointer;
+            let down = session.mouse_down;
+            let dialog_open = session.dialog.is_some();
+            if let Some(screen) = session.award.as_mut() {
+                screen.update(pointer, down, dialog_open);
+            }
         }
         Scene::Overlay(kind) => {
             // ref: `AchievementsWidget::Update` (82-106) -- the scroll decays by
@@ -686,6 +1038,19 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
             session.scene_age = 0;
             session.sync_selector();
         }
+        SceneExit::ZombiesWonDone => {
+            // ref: GameOverDialog::ButtonDepress (LawnDialog.cpp:489-517) --
+            // the main-menu button kills the board and shows the selector
+            session.board = None;
+            session.cutscene = None;
+            session.board_result = pvz_core::enums::BoardResult::BoardresultQuit;
+            session.scene = Scene::Selector;
+            session.scene_age = 0;
+            session.sync_selector();
+        }
+        SceneExit::AwardDone => {
+            session.leave_award_screen(events);
+        }
     }
     let _ = events;
 }
@@ -699,6 +1064,12 @@ pub enum SceneEvent {
     MusicChange(&'static str),
     /// ref: mApp->WriteCurrentUserConfig()
     PersistProfile,
+    /// a one-shot sound the level end / win fanfare plays
+    Sound(&'static str),
+    /// ref: CheckForGameEnd's ShowAwardScreen -- the level note is up
+    ShowAward,
+    /// ref: KillBoard + ShowGameSelector -- the level (and its board) are gone
+    LeaveBoard,
 }
 
 /// ref: ButtonDepress (GameSelector.cpp:1176-1258) -- the non-adventure
@@ -1155,6 +1526,22 @@ impl AppSession {
                 }
             }
             DialogIntent::DeleteZombatar => self.delete_current_zombatar(),
+            // ref: LawnApp::EndLevel (565-581) -- restart the same level
+            DialogIntent::TryAgain => {
+                self.board = None;
+                self.cutscene = None;
+                self.game_mode = GameMode::GamemodeAdventure;
+                self.level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
+                self.pre_new_game();
+            }
+            // ref: GameOverDialog's main-menu plate -- KillBoard + selector
+            DialogIntent::GameOverToMenu => {
+                self.board = None;
+                self.cutscene = None;
+                self.scene = Scene::Selector;
+                self.scene_age = 0;
+                self.sync_selector();
+            }
             DialogIntent::StoreAnswer { accepted } => {
                 // ref: StoreScreen.cpp:958-1036 -- the store owns the answer
                 if let Some(mut screen) = self.store.take() {
@@ -1302,8 +1689,10 @@ pub use pvz_ui::user_dialog::{CREATE_USER_DIALOG_ID, RENAME_USER_DIALOG_ID, USER
 pub const CONFIRM_DELETE_DIALOG_ID: i32 = 31;
 pub const CREATE_NAME_ERROR_DIALOG_ID: i32 = 33;
 pub const RENAME_NAME_ERROR_DIALOG_ID: i32 = 34;
-/// ref: ConstEnums.h -- DIALOG_ZOMBATAR_DELETE
-pub const ZOMBATAR_DELETE_DIALOG_ID: i32 = 62;
+/// ref: ConstEnums.h:322 -- DIALOG_ZOMBATAR_DELETE
+pub const ZOMBATAR_DELETE_DIALOG_ID: i32 = 52;
+/// ref: ConstEnums.h:287 -- DIALOG_GAME_OVER
+pub const GAME_OVER_DIALOG_ID: i32 = 17;
 
 /// ref: LawnApp.cpp:876 -- `GetFormattedString("DELETE_USER_WARNING", ...)`
 pub const DELETE_USER_WARNING: &str = "[DELETE_USER_WARNING]";

@@ -95,6 +95,7 @@ impl Simulation {
                 from_wave: 0,
                 zombie_age: 0,
                 anim_ticks_per_frame: 12,
+                dropped_loot: false,
             };
             sim.zombies.push(z);
         }
@@ -259,6 +260,7 @@ impl MowerBoard for SimMowerBoard {
     ) -> Vec<crate::lawn_mower::ZombieRef> {
         Vec::new()
     }
+    fn mow_zombie_died(&mut self, _zombie_index: usize, _with_loot: bool) {}
 }
 
 impl ProjectileBoard for Simulation {

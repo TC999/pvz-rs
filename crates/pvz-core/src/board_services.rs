@@ -235,7 +235,14 @@ impl ProjectileBoard for Board {
                 flags.set(flag);
             }
         }
-        let _ = zombie.take_damage(impact.damage, flags);
+        let events = zombie.take_damage(impact.damage, flags);
+        // ref: TakeBodyDamage (Zombie.cpp:7962-7967) -- the body health hit
+        // zero, so the death anim runs and DropLoot follows on the same call.
+        // The board resolves it here because the award latch and the coin both
+        // live on the board.
+        if events.contains(&crate::zombie::ZombieDamageEvent::Died) {
+            Board::on_zombie_died(self, impact.zombie_index);
+        }
     }
 
     fn apply_butter(&mut self, zombie_index: usize) {
@@ -327,22 +334,51 @@ impl MowerBoard for Board {
         self.live_zombies()
             .into_iter()
             .filter(|(_, z)| z.row == row)
-            .map(|(_, z)| ZombieRef {
+            .map(|(index, z)| ZombieRef {
+                index,
                 zombie_type: z.zombie_type,
                 phase: z.zombie_phase,
                 has_head: z.has_head,
                 effected_by_damage: Board::zombie_effected_by_damage(z),
                 is_tangle_kelp_target: false,
-                rect: z.rect(),
+                // ref: LawnMower.cpp:223 -- the C++ compares
+                // `GetLawnMowerAttackRect()` against `GetZombieRect()`, i.e.
+                // the body rect (mZombieRect offset by the draw position),
+                // not the whole sprite box. Using `rect()` here made the
+                // zombie a 120x120 square that starts 36 px right of mX, so
+                // the mower at x = -21 never touched it.
+                rect: z.body_rect(),
             })
-            .filter(|z| {
-                Rect::overlap(&z.rect, attack_rect) > 0
-                    && Rect::overlap(
-                        &Rect::new(z.rect.x, z.rect.y, z.rect.width, 1),
-                        &Rect::new(attack_rect.x, attack_rect.y, attack_rect.width, 1),
-                    ) > 0
-            })
+            // ref: LawnMower.cpp:217-233 -- the C++ asks only for the row and
+            // a plain rect overlap; the extra 1-pixel row test the port used
+            // to run compared the zombie's baseline against the mower's
+            // (pos_y + 23) and never overlapped, so no mower ever fired
+            .filter(|z| Rect::overlap(&z.rect, attack_rect) > 0)
             .collect()
+    }
+
+    fn mow_zombie_died(&mut self, zombie_index: usize, with_loot: bool) {
+        // ref: Zombie::MowDown (Zombie.cpp:8558-8645) -- the lawn mower's
+        // branch drops the loot after the mowered animation; the pool
+        // cleaner's DieWithLoot (LawnMower.cpp:169) drops it at once.
+        if with_loot {
+            Board::on_zombie_died(self, zombie_index);
+            if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+                slot.dead = true;
+            }
+            return;
+        }
+        if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+            if slot.dead || slot.zombie_phase == crate::enums::ZombiePhase::PhaseZombieMowered {
+                return;
+            }
+            slot.zombie_phase = crate::enums::ZombiePhase::PhaseZombieMowered;
+            slot.has_head = false;
+            slot.has_arm = false;
+            slot.has_object = false;
+        }
+        // ref: 8644 -- the loot lands with the mowered animation
+        Board::on_zombie_died(self, zombie_index);
     }
 }
 
@@ -394,9 +430,44 @@ impl GridItemBoard for Board {
 
     fn rake_damage_zombie(&mut self, zombie_index: usize, damage: i32) {
         // ref: aZombie->TakeDamage(1800, 0U)
-        if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
-            let _ = zombie.take_damage(damage, ZombieDamageFlags(0));
+        let died = if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
+            zombie
+                .take_damage(damage, ZombieDamageFlags(0))
+                .contains(&crate::zombie::ZombieDamageEvent::Died)
+        } else {
+            false
+        };
+        if died {
+            Board::on_zombie_died(self, zombie_index);
         }
+    }
+}
+
+/// ref: Zombie::TakeBodyDamage (Zombie.cpp:7962-7967) -- the body health hit
+/// zero, so PlayDeathAnim and DropLoot run.
+impl Board {
+    /// The death pipeline the damage sites share.
+    ///
+    /// ref: `TakeBodyDamage` (Zombie.cpp:7962-7967) runs `PlayDeathAnim` and
+    /// then `DropLoot`, and `PlayDeathAnim` sets `PHASE_ZOMBIE_DYING` (8963)
+    /// before the loot is resolved. That ordering matters:
+    /// `AreEnemyZombiesOnScreen` (Board.cpp:258-270) skips dying zombies, so
+    /// the zombie that just died must already be dying when the award check
+    /// runs, or it would block its own award.
+    pub fn on_zombie_died(&mut self, zombie_index: usize) {
+        if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+            if slot.zombie_phase != crate::enums::ZombiePhase::PhaseZombieMowered {
+                slot.zombie_phase = crate::enums::ZombiePhase::PhaseZombieDying;
+            }
+            slot.vel_x = 0.0;
+            slot.is_eating = false;
+        }
+        crate::level_end::drop_loot(
+            self,
+            zombie_index,
+            self.finished_adventure,
+            self.packet_upgrades,
+        );
     }
 }
 

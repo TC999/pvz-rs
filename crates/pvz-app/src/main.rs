@@ -510,6 +510,32 @@ impl App {
             pvz_app::scene::Scene::Overlay(_) => {
                 self.overlay_key(key);
             }
+            // ref: AwardScreen::KeyDown (452-472) -- the level note answers the
+            // same three keys as the help note
+            pvz_app::scene::Scene::Award => {
+                let award_key = match key {
+                    Key::Named(NamedKey::Space) => Some(pvz_ui::award::AwardKey::Space),
+                    Key::Named(NamedKey::Enter) => Some(pvz_ui::award::AwardKey::Enter),
+                    Key::Named(NamedKey::Escape) => Some(pvz_ui::award::AwardKey::Escape),
+                    _ => None,
+                };
+                if let Some(award_key) = award_key {
+                    let action = self
+                        .scene
+                        .award
+                        .as_ref()
+                        .map(|screen| screen.key_down(award_key))
+                        .unwrap_or(pvz_ui::award::AwardAction::Start);
+                    self.finish_level_award(action);
+                }
+            }
+            // ref: CutScene::ZombieWonClick (1530-1536) -- a click (or ESC with
+            // the cheat keys on) ends the lost cut scene early
+            pvz_app::scene::Scene::ZombiesWon => {
+                if matches!(key, Key::Named(NamedKey::Escape)) {
+                    self.scene.open_game_over_dialog();
+                }
+            }
             _ => {}
         }
     }
@@ -922,6 +948,36 @@ impl App {
         }
     }
 
+    /// Apply what a press/release on the *level* award screen asked for.
+    ///
+    /// // ref: `AwardScreen::MouseUp` (583-597) and `StartButtonPressed`
+    /// (474-573). The help note and the level note share the widget, but the
+    /// level note's start button advances the adventure instead of going back
+    /// to the selector.
+    fn finish_level_award(&mut self, action: pvz_ui::award::AwardAction) {
+        use pvz_ui::award::AwardAction;
+        match action {
+            AwardAction::None => {}
+            // ref: 504-570 -- the start button: the next level
+            AwardAction::Start | AwardAction::Continue => {
+                pvz_app::scene::apply_exit(
+                    &mut self.scene,
+                    pvz_app::scene::SceneExit::AwardDone,
+                    &mut Vec::new(),
+                );
+            }
+            // ref: 591-595 -- the main-menu plate
+            AwardAction::Menu => {
+                self.scene.award = None;
+                self.scene.mouse_down = false;
+                self.scene.close_overlay();
+            }
+        }
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor(winit::window::CursorIcon::Default);
+        }
+    }
+
     /// A release on the options panel: the two sliders, the two checkboxes and
     /// the back-to-game button.
     ///
@@ -1041,8 +1097,9 @@ impl App {
                 }
             }
             // ref: `AwardScreen::Update` (444-447) -- the buttons refresh their
-            // hover state and the cursor turns into a hand over any live one
-            Scene::Overlay(OverlayKind::Help) => {
+            // hover state and the cursor turns into a hand over any live one.
+            // The level note and the help note are the same widget.
+            Scene::Award | Scene::Overlay(OverlayKind::Help) => {
                 let down = self.scene.mouse_down;
                 let dialog_open = self.scene.dialog.is_some();
                 let mut hand = false;
@@ -1064,15 +1121,20 @@ impl App {
 
     /// A press while the board is playing.
     ///
-    /// // ref: Board::MouseDown (4363-4460) -- the board's own hit tests. The
-    /// pointer arrives in canvas pixels; the board draws itself offset by
-    /// `BOARD_OFFSET`, so the x is shifted back into board space first.
+    /// // ref: Board::MouseDown (4363-4460) -- the board's own hit tests.
+    ///
+    /// The pointer is already in board space: only the *backdrop* is drawn at
+    /// `-BOARD_OFFSET` (the background art carries 220 px of house to the left
+    /// of the lawn), while the entities, the seed bank and the coins all use
+    /// their board coordinates as canvas coordinates (see
+    /// `draw_board_entities`). Shifting the x by `+BOARD_OFFSET` here made
+    /// every click land 220 px to the right, so no seed packet could ever be
+    /// picked up and nothing could be planted.
     fn board_press(&mut self, mx: i32, my: i32) {
         let Some(board) = self.scene.board.as_mut() else {
             return;
         };
-        let board_x = mx + pvz_app::render::BOARD_OFFSET;
-        let outcome = pvz_core::gameplay::board_mouse_down(board, board_x, my);
+        let outcome = pvz_core::gameplay::board_mouse_down(board, mx, my);
         if outcome != pvz_core::gameplay::ClickOutcome::Nothing {
             tracing::debug!(?outcome, "board click");
         }
@@ -1497,6 +1559,26 @@ impl ApplicationHandler for App {
                         // plantings while the level runs.
                         self.board_press(mx, my);
                     }
+                    // ref: AwardScreen::MouseDown (575-581) -- only the tap
+                    // sound; the action lands on the release
+                    pvz_app::scene::Scene::Award => {
+                        self.scene.mouse_down = true;
+                        self.scene.pointer = (mx, my);
+                        if let Some(screen) = self.scene.award.as_mut() {
+                            screen.update((mx, my), true, self.scene.dialog.is_some());
+                        }
+                    }
+                    // ref: CutScene::ZombieWonClick (1530-1536) -- a click once
+                    // the cut scene is over (or at any time with the cheat
+                    // keys) opens the game-over box
+                    pvz_app::scene::Scene::ZombiesWon => {
+                        if pvz_core::cutscene::zombie_won_click(
+                            self.scene.zombies_won_time,
+                            self.scene.cheat_keys,
+                        ) {
+                            self.scene.open_game_over_dialog();
+                        }
+                    }
                     pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge) => {
                         self.challenge_press(mx, my);
                     }
@@ -1559,6 +1641,16 @@ impl ApplicationHandler for App {
                     == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge)
                 {
                     self.challenge_release(mx, my);
+                    return;
+                }
+                if self.scene.scene == pvz_app::scene::Scene::Award {
+                    let action = self
+                        .scene
+                        .award
+                        .as_ref()
+                        .map(|screen| screen.mouse_up(mx, my))
+                        .unwrap_or(pvz_ui::award::AwardAction::None);
+                    self.finish_level_award(action);
                     return;
                 }
                 if matches!(self.scene.scene, pvz_app::scene::Scene::Overlay(_)) {
@@ -1799,6 +1891,18 @@ fn clear_color_for(scene: pvz_app::scene::Scene) -> wgpu::Color {
             r: 0.45,
             g: 0.70,
             b: 0.30,
+            a: 1.0,
+        },
+        pvz_app::scene::Scene::ZombiesWon => wgpu::Color {
+            r: 0.30,
+            g: 0.35,
+            b: 0.20,
+            a: 1.0,
+        },
+        pvz_app::scene::Scene::Award => wgpu::Color {
+            r: 0.85,
+            g: 0.85,
+            b: 0.80,
             a: 1.0,
         },
         pvz_app::scene::Scene::Overlay(_) => wgpu::Color {

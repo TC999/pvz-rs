@@ -167,6 +167,30 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
             ]);
         }
+        // ref: the lost-game cut scene keeps the board backdrop and the
+        // zombies-won door mask (Board.cpp:6262-6274)
+        Scene::ZombiesWon => {
+            ids.extend([
+                "IMAGE_BACKGROUND1",
+                "IMAGE_BACKGROUND2",
+                "IMAGE_BACKGROUND3",
+                "IMAGE_BACKGROUND4",
+                "IMAGE_BACKGROUND5",
+                "IMAGE_BACKGROUND1UNSODDED",
+                "IMAGE_SOD1ROW",
+                "IMAGE_SOD3ROW",
+                "IMAGE_ZOMBIES_WON_BRAIN",
+                "IMAGE_ZOMBIES_WON_DOOR",
+            ]);
+        }
+        // ref: the award screen's delay-loaded group (AwardScreen.cpp:88-110)
+        Scene::Award => {
+            ids.extend(pvz_ui::award::scene_images(
+                pvz_core::enums::AwardType::AwardForlevel,
+                1,
+                false,
+            ));
+        }
         Scene::Overlay(_) => {}
     }
     ids
@@ -498,6 +522,13 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         Scene::Overlay(OverlayKind::Challenge) => {
             draw_challenge_over(session, store, &mut list, canvas);
         }
+        // ref: SCENE_ZOMBIES_WON -- the board keeps painting while the brain
+        // graphic plays over it (Board::Draw 6262-6274)
+        Scene::ZombiesWon => {
+            draw_board(session, store, &mut list, canvas, background);
+        }
+        // ref: AwardScreen::Draw (290-423)
+        Scene::Award => draw_award_over(session, store, &mut list, canvas),
     }
     // the modal message box paints over everything the scene drew
     if let Some(modal) = session.dialog.as_ref() {
@@ -1415,14 +1446,17 @@ fn draw_board_entities(
         return;
     };
     let facts = pvz_ui::entity_draw::RenderFacts {
-        playing: session.scene == Scene::Playing,
+        // ref: `mGameScene == SCENE_PLAYING || SCENE_ZOMBIES_WON`
+        playing: matches!(session.scene, Scene::Playing | Scene::ZombiesWon),
         after_seed_chooser: session.chooser.is_some(),
         click_to_continue: false,
         time_stopped: false,
         has_fog: board.stage_has_fog(),
         has_storm: board.is_stormy_night_level()
             || board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeRainingSeeds,
-        zombies_won: false,
+        // ref: 6262-6274 -- the door mask only paints while a zombie is
+        // walking into the house
+        zombies_won: session.scene == Scene::ZombiesWon,
         has_roof: board.stage.has_roof(),
     };
     let items = pvz_ui::entity_draw::collect_render_items(board, &facts);
@@ -1718,14 +1752,17 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
         return;
     };
     let facts = pvz_ui::entity_draw::RenderFacts {
-        playing: session.scene == Scene::Playing,
+        // ref: `mGameScene == SCENE_PLAYING || SCENE_ZOMBIES_WON`
+        playing: matches!(session.scene, Scene::Playing | Scene::ZombiesWon),
         after_seed_chooser: session.chooser.is_some(),
         click_to_continue: false,
         time_stopped: false,
         has_fog: board.stage_has_fog(),
         has_storm: board.is_stormy_night_level()
             || board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeRainingSeeds,
-        zombies_won: false,
+        // ref: 6262-6274 -- the door mask only paints while a zombie is
+        // walking into the house
+        zombies_won: session.scene == Scene::ZombiesWon,
         has_roof: board.stage.has_roof(),
     };
     let items = pvz_ui::entity_draw::collect_render_items(board, &facts);

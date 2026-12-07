@@ -27,12 +27,20 @@ pub trait MowerBoard {
     /// Zombies of this row overlapping the mower get mowed (callback style).
     /// Returns the ids/rects handled by the board layer.
     fn collect_mowable_zombies(&mut self, row: i32, attack_rect: &Rect) -> Vec<ZombieRef>;
+    /// ref: `MowZombie` (LawnMower.cpp:143-176) -- the zombie under the blade.
+    ///
+    /// `with_loot` is the pool cleaner's branch: it calls `DieWithLoot`
+    /// (169), while the lawn mower runs `MowDown`, which drops the loot only
+    /// after the mowered animation has played (Zombie.cpp:8644).
+    fn mow_zombie_died(&mut self, zombie_index: usize, with_loot: bool);
 }
 
 /// Minimal zombie view the mower logic needs.
 /// ref: the field reads in Update (mDead/mZombieType/mRow/mZombiePhase/...)
 #[derive(Debug, Clone, Copy)]
 pub struct ZombieRef {
+    /// the zombie's DataArray slot -- the board resolves the damage through it
+    pub index: usize,
     pub zombie_type: ZombieType,
     pub phase: ZombiePhase,
     pub has_head: bool,
@@ -117,6 +125,26 @@ impl LawnMower {
         self.mower_state = LawnMowerState::MowerTriggered;
     }
 
+    /// ref: MowZombie (LawnMower.cpp:143-176) -- one zombie under the blade.
+    ///
+    /// A ready mower starts rolling (25-tick chomp); a triggered one just
+    /// re-arms its chomp (50). The pool cleaner kills with loot instead of
+    /// mowing, which is the only branch that hands out money.
+    pub fn mow_zombie(&mut self, board: &mut dyn MowerBoard, zombie: &ZombieRef) {
+        if self.mower_state == LawnMowerState::MowerReady {
+            self.start_mower(board);
+            self.chomp_counter = 25;
+        } else if self.mower_state == LawnMowerState::MowerTriggered {
+            self.chomp_counter = 50;
+        }
+
+        if self.mower_type == LawnMowerType::LawnmowerPool {
+            board.mow_zombie_died(zombie.index, true);
+        } else {
+            board.mow_zombie_died(zombie.index, false);
+        }
+    }
+
     /// ref: SquishMower (LawnMower.cpp:406-415)
     pub fn squish_mower(&mut self) {
         self.mower_state = LawnMowerState::MowerSquished;
@@ -181,7 +209,9 @@ impl LawnMower {
                 && (self.mower_state != LawnMowerState::MowerReady
                     || (z.zombie_type != ZombieType::ZombieBungee && z.has_head))
             {
-                self.start_mower(board);
+                // ref: MowZombie (143-176) -- the chomp counter re-arms per
+                // hit and the pool cleaner kills instead of mowing
+                self.mow_zombie(board, &z);
             }
         }
 
@@ -320,10 +350,13 @@ mod tests {
         fn collect_mowable_zombies(&mut self, _row: i32, _rect: &Rect) -> Vec<ZombieRef> {
             self.zombies.clone()
         }
+
+        fn mow_zombie_died(&mut self, _zombie_index: usize, _with_loot: bool) {}
     }
 
     fn zombie(rect_x: f32) -> ZombieRef {
         ZombieRef {
+            index: 0,
             zombie_type: ZombieType::ZombieNormal,
             phase: ZombiePhase::PhaseZombieNormal,
             has_head: true,

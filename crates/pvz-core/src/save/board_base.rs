@@ -488,7 +488,8 @@ impl Default for BoardBase {
             coin_bank_fade_count: 0,
             debug_text_mode: DebugTextMode::DebugTextNone,
             level_complete: false,
-            board_fade_out_counter: 0,
+            // ref: Board.cpp:123 -- mBoardFadeOutCounter = -1
+            board_fade_out_counter: -1,
             next_survival_stage_counter: 0,
             score_next_mower_counter: 0,
             level_award_spawned: false,

@@ -457,6 +457,7 @@ pub fn initialize_zombie(
         from_wave,
         zombie_age: 0,
         anim_ticks_per_frame: 12,
+        dropped_loot: false,
     };
 
     // ref: 233-236 -- a flag wave spawns its zombies a little further in

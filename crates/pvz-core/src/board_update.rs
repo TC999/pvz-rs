@@ -158,9 +158,21 @@ impl Board {
             if coin.dead {
                 continue;
             }
-            coin.update(self, scene_playing);
+            // ref: Coin::UpdateCollected (Coin.cpp:720-723) -- a collected
+            // coin that reaches its counter is scored; the port used to drop
+            // the result on the floor, so no sun was ever banked and nothing
+            // could be planted.
+            let scored = coin.update(self, scene_playing);
             if let Some(slot) = self.coins.get_at_mut(index) {
                 *slot = coin;
+            }
+            if scored == Some(true) {
+                if let Some(mut coin) = self.coins.get_at(index).cloned() {
+                    coin.score_coin(self);
+                    if let Some(slot) = self.coins.get_at_mut(index) {
+                        *slot = coin;
+                    }
+                }
             }
         }
     }
@@ -182,6 +194,7 @@ impl Board {
             }
         }
         let events = zombie.take_damage(impact.damage, flags);
+        let died = events.contains(&crate::zombie::ZombieDamageEvent::Died);
         // ref: DoImpact -- a frozen zombie is chilled, a butter projectile
         // stops the zombie in its tracks
         if impact.flags.contains(DamageFlags::DamageFreeze) {
@@ -190,6 +203,11 @@ impl Board {
         let _ = events;
         // keep the unused import honest
         let _ = DamageFlagsSet::default();
+        if died {
+            // ref: TakeBodyDamage (Zombie.cpp:7962-7967) -- PlayDeathAnim +
+            // DropLoot; the level award and the money drop both ride on it
+            self.on_zombie_died(impact.zombie_index);
+        }
     }
 
     /// ref: the lawn mower loop of UpdateGameObjects (Board.cpp:4983-4988)

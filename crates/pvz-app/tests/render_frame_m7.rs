@@ -417,3 +417,59 @@ fn the_almanac_draws_localized_labels() {
     }
     assert!(!list.is_empty());
 }
+
+// =====================================================================
+// The level-end screens draw (M7-45)
+// =====================================================================
+
+use pvz_render::Canvas as RenderCanvasSurface;
+
+fn drawn_ids(list: &pvz_render::RenderList) -> Vec<String> {
+    list.batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+        .collect()
+}
+
+#[test]
+fn the_award_screen_paints_its_note_and_buttons() {
+    // ref: AwardScreen::Draw (290-423) -- the level note, its start button and
+    // the veil
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+    assert_eq!(session.scene, Scene::Award);
+
+    let list = render::build_frame(&mut session, &mut store, RenderCanvasSurface::new(800, 600));
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter().any(|id| id.contains("SEEDCHOOSER_BUTTON")),
+        "the start button draws (got {ids:?})"
+    );
+}
+
+#[test]
+fn the_lost_cut_scene_keeps_painting_the_board() {
+    // ref: Board::Draw -- SCENE_ZOMBIES_WON still draws the board backdrop and
+    // the zombies-won door mask (6262-6274)
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    session.level = 1;
+    session.pre_new_game();
+    assert!(session.board.is_some());
+    session.scene = Scene::ZombiesWon;
+
+    let list = render::build_frame(&mut session, &mut store, RenderCanvasSurface::new(800, 600));
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter().any(|id| id.starts_with("IMAGE_BACKGROUND")),
+        "the board backdrop is still drawn (got {ids:?})"
+    );
+}
