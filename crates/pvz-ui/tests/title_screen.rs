@@ -6,8 +6,10 @@
 
 use pvz_core::rect::Rect;
 use pvz_ui::title::{
-    start_button_y, LoadingBar, TitleAction, TitleScreen, TitleState, BAR_REST_Y, TOTAL_BAR_WIDTH,
+    start_button_y, LoadingBar, TitleAction, TitleScreen, TitleState, BAR_REST_Y,
+    LOADBAR_DIRT_SHIPPED, TOTAL_BAR_WIDTH,
 };
+use pvz_ui::widget::Canvas;
 
 fn screen() -> TitleScreen {
     TitleScreen::new(Rect::new(0, 0, 800, 600), false)
@@ -187,4 +189,152 @@ fn calibration_clamps_the_start_progress_below_ninety_percent() {
     let mut bar = LoadingBar::default();
     bar.calibrate(0.99, 5000);
     assert_eq!(bar.start_progress, 0.9);
+}
+
+// ---------------------------------------------------------------------------
+// The start label sits in the middle of the dirt strip
+// ---------------------------------------------------------------------------
+
+/// A canvas that measures text at a fixed advance and records draw calls, so
+/// the title screen can be laid out without the pak.
+#[derive(Debug, Default)]
+struct BarRecorder {
+    ops: Vec<(String, i32, i32)>,
+}
+
+impl Canvas for BarRecorder {
+    fn fill_rect(&mut self, _rect: Rect, _color: u32) {}
+
+    fn draw_text(&mut self, text: &str, x: i32, y: i32, _color: u32) {
+        self.ops.push((text.to_string(), x, y));
+    }
+
+    fn text_width(&self, text: &str) -> i32 {
+        text.chars().count() as i32 * 8
+    }
+
+    fn font_ascent(&self) -> i32 {
+        19
+    }
+
+    fn font_line_height(&self) -> i32 {
+        23
+    }
+}
+
+/// Drive the screen to the state where the bar and its label are on screen.
+fn screen_with_bar() -> TitleScreen {
+    let mut s = TitleScreen::new(Rect::new(0, 0, 800, 600), false);
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    for _ in 0..400 {
+        s.update(0.3);
+    }
+    s
+}
+
+/// The label is centred on the dirt strip, not pinned near the button's corner.
+///
+/// The port used to draw it at `button.x + 8`, `button.y + 10`, which put it in
+/// the top-left corner of the bar and let it run over the grass. The C++
+/// (`HyperlinkWidget::Draw`, HyperlinkWidget.cpp:51-52) centres the label, and
+/// the strip the player sees is the dirt image -- 321 px wide and starting one
+/// pixel below the button rect -- so the label is centred on that.
+#[test]
+fn start_label_is_centred_on_the_dirt_strip() {
+    let s = screen_with_bar();
+    assert!(s.button_visible, "the label is up by now");
+
+    let (dirt_w, dirt_h) = s.dirt_size();
+    // ref: TitleScreen.cpp:180 -- the dirt is drawn at (aGrassX, aGrassY + 18),
+    // i.e. one pixel below the button rect
+    let dirt_x = s.button.x;
+    let dirt_y = s.button.y + 1;
+
+    let label = s.button_label.clone();
+    let text_width = label.chars().count() as i32 * 8;
+    let ascent = 19;
+    let (x, baseline) = s.label_position(text_width, ascent, 23);
+
+    // horizontally: the text's midpoint is the strip's midpoint
+    let text_centre = x + text_width / 2;
+    let strip_centre = dirt_x + dirt_w / 2;
+    assert!(
+        (text_centre - strip_centre).abs() <= 1,
+        "label centre {text_centre} should sit on the dirt centre {strip_centre}"
+    );
+
+    // vertically: the glyph ink band (baseline - ascent .. baseline + 4) is
+    // centred on the strip
+    let ink_centre = (baseline - ascent + baseline + 4) / 2;
+    let strip_mid = dirt_y + dirt_h / 2;
+    assert!(
+        (ink_centre - strip_mid).abs() <= 2,
+        "label ink centre {ink_centre} should sit on the dirt centre {strip_mid}"
+    );
+}
+
+/// The drawn label really lands where `label_position` says.
+#[test]
+fn draw_puts_the_label_at_the_computed_centre() {
+    let s = screen_with_bar();
+    let mut canvas = BarRecorder::default();
+    s.draw(&mut canvas, (0, 0));
+
+    let (text, x, y) = canvas
+        .ops
+        .iter()
+        .find(|(t, _, _)| t == &s.button_label)
+        .expect("the label is drawn");
+
+    let expected_width = text.chars().count() as i32 * 8;
+    let (ex, ey) = s.label_position(expected_width, 19, 23);
+    assert_eq!((*x, *y), (ex, ey), "draw uses label_position");
+}
+
+/// The strip is centred in the screen: the port centres on the dirt image, so
+/// the label moves with the bar and stays put when the bar drops.
+#[test]
+fn the_label_follows_the_dropping_bar() {
+    let mut s = TitleScreen::new(Rect::new(0, 0, 800, 600), false);
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    for _ in 0..400 {
+        s.update(0.3);
+    }
+    let (_, early_y) = s.label_position(88, 19, 23);
+    // let the button finish its drop
+    for _ in 0..200 {
+        s.update(1.0);
+    }
+    let (_, late_y) = s.label_position(88, 19, 23);
+    assert!(
+        late_y <= early_y,
+        "the label rides the bar up as it settles: {late_y} vs {early_y}"
+    );
+    // and it stays horizontally centred either way
+    let (dirt_w, _) = s.dirt_size();
+    let (x, _) = s.label_position(88, 19, 23);
+    assert_eq!(x + 44, s.button.x + dirt_w / 2);
+}
+
+/// `set_image_sizes` records the real dirt size, and a missing measurement
+/// falls back to the shipped art rather than collapsing to zero.
+#[test]
+fn dirt_size_uses_the_measured_image_or_the_shipped_default() {
+    let mut s = TitleScreen::new(Rect::new(0, 0, 800, 600), false);
+    assert_eq!(s.dirt_size(), LOADBAR_DIRT_SHIPPED);
+
+    s.set_image_sizes((1, 1), (1, 1), (1, 1), (333, 61), (314, 33), (73, 71));
+    assert_eq!(s.dirt_size(), (333, 61));
+
+    // an unresolved image reports (0, 0); keep the last good measurement
+    // rather than collapsing the label to the origin
+    s.set_image_sizes((1, 1), (1, 1), (1, 1), (0, 0), (314, 33), (73, 71));
+    assert_eq!(s.dirt_size(), (333, 61));
+
+    // ...and a fresh screen with no measurement at all uses the shipped art
+    let mut fresh = TitleScreen::new(Rect::new(0, 0, 800, 600), false);
+    fresh.set_image_sizes((1, 1), (1, 1), (1, 1), (0, 0), (0, 0), (0, 0));
+    assert_eq!(fresh.dirt_size(), LOADBAR_DIRT_SHIPPED);
 }

@@ -38,6 +38,17 @@ pub const BAR_START_Y: i32 = 650;
 /// ref: the sprout trigger fractions (TitleScreen.cpp:445-451)
 pub const BAR_TRIGGER_POINTS: [f32; 5] = [0.11, 0.32, 0.54, 0.72, 0.91];
 
+/// The dirt strip's offset from the button rect, and its shipped size.
+///
+/// // ref: TitleScreen.cpp:176-180 -- `aGrassY = mStartButton->mY - 17`, then
+/// `DrawImage(IMAGE_LOADBAR_DIRT, aGrassX, aGrassY + 18)`. The strip therefore
+/// starts one pixel *below* the button rect and is 7 px wider than the 314 px
+/// bar, which is why the label is centred on the strip and not on the button.
+pub const BAR_GRASS_OFFSET_Y: i32 = -17;
+pub const BAR_DIRT_OFFSET_Y: i32 = 1;
+/// ref: IMAGE_LOADBAR_DIRT is 321x53 in `main.pak`
+pub const LOADBAR_DIRT_SHIPPED: (i32, i32) = (321, 53);
+
 /// The resource ids the title screen draws.
 /// // ref: the Sexy::IMAGE_* globals TitleScreen.cpp names
 pub const IMAGE_TITLESCREEN: &str = "IMAGE_TITLESCREEN";
@@ -249,6 +260,8 @@ pub struct TitleScreen {
     pub popcap_logo_size: (i32, i32),
     pub partner_logo_size: (i32, i32),
     pub pvz_logo_size: (i32, i32),
+    /// The dirt strip the start label is centred on (see `label_position`).
+    pub loadbar_dirt_size: (i32, i32),
     pub loadbar_grass_size: (i32, i32),
     pub sodroll_size: (i32, i32),
 }
@@ -277,6 +290,7 @@ impl TitleScreen {
             popcap_logo_size: (0, 0),
             partner_logo_size: (0, 0),
             pvz_logo_size: (0, 0),
+            loadbar_dirt_size: LOADBAR_DIRT_SHIPPED,
             loadbar_grass_size: (0, 0),
             sodroll_size: (0, 0),
         }
@@ -288,14 +302,58 @@ impl TitleScreen {
         popcap: (i32, i32),
         partner: (i32, i32),
         pvz_logo: (i32, i32),
+        loadbar_dirt: (i32, i32),
         loadbar_grass: (i32, i32),
         sodroll: (i32, i32),
     ) {
         self.popcap_logo_size = popcap;
         self.partner_logo_size = partner;
         self.pvz_logo_size = pvz_logo;
+        if loadbar_dirt.0 > 0 && loadbar_dirt.1 > 0 {
+            self.loadbar_dirt_size = loadbar_dirt;
+        }
         self.loadbar_grass_size = loadbar_grass;
         self.sodroll_size = sodroll;
+    }
+
+    /// The dirt strip's size, falling back to the shipped art before the loader
+    /// has measured the real image.
+    pub fn dirt_size(&self) -> (i32, i32) {
+        if self.loadbar_dirt_size.0 > 0 && self.loadbar_dirt_size.1 > 0 {
+            self.loadbar_dirt_size
+        } else {
+            LOADBAR_DIRT_SHIPPED
+        }
+    }
+
+    /// Where the start-button label's baseline and left edge sit, relative to
+    /// the screen origin.
+    ///
+    /// // ref: HyperlinkWidget::Draw (HyperlinkWidget.cpp:51-52) -- the C++
+    /// centres the label inside the button rect with
+    /// `(mWidth - StringWidth) / 2` and `(mHeight + GetAscent()) / 2 - 1`.
+    /// The port centres on the **dirt strip** the player actually sees: the
+    /// strip is drawn at `button.x`, one pixel below `button.y`, and is 7 px
+    /// wider than the 314 px bar, so centring on the button rect would leave
+    /// the text a few pixels left of the strip's middle.
+    ///
+    /// `text_width` comes from `Canvas::text_width`, `ascent` from
+    /// `Canvas::font_ascent` and `line_height` from `Canvas::font_line_height`,
+    /// so the caller must have set the label's font first.
+    ///
+    /// The baseline is picked so the whole glyph box -- `ascent` above the
+    /// baseline, `line_height - ascent` below it -- straddles the strip's middle.
+    /// The C++ formula only budgets for the ascent, which parks the descender
+    /// below the strip's centre line; centring the full box is what puts the
+    /// text in the *middle* of the dirt rather than a few pixels under it.
+    pub fn label_position(&self, text_width: i32, ascent: i32, line_height: i32) -> (i32, i32) {
+        let (dirt_w, dirt_h) = self.dirt_size();
+        let dirt_x = self.button.x;
+        let dirt_y = self.button.y + BAR_DIRT_OFFSET_Y;
+        let x = dirt_x + (dirt_w - text_width) / 2;
+        // baseline = middle - half the box + the part above the baseline
+        let y = dirt_y + dirt_h / 2 - line_height / 2 + ascent;
+        (x, y)
     }
 
     /// Called by the renderer the first time the screen is painted.
@@ -451,11 +509,11 @@ impl TitleScreen {
         // ref: 176-204 -- the bar: dirt under the grass, the grass clipped to
         // the current width, then the rolling sod cap at its right edge
         let grass_x = self.button.x;
-        let grass_y = self.button.y - 17;
+        let grass_y = self.button.y + BAR_GRASS_OFFSET_Y;
         canvas.draw_image(
             IMAGE_LOADBAR_DIRT,
             origin.0 + grass_x,
-            origin.1 + grass_y + 18,
+            origin.1 + self.button.y + BAR_DIRT_OFFSET_Y,
         );
         if self.bar.width >= self.bar.total_width {
             canvas.draw_image(IMAGE_LOADBAR_GRASS, origin.0 + grass_x, origin.1 + grass_y);
@@ -496,10 +554,19 @@ impl TitleScreen {
         }
 
         if self.button_visible {
-            let label_x = origin.0 + self.button.x + 8;
-            let label_y = origin.1 + self.button.y + 10;
+            // ref: HyperlinkWidget::Draw (HyperlinkWidget.cpp:51-60) -- centred
+            // on the dirt strip, not pinned to its top-left corner
             canvas.set_font(Some(FONT_START_BUTTON));
-            canvas.draw_text(&self.button_label, label_x, label_y, 0xFF_DA_B8_21);
+            let text_width = canvas.text_width(&self.button_label);
+            let ascent = canvas.font_ascent();
+            let line_height = canvas.font_line_height();
+            let (label_x, label_y) = self.label_position(text_width, ascent, line_height);
+            canvas.draw_text(
+                &self.button_label,
+                origin.0 + label_x,
+                origin.1 + label_y,
+                0xFF_DA_B8_21,
+            );
             canvas.set_font(None);
         }
     }

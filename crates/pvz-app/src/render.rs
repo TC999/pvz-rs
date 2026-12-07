@@ -250,6 +250,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             size_of(pvz_ui::title::IMAGE_POPCAP_LOGO),
             size_of(pvz_ui::title::IMAGE_PARTNER_LOGO),
             size_of(pvz_ui::title::IMAGE_PVZ_LOGO),
+            size_of(pvz_ui::title::IMAGE_LOADBAR_DIRT),
             size_of(pvz_ui::title::IMAGE_LOADBAR_GRASS),
             size_of(pvz_ui::title::IMAGE_REANIM_SODROLLCAP),
         );
