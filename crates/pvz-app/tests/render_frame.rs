@@ -612,3 +612,123 @@ fn the_selector_spawns_its_cloud_leaf_and_flower_instances() {
     let flowers = keys.iter().filter(|k| k.contains("flower")).count();
     assert_eq!(flowers, 3, "three flower instances");
 }
+/// The welcome name belongs inside the "if this is not you" board, centred.
+///
+/// Two separate bugs put it under the zombatar sign instead:
+///
+/// 1. the selector never set `mFrameBasePose` (GameSelector.cpp:301-303), so
+///    `woodsign1`'s attachment overlay still carried the whole `anim_sign` slide
+///    and pushed the text ~173 px down;
+/// 2. the selector scene never decoded `FONT_BRIANNETOD16`, so every glyph quad
+///    resolved to no sprite and the name vanished entirely.
+///
+/// The assertion is geometric: the name's glyph quads must land inside the
+/// `woodsign1` quad, and their centre must be the sign's centre.
+#[test]
+fn the_welcome_name_centres_inside_the_wood_sign() {
+    use pvz_core::save::player::PlayerInfo;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut player = PlayerInfo::new();
+    player.name = "114514191981".to_string();
+    let mut session = AppSession::new(Some(player), false, false);
+    session.scene = Scene::Selector;
+
+    // warm the selector up until `anim_sign` has landed
+    for _ in 0..400 {
+        let _ = render::build_frame(&mut session, &mut store, canvas());
+        if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
+            reanim.update();
+        }
+    }
+    assert!(
+        session.selector_landed,
+        "the signs must have slid in before the name draws"
+    );
+
+    // ref: GameSelector.cpp:301-303 -- the signs' base pose is anim_sign's last
+    // frame; without it the attachment matrix carries the whole slide
+    let (base_pose, sign_layer) = {
+        let reanim = store.reanim_get_mut(render::SELECTOR_REANIM).unwrap();
+        (
+            reanim.frame_base_pose,
+            reanim.current_layer().map(str::to_string),
+        )
+    };
+    assert_eq!(
+        sign_layer.as_deref(),
+        Some(pvz_ui::selector::SELECTOR_SIGN_ANIM),
+        "the sign animation is the one the base pose refers to"
+    );
+    assert!(
+        base_pose > 0,
+        "mFrameBasePose must be set (got {base_pose})"
+    );
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    // NDC -> canvas pixels
+    let to_px = |c: (f32, f32)| {
+        (
+            (c.0 + 1.0) / 2.0 * canvas().width,
+            (1.0 - c.1) / 2.0 * canvas().height,
+        )
+    };
+    let bounds = |corners: Vec<(f32, f32)>| {
+        let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+        let (mut y0, mut y1) = (f32::MAX, f32::MIN);
+        let mut seen = false;
+        for corner in corners {
+            let (x, y) = to_px(corner);
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+            seen = true;
+        }
+        seen.then_some((x0, x1, y0, y1))
+    };
+
+    let mut sign_corners = Vec::new();
+    let mut glyph_corners = Vec::new();
+    for batch in &list.batches {
+        let Some(sprite) = list.batch_sprite(batch) else {
+            continue;
+        };
+        if sprite.id == "IMAGE_REANIM_SELECTORSCREEN_WOODSIGN1" {
+            for q in &batch.quads {
+                sign_corners.extend(q.quad.corners);
+            }
+        } else if sprite.id.starts_with("FONTIMAGE") {
+            for q in &batch.quads {
+                glyph_corners.extend(q.quad.corners);
+            }
+        }
+    }
+
+    let (sx0, sx1, sy0, sy1) = bounds(sign_corners).expect("the welcome sign must draw");
+    let (gx0, gx1, gy0, gy1) = bounds(glyph_corners).expect("the welcome name must draw");
+
+    // inside the sign, on both axes
+    assert!(
+        gx0 >= sx0 && gx1 <= sx1 && gy0 >= sy0 && gy1 <= sy1,
+        "the name must sit inside the sign: name x[{gx0},{gx1}] y[{gy0},{gy1}] vs sign x[{sx0},{sx1}] y[{sy0},{sy1}]"
+    );
+
+    // ref: 591 -- `170.5 - StringWidth/2`, i.e. the text is centred on the sign
+    let name_centre = (gx0 + gx1) / 2.0;
+    let sign_centre = (sx0 + sx1) / 2.0;
+    assert!(
+        (name_centre - sign_centre).abs() <= 3.0,
+        "the name centre {name_centre} must match the sign centre {sign_centre}"
+    );
+
+    // it sits in the recessed board *below* the painted "WELCOME BACK," line,
+    // not over it: the name's top is past the sign's vertical middle
+    assert!(
+        gy0 > sy0 + (sy1 - sy0) * 0.5,
+        "the name belongs on the lower board (name top {gy0}, sign {sy0}..{sy1})"
+    );
+}

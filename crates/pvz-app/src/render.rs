@@ -262,6 +262,12 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     let options_over_selector =
         session.scene == Scene::Overlay(OverlayKind::Options) && session.board.is_none();
     if session.scene == Scene::Selector || options_over_selector {
+        // ref: GameSelector.cpp:588 -- the welcome name is drawn with
+        // FONT_BRIANNETOD16. The port resolves glyphs to a sprite through the
+        // font's own image, so the atlas has to be decoded before the sprite
+        // table is copied below or every glyph quad resolves to nothing and the
+        // name silently disappears.
+        store.ensure_font_decoded(pvz_ui::title::FONT_START_BUTTON);
         // ref: GameSelector.cpp:295 -- the backdrop plays its open animation once
         // and holds the last frame, so the doors are in place. A first load
         // starts `anim_open`; an already-loaded backdrop keeps playing.
@@ -274,6 +280,20 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 30.0,
             );
             just_loaded = true;
+        }
+        // ref: GameSelector.cpp:301-303 -- the C++ calls
+        // `GetFramesForLayer("anim_sign", ...)` and then sets
+        // `mFrameBasePose = aFrameStart + aFrameCount - 1`: the signs' base pose
+        // is the *last* frame of `anim_sign`, i.e. the pose the columns hold once
+        // they have slid into place. `GetAttachmentOverlayMatrix` measures a track
+        // against that base pose (Reanimator.cpp:1029-1033), so leaving it at the
+        // default -1 (the track's own first frame) makes `woodsign1`'s overlay
+        // carry the entire slide -- roughly 173 px straight down -- and the
+        // welcome name lands under the zombatar sign instead of inside the
+        // "if this is not you" board.
+        if let Some(reanim) = store.reanim_get_mut(SELECTOR_REANIM) {
+            let (start, count) = reanim.frames_for_layer(pvz_ui::selector::SELECTOR_SIGN_ANIM);
+            reanim.frame_base_pose = start + count - 1;
         }
         // ref: 296-298 -- the backdrop splits into two render groups: the big
         // "SelectorScreen_BG" sheet (sky, hills, lawn) goes to group 1 and is
