@@ -1,0 +1,720 @@
+//! The adventure loop: sun, waves, planting and eating.
+//!
+//! These drive the real board through the gameplay functions the app calls
+//! each tick, so a regression in the spawn order or the planting rules shows
+//! up here first.
+
+use pvz_core::board::Board;
+use pvz_core::enums::{BackgroundType, CoinType, GameMode, PlantingReason, SeedType, ZombieType};
+use pvz_core::gameplay::{
+    add_plant, board_mouse_down, update_sun_spawning, update_zombie_spawning, zombie_eating,
+    ClickOutcome, GameEvent,
+};
+use pvz_core::level_init::{init_level, init_zombie_waves, InitLevelFacts, WaveFacts};
+
+fn lawn(level: i32) -> Board {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    init_level(
+        &mut board,
+        &InitLevelFacts {
+            mode: GameMode::GamemodeAdventure,
+            level,
+            first_time_adventure: true,
+            is_izombie: false,
+            is_scary_potter: false,
+            is_whack_a_zombie: false,
+            packet_upgrades: 0,
+            seeds_available: 49,
+            can_spawn_yetis: false,
+        },
+    );
+    board
+}
+
+fn wave_facts(level: i32) -> WaveFacts {
+    WaveFacts {
+        mode: GameMode::GamemodeAdventure,
+        level,
+        first_time_adventure: true,
+        finished_adventure: false,
+        is_mini_boss: matches!(level, 10 | 20 | 30),
+        is_whack_a_zombie: level == 15,
+        is_bungee_blitz: level == 45,
+        is_little_trouble: level == 25,
+        is_wallnut_bowling: level == 5,
+        is_stormy_night: level == 40,
+        is_shovel: false,
+        can_spawn_yetis: false,
+        saw_yeti: false,
+        survival_stage: 0,
+    }
+}
+
+// =====================================================================
+// Sun
+// =====================================================================
+
+#[test]
+fn the_sky_drops_a_sun_when_the_timer_runs_out() {
+    // ref: UpdateSunSpawning (5204-5211)
+    let mut board = lawn(6);
+    board.base.sun_countdown = 1;
+    let coins_before = board.coins.size();
+    assert!(update_sun_spawning(&mut board, true));
+    assert_eq!(board.coins.size(), coins_before + 1);
+    assert_eq!(board.base.num_suns_fallen, 1);
+    // ref: 5209 -- the next delay is 425 + fallen*10 .. 950 + 275
+    assert!(board.base.sun_countdown > 425);
+    assert!(board.base.sun_countdown <= 950 + 275);
+}
+
+#[test]
+fn the_sun_lands_as_a_real_coin() {
+    let mut board = lawn(6);
+    board.base.sun_countdown = 1;
+    update_sun_spawning(&mut board, true);
+    let coin = board
+        .coins
+        .iter()
+        .map(|(_, c)| c)
+        .next()
+        .expect("a sun coin");
+    assert_eq!(coin.coin_type, CoinType::CoinSun);
+    // ref: Coin.cpp:315-319 -- a sky coin falls from y=60 to 300..550
+    assert_eq!(coin.pos_y, 60.0);
+    assert!(coin.ground_y >= 300);
+    assert!(coin.ground_y < 550);
+    assert!(coin.vel_y > 0.0);
+}
+
+#[test]
+fn a_night_level_never_drops_sky_sun() {
+    // ref: 5179 -- StageIsNight is the first early-out
+    let mut board = Board::new(
+        BackgroundType::Background2Night,
+        GameMode::GamemodeAdventure,
+    );
+    init_level(
+        &mut board,
+        &InitLevelFacts {
+            mode: GameMode::GamemodeAdventure,
+            level: 12,
+            first_time_adventure: true,
+            is_izombie: false,
+            is_scary_potter: false,
+            is_whack_a_zombie: false,
+            packet_upgrades: 0,
+            seeds_available: 49,
+            can_spawn_yetis: false,
+        },
+    );
+    board.base.sun_countdown = 1;
+    assert!(!update_sun_spawning(&mut board, true));
+    assert_eq!(board.coins.size(), 0);
+}
+
+#[test]
+fn a_paused_board_does_not_spend_its_sun_timer() {
+    let mut board = lawn(6);
+    board.base.sun_countdown = 100;
+    assert!(!update_sun_spawning(&mut board, false));
+    assert_eq!(board.base.sun_countdown, 100);
+}
+
+// =====================================================================
+// Waves
+// =====================================================================
+
+#[test]
+fn the_first_wave_spawns_when_the_countdown_hits_zero() {
+    // ref: UpdateZombieSpawning (5350-5352)
+    let mut board = lawn(3);
+    board.base.zombie_countdown = 1;
+    let mut events = Vec::new();
+    update_zombie_spawning(&mut board, &mut events);
+    assert_eq!(board.base.current_wave, 1);
+    assert_eq!(board.base.total_spawned_waves, 1);
+    assert!(board.zombies.size() > 0, "the wave put zombies on the lawn");
+}
+
+#[test]
+fn the_first_wave_announces_itself() {
+    // ref: NextWaveComing (5225-5228) -- SOUND_AWOOGA on wave 0
+    let mut board = lawn(3);
+    // ref: 5325 decrements first, 5339 then compares against 5
+    board.base.zombie_countdown = 6;
+    let mut events = Vec::new();
+    update_zombie_spawning(&mut board, &mut events);
+    assert!(events.contains(&GameEvent::WaveStart));
+}
+
+#[test]
+fn spawned_zombies_start_off_the_right_edge() {
+    // ref: Zombie.cpp:161 -- mPosX = 780 + Rand(40)
+    let mut board = lawn(3);
+    board.base.zombie_countdown = 1;
+    update_zombie_spawning(&mut board, &mut Vec::new());
+    for (_, zombie) in board.zombies.iter() {
+        assert!(zombie.pos_x >= 780.0, "x = {}", zombie.pos_x);
+        assert!(zombie.pos_x <= 820.0, "x = {}", zombie.pos_x);
+        assert!(zombie.body_health > 0);
+        assert_eq!(zombie.from_wave, 0);
+    }
+}
+
+#[test]
+fn a_plain_zombie_has_270_health_and_a_random_walk_speed() {
+    // ref: Zombie.cpp:238 + 1215
+    let mut board = lawn(3);
+    board.base.zombie_countdown = 1;
+    update_zombie_spawning(&mut board, &mut Vec::new());
+    let zombie = board.zombies.iter().next().unwrap().1;
+    assert_eq!(zombie.zombie_type, ZombieType::ZombieNormal);
+    assert_eq!(zombie.body_health, 270);
+    assert!(
+        zombie.vel_x >= 0.23 && zombie.vel_x < 0.37,
+        "{}",
+        zombie.vel_x
+    );
+}
+
+#[test]
+fn a_conehead_carries_a_cone() {
+    // ref: Zombie.cpp:258-264
+    let mut board = lawn(3);
+    let index =
+        pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieTrafficCone, 2, 0)
+            .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(
+        zombie.helm_type,
+        pvz_core::enums::HelmType::HelmtypeTrafficCone
+    );
+    assert_eq!(zombie.helm_health, 370);
+    assert_eq!(zombie.helm_max_health, 370);
+    assert_eq!(zombie.body_health, 270);
+}
+
+#[test]
+fn a_buckethead_carries_a_pail() {
+    // ref: Zombie.cpp:266-272
+    let mut board = lawn(8);
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombiePail, 1, 0)
+        .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.helm_health, 1100);
+    assert_eq!(zombie.body_health, 270);
+}
+
+#[test]
+fn a_football_zombie_has_a_helmet_and_a_faster_walk() {
+    // ref: Zombie.cpp:341-348 + PickRandomSpeed 1200-1203
+    let mut board = lawn(16);
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieFootball, 0, 0)
+        .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.helm_health, 1400);
+    assert!(
+        zombie.vel_x >= 0.66 && zombie.vel_x < 0.68,
+        "{}",
+        zombie.vel_x
+    );
+}
+
+#[test]
+fn a_screen_door_zombie_carries_a_door() {
+    // ref: Zombie.cpp:274-279
+    let mut board = lawn(13);
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieDoor, 3, 0)
+        .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.shield_health, 1100);
+}
+
+#[test]
+fn a_gargantuar_is_big_and_tough() {
+    // ref: Zombie.cpp:413-455
+    let mut board = lawn(23);
+    let index =
+        pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieGargantuar, 2, 0)
+            .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.body_health, 3000);
+    assert_eq!(zombie.width, 180);
+    assert_eq!(zombie.height, 180);
+}
+
+#[test]
+fn the_red_eyed_gargantuar_has_double_health() {
+    // ref: Zombie.cpp:449-453
+    let mut board = lawn(48);
+    let index =
+        pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieRedeyeGargantuar, 2, 0)
+            .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.body_health, 6000);
+}
+
+#[test]
+fn little_trouble_quarters_every_health_pool() {
+    // ref: Zombie.cpp:871-878
+    let mut board = Board::new(
+        BackgroundType::Background3Pool,
+        GameMode::GamemodeChallengeLittleTrouble,
+    );
+    board.base.level = 0;
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombiePail, 1, 0)
+        .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.helm_health, 1100 / 4);
+    assert_eq!(zombie.body_health, 270 / 4);
+}
+
+// =====================================================================
+// Planting
+// =====================================================================
+
+#[test]
+fn a_peashooter_goes_onto_the_grass() {
+    let mut board = lawn(6);
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedPeashooter),
+        PlantingReason::PlantingOk
+    );
+    let index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    )
+    .expect("a plant slot");
+    let plant = board.plants.get_at(index as u32).unwrap();
+    assert_eq!(plant.seed_type, SeedType::SeedPeashooter);
+    assert_eq!(plant.plant_col, 2);
+    assert_eq!(plant.row, 2);
+    assert_eq!(plant.plant_health, 300);
+    // ref: GridToPixelX (8846) -- 2 * 80 + 40
+    assert_eq!(plant.x, 200);
+    // ref: GridToPixelY (8879) -- 2 * 100 + 80
+    assert_eq!(plant.y, 280);
+}
+
+#[test]
+fn two_plants_cannot_share_a_square() {
+    // ref: CanPlantAt (2861-2883)
+    let mut board = lawn(6);
+    add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    );
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedSunflower),
+        PlantingReason::PlantingNotHere
+    );
+}
+
+#[test]
+fn an_upgrade_replaces_its_base_plant() {
+    // ref: 2863-2866
+    let mut board = lawn(6);
+    add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedSunflower,
+        SeedType::SeedNone,
+    );
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedTwinsunflower),
+        PlantingReason::PlantingOk
+    );
+}
+
+#[test]
+fn an_upgrade_without_its_base_is_refused() {
+    // ref: 2886-2889
+    let board = lawn(6);
+    assert_eq!(
+        board.can_plant_at(3, 3, SeedType::SeedTwinsunflower),
+        PlantingReason::PlantingNeedsUpgrade
+    );
+}
+
+#[test]
+fn the_dirt_rows_of_level_one_refuse_a_plant() {
+    // ref: 2768-2771
+    let board = lawn(1);
+    assert_eq!(
+        board.can_plant_at(2, 0, SeedType::SeedPeashooter),
+        PlantingReason::PlantingNotHere
+    );
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedPeashooter),
+        PlantingReason::PlantingOk
+    );
+}
+
+#[test]
+fn a_roof_needs_a_flower_pot_first() {
+    // ref: 2806-2809
+    let mut board = Board::new(BackgroundType::Background5Roof, GameMode::GamemodeAdventure);
+    init_level(
+        &mut board,
+        &InitLevelFacts {
+            mode: GameMode::GamemodeAdventure,
+            level: 41,
+            first_time_adventure: true,
+            is_izombie: false,
+            is_scary_potter: false,
+            is_whack_a_zombie: false,
+            packet_upgrades: 0,
+            seeds_available: 49,
+            can_spawn_yetis: false,
+        },
+    );
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedPeashooter),
+        PlantingReason::PlantingNeedsPot
+    );
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedFlowerpot),
+        PlantingReason::PlantingOk
+    );
+}
+
+#[test]
+fn a_lily_pad_only_goes_into_the_pool() {
+    // ref: 2773-2781
+    let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
+    init_level(
+        &mut board,
+        &InitLevelFacts {
+            mode: GameMode::GamemodeAdventure,
+            level: 22,
+            first_time_adventure: true,
+            is_izombie: false,
+            is_scary_potter: false,
+            is_whack_a_zombie: false,
+            packet_upgrades: 0,
+            seeds_available: 49,
+            can_spawn_yetis: false,
+        },
+    );
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedLilypad),
+        PlantingReason::PlantingOk
+    );
+    assert_eq!(
+        board.can_plant_at(2, 0, SeedType::SeedLilypad),
+        PlantingReason::PlantingOnlyInPool
+    );
+}
+
+#[test]
+fn a_land_plant_needs_a_lily_pad_in_the_pool() {
+    // ref: 2795-2801
+    let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
+    init_level(
+        &mut board,
+        &InitLevelFacts {
+            mode: GameMode::GamemodeAdventure,
+            level: 22,
+            first_time_adventure: true,
+            is_izombie: false,
+            is_scary_potter: false,
+            is_whack_a_zombie: false,
+            packet_upgrades: 0,
+            seeds_available: 49,
+            can_spawn_yetis: false,
+        },
+    );
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedPeashooter),
+        PlantingReason::PlantingNotOnWater
+    );
+    add_plant(&mut board, 2, 2, SeedType::SeedLilypad, SeedType::SeedNone);
+    assert_eq!(
+        board.can_plant_at(2, 2, SeedType::SeedPeashooter),
+        PlantingReason::PlantingOk
+    );
+}
+
+// =====================================================================
+// The click path
+// =====================================================================
+
+#[test]
+fn a_packet_pick_up_follows_the_click() {
+    // ref: Board::MouseDown (4460) + SeedPacket::CanPickUp
+    let mut board = lawn(6);
+    board.seed_bank.num_packets = 2;
+    board.seed_packets[0].set_packet_type(
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+        false,
+        false,
+    );
+    board.seed_packets[0].x = 85;
+    board.seed_packets[0].y = 8;
+    board.seed_bank.x = 10;
+
+    let outcome = board_mouse_down(&mut board, 85 + 10 + 5, 8 + 5);
+    assert_eq!(outcome, ClickOutcome::PickedUp { packet: 0 });
+    assert_eq!(board.seed_type_in_cursor(), SeedType::SeedPeashooter);
+    assert!(!board.seed_packets[0].active);
+}
+
+#[test]
+fn planting_spends_the_seeds_sun() {
+    // ref: 3774-3780 + GetCurrentPlantCost
+    let mut board = lawn(6);
+    board.base.sun_money = 150;
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].set_packet_type(
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+        false,
+        false,
+    );
+    board.seed_packets[0].x = 0;
+    board.seed_packets[0].y = 0;
+    board.cursor_plant = Some(pvz_core::board::CursorPlant {
+        seed_type: SeedType::SeedPeashooter,
+        imitater_type: SeedType::SeedNone,
+        seed_bank_index: 0,
+    });
+    // the lawn square for column 2, row 2
+    let outcome = pvz_core::gameplay::mouse_down_with_plant(&mut board, 200, 280);
+    assert_eq!(outcome, ClickOutcome::Planted { col: 2, row: 2 });
+    assert_eq!(board.base.sun_money, 50);
+    assert_eq!(board.plants.size(), 1);
+}
+
+#[test]
+fn a_seed_the_player_cannot_afford_stays_in_hand() {
+    // ref: 3774-3780 -- TakeSunMoney fails and the cursor keeps the seed
+    let mut board = lawn(6);
+    board.base.sun_money = 25;
+    board.cursor_plant = Some(pvz_core::board::CursorPlant {
+        seed_type: SeedType::SeedPeashooter,
+        imitater_type: SeedType::SeedNone,
+        seed_bank_index: 0,
+    });
+    let outcome = pvz_core::gameplay::mouse_down_with_plant(&mut board, 200, 280);
+    assert_eq!(outcome, ClickOutcome::NotEnoughSun);
+    assert_eq!(board.base.sun_money, 25);
+    assert!(board.cursor_plant.is_some());
+    assert_eq!(board.base.out_of_money_counter, 70);
+}
+
+#[test]
+fn planting_starts_the_packet_recharge() {
+    // ref: SeedPacket::WasPlanted
+    let mut board = lawn(6);
+    board.base.sun_money = 500;
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].set_packet_type(
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+        false,
+        false,
+    );
+    board.cursor_plant = Some(pvz_core::board::CursorPlant {
+        seed_type: SeedType::SeedPeashooter,
+        imitater_type: SeedType::SeedNone,
+        seed_bank_index: 0,
+    });
+    pvz_core::gameplay::mouse_down_with_plant(&mut board, 200, 280);
+    assert!(board.seed_packets[0].refreshing);
+    assert!(!board.seed_packets[0].active);
+    // ref: Plant.cpp:46 -- a peashooter recharges in 750 cs
+    assert_eq!(board.seed_packets[0].refresh_time, 750 * 100);
+}
+
+#[test]
+fn the_packet_recharges_after_its_timer() {
+    let mut board = lawn(6);
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].set_packet_type(
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+        false,
+        false,
+    );
+    pvz_core::gameplay::packet_was_planted(&mut board, 0);
+    for _ in 0..board.seed_packets[0].refresh_time {
+        pvz_core::gameplay::update_seed_packets(&mut board);
+    }
+    assert!(board.seed_packets[0].active);
+    assert!(!board.seed_packets[0].refreshing);
+}
+
+// =====================================================================
+// Eating
+// =====================================================================
+
+#[test]
+fn a_zombie_bites_a_plant_in_front_of_it() {
+    // ref: UpdateZombieEating (6876-6884) + EatPlant (7099-7100)
+    let mut board = lawn(6);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    let plant_x = board.plants.get_at(plant_index as u32).unwrap().x;
+    // put a zombie right on the plant's square
+    let zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 2, 0, false);
+    let mut zombie = zombie;
+    zombie.pos_x = plant_x as f32 - 40.0;
+    zombie.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    zombie.zombie_age = 0;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+
+    let mut events = Vec::new();
+    let bitten = zombie_eating(&mut board, zombie_id.index() as usize, &mut events);
+    assert_eq!(bitten, Some(plant_index));
+    let plant = board.plants.get_at(plant_index as u32).unwrap();
+    assert_eq!(plant.plant_health, 300 - 4, "DAMAGE_PER_EAT");
+    assert_eq!(plant.recently_eaten_countdown, 50);
+}
+
+#[test]
+fn a_plant_dies_after_75_bites() {
+    // ref: DAMAGE_PER_EAT (Zombie.cpp:68) -- 300 hp / 4 per bite
+    let mut board = lawn(6);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    let plant_x = board.plants.get_at(plant_index as u32).unwrap().x;
+    let mut zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 2, 0, false);
+    zombie.pos_x = plant_x as f32 - 40.0;
+    zombie.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+    let mut events = Vec::new();
+    for age in 0..300 {
+        if let Some(slot) = board.zombies.get_at_mut(zombie_id.index()) {
+            slot.zombie_age = age;
+        }
+        zombie_eating(&mut board, zombie_id.index() as usize, &mut events);
+        if board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(false)
+        {
+            break;
+        }
+    }
+    assert!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(false),
+        "the peashooter should be eaten"
+    );
+    assert_eq!(board.base.plants_eaten, 1);
+    assert!(events.contains(&GameEvent::PlantEaten));
+}
+
+#[test]
+fn a_zombie_with_no_plant_in_reach_stops_eating() {
+    // ref: 6891-6894
+    let mut board = lawn(6);
+    let mut zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 2, 0, false);
+    zombie.pos_x = 400.0;
+    zombie.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    zombie.is_eating = true;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+    let mut events = Vec::new();
+    assert_eq!(
+        zombie_eating(&mut board, zombie_id.index() as usize, &mut events),
+        None
+    );
+    assert!(!board.zombies.get_at(zombie_id.index()).unwrap().is_eating);
+}
+
+#[test]
+fn a_gargantuar_never_bites_a_plant() {
+    // ref: CheckIfPreyCaught (6819-6824) -- the smashers are excluded
+    let mut board = lawn(23);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    let plant_x = board.plants.get_at(plant_index as u32).unwrap().x;
+    let mut zombie = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieGargantuar,
+        2,
+        0,
+        false,
+    );
+    zombie.pos_x = plant_x as f32 - 40.0;
+    zombie.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+    let mut events = Vec::new();
+    assert_eq!(
+        zombie_eating(&mut board, zombie_id.index() as usize, &mut events),
+        None
+    );
+    assert_eq!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .unwrap()
+            .plant_health,
+        300
+    );
+}
+
+// =====================================================================
+// The wave counter and the level end
+// =====================================================================
+
+#[test]
+fn the_wave_counter_advances_once_per_wave() {
+    // ref: SpawnZombieWave (4949-4950)
+    let mut board = lawn(3);
+    init_zombie_waves(&mut board, &wave_facts(3));
+    let total = board.base.num_waves;
+    for _ in 0..total {
+        board.base.zombie_countdown = 1;
+        update_zombie_spawning(&mut board, &mut Vec::new());
+    }
+    assert_eq!(board.base.current_wave, total);
+    assert_eq!(board.base.total_spawned_waves, total);
+}
+
+#[test]
+fn no_wave_spawns_after_the_last_one() {
+    // ref: 5309-5323
+    let mut board = lawn(3);
+    board.base.current_wave = board.base.num_waves;
+    let before = board.zombies.size();
+    for _ in 0..50 {
+        board.base.zombie_countdown = 1;
+        update_zombie_spawning(&mut board, &mut Vec::new());
+    }
+    assert_eq!(board.zombies.size(), before);
+}

@@ -123,6 +123,21 @@ pub struct Zombie {
     pub height: i32,
     /// ref: GameObject::mRenderOrder (Zombie.cpp:893)
     pub render_order: i32,
+    /// ref: mZombieRect -- the cached body rect *relative* to the draw
+    /// position. GetZombieRect offsets it by mX/(mY + bodyY); the port keeps
+    /// it relative so a moving zombie's rect always follows (Zombie.cpp:8298).
+    pub zombie_rect: Rect,
+    /// ref: mZombieAttackRect -- the bite rect, relative the same way
+    /// (Zombie.cpp:8318).
+    pub zombie_attack_rect: Rect,
+    /// ref: mFromWave -- which wave spawned the zombie, or one of the
+    /// `ZOMBIE_WAVE_*` sentinels (Zombie.h:79-82).
+    pub from_wave: i32,
+    /// ref: mZombieAge -- ticks since the zombie spawned (eating cadence,
+    /// limp speed and the chill half-speed all read it)
+    pub zombie_age: i32,
+    /// ref: mAnimTicksPerFrame (12 for a slow zombie, 15 for a fast one)
+    pub anim_ticks_per_frame: i32,
 }
 
 impl Zombie {
@@ -564,6 +579,11 @@ mod tests {
             render_order: 0,
             width: 40,
             height: 80,
+            zombie_rect: Rect::new(36, 0, 42, 115),
+            zombie_attack_rect: Rect::new(50, 0, 20, 115),
+            from_wave: 0,
+            zombie_age: 0,
+            anim_ticks_per_frame: 12,
         }
     }
 

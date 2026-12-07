@@ -384,6 +384,49 @@ impl AppSession {
         let background = background_for_level(self.level);
         let mut board = Board::new(background, self.game_mode);
         board.base.level = self.level;
+
+        // ref: Board::InitLevel (Board.cpp:1323-1525) -- the lawn, the sun
+        // meter, the seed bank and the wave plan all come from here. Without
+        // it the board would have no waves and no packets, which is exactly
+        // the "only a picture of the lawn" state this batch fixes.
+        let first_time = self
+            .player
+            .as_ref()
+            .map(|p| p.finished_adventure == 0)
+            .unwrap_or(true);
+        let seeds_available = self
+            .player
+            .as_ref()
+            .map(|p| Board::seeds_available(p.level.max(1), p.finished_adventure > 0))
+            .unwrap_or_else(|| Board::seeds_available(self.level, false));
+        let packet_upgrades = self
+            .player
+            .as_ref()
+            .map(|p| p.purchases.get(6).copied().unwrap_or(0) as i32)
+            .unwrap_or(0);
+        let is_whack = self.game_mode == GameMode::GamemodeChallengeWhackAZombie
+            || (self.game_mode == GameMode::GamemodeAdventure && self.level == 15);
+        let is_scary = (GameMode::GamemodeScaryPotter1 as i32
+            ..=GameMode::GamemodeScaryPotterEndless as i32)
+            .contains(&(self.game_mode as i32))
+            || (self.game_mode == GameMode::GamemodeAdventure && self.level == 35);
+        let is_izombie = (GameMode::GamemodePuzzleIZombie1 as i32
+            ..=GameMode::GamemodePuzzleIZombieEndless as i32)
+            .contains(&(self.game_mode as i32));
+        pvz_core::level_init::init_level(
+            &mut board,
+            &pvz_core::level_init::InitLevelFacts {
+                mode: self.game_mode,
+                level: self.level,
+                first_time_adventure: first_time,
+                is_izombie,
+                is_scary_potter: is_scary,
+                is_whack_a_zombie: is_whack,
+                packet_upgrades,
+                seeds_available,
+                can_spawn_yetis: false,
+            },
+        );
         let finished = self
             .player
             .as_ref()
@@ -453,6 +496,8 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
     session.scene_age += 1;
     // set inside the match: the chooser builds after the cutscene borrow ends
     let mut pending_chooser = false;
+    // the gameplay events of this tick (sounds and counters the shell applies)
+    let mut gameplay_events: Vec<pvz_core::gameplay::GameEvent> = Vec::new();
     match session.scene {
         Scene::Title => {
             // ref: TitleScreen::Update -- the logo sequence + loading bar
@@ -549,6 +594,35 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // walk, the plants fire and the coins fall.
             if let Some(board) = session.board.as_mut() {
                 board.update(true);
+
+                // ref: UpdateGame (5651-5691) -- the main counter, then the sun
+                // and the waves. The board's own `update` above only walks the
+                // entity arrays; these are the level's timers.
+                board.base.main_counter = board.base.main_counter.wrapping_add(1);
+                pvz_core::gameplay::update_sun_spawning(board, true);
+                pvz_core::gameplay::update_zombie_spawning(board, &mut gameplay_events);
+                pvz_core::gameplay::update_seed_packets(board);
+
+                // ref: the zombies' eat check runs after their move, exactly
+                // like Zombie::Update calls UpdateZombieEating at the end
+                let zombie_count = board.zombies.max_used_count();
+                for index in 0..zombie_count {
+                    let alive = board
+                        .zombies
+                        .get_at(index)
+                        .map(|z| !z.dead)
+                        .unwrap_or(false);
+                    if !alive {
+                        continue;
+                    }
+                    if let Some(slot) = board.zombies.get_at_mut(index) {
+                        slot.zombie_age = slot.zombie_age.wrapping_add(1);
+                    }
+                    pvz_core::gameplay::zombie_eating(board, index as usize, &mut gameplay_events);
+                }
+
+                // ref: UpdateProgressMeter (5690)
+                pvz_core::gameplay::update_progress_meter(board);
             }
         }
         Scene::Overlay(kind) => {

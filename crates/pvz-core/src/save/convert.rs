@@ -88,9 +88,14 @@ pub fn update_zombie_tail_from(zombie: &Zombie, object: &GameObject, tail: &mut 
     tail.ice_trap_counter = zombie.ice_trap_counter;
     tail.target_col = zombie.target_col;
     let _ = object;
-    // NOTE: mZombieRect / mZombieAttackRect are cached, separately persisted
-    // rects (Zombie.cpp GetZombieRect writes them). They are not derived from
-    // the GameObject geometry, so a read-modify-write must leave them alone.
+    // ref: mZombieRect / mZombieAttackRect are cached, separately persisted
+    // rects (Zombie.cpp GetZombieRect writes them). They are *relative* to the
+    // draw position, so a read-modify-write writes back what it read.
+    tail.zombie_rect = zombie.zombie_rect;
+    tail.zombie_attack_rect = zombie.zombie_attack_rect;
+    tail.from_wave = zombie.from_wave;
+    tail.zombie_age = zombie.zombie_age;
+    tail.anim_ticks_per_frame = zombie.anim_ticks_per_frame;
 }
 
 /// Build a logic `Zombie` from a tail record.
@@ -136,6 +141,11 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         height: object.height,
         // ref: mRenderOrder is a GameObject base field, not a tail field
         render_order: object.render_order,
+        zombie_rect: tail.zombie_rect,
+        zombie_attack_rect: tail.zombie_attack_rect,
+        from_wave: tail.from_wave,
+        zombie_age: tail.zombie_age,
+        anim_ticks_per_frame: tail.anim_ticks_per_frame,
     }
 }
 
@@ -158,6 +168,9 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         dead: tail.dead,
         visible: object.visible,
         render_order: object.render_order,
+        plant_health: tail.plant_health,
+        plant_max_health: tail.plant_max_health,
+        recently_eaten_countdown: tail.recently_eaten_countdown,
     }
 }
 
@@ -167,6 +180,9 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
     tail.imitater_type = plant.imitater_type as i32;
     tail.plant_col = plant.plant_col;
     tail.state = plant.state as i32;
+    tail.plant_health = plant.plant_health;
+    tail.plant_max_health = plant.plant_max_health;
+    tail.recently_eaten_countdown = plant.recently_eaten_countdown;
     tail.state_countdown = plant.state_countdown;
     tail.launch_counter = plant.launch_counter;
     tail.shooting_counter = plant.shooting_counter;

@@ -16,6 +16,9 @@ pub const LAWN_XMIN: i32 = 40;
 pub const LAWN_YMIN: i32 = 80;
 pub const HIGH_GROUND_HEIGHT: i32 = 30;
 
+/// ref: FLAG_RAISE_TIME (Board.cpp:68)
+pub const FLAG_RAISE_TIME: i32 = 100;
+
 pub const SEEDBANK_MAX: i32 = 10;
 pub const SEED_BANK_OFFSET_X: i32 = 0;
 pub const SEED_BANK_OFFSET_X_END: i32 = 10;

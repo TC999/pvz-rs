@@ -144,6 +144,57 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 board.base.background = BackgroundType::Background1Day;
             }
         }
+        // the level-8 board with a committed seed bank and a few plants, so
+        // the snapshot shows the packet strip the chooser would have filled
+        "board_seeded" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.seed_bank.num_packets = 6;
+                board.seed_bank.width = 446;
+                let seeds = [
+                    pvz_core::enums::SeedType::SeedSunflower,
+                    pvz_core::enums::SeedType::SeedPeashooter,
+                    pvz_core::enums::SeedType::SeedWallnut,
+                    pvz_core::enums::SeedType::SeedPotatomine,
+                    pvz_core::enums::SeedType::SeedSnowpea,
+                    pvz_core::enums::SeedType::SeedCherrybomb,
+                ];
+                for (index, seed) in seeds.iter().enumerate() {
+                    let packet = &mut board.seed_packets[index];
+                    packet.set_packet_type(
+                        *seed,
+                        pvz_core::enums::SeedType::SeedNone,
+                        false,
+                        false,
+                    );
+                    packet.x = pvz_core::seed_bank::SeedBank::packet_position_x(
+                        index as i32,
+                        6,
+                        false,
+                        false,
+                    );
+                    packet.y = 8;
+                }
+                board.base.sun_money = 150;
+                pvz_core::gameplay::add_plant(
+                    board,
+                    0,
+                    2,
+                    pvz_core::enums::SeedType::SeedSunflower,
+                    pvz_core::enums::SeedType::SeedNone,
+                );
+                pvz_core::gameplay::add_plant(
+                    board,
+                    1,
+                    2,
+                    pvz_core::enums::SeedType::SeedPeashooter,
+                    pvz_core::enums::SeedType::SeedNone,
+                );
+            }
+        }
         "store" => {
             session.pre_new_game();
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Store);

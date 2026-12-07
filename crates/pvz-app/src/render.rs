@@ -122,6 +122,14 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 "IMAGE_BACKGROUND1UNSODDED",
                 "IMAGE_SOD1ROW",
                 "IMAGE_SOD3ROW",
+                // ref: SeedBank::Draw (SeedPacket.cpp:929-993) -- the bank and
+                // its conveyor/sun-bank flavours draw on every board scene
+                pvz_ui::seed_bank_draw::IMAGE_SEEDBANK,
+                pvz_ui::seed_bank_draw::IMAGE_SUNBANK,
+                pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT,
+                pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT_BACKDROP,
+                pvz_ui::draw_packet::IMAGE_SEEDS,
+                pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
             ]);
         }
         Scene::SeedChoosing => {
@@ -1437,9 +1445,13 @@ fn draw_board_entities(
                 continue;
             };
             // ref: the C++ sets the position through the overlay matrix on the
-            // body reanimation (AddReanimation(x, y, z, type))
-            reanim.overlay_matrix =
-                pvz_reanim::Matrix3::translation(place.x - BOARD_OFFSET as f32, place.y);
+            // body reanimation (AddReanimation(x, y, z, type)).
+            //
+            // Board space *is* screen space: the backdrop is the only thing
+            // drawn at `-BOARD_OFFSET`, because the background art carries 220 px
+            // of house to the left of the lawn. Entities use their board
+            // coordinates as-is (column 0 sits at x = LAWN_XMIN = 40).
+            reanim.overlay_matrix = pvz_reanim::Matrix3::translation(place.x, place.y);
             reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
         };
         let sprite_of = |id: &str| store.sprite_of(id);
@@ -1754,27 +1766,34 @@ fn draw_seed_bank_ui(
     let Some(board) = session.board.as_ref() else {
         return;
     };
+    store.ensure_font_decoded(pvz_ui::seed_bank_draw::FONT_CONTINUUMBOLD14);
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    // ref: SeedBank::Draw reads mSeedBank and mSeedPackets live; the port keeps
+    // both on the board, so the draw path just forwards them.
     let bank = pvz_core::seed_bank::SeedBank {
-        x: 0,
-        y: 0,
-        width: 446,
-        height: 87,
-        num_packets: 0,
-        cut_scene_darken: 255,
-        conveyor_belt_counter: 0,
+        x: board.seed_bank.x,
+        y: board.seed_bank.y,
+        width: board.seed_bank.width,
+        height: board.seed_bank.height,
+        num_packets: board.seed_bank.num_packets,
+        cut_scene_darken: board.seed_bank.cut_scene_darken,
+        conveyor_belt_counter: board.seed_bank.conveyor_belt_counter,
     };
+    let packets = board.seed_packets;
+    // ref: SeedPacket::Draw 652-656 -- during the intro the packets take the
+    // bank's darken value and drop their recharge shade
+    let darken_active = session.scene != Scene::Playing;
     pvz_ui::seed_bank_draw::draw_seed_bank(
         &mut rc,
         &bank,
-        &[],
+        &packets,
         board.base.sun_money,
-        0,
-        false,
-        false,
+        board.base.out_of_money_counter,
+        darken_active,
+        board.is_slot_machine_level(),
         board.has_conveyor_belt_seed_bank(),
     );
 }

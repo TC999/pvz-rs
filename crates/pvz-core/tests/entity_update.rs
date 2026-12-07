@@ -54,6 +54,11 @@ fn zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
         width: 40,
         height: 40,
         render_order: 0,
+        zombie_rect: pvz_core::rect::Rect::new(36, 0, 42, 115),
+        zombie_attack_rect: pvz_core::rect::Rect::new(50, 0, 20, 115),
+        from_wave: 0,
+        zombie_age: 0,
+        anim_ticks_per_frame: 12,
     }
 }
 

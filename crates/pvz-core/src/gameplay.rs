@@ -1,0 +1,1640 @@
+//! The adventure loop: spawning, sun, planting and eating.
+//!
+//! Clean-room translation of the gameplay half of `src/Lawn/Board.cpp`:
+//!
+//! * `UpdateSunSpawning` (5177-5212) -- the sky-sun timer,
+//! * `UpdateZombieSpawning` (5235-5379) with `NextWaveComing` (5214-5233)
+//!   and `SpawnZombieWave` (4895-4951),
+//! * `AddZombie`/`AddZombieInRow` (2609-2638) and the zombie init the port
+//!   models (Zombie.cpp:143-905),
+//! * `AddPlant` (2071-2109) / `PlantInitialize` (Plant.cpp:108-492) and
+//!   `CanPlantAt` (2688-2900),
+//! * `Zombie::UpdateZombieEating` (6817-6895) / `EatPlant` (7026-7125),
+//! * `TakeSunMoney`/`AddSunMoney` (8433-8487) and `UpdateProgressMeter`
+//!   (5419-5479).
+//!
+//! The port keeps the C++ order inside a tick: the sun spawns, the wave
+//! countdown runs, the entities update, the progress meter follows. The
+//! view-side effects (sounds, particles, reanimations) surface as events.
+
+use crate::board::{Board, CursorPlant, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
+use crate::coin::{sun_scale, Coin};
+use crate::enums::{
+    CoinMotion, CoinType, GameMode, GridSquareType, HelmType, PlantingReason, SeedType, ShieldType,
+    ZombieHeight, ZombiePhase, ZombieType,
+};
+use crate::level_init::{
+    is_flag_wave, pick_row_for_new_zombie, rand_range_int, MAX_SUN_MONEY, SUN_COUNTDOWN,
+    SUN_COUNTDOWN_MAX, SUN_COUNTDOWN_RANGE, ZOMBIE_COUNTDOWN, ZOMBIE_COUNTDOWN_BEFORE_FLAG,
+    ZOMBIE_COUNTDOWN_RANGE,
+};
+use crate::plant::{Plant, PlantState};
+use crate::plant_table::{is_upgrade, plant_cost, plant_def};
+use crate::rect::Rect;
+use crate::zombie::Zombie;
+
+/// ref: ZOMBIE_START_RANDOM_OFFSET (Zombie.cpp:48)
+pub const ZOMBIE_START_RANDOM_OFFSET: i32 = 40;
+/// ref: TICKS_BETWEEN_EATS (Zombie.cpp:67)
+pub const TICKS_BETWEEN_EATS: i32 = 4;
+/// ref: DAMAGE_PER_EAT (Zombie.cpp:68) -- same as the tick count
+pub const DAMAGE_PER_EAT: i32 = TICKS_BETWEEN_EATS;
+/// ref: BUNGEE_ZOMBIE_HEIGHT (Zombie.cpp:49)
+pub const BUNGEE_ZOMBIE_HEIGHT: i32 = 3000;
+/// ref: ZOMBIE_LIMP_SPEED_FACTOR (Zombie.cpp:59)
+pub const ZOMBIE_LIMP_SPEED_FACTOR: i32 = 2;
+/// ref: POGO_BOUNCE_TIME (Zombie.cpp)
+pub const POGO_BOUNCE_TIME: i32 = 80;
+/// ref: mOutOfMoneyCounter reset (Board.cpp:8480)
+pub const OUT_OF_MONEY_COUNTER: i32 = 70;
+
+/// What one gameplay tick wants the shell to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameEvent {
+    /// ref: SOUND_AWOOGA -- the first wave of the level
+    WaveStart,
+    /// ref: SOUND_SIREN -- a flag wave
+    FlagWave,
+    /// ref: SOUND_FINALWAVE
+    FinalWave,
+    /// ref: SOUND_BUZZER -- TakeSunMoney failed
+    OutOfMoney,
+    /// ref: SOUND_GULP -- a zombie finished a plant
+    PlantEaten,
+    /// ref: PlayFoley(FOLEY_PLANT) -- a seed went into the ground
+    Planted,
+}
+
+/// ref: UpdateSunSpawning (5177-5212).
+///
+/// Returns `true` when a sun dropped this tick.
+pub fn update_sun_spawning(board: &mut Board, scene_playing: bool) -> bool {
+    if !scene_playing {
+        return false;
+    }
+    // ref: 5179-5194 -- the modes and stages that never drop sky sun
+    if board.stage.is_night
+        || board.base.level_award_spawned
+        || matches!(
+            board.game_mode,
+            GameMode::GamemodeChallengeRainingSeeds
+                | GameMode::GamemodeChallengeIce
+                | GameMode::GamemodeUpsell
+                | GameMode::GamemodeIntro
+                | GameMode::GamemodeChallengeZombiquarium
+                | GameMode::GamemodeChallengeZenGarden
+                | GameMode::GamemodeTreeOfWisdom
+                | GameMode::GamemodeChallengeLastStand
+        )
+        || board.is_izombie_level()
+        || board.is_scary_potter_level()
+        || board.is_squirrel_level()
+        || board.has_conveyor_belt_seed_bank()
+    {
+        return false;
+    }
+
+    // ref: 5204-5206 -- the countdown; a non-zero result means "not yet"
+    board.base.sun_countdown -= 1;
+    if board.base.sun_countdown != 0 {
+        return false;
+    }
+
+    // ref: 5208-5211 -- the next sun's delay grows with how many fell
+    board.base.num_suns_fallen += 1;
+    board.base.sun_countdown = (SUN_COUNTDOWN + board.base.num_suns_fallen * 10)
+        .min(SUN_COUNTDOWN_MAX)
+        + rand_range_int(&mut board.rand, 0, SUN_COUNTDOWN_RANGE);
+    let sun_type = if board.game_mode == GameMode::GamemodeChallengeSunnyDay {
+        CoinType::CoinLargesun
+    } else {
+        CoinType::CoinSun
+    };
+    let x = rand_range_int(&mut board.rand, 100, 649);
+    board.add_coin_at(x, 60, sun_type, CoinMotion::CoinMotionFromSky);
+    true
+}
+
+impl Board {
+    /// ref: Board::AddCoin (1956-1965) -- allocate, initialize, and drop.
+    pub fn add_coin_at(
+        &mut self,
+        x: i32,
+        y: i32,
+        coin_type: CoinType,
+        motion: CoinMotion,
+    ) -> Option<crate::data_array::DataArrayId> {
+        let mut coin = Coin::default();
+        coin.initialize(x as f32, y as f32, coin_type, motion);
+        initialize_coin_motion(self, &mut coin);
+        self.coins.alloc(coin).ok()
+    }
+}
+
+/// ref: the `mCoinMotion` switch of CoinInitialize (Coin.cpp:313-385).
+///
+/// The rand calls run in the C++ order: the vertical speed, the horizontal
+/// speed, then the ground row.
+fn initialize_coin_motion(board: &mut Board, coin: &mut Coin) {
+    match coin.coin_motion {
+        CoinMotion::CoinMotionFromSky => {
+            coin.vel_y = 0.67;
+            coin.vel_x = 0.0;
+            coin.ground_y = board.rand.next_bounded(250) as i32 + 300;
+        }
+        CoinMotion::CoinMotionFromSkySlow => {
+            coin.vel_y = 0.33;
+            coin.vel_x = 0.0;
+            coin.ground_y = board.rand.next_bounded(250) as i32 + 300;
+        }
+        CoinMotion::CoinMotionFromPlant => {
+            coin.vel_y = -1.7 - board.rand.next_f32(1.7);
+            coin.vel_x = -0.4 + board.rand.next_f32(0.8);
+            coin.ground_y = coin.pos_y as i32 + 15 + board.rand.next_bounded(20) as i32;
+            coin.scale = 0.4;
+        }
+        CoinMotion::CoinMotionCoin => {
+            coin.vel_y = -3.0 - board.rand.next_f32(2.0);
+            coin.vel_x = -0.5 + board.rand.next_f32(1.0);
+            let mut ground = coin.pos_y as i32 + 45 + board.rand.next_bounded(20) as i32;
+            ground = ground.clamp(80, 521);
+            if matches!(
+                coin.coin_type,
+                CoinType::CoinAwardSilverSunflower | CoinType::CoinAwardGoldSunflower
+            ) {
+                coin.pos_y -= 100.0;
+                ground = (coin.pos_y as i32 + 45).min(400);
+            }
+            if matches!(
+                coin.coin_type,
+                CoinType::CoinFinalSeedPacket
+                    | CoinType::CoinUsableSeedPacket
+                    | CoinType::CoinTrophy
+                    | CoinType::CoinShovel
+                    | CoinType::CoinCarkeys
+                    | CoinType::CoinAlmanac
+                    | CoinType::CoinVase
+                    | CoinType::CoinWateringCan
+                    | CoinType::CoinTaco
+                    | CoinType::CoinNote
+            ) {
+                ground -= 30;
+            }
+            coin.ground_y = ground;
+        }
+        CoinMotion::CoinMotionLawnmowerCoin => {
+            coin.vel_y = 0.0;
+            coin.vel_x = 0.0;
+            coin.ground_y = 600;
+        }
+        CoinMotion::CoinMotionFromPresent => {
+            coin.vel_y = 0.0;
+            coin.vel_x = 0.0;
+            coin.ground_y = 600;
+        }
+        CoinMotion::CoinMotionFromBoss => {
+            coin.vel_y = -5.0;
+            coin.vel_x = -3.0;
+            coin.pos_x = 750.0;
+            coin.pos_y = if coin.coin_type == CoinType::CoinAwardSilverSunflower {
+                130.0
+            } else {
+                245.0
+            };
+            coin.ground_y = coin.pos_y as i32 + 40;
+        }
+    }
+    // ref: Coin.cpp:387-420 -- the scale table and the render order
+    coin.scale = if coin.coin_type == CoinType::CoinSmallsun {
+        sun_scale(coin.coin_type)
+    } else {
+        1.0
+    };
+    coin.render_order = Board::coin_render_order(coin.coin_type);
+}
+/// ref: UpdateZombieSpawning (5235-5379).
+pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
+    // ref: 5237-5238 -- the upsell and intro boards never spawn
+    if matches!(
+        board.game_mode,
+        GameMode::GamemodeUpsell | GameMode::GamemodeIntro
+    ) {
+        return;
+    }
+
+    // ref: 5240-5247 -- the final-wave fanfare counter
+    if board.base.final_wave_sound_counter > 0 {
+        board.base.final_wave_sound_counter -= 1;
+        if board.base.final_wave_sound_counter == 0 {
+            events.push(GameEvent::FinalWave);
+        }
+    }
+
+    // ref: 5255-5256 -- the award stops the waves
+    if board.base.level_award_spawned {
+        return;
+    }
+
+    // ref: 5267-5304 -- the huge-wave warning window
+    if board.base.huge_wave_countdown > 0 {
+        board.base.huge_wave_countdown -= 1;
+        if board.base.huge_wave_countdown == 0 {
+            next_wave_coming(board, events);
+            board.base.zombie_countdown = 1;
+        } else {
+            if board.base.huge_wave_countdown == 725 {
+                events.push(GameEvent::FlagWave);
+            }
+            return;
+        }
+    }
+
+    // ref: 5309-5323 -- the level is over when the last wave is out
+    if board.base.current_wave == board.base.num_waves && !board.is_survival_mode() {
+        return;
+    }
+
+    // ref: 5325-5333 -- the countdown
+    board.base.zombie_countdown -= 1;
+    if board.base.current_wave == board.base.num_waves && board.is_survival_mode() {
+        return;
+    }
+
+    // ref: 5335-5338 -- a wiped-out wave pulls the next one forward
+    if board.base.zombie_countdown > 200
+        && board.base.zombie_countdown_start - board.base.zombie_countdown > 400
+        && total_zombies_health_in_wave(board, board.base.current_wave - 1)
+            <= board.base.zombie_health_to_next_wave
+    {
+        board.base.zombie_countdown = 200;
+    }
+
+    let flag = is_flag_wave(
+        board.first_time_adventure,
+        board.base.level,
+        board.base.num_waves,
+        board.base.current_wave,
+    );
+
+    // ref: 5339-5349 -- the flag wave raises its banner first
+    if board.base.zombie_countdown == 5 && flag {
+        board.base.huge_wave_countdown = 750;
+        return;
+    }
+    if board.base.zombie_countdown == 5 {
+        next_wave_coming(board, events);
+    }
+
+    // ref: 5350-5378 -- the wave lands
+    if board.base.zombie_countdown == 0 {
+        spawn_zombie_wave(board);
+        board.base.zombie_health_wave_start =
+            total_zombies_health_in_wave(board, board.base.current_wave - 1);
+
+        if flag
+            && !board.is_wallnut_bowling_level()
+            && board.game_mode != GameMode::GamemodeChallengeLastStand
+        {
+            board.base.zombie_health_to_next_wave = 0;
+            board.base.zombie_countdown = ZOMBIE_COUNTDOWN_BEFORE_FLAG;
+        } else {
+            // ref: 5367 -- RandRangeFloat(0.5, 0.65) * the wave's health
+            let fraction = 0.5 + board.rand.next_f32(0.15);
+            board.base.zombie_health_to_next_wave =
+                (fraction * board.base.zombie_health_wave_start as f32) as i32;
+            board.base.zombie_countdown = if board.is_little_trouble_level()
+                || board.game_mode == GameMode::GamemodeChallengeColumn
+                || board.game_mode == GameMode::GamemodeChallengeLastStand
+            {
+                750
+            } else {
+                ZOMBIE_COUNTDOWN + board.rand.next_bounded(ZOMBIE_COUNTDOWN_RANGE as u32) as i32
+            };
+        }
+        board.base.zombie_countdown_start = board.base.zombie_countdown;
+    }
+}
+
+/// ref: NextWaveComing (5214-5233)
+fn next_wave_coming(board: &mut Board, events: &mut Vec<GameEvent>) {
+    if board.base.current_wave + 1 == board.base.num_waves && !board.is_survival_mode() {
+        board.base.final_wave_sound_counter = 60;
+    }
+    if board.base.current_wave == 0 {
+        events.push(GameEvent::WaveStart);
+    } else if is_flag_wave(
+        board.first_time_adventure,
+        board.base.level,
+        board.base.num_waves,
+        board.base.current_wave,
+    ) {
+        events.push(GameEvent::FlagWave);
+    }
+}
+
+/// ref: SpawnZombieWave (4895-4951).
+pub fn spawn_zombie_wave(board: &mut Board) {
+    let wave = board.base.current_wave;
+    if wave < 0 || wave >= board.base.num_waves {
+        return;
+    }
+    let mut index = 0usize;
+    while index < crate::board::MAX_ZOMBIES_IN_WAVE as usize {
+        let raw = board.base.zombies_in_wave[wave as usize][index];
+        if raw == crate::level_init::ZOMBIE_INVALID_WORD {
+            break;
+        }
+        let Some(zombie_type) = ZombieType::try_from(raw as i32).ok() else {
+            break;
+        };
+        add_zombie(board, zombie_type, wave);
+        index += 1;
+    }
+
+    // ref: 4941-4948 -- the last wave arms the grave rise and the flag
+    if wave == board.base.num_waves - 1 && !board.is_continuous_challenge() {
+        board.base.rise_from_grave_counter = 200;
+    }
+    if is_flag_wave(
+        board.first_time_adventure,
+        board.base.level,
+        board.base.num_waves,
+        wave,
+    ) {
+        board.base.flag_raise_counter = crate::constants::FLAG_RAISE_TIME;
+    }
+    board.base.current_wave += 1;
+    board.base.total_spawned_waves += 1;
+}
+
+/// ref: TotalZombiesHealthInWave (Board.cpp) -- the live health of one wave.
+pub fn total_zombies_health_in_wave(board: &Board, wave: i32) -> i32 {
+    let mut total = 0;
+    for (_, zombie) in board.zombies.iter() {
+        if zombie.dead || zombie.from_wave != wave {
+            continue;
+        }
+        total += zombie.body_health + zombie.helm_health + zombie.shield_health;
+    }
+    total
+}
+
+/// ref: Board::AddZombie (2635-2638) -- pick a row and spawn.
+pub fn add_zombie(board: &mut Board, zombie_type: ZombieType, from_wave: i32) -> Option<usize> {
+    let row = pick_row_for_new_zombie(board, zombie_type);
+    add_zombie_in_row(board, zombie_type, row, from_wave)
+}
+
+/// ref: Board::AddZombieInRow (2609-2633) + Zombie::ZombieInitialize
+/// (Zombie.cpp:143-905) -- the logic half.
+pub fn add_zombie_in_row(
+    board: &mut Board,
+    zombie_type: ZombieType,
+    row: i32,
+    from_wave: i32,
+) -> Option<usize> {
+    if board.zombies.max_used_count() >= board.zombies.max_size() - 1 {
+        return None;
+    }
+
+    // ref: 2622 -- `bool aVariant = !Rand(5)`
+    let variant = board.rand.next_bounded(5) == 0;
+    let zombie = initialize_zombie(board, zombie_type, row, from_wave, variant);
+    let id = board.add_zombie(zombie).ok()?;
+    Some(id.index() as usize)
+}
+
+/// ref: Zombie::ZombieInitialize (143-905) -- the logic half.
+pub fn initialize_zombie(
+    board: &mut Board,
+    zombie_type: ZombieType,
+    row: i32,
+    from_wave: i32,
+    _variant: bool,
+) -> Zombie {
+    // ref: 159-166 -- the spawn position and the base rect
+    let mut zombie = Zombie {
+        zombie_type,
+        zombie_phase: ZombiePhase::PhaseZombieNormal,
+        zombie_height: ZombieHeight::HeightZombieNormal,
+        pos_x: 780.0 + board.rand.next_bounded(ZOMBIE_START_RANDOM_OFFSET as u32) as f32,
+        pos_y: board.pos_y_based_on_row(780.0, row),
+        vel_x: 0.0,
+        vel_z: 0.0,
+        row,
+        altitude: 0.0,
+        dead: false,
+        has_head: true,
+        has_arm: true,
+        has_object: false,
+        in_pool: false,
+        on_high_ground: false,
+        is_eating: false,
+        mind_controlled: false,
+        body_health: 270,
+        body_max_health: 270,
+        helm_type: HelmType::HelmtypeNone,
+        helm_health: 0,
+        helm_max_health: 0,
+        shield_type: ShieldType::ShieldtypeNone,
+        shield_health: 0,
+        shield_max_health: 0,
+        flying_health: 0,
+        flying_max_health: 0,
+        just_got_shot_counter: 0,
+        shield_just_got_shot_counter: 0,
+        shield_recoil_counter: 0,
+        chilled_counter: 0,
+        buttered_counter: 0,
+        ice_trap_counter: 0,
+        blowing_away: false,
+        target_col: -1,
+        width: 120,
+        height: 120,
+        render_order: Board::zombie_render_order(row, 4),
+        zombie_rect: Rect::new(36, 0, 42, 115),
+        zombie_attack_rect: Rect::new(50, 0, 20, 115),
+        from_wave,
+        zombie_age: 0,
+        anim_ticks_per_frame: 12,
+    };
+
+    // ref: 233-236 -- a flag wave spawns its zombies a little further in
+    if is_flag_wave(
+        board.first_time_adventure,
+        board.base.level,
+        board.base.num_waves,
+        from_wave,
+    ) {
+        zombie.pos_x += 40.0;
+    }
+    // ref: 237-238 -- the random walk speed, then the plain body health
+    pick_random_speed(board, &mut zombie);
+    zombie.body_health = 270;
+
+    // ref: 248-857 -- the per-type setup the logic reads
+    apply_zombie_type_setup(board, &mut zombie);
+
+    // ref: 871-878 -- Little Trouble shrinks everything to a quarter
+    if board.is_little_trouble_level() {
+        zombie.body_health /= 4;
+        zombie.helm_health /= 4;
+        zombie.shield_health /= 4;
+        zombie.flying_health /= 4;
+    }
+
+    // ref: 886-897 -- the max values latch the current health
+    zombie.body_max_health = zombie.body_health;
+    zombie.helm_max_health = zombie.helm_health;
+    zombie.shield_max_health = zombie.shield_health;
+    zombie.flying_max_health = zombie.flying_health;
+    zombie
+}
+
+/// ref: Zombie::PickRandomSpeed (1165-1224)
+fn pick_random_speed(board: &mut Board, zombie: &mut Zombie) {
+    use ZombieType::*;
+    let speed = match zombie.zombie_type {
+        ZombieYeti => 0.4,
+        ZombieDancer | ZombieBackupDancer | ZombiePogo | ZombieFlag => 0.45,
+        ZombieFootball | ZombieSnorkel | ZombieJackInTheBox => 0.66 + board.rand.next_f32(0.02),
+        ZombieTallnutHead => 0.79 + board.rand.next_f32(0.02),
+        _ => 0.23 + board.rand.next_f32(0.14),
+    };
+    zombie.vel_x = speed;
+    // ref: 1216-1223 -- the animation rate follows the speed
+    zombie.anim_ticks_per_frame = if zombie.vel_x < 0.3 { 12 } else { 15 };
+}
+
+/// ref: the `switch (theType)` of ZombieInitialize (248-857) -- the fields the
+/// port's logic and draw layers read.
+fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
+    use ZombieType::*;
+    match zombie.zombie_type {
+        ZombieNormal | ZombieDuckyTube => {}
+        ZombieTrafficCone => {
+            zombie.helm_type = HelmType::HelmtypeTrafficCone;
+            zombie.helm_health = 370;
+        }
+        ZombiePail => {
+            zombie.helm_type = HelmType::HelmtypePail;
+            zombie.helm_health = 1100;
+        }
+        ZombieDoor => {
+            zombie.shield_type = ShieldType::ShieldtypeDoor;
+            zombie.shield_health = 1100;
+        }
+        ZombieYeti => {
+            zombie.body_health = 1350;
+            zombie.has_object = true;
+            zombie.zombie_attack_rect = Rect::new(20, 0, 50, 115);
+        }
+        ZombieLadder => {
+            zombie.body_health = 500;
+            zombie.shield_health = 500;
+            zombie.shield_type = ShieldType::ShieldtypeLadder;
+            zombie.zombie_attack_rect = Rect::new(10, 0, 50, 115);
+            zombie.zombie_phase = ZombiePhase::PhaseLadderCarrying;
+        }
+        ZombieBungee => {
+            zombie.body_health = 450;
+            zombie.altitude =
+                BUNGEE_ZOMBIE_HEIGHT as f32 + rand_range_int(&mut board.rand, 0, 150) as f32;
+            zombie.vel_x = 0.0;
+            zombie.zombie_phase = ZombiePhase::PhaseBungeeDiving;
+            zombie.zombie_rect = Rect::new(-20, 22, 110, 94);
+            zombie.zombie_attack_rect = Rect::new(0, 0, 0, 0);
+        }
+        ZombieFootball => {
+            zombie.zombie_rect = Rect::new(50, 0, 57, 115);
+            zombie.helm_type = HelmType::HelmtypeFootball;
+            zombie.helm_health = 1400;
+            zombie.anim_ticks_per_frame = 6;
+        }
+        ZombieDigger => {
+            zombie.helm_type = HelmType::HelmtypeDigger;
+            zombie.helm_health = 100;
+            zombie.has_object = true;
+            zombie.zombie_rect = Rect::new(50, 0, 28, 115);
+            zombie.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
+            pick_random_speed(board, zombie);
+        }
+        ZombiePolevaulter => {
+            zombie.body_health = 500;
+            zombie.anim_ticks_per_frame = 6;
+            zombie.zombie_phase = ZombiePhase::PhasePolevaulterPreVault;
+            zombie.has_object = true;
+            zombie.pos_x = crate::constants::WIDE_BOARD_WIDTH as f32
+                + 70.0
+                + board.rand.next_bounded(10) as f32;
+            zombie.zombie_attack_rect = Rect::new(-29, 0, 70, 115);
+        }
+        ZombieDolphinRider => {
+            zombie.body_health = 500;
+            zombie.anim_ticks_per_frame = 6;
+            zombie.zombie_phase = ZombiePhase::PhaseDolphinWalking;
+        }
+        ZombieGargantuar | ZombieRedeyeGargantuar => {
+            zombie.width = 180;
+            zombie.height = 180;
+            zombie.body_health = 3000;
+            zombie.anim_ticks_per_frame = 8;
+            zombie.pos_x = crate::constants::WIDE_BOARD_WIDTH as f32
+                + 45.0
+                + board.rand.next_bounded(10) as f32;
+            zombie.zombie_rect = Rect::new(-17, -38, 125, 154);
+            zombie.zombie_attack_rect = Rect::new(-30, -38, 89, 154);
+            zombie.has_object = true;
+            if zombie.zombie_type == ZombieRedeyeGargantuar {
+                zombie.body_health = 6000;
+            }
+        }
+        ZombieZamboni => {
+            zombie.body_health = 1350;
+            zombie.anim_ticks_per_frame = 8;
+            zombie.pos_x =
+                crate::constants::WIDE_BOARD_WIDTH as f32 + board.rand.next_bounded(10) as f32;
+            zombie.zombie_rect = Rect::new(0, -13, 153, 140);
+            zombie.zombie_attack_rect = Rect::new(10, -13, 133, 140);
+        }
+        ZombieCatapult => {
+            zombie.body_health = 850;
+            zombie.pos_x = crate::constants::WIDE_BOARD_WIDTH as f32
+                + 25.0
+                + board.rand.next_bounded(10) as f32;
+            zombie.zombie_rect = Rect::new(0, -13, 153, 140);
+            zombie.zombie_attack_rect = Rect::new(10, -13, 133, 140);
+        }
+        ZombieSnorkel => {
+            zombie.zombie_rect = Rect::new(12, 0, 62, 115);
+            zombie.zombie_attack_rect = Rect::new(-5, 0, 55, 115);
+            zombie.zombie_phase = ZombiePhase::PhaseSnorkelWalking;
+        }
+        ZombieJackInTheBox => {
+            zombie.body_health = 500;
+            zombie.anim_ticks_per_frame = 6;
+            let _distance = 450 + board.rand.next_bounded(300) as i32;
+            if board.rand.next_bounded(20) == 0 {
+                // ref: 502-505 -- the early-explosion roll still consumes a rand
+            }
+            zombie.zombie_attack_rect = Rect::new(20, 0, 50, 115);
+            zombie.zombie_phase = ZombiePhase::PhaseJackInTheBoxRunning;
+        }
+        ZombieBobsled => {
+            zombie.pos_x = crate::constants::WIDE_BOARD_WIDTH as f32 + 80.0;
+            zombie.zombie_rect = Rect::new(-50, 0, 275, 115);
+            zombie.helm_type = HelmType::HelmtypeBobsled;
+            zombie.helm_health = 300;
+            zombie.altitude = -10.0;
+            zombie.vel_x = 0.6;
+            zombie.zombie_phase = ZombiePhase::PhaseBobsledSliding;
+        }
+        ZombieFlag => {
+            zombie.has_object = true;
+            zombie.pos_x = crate::constants::WIDE_BOARD_WIDTH as f32;
+        }
+        ZombiePogo => {
+            zombie.zombie_phase = ZombiePhase::PhasePogoBouncing;
+            zombie.has_object = true;
+            zombie.body_health = 500;
+            zombie.zombie_attack_rect = Rect::new(10, 0, 30, 115);
+        }
+        ZombieNewspaper => {
+            zombie.zombie_attack_rect = Rect::new(20, 0, 50, 115);
+            zombie.zombie_phase = ZombiePhase::PhaseNewspaperReading;
+            zombie.shield_type = ShieldType::ShieldtypeNewspaper;
+            zombie.shield_health = 150;
+        }
+        ZombieBalloon => {
+            zombie.altitude = 25.0;
+            zombie.zombie_phase = ZombiePhase::PhaseBalloonFlying;
+            zombie.flying_health = 20;
+            zombie.zombie_rect = Rect::new(36, 30, 42, 115);
+            zombie.zombie_attack_rect = Rect::new(20, 30, 50, 115);
+        }
+        ZombieDancer => {
+            zombie.zombie_phase = ZombiePhase::PhaseDancerDancingIn;
+            zombie.vel_x = 0.5;
+            zombie.body_health = 500;
+        }
+        ZombieBackupDancer => {
+            zombie.zombie_phase = ZombiePhase::PhaseDancerDancingLeft;
+        }
+        ZombieImp => {
+            if board.is_izombie_level() {
+                zombie.body_health = 70;
+            }
+        }
+        ZombieBoss => {
+            zombie.pos_x = 0.0;
+            zombie.pos_y = 0.0;
+            zombie.zombie_rect = Rect::new(700, 80, 90, 430);
+            zombie.zombie_attack_rect = Rect::new(0, 0, 0, 0);
+            zombie.body_health = if board.is_adventure_mode() {
+                40000
+            } else {
+                60000
+            };
+            zombie.zombie_phase = ZombiePhase::PhaseBossEnter;
+        }
+        ZombieWallnutHead => {
+            zombie.helm_type = HelmType::HelmtypeWallnut;
+            zombie.helm_health = 1100;
+        }
+        ZombieTallnutHead => {
+            zombie.helm_type = HelmType::HelmtypeTallnut;
+            zombie.helm_health = 2200;
+        }
+        ZombieJalapenoHead => {
+            zombie.body_health = 500;
+        }
+        _ => {}
+    }
+}
+
+// =====================================================================
+// Sun money
+// =====================================================================
+
+impl Board {
+    /// ref: Board::AddSunMoney (8433-8439)
+    pub fn add_sun_money(&mut self, amount: i32) {
+        self.base.sun_money = (self.base.sun_money + amount).min(MAX_SUN_MONEY);
+    }
+
+    /// ref: Board::CountSunBeingCollected (8441-8454)
+    pub fn count_sun_being_collected(&self) -> i32 {
+        let mut count = 0;
+        for (_, coin) in self.coins.iter() {
+            if coin.dead || !coin.is_being_collected || !coin.is_sun() {
+                continue;
+            }
+            count += crate::coin::sun_value(coin.coin_type);
+        }
+        count
+    }
+
+    /// ref: Board::CanTakeSunMoney (8484-8487)
+    pub fn can_take_sun_money(&self, amount: i32) -> bool {
+        amount <= self.base.sun_money + self.count_sun_being_collected()
+    }
+
+    /// ref: Board::TakeSunMoney (8471-8482) -- returns false and arms the
+    /// flashing counter when the player cannot pay.
+    pub fn take_sun_money(&mut self, amount: i32) -> bool {
+        if self.can_take_sun_money(amount) {
+            self.base.sun_money -= amount;
+            return true;
+        }
+        self.base.out_of_money_counter = OUT_OF_MONEY_COUNTER;
+        false
+    }
+
+    /// ref: Board::GetCurrentPlantCost (9376-9389)
+    pub fn current_plant_cost(&self, seed_type: SeedType, imitater_type: SeedType) -> i32 {
+        let mut cost = plant_cost(
+            seed_type,
+            imitater_type,
+            matches!(
+                self.game_mode,
+                GameMode::GamemodeChallengeBeghouled | GameMode::GamemodeChallengeBeghouledTwist
+            ),
+        )
+        .unwrap_or(0);
+        // ref: 9379-9384 -- endless survival charges 50 more per copy on the lawn
+        if is_upgrade(seed_type) && is_survival_endless_mode(self.game_mode) {
+            cost += self.count_plant_by_type(seed_type) * 50;
+        }
+        cost
+    }
+
+    /// ref: Board::CountPlantByType (Board.cpp:2249-2264)
+    pub fn count_plant_by_type(&self, seed_type: SeedType) -> i32 {
+        let mut count = 0;
+        for (_, plant) in self.plants.iter() {
+            if plant.dead {
+                continue;
+            }
+            let planted = if plant.seed_type == SeedType::SeedImitater
+                && plant.imitater_type != SeedType::SeedNone
+            {
+                plant.imitater_type
+            } else {
+                plant.seed_type
+            };
+            if planted == seed_type {
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
+/// ref: LawnApp::IsSurvivalEndless -- the endless stages only.
+fn is_survival_endless_mode(mode: GameMode) -> bool {
+    (GameMode::GamemodeSurvivalEndlessStage1 as i32
+        ..=GameMode::GamemodeSurvivalEndlessStage5 as i32)
+        .contains(&(mode as i32))
+}
+
+// =====================================================================
+// Planting
+// =====================================================================
+
+/// The plants already standing on one square.
+/// // ref: struct PlantsOnLawn (Board.h)
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlantsOnLawn {
+    pub under_plant: Option<usize>,
+    pub pumpkin_plant: Option<usize>,
+    pub flying_plant: Option<usize>,
+    pub normal_plant: Option<usize>,
+}
+
+impl Board {
+    /// ref: Board::GetPlantsOnLawn (2139-2206)
+    pub fn plants_on_lawn(&self, grid_x: i32, grid_y: i32) -> PlantsOnLawn {
+        let mut result = PlantsOnLawn::default();
+        if !(0..MAX_GRID_SIZE_X as i32).contains(&grid_x)
+            || !(0..MAX_GRID_SIZE_Y as i32).contains(&grid_y)
+        {
+            return result;
+        }
+        if self.is_wallnut_bowling_level() {
+            return result;
+        }
+        for (id, plant) in self.plants.iter() {
+            if plant.dead || plant.row != grid_y {
+                continue;
+            }
+            let seed = if plant.seed_type == SeedType::SeedImitater
+                && plant.imitater_type != SeedType::SeedNone
+            {
+                plant.imitater_type
+            } else {
+                plant.seed_type
+            };
+            if seed == SeedType::SeedCobcannon {
+                if plant.plant_col < grid_x - 1 || plant.plant_col > grid_x {
+                    continue;
+                }
+            } else if plant.plant_col != grid_x {
+                continue;
+            }
+            let index = id.index() as usize;
+            if crate::plant_table::is_flying(seed) {
+                result.flying_plant = Some(index);
+            } else if seed == SeedType::SeedFlowerpot
+                || (seed == SeedType::SeedLilypad
+                    && self.game_mode != GameMode::GamemodeChallengeZenGarden)
+            {
+                result.under_plant = Some(index);
+            } else if seed == SeedType::SeedPumpkinshell {
+                result.pumpkin_plant = Some(index);
+            } else {
+                result.normal_plant = Some(index);
+            }
+        }
+        result
+    }
+
+    /// ref: Board::CanPlantAt (2688-2900) -- the adventure subset.
+    ///
+    /// The challenge layer's veto (mChallenge->CanPlantAt) and the
+    /// grave/crater/scary-pot checks land with their own batches; the lawn,
+    /// water, roof and upgrade rules are all here.
+    pub fn can_plant_at(&self, grid_x: i32, grid_y: i32, seed_type: SeedType) -> PlantingReason {
+        if !(0..MAX_GRID_SIZE_X as i32).contains(&grid_x)
+            || !(0..MAX_GRID_SIZE_Y as i32).contains(&grid_y)
+        {
+            return PlantingReason::PlantingNotHere;
+        }
+        let on_lawn = self.plants_on_lawn(grid_x, grid_y);
+        let square = self.base.grid_square_type[grid_x as usize][grid_y as usize];
+        let under_plant = on_lawn
+            .under_plant
+            .and_then(|i| self.plants.get_at(i as u32));
+        let has_lilypad = under_plant
+            .map(|p| p.seed_type == SeedType::SeedLilypad)
+            .unwrap_or(false);
+        let has_flowerpot = under_plant
+            .map(|p| p.seed_type == SeedType::SeedFlowerpot)
+            .unwrap_or(false);
+
+        if matches!(
+            square,
+            GridSquareType::GridsquareDirt | GridSquareType::GridsquareNone
+        ) {
+            return PlantingReason::PlantingNotHere;
+        }
+        let normal_plant = on_lawn
+            .normal_plant
+            .and_then(|i| self.plants.get_at(i as u32));
+        if matches!(
+            seed_type,
+            SeedType::SeedLilypad | SeedType::SeedTanglekelp | SeedType::SeedSeashroom
+        ) {
+            if !self.is_pool_square(grid_x, grid_y) {
+                return PlantingReason::PlantingOnlyInPool;
+            }
+            return if normal_plant.is_some() || under_plant.is_some() {
+                PlantingReason::PlantingNotHere
+            } else {
+                PlantingReason::PlantingOk
+            };
+        }
+        if crate::plant_table::is_flying(seed_type) {
+            return if on_lawn.flying_plant.is_some() {
+                PlantingReason::PlantingNotHere
+            } else {
+                PlantingReason::PlantingOk
+            };
+        }
+        if matches!(seed_type, SeedType::SeedSpikeweed | SeedType::SeedSpikerock)
+            && (square == GridSquareType::GridsquarePool
+                || self.stage.has_roof()
+                || under_plant.is_some())
+        {
+            return PlantingReason::PlantingNeedsGround;
+        }
+        if square == GridSquareType::GridsquarePool
+            && !has_lilypad
+            && seed_type != SeedType::SeedCattail
+        {
+            let cattail_shell = normal_plant
+                .map(|p| p.seed_type == SeedType::SeedCattail)
+                .unwrap_or(false)
+                && seed_type == SeedType::SeedPumpkinshell;
+            if !cattail_shell {
+                return PlantingReason::PlantingNotOnWater;
+            }
+        }
+        if seed_type == SeedType::SeedFlowerpot {
+            return if normal_plant.is_some()
+                || under_plant.is_some()
+                || on_lawn.pumpkin_plant.is_some()
+            {
+                PlantingReason::PlantingNotHere
+            } else {
+                PlantingReason::PlantingOk
+            };
+        }
+        if self.stage.has_roof() && !has_flowerpot {
+            return PlantingReason::PlantingNeedsPot;
+        }
+        let pumpkin_plant = on_lawn
+            .pumpkin_plant
+            .and_then(|i| self.plants.get_at(i as u32));
+        if seed_type == SeedType::SeedPumpkinshell {
+            if normal_plant
+                .map(|p| p.seed_type == SeedType::SeedCobcannon)
+                .unwrap_or(false)
+            {
+                return PlantingReason::PlantingNotHere;
+            }
+            if pumpkin_plant.is_none() {
+                return PlantingReason::PlantingOk;
+            }
+            return PlantingReason::PlantingNotHere;
+        }
+        if has_lilypad && seed_type == SeedType::SeedPotatomine {
+            return PlantingReason::PlantingOnlyOnGround;
+        }
+        if let Some(under) = under_plant {
+            if seed_type == SeedType::SeedCattail {
+                if normal_plant.is_some() {
+                    return PlantingReason::PlantingNotHere;
+                }
+                if under.seed_type == SeedType::SeedLilypad {
+                    return PlantingReason::PlantingOk;
+                }
+                if is_upgrade(seed_type) {
+                    return PlantingReason::PlantingNeedsUpgrade;
+                }
+            } else if under.seed_type == SeedType::SeedImitater {
+                return PlantingReason::PlantingNotHere;
+            }
+        }
+        if let Some(plant) = normal_plant {
+            if plant_can_upgrade_to(plant.seed_type, seed_type) {
+                return PlantingReason::PlantingOk;
+            }
+            if is_upgrade(seed_type) {
+                return PlantingReason::PlantingNeedsUpgrade;
+            }
+            return PlantingReason::PlantingNotHere;
+        }
+        if is_upgrade(seed_type) {
+            return PlantingReason::PlantingNeedsUpgrade;
+        }
+        if seed_type == SeedType::SeedCattail && square != GridSquareType::GridsquarePool {
+            return PlantingReason::PlantingNotHere;
+        }
+        PlantingReason::PlantingOk
+    }
+}
+
+/// ref: Plant::IsUpgradableTo (Plant.cpp)
+pub fn plant_can_upgrade_to(from: SeedType, to: SeedType) -> bool {
+    matches!(
+        (from, to),
+        (SeedType::SeedSunflower, SeedType::SeedTwinsunflower)
+            | (SeedType::SeedPeashooter, SeedType::SeedGatlingpea)
+            | (SeedType::SeedFumeshroom, SeedType::SeedGloomshroom)
+            | (SeedType::SeedLilypad, SeedType::SeedCattail)
+            | (SeedType::SeedMelonpult, SeedType::SeedWintermelon)
+            | (SeedType::SeedMagnetshroom, SeedType::SeedGoldMagnet)
+            | (SeedType::SeedSpikeweed, SeedType::SeedSpikerock)
+            | (SeedType::SeedKernelpult, SeedType::SeedCobcannon)
+    )
+}
+
+/// ref: Board::AddPlant (2071-2109) + Plant::PlantInitialize
+/// (Plant.cpp:108-492) -- the logic half.
+pub fn add_plant(
+    board: &mut Board,
+    grid_x: i32,
+    grid_y: i32,
+    seed_type: SeedType,
+    imitater_type: SeedType,
+) -> Option<usize> {
+    let x = board.grid_to_pixel_x(grid_x);
+    let y = board.grid_to_pixel_y(grid_x, grid_y);
+    let mut plant = Plant::new(seed_type, grid_y, grid_x, x, y);
+    plant.imitater_type = imitater_type;
+    plant.render_order = board.plant_render_order(&plant);
+
+    // ref: 189-197 -- the first production timer
+    let launch_rate = plant_def(seed_type).map(|d| d.launch_rate).unwrap_or(0);
+    if launch_rate > 0 {
+        plant.launch_counter = if crate::plant_table::makes_sun(seed_type) {
+            rand_range_int(&mut board.rand, 300, launch_rate / 2)
+        } else {
+            rand_range_int(&mut board.rand, 0, launch_rate)
+        };
+    }
+
+    // ref: 351-476 -- the per-seed opening state
+    match seed_type {
+        SeedType::SeedPotatomine => plant.state = PlantState::PotatoRising,
+        SeedType::SeedSunshroom => plant.state = PlantState::SunshroomSmall,
+        SeedType::SeedCactus => plant.state = PlantState::CactusLow,
+        SeedType::SeedCobcannon => plant.state = PlantState::CobcannonArming,
+        SeedType::SeedFlowerpot => plant.state = PlantState::FlowerpotInvulnerable,
+        SeedType::SeedLilypad => plant.state = PlantState::LilypadInvulnerable,
+        _ => plant.state = PlantState::Ready,
+    }
+
+    // ref: 2077-2106 -- the profile counters AddPlant maintains
+    if matches!(
+        seed_type,
+        SeedType::SeedPeashooter
+            | SeedType::SeedSnowpea
+            | SeedType::SeedRepeater
+            | SeedType::SeedThreepeater
+            | SeedType::SeedSplitpea
+            | SeedType::SeedGatlingpea
+    ) {
+        board.base.pea_shooter_used = true;
+    }
+    if matches!(
+        seed_type,
+        SeedType::SeedCabbagepult
+            | SeedType::SeedKernelpult
+            | SeedType::SeedMelonpult
+            | SeedType::SeedWintermelon
+    ) {
+        board.base.catapult_plants_used = true;
+    }
+
+    let id = board.add_plant(plant).ok()?;
+    let sun_plants = board.count_plant_by_type(SeedType::SeedSunshroom)
+        + board.count_plant_by_type(SeedType::SeedSunflower);
+    if sun_plants > board.base.max_sun_plants {
+        board.base.max_sun_plants = sun_plants;
+    }
+    Some(id.index() as usize)
+}
+
+// =====================================================================
+// The cursor and the seed bank
+// =====================================================================
+
+impl Board {
+    /// ref: Board::IsPlantInCursor (1967-1975)
+    pub fn is_plant_in_cursor(&self) -> bool {
+        self.cursor_plant.is_some()
+    }
+
+    /// ref: Board::GetSeedTypeInCursor (1977-1993)
+    pub fn seed_type_in_cursor(&self) -> SeedType {
+        match self.cursor_plant {
+            Some(cursor) if cursor.seed_type == SeedType::SeedImitater => cursor.imitater_type,
+            Some(cursor) => cursor.seed_type,
+            None => SeedType::SeedNone,
+        }
+    }
+
+    /// ref: SeedPacket::CanPickUp (686-...) -- the packet is charged.
+    pub fn packet_can_pick_up(&self, index: i32) -> bool {
+        if index < 0 || index >= self.seed_bank.num_packets {
+            return false;
+        }
+        let packet = &self.seed_packets[index as usize];
+        if packet.packet_type == SeedType::SeedNone || !packet.active {
+            return false;
+        }
+        !self.is_slot_machine_level()
+    }
+
+    /// ref: Board::RefreshSeedPacketFromCursor (1995-2007) -- put the seed back.
+    pub fn refresh_seed_packet_from_cursor(&mut self) {
+        if let Some(cursor) = self.cursor_plant.take() {
+            if cursor.seed_bank_index >= 0 && cursor.seed_bank_index < self.seed_bank.num_packets {
+                let packet = &mut self.seed_packets[cursor.seed_bank_index as usize];
+                packet.active = true;
+            }
+        }
+    }
+}
+
+/// ref: SeedPacket::Update (SeedPacket.cpp:606-...) -- the recharge tick.
+pub fn update_seed_packets(board: &mut Board) {
+    let packets = board.seed_bank.num_packets.max(0) as usize;
+    for index in 0..packets.min(board.seed_packets.len()) {
+        let packet = &mut board.seed_packets[index];
+        if !packet.refreshing {
+            continue;
+        }
+        packet.refresh_counter += 1;
+        if packet.refresh_counter >= packet.refresh_time {
+            packet.refreshing = false;
+            packet.active = true;
+            packet.refresh_counter = 0;
+        }
+    }
+}
+
+/// ref: SeedPacket::WasPlanted (SeedPacket.cpp) -- start the recharge.
+pub fn packet_was_planted(board: &mut Board, index: i32) {
+    if index < 0 || index >= board.seed_bank.num_packets {
+        return;
+    }
+    let packet = &mut board.seed_packets[index as usize];
+    let refresh_time =
+        crate::plant_table::plant_refresh_time(packet.packet_type, packet.imitater_type)
+            .map(|t| t * 100)
+            .unwrap_or(0);
+    packet.refresh_counter = 0;
+    packet.refresh_time = refresh_time;
+    packet.refreshing = refresh_time > 0;
+    packet.active = refresh_time == 0;
+}
+
+// =====================================================================
+// The player's clicks on the board
+// =====================================================================
+
+/// What a board click did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickOutcome {
+    /// nothing under the cursor
+    Nothing,
+    /// a seed packet was picked up
+    PickedUp { packet: i32 },
+    /// a plant went into the ground
+    Planted { col: i32, row: i32 },
+    /// the click was not a legal planting square
+    NotHere,
+    /// the player could not afford the seed
+    NotEnoughSun,
+    /// a sun or coin was clicked
+    CollectedCoin,
+    /// a plant was put back / the cursor cleared
+    Dropped,
+}
+
+/// ref: Board::MouseDown (4363-4460) -- a coin pick-up, a packet pick-up or a
+/// planting.
+pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
+    // ref: 4420-4440 -- a coin under the pointer starts its flight
+    if let Some(index) = coin_at(board, x, y) {
+        if let Some(coin) = board.coins.get_at_mut(index as u32) {
+            if !coin.is_being_collected && coin.fade_count == 0 {
+                coin.is_being_collected = true;
+                coin.collect_x = coin.pos_x;
+                coin.collect_y = coin.pos_y;
+                return ClickOutcome::CollectedCoin;
+            }
+        }
+    }
+
+    // ref: 4451 -- the seed in hand gets planted
+    if board.cursor_plant.is_some() {
+        return mouse_down_with_plant(board, x, y);
+    }
+
+    // ref: 4460 -- a packet in the bank is picked up
+    if let Some(index) = packet_at(board, x, y) {
+        if board.packet_can_pick_up(index) {
+            let packet = &mut board.seed_packets[index as usize];
+            packet.active = false;
+            board.cursor_plant = Some(CursorPlant {
+                seed_type: packet.packet_type,
+                imitater_type: packet.imitater_type,
+                seed_bank_index: index,
+            });
+            return ClickOutcome::PickedUp { packet: index };
+        }
+    }
+    ClickOutcome::Nothing
+}
+
+/// ref: the coin hit test of Board::MouseDown
+fn coin_at(board: &Board, x: i32, y: i32) -> Option<usize> {
+    for (id, coin) in board.coins.iter() {
+        if coin.dead || coin.is_being_collected || coin.fade_count != 0 {
+            continue;
+        }
+        let rect = coin.rect();
+        if x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height {
+            return Some(id.index() as usize);
+        }
+    }
+    None
+}
+
+/// ref: the packet hit test of Board::MouseDown (SeedPacket::CanPickUp)
+fn packet_at(board: &Board, x: i32, y: i32) -> Option<i32> {
+    for index in 0..board.seed_bank.num_packets {
+        if index >= board.seed_packets.len() as i32 {
+            break;
+        }
+        let packet = &board.seed_packets[index as usize];
+        if packet.packet_type == SeedType::SeedNone {
+            continue;
+        }
+        let px = packet.x + board.seed_bank.x + packet.offset_x;
+        let py = packet.y + board.seed_bank.y;
+        if x >= px
+            && x < px + crate::constants::SEED_PACKET_WIDTH
+            && y >= py
+            && y < py + crate::constants::SEED_PACKET_HEIGHT
+        {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// ref: Board::MouseDownWithPlant (3585-3864) -- the planting itself.
+pub fn mouse_down_with_plant(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
+    let Some(cursor) = board.cursor_plant else {
+        return ClickOutcome::Nothing;
+    };
+    let planting_seed = board.seed_type_in_cursor();
+
+    // ref: 3601-3609 -- the square under the pointer
+    let grid_x = board.pixel_to_grid_x(x);
+    let grid_y = board.pixel_to_grid_y(x, y);
+    if grid_x < 0
+        || grid_x >= MAX_GRID_SIZE_X as i32
+        || grid_y < 0
+        || grid_y >= MAX_GRID_SIZE_Y as i32
+    {
+        board.refresh_seed_packet_from_cursor();
+        return ClickOutcome::Dropped;
+    }
+
+    // ref: 3611-3612 -- the lawn rules
+    if board.can_plant_at(grid_x, grid_y, planting_seed) != PlantingReason::PlantingOk {
+        return ClickOutcome::NotHere;
+    }
+
+    // ref: 3774-3780 -- pay for the seed
+    if !board.has_conveyor_belt_seed_bank() {
+        let cost = board.current_plant_cost(planting_seed, cursor.imitater_type);
+        if !board.take_sun_money(cost) {
+            return ClickOutcome::NotEnoughSun;
+        }
+    }
+
+    // ref: 3782-3830 -- upgrades and same-type replacements free the square
+    replace_plant_for(board, grid_x, grid_y, planting_seed);
+
+    // ref: 3847-3860 -- the plant lands and the packet starts recharging
+    add_plant(
+        board,
+        grid_x,
+        grid_y,
+        cursor.seed_type,
+        cursor.imitater_type,
+    );
+    packet_was_planted(board, cursor.seed_bank_index);
+    board.cursor_plant = None;
+    ClickOutcome::Planted {
+        col: grid_x,
+        row: grid_y,
+    }
+}
+
+/// ref: 3789-3830 -- the plants the new seed replaces.
+fn replace_plant_for(board: &mut Board, grid_x: i32, grid_y: i32, seed_type: SeedType) {
+    let on_lawn = board.plants_on_lawn(grid_x, grid_y);
+    let mut doomed: Vec<usize> = Vec::new();
+    if let Some(index) = on_lawn.normal_plant {
+        if let Some(plant) = board.plants.get_at(index as u32) {
+            let from = plant.seed_type;
+            // ref: 3789-3797 (upgrades) and 3798-3804 (a same-type wall-nut
+            // gets replaced rather than stacked)
+            let upgrade = plant_can_upgrade_to(from, seed_type);
+            let same_wall = matches!(seed_type, SeedType::SeedWallnut | SeedType::SeedTallnut)
+                && from == seed_type;
+            if upgrade || same_wall {
+                doomed.push(index);
+            }
+        }
+    }
+    if seed_type == SeedType::SeedPumpkinshell {
+        if let Some(index) = on_lawn.pumpkin_plant {
+            let same = board
+                .plants
+                .get_at(index as u32)
+                .map(|p| p.seed_type == SeedType::SeedPumpkinshell)
+                .unwrap_or(false);
+            if same {
+                doomed.push(index);
+            }
+        }
+    }
+    if seed_type == SeedType::SeedCobcannon {
+        let right = board.plants_on_lawn(grid_x + 1, grid_y);
+        if let Some(index) = right.normal_plant {
+            doomed.push(index);
+        }
+    }
+    if seed_type == SeedType::SeedCattail {
+        if let Some(index) = on_lawn.under_plant {
+            doomed.push(index);
+        }
+        if let Some(index) = on_lawn.normal_plant {
+            doomed.push(index);
+        }
+    }
+    for index in doomed {
+        if let Some(slot) = board.plants.get_at_mut(index as u32) {
+            slot.dead = true;
+        }
+    }
+}
+
+// =====================================================================
+// Zombie eating
+// =====================================================================
+
+impl Zombie {
+    /// ref: GetZombieRect (8298-8316) -- the body rect in board space.
+    pub fn body_rect(&self) -> Rect {
+        let mut rect = self.zombie_rect;
+        if self.is_walking_backwards() {
+            rect.x = self.width - rect.x - rect.width;
+        }
+        Rect::new(
+            self.pos_x as i32 + rect.x,
+            self.pos_y as i32 + rect.y,
+            rect.width,
+            rect.height,
+        )
+    }
+
+    /// ref: GetZombieAttackRect (8318-8340) -- the bite rect in board space.
+    pub fn bite_rect(&self) -> Rect {
+        let mut rect = if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhasePolevaulterInVault | ZombiePhase::PhaseDolphinInJump
+        ) {
+            Rect::new(-40, 0, 100, 115)
+        } else {
+            self.zombie_attack_rect
+        };
+        if self.is_walking_backwards() {
+            rect.x = self.width - rect.x - rect.width;
+        }
+        Rect::new(
+            self.pos_x as i32 + rect.x,
+            self.pos_y as i32 + rect.y,
+            rect.width,
+            rect.height,
+        )
+    }
+
+    /// ref: IsTangleKelpTarget -- dragged under by a tangle kelp.
+    pub fn is_tangle_kelp_target(&self) -> bool {
+        self.zombie_height == ZombieHeight::HeightDraggedUnder
+    }
+
+    /// ref: CheckIfPreyCaught (6817-6857) -- the types and phases that never
+    /// bite.
+    pub fn can_bite(&self) -> bool {
+        if matches!(
+            self.zombie_type,
+            ZombieType::ZombieBungee
+                | ZombieType::ZombieGargantuar
+                | ZombieType::ZombieRedeyeGargantuar
+                | ZombieType::ZombieZamboni
+                | ZombieType::ZombieCatapult
+                | ZombieType::ZombieBoss
+        ) {
+            return false;
+        }
+        if self.is_flying() || !self.has_head || self.is_tangle_kelp_target() {
+            return false;
+        }
+        if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhasePolevaulterInVault
+                | ZombiePhase::PhasePolevaulterPreVault
+                | ZombiePhase::PhaseNewspaperMaddening
+                | ZombiePhase::PhaseDiggerRising
+                | ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe
+                | ZombiePhase::PhaseDiggerRiseWithoutAxe
+                | ZombiePhase::PhaseDiggerStunned
+                | ZombiePhase::PhaseRisingFromGrave
+                | ZombiePhase::PhaseImpGettingThrown
+                | ZombiePhase::PhaseImpLanding
+                | ZombiePhase::PhaseDancerRising
+                | ZombiePhase::PhaseDancerSnappingFingers
+                | ZombiePhase::PhaseDancerSnappingFingersWithLight
+                | ZombiePhase::PhaseDancerSnappingFingersHold
+                | ZombiePhase::PhaseDolphinWalking
+                | ZombiePhase::PhaseDolphinWalkingWithoutDolphin
+                | ZombiePhase::PhaseDolphinIntoPool
+                | ZombiePhase::PhaseDolphinRiding
+                | ZombiePhase::PhaseDolphinInJump
+                | ZombiePhase::PhaseSnorkelIntoPool
+                | ZombiePhase::PhaseSnorkelWalking
+                | ZombiePhase::PhaseLadderPlacing
+        ) {
+            return false;
+        }
+        if matches!(
+            self.zombie_height,
+            ZombieHeight::HeightGettingBungeeDropped
+                | ZombieHeight::HeightUpLadder
+                | ZombieHeight::HeightInToPool
+                | ZombieHeight::HeightOutOfPool
+                | ZombieHeight::HeightFalling
+        ) {
+            return false;
+        }
+        true
+    }
+}
+
+/// ref: Zombie::UpdateZombieEating (6817-6895) -- find a plant and chew it.
+///
+/// Returns the plant index that was bitten, if any.
+pub fn zombie_eating(
+    board: &mut Board,
+    zombie_index: usize,
+    events: &mut Vec<GameEvent>,
+) -> Option<usize> {
+    let zombie = board.zombies.get_at(zombie_index as u32)?.clone();
+    if !zombie.can_bite() {
+        return None;
+    }
+    // ref: 6859-6867 -- the bite cadence, doubled while chilled
+    let mut ticks_between = TICKS_BETWEEN_EATS;
+    if zombie.chilled_counter > 0 {
+        ticks_between *= 2;
+    }
+    if zombie.zombie_age % ticks_between != 0 {
+        return None;
+    }
+
+    // ref: 6876-6884 -- a plant in the bite rect
+    let Some(plant_index) = find_plant_target(board, &zombie) else {
+        // ref: 6891-6894 -- nothing to bite: stop eating
+        if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+            slot.stop_eating();
+        }
+        return None;
+    };
+
+    eat_plant(board, zombie_index, plant_index, events);
+    Some(plant_index)
+}
+
+/// ref: Zombie::FindPlantTarget (6422-6441) -- the first plant of the row
+/// overlapping the bite rect by at least 20 px.
+fn find_plant_target(board: &Board, zombie: &Zombie) -> Option<usize> {
+    let attack_rect = zombie.bite_rect();
+    for (id, plant) in board.plants.iter() {
+        if plant.dead || plant.row != zombie.row {
+            continue;
+        }
+        let plant_rect = plant.plant_rect();
+        if Rect::overlap(&attack_rect, &plant_rect) >= 20 {
+            return Some(id.index() as usize);
+        }
+    }
+    None
+}
+
+/// ref: Zombie::EatPlant (7026-7125) -- the logic half.
+fn eat_plant(
+    board: &mut Board,
+    zombie_index: usize,
+    plant_index: usize,
+    events: &mut Vec<GameEvent>,
+) {
+    let Some(plant) = board.plants.get_at(plant_index as u32) else {
+        return;
+    };
+    let seed_type = plant.seed_type;
+    let plant_state = plant.state;
+
+    // ref: 7051-7084 -- the instant-effect plants go off instead of being eaten
+    if matches!(
+        seed_type,
+        SeedType::SeedJalapeno
+            | SeedType::SeedCherrybomb
+            | SeedType::SeedDoomshroom
+            | SeedType::SeedIceshroom
+            | SeedType::SeedHypnoshroom
+    ) || matches!(
+        plant_state,
+        PlantState::FlowerpotInvulnerable
+            | PlantState::LilypadInvulnerable
+            | PlantState::SquashLook
+            | PlantState::SquashPreLaunch
+    ) {
+        // the instant-effect abilities are their own batch; the zombie simply
+        // does not chew through them
+        return;
+    }
+    if seed_type == SeedType::SeedPotatomine && plant_state != PlantState::Notready {
+        return;
+    }
+    // ref: 7086-7087 -- a chilled zombie chews at half rate
+    let (chilled, age) = board
+        .zombies
+        .get_at(zombie_index as u32)
+        .map(|z| (z.chilled_counter > 0, z.zombie_age))
+        .unwrap_or((false, 0));
+    if chilled && age % 2 == 1 {
+        return;
+    }
+
+    // ref: 7050 -- start the eat animation
+    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+        slot.start_eating();
+    }
+
+    // ref: 7099-7100 -- the bite
+    let mut died = false;
+    if let Some(slot) = board.plants.get_at_mut(plant_index as u32) {
+        slot.plant_health -= DAMAGE_PER_EAT;
+        slot.recently_eaten_countdown = 50;
+        if slot.plant_health <= 0 {
+            slot.plant_health = 0;
+            slot.dead = true;
+            died = true;
+        }
+    }
+    if died {
+        // ref: 7113-7114 -- the eaten-plant counter
+        board.base.plants_eaten += 1;
+        events.push(GameEvent::PlantEaten);
+    }
+}
+
+// =====================================================================
+// The progress meter
+// =====================================================================
+
+/// ref: Board::UpdateProgressMeter (5419-5479).
+pub fn update_progress_meter(board: &mut Board) {
+    if board.is_final_boss_level() {
+        let boss = board
+            .zombies
+            .iter()
+            .find(|(_, z)| z.zombie_type == ZombieType::ZombieBoss && !z.is_dead_or_dying())
+            .map(|(_, z)| z.clone());
+        board.base.progress_meter_width = match boss {
+            Some(boss) if boss.body_max_health > 0 => {
+                150 * (boss.body_max_health - boss.body_health) / boss.body_max_health
+            }
+            _ => 150,
+        };
+        return;
+    }
+    if board.base.current_wave == 0 {
+        return;
+    }
+    // ref: 5435-5436 -- the flag animation
+    if board.base.flag_raise_counter > 0 {
+        board.base.flag_raise_counter -= 1;
+    }
+
+    let total_width = 150;
+    let per_flag =
+        crate::level_init::num_waves_per_flag(board.first_time_adventure, board.base.num_waves)
+            .max(1);
+    let has_flags = progress_meter_has_flags(board);
+    let mut total = total_width;
+    if has_flags {
+        total -= 12 * board.base.num_waves / per_flag;
+    }
+    let denominator = (board.base.num_waves - 1).max(1);
+    let mut current_length = (board.base.current_wave - 1) * total / denominator;
+    let mut next_length = board.base.current_wave * total / denominator;
+    if has_flags {
+        let extra = board.base.current_wave / per_flag * 12;
+        current_length += extra;
+        next_length += extra;
+    }
+
+    // ref: 5456-5469 -- the timer fraction, raised by the wave's health drain
+    let mut fraction = if board.base.zombie_countdown_start > 0 {
+        (board.base.zombie_countdown_start - board.base.zombie_countdown) as f32
+            / board.base.zombie_countdown_start as f32
+    } else {
+        0.0
+    };
+    if board.base.zombie_health_to_next_wave != -1 {
+        let health_current = total_zombies_health_in_wave(board, board.base.current_wave - 1);
+        let damage_target =
+            (board.base.zombie_health_wave_start - board.base.zombie_health_to_next_wave).max(1);
+        let health_fraction = (damage_target - health_current
+            + board.base.zombie_health_to_next_wave) as f32
+            / damage_target as f32;
+        fraction = fraction.max(health_fraction);
+    }
+
+    let length =
+        (current_length as f32 + (next_length - current_length) as f32 * fraction).round() as i32;
+    let length = length.clamp(1, 150);
+    let delta = length - board.base.progress_meter_width;
+    let wave_length = total / denominator;
+    if (delta > wave_length && board.base.main_counter.is_multiple_of(5))
+        || (delta > 0 && board.base.main_counter.is_multiple_of(20))
+    {
+        board.base.progress_meter_width += 1;
+    }
+}
+
+/// ref: Board::ProgressMeterHasFlags (Board.cpp)
+fn progress_meter_has_flags(board: &Board) -> bool {
+    if board.is_whack_a_zombie_level() || board.is_wallnut_bowling_level() {
+        return false;
+    }
+    if board.game_mode == GameMode::GamemodeChallengeLastStand
+        || board.is_squirrel_level()
+        || board.is_izombie_level()
+        || board.is_scary_potter_level()
+    {
+        return false;
+    }
+    true
+}

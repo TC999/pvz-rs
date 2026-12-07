@@ -148,6 +148,14 @@ pub struct Plant {
     pub dead: bool,
     pub visible: bool,
     pub render_order: i32,
+    /// ref: mPlantHealth -- 300 when planted, then the per-seed overrides
+    /// (Plant.cpp:133, 289-492)
+    pub plant_health: i32,
+    /// ref: mPlantMaxHealth -- latched from mPlantHealth at the end of
+    /// PlantInitialize (Plant.cpp:492)
+    pub plant_max_health: i32,
+    /// ref: mRecentlyEatenCountdown -- the red flash a bitten plant shows
+    pub recently_eaten_countdown: i32,
 }
 
 impl Plant {
@@ -169,6 +177,9 @@ impl Plant {
             dead: false,
             visible: true,
             render_order: 0,
+            plant_health: 300,
+            plant_max_health: 300,
+            recently_eaten_countdown: 0,
         }
     }
 

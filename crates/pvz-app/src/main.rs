@@ -1062,6 +1062,22 @@ impl App {
         }
     }
 
+    /// A press while the board is playing.
+    ///
+    /// // ref: Board::MouseDown (4363-4460) -- the board's own hit tests. The
+    /// pointer arrives in canvas pixels; the board draws itself offset by
+    /// `BOARD_OFFSET`, so the x is shifted back into board space first.
+    fn board_press(&mut self, mx: i32, my: i32) {
+        let Some(board) = self.scene.board.as_mut() else {
+            return;
+        };
+        let board_x = mx + pvz_app::render::BOARD_OFFSET;
+        let outcome = pvz_core::gameplay::board_mouse_down(board, board_x, my);
+        if outcome != pvz_core::gameplay::ClickOutcome::Nothing {
+            tracing::debug!(?outcome, "board click");
+        }
+    }
+
     /// A press on the challenge screen.
     /// // ref: ChallengeScreen::MouseDown (749-769)
     fn challenge_press(&mut self, mx: i32, my: i32) {
@@ -1474,6 +1490,12 @@ impl ApplicationHandler for App {
                                 }
                             }
                         }
+                    }
+                    pvz_app::scene::Scene::Playing => {
+                        // ref: Board::MouseDown (4363-4460) -- the board owns
+                        // the coin pick-ups, the packet pick-ups and the
+                        // plantings while the level runs.
+                        self.board_press(mx, my);
                     }
                     pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge) => {
                         self.challenge_press(mx, my);

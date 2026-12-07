@@ -589,6 +589,11 @@ mod tests {
             render_order: Board::zombie_render_order(row, 4),
             width: 40,
             height: 80,
+            zombie_rect: pvz_core::rect::Rect::new(36, 0, 42, 115),
+            zombie_attack_rect: pvz_core::rect::Rect::new(50, 0, 20, 115),
+            from_wave: 0,
+            zombie_age: 0,
+            anim_ticks_per_frame: 12,
         }
     }
 

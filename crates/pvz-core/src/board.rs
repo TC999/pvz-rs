@@ -126,6 +126,36 @@ pub struct Board {
     /// ticks -- a fresh generator per call would make the whole game
     /// non-deterministic (AGENTS.md 5.4).
     pub rand: crate::rng::MTRand,
+    /// ref: mSeedBank (Board.h) -- the packet strip the level plays with.
+    ///
+    /// The C++ owns a `SeedBank` widget; the port keeps the widget's logic
+    /// half here so the board can commit a chooser bank and recharge the
+    /// packets without a view.
+    pub seed_bank: crate::seed_bank::SeedBank,
+    /// ref: mSeedPackets[SEEDBANK_MAX] -- the packets themselves. The first
+    /// `seed_bank.num_packets` slots are live.
+    pub seed_packets: [crate::seed_bank::SeedPacket; crate::constants::SEEDBANK_MAX as usize],
+    /// ref: mApp->IsFirstTimeAdventureMode() -- `IsAdventureMode() &&
+    /// !mPlayerInfo->mFinishedAdventure`. `IsFlagWave` (Board.cpp:527) reads
+    /// it, so the wave logic needs it on the board.
+    pub first_time_adventure: bool,
+    /// ref: mCursorObject -- the type of the plant the cursor is carrying and
+    /// the bank slot it came from (`mType`/`mSeedBankIndex`/`mImitaterType`).
+    /// `None` means the cursor is empty (`CURSOR_TYPE_NORMAL`).
+    pub cursor_plant: Option<CursorPlant>,
+}
+
+/// ref: `mCursorObject` while a seed packet is in hand.
+///
+/// The C++ stores `mType`/`mImitaterType`/`mSeedBankIndex` on the cursor
+/// object; the port only needs those three, and `None` on `Board::cursor_plant`
+/// is the C++'s `CURSOR_TYPE_NORMAL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorPlant {
+    pub seed_type: SeedType,
+    pub imitater_type: SeedType,
+    /// ref: mSeedBankIndex -- which packet the seed came from
+    pub seed_bank_index: i32,
 }
 
 /// ref: the six `DataArrayInitialize` capacities (Board.cpp:77-82)
@@ -157,6 +187,13 @@ impl Board {
             // replay of the same level produces the same sequence
             // (AGENTS.md 5.4)
             rand: crate::rng::MTRand::with_seed(rand_seed),
+            // ref: SeedBank::SeedBank (919-927) -- the bank starts empty; the
+            // level init fills the packets
+            seed_bank: crate::seed_bank::SeedBank::default(),
+            seed_packets: [crate::seed_bank::SeedPacket::default();
+                crate::constants::SEEDBANK_MAX as usize],
+            first_time_adventure: true,
+            cursor_plant: None,
         }
     }
 
@@ -550,6 +587,26 @@ impl Board {
     /// ref: LawnApp::IsSquirrelLevel (LawnApp.cpp:2048-2051)
     pub fn is_squirrel_level(&self) -> bool {
         self.game_mode == GameMode::GamemodeChallengeSquirrel
+    }
+
+    /// ref: LawnApp::IsArtChallenge (LawnApp.cpp:2037-2049)
+    pub fn is_art_challenge(&self) -> bool {
+        self.game_mode == GameMode::GamemodeChallengeArtChallengeWallnut
+            || self.game_mode == GameMode::GamemodeChallengeArtChallengeSunflower
+    }
+
+    /// ref: LawnApp::IsContinuousChallenge (LawnApp.cpp:2025-2035)
+    pub fn is_continuous_challenge(&self) -> bool {
+        self.is_art_challenge()
+            || self.is_slot_machine_level()
+            || self.is_final_boss_level()
+            || matches!(
+                self.game_mode,
+                GameMode::GamemodeChallengeBeghouled
+                    | GameMode::GamemodeUpsell
+                    | GameMode::GamemodeIntro
+                    | GameMode::GamemodeChallengeBeghouledTwist
+            )
     }
 
     /// ref: LawnApp::IsShovelLevel (LawnApp.cpp:2071-2074)
