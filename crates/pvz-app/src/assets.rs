@@ -51,6 +51,9 @@ pub struct AssetStore {
     sizes: HashMap<String, (u32, u32)>,
     /// sprite index -> the image only exists as an alpha mask (paint it white)
     alpha_only: HashMap<u32, bool>,
+    /// sprite index -> the resolved `alphagrid` mask path and the sheet grid
+    /// // ref: ImageRes::mAlphaGridImage
+    alpha_grid: HashMap<u32, (String, u32, u32)>,
     /// font glyph image id -> pak path
     font_images: HashMap<String, String>,
     /// parsed reanimations, keyed by their pak path
@@ -80,6 +83,7 @@ impl AssetStore {
             fonts: HashMap::new(),
             sizes: HashMap::new(),
             alpha_only: HashMap::new(),
+            alpha_grid: HashMap::new(),
             font_images: HashMap::new(),
             reanims: HashMap::new(),
             reanim_defs: HashMap::new(),
@@ -172,11 +176,22 @@ impl AssetStore {
         let entries: Vec<_> = self
             .catalog
             .entries()
-            .map(|e| (e.id.clone(), e.rows, e.cols, e.alpha_only))
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    e.rows,
+                    e.cols,
+                    e.alpha_only,
+                    e.alpha_grid.clone(),
+                )
+            })
             .collect();
-        for (id, rows, cols, alpha_only) in entries {
+        for (id, rows, cols, alpha_only, alpha_grid) in entries {
             if let Some(index) = self.register_sprite(&id, rows, cols) {
                 self.alpha_only.insert(index, alpha_only);
+                if let Some(grid) = alpha_grid {
+                    self.alpha_grid.insert(index, (grid, rows, cols));
+                }
             }
         }
         tracing::info!(
@@ -318,9 +333,22 @@ impl AssetStore {
         }
         let path = self.path_of(id)?;
         let alpha_only = self.alpha_only.get(&index).copied().unwrap_or(false);
+        // ref: 306-308 + 602-647 -- a grid resource's colour file is a flat
+        // black page; its alpha only exists in the `alphagrid` companion
+        let grid = self.alpha_grid.get(&index).cloned();
+        let (grid_path, rows, cols) = match grid {
+            Some((grid, rows, cols)) => (Some(grid), rows, cols),
+            None => (None, 1, 1),
+        };
         // the source is pak-plus-folder: a manifest image may live on disk only
-        let (rgba, (width, height)) =
-            ImageCatalog::load_rgba_with(&self.source(), &path, alpha_only)?;
+        let (rgba, (width, height)) = ImageCatalog::load_rgba_with_grid(
+            &self.source(),
+            &path,
+            alpha_only,
+            grid_path.as_deref(),
+            rows,
+            cols,
+        )?;
         self.sprites[index as usize].width = width;
         self.sprites[index as usize].height = height;
         self.sizes.insert(id.to_string(), (width, height));

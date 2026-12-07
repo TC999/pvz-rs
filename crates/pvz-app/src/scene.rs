@@ -131,6 +131,15 @@ pub struct AppSession {
     pub selector_landed: bool,
     /// the achievement list (built when the pedestal opens)
     pub achievements: Option<pvz_ui::achievements::AchievementsList>,
+    /// the help note the selector's HELP door opens.
+    /// // ref: `mApp->ShowAwardScreen(AWARD_HELP_ZOMBIENOTE, false)` (1217-1220)
+    pub award: Option<pvz_ui::award::AwardScreen>,
+    /// the pointer in canvas pixels -- the award screen's buttons need it every
+    /// tick to update their hover state
+    pub pointer: (i32, i32),
+    /// ref: `WidgetManager::mDownButtons & 5` -- the left button is held
+    pub mouse_down: bool,
+
     /// the zombatar editor (built when the wood-sign door opens)
     pub zombatar: Option<pvz_ui::zombatar_screen::ZombatarScreen>,
     /// ref: mCrazyDaveState and friends (LawnApp.cpp:2452-2940)
@@ -237,6 +246,9 @@ impl AppSession {
             selector_down: None,
             selector_landed: false,
             achievements: None,
+            award: None,
+            pointer: (0, 0),
+            mouse_down: false,
             zombatar: None,
             crazy_dave: pvz_ui::crazy_dave::CrazyDave::default(),
             dave_loop_count: 0,
@@ -317,6 +329,33 @@ impl AppSession {
             Ok(bytes) => tracing::debug!(bytes, name = %player.name, "user record saved"),
             Err(err) => tracing::warn!(%err, "could not save the user record"),
         }
+    }
+
+    /// Open the selector's HELP note.
+    ///
+    /// // ref: `GameSelector::ButtonDepress` GameSelector_Help (1217-1220) --
+    /// `ShowAwardScreen(AWARD_HELP_ZOMBIENOTE, false)`. The C++ builds an
+    /// `AwardScreen` whose ctor picks the paper-note resources, stops the music
+    /// and plays `FOLEY_PAPER`; the port builds the same screen and lets the
+    /// draw/tick paths drive it.
+    pub fn open_help_note(&mut self) {
+        let level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
+        let finished = self
+            .player
+            .as_ref()
+            .map(|p| p.finished_adventure > 0)
+            .unwrap_or(false);
+        self.award = Some(pvz_ui::award::AwardScreen::new(
+            pvz_core::enums::AwardType::AwardHelpZombienote,
+            level,
+            finished,
+        ));
+        self.scene = Scene::Overlay(OverlayKind::Help);
+        self.scene_age = 0;
+        // ref: 245-250 -- a paper note stops every tune and plays FOLEY_PAPER.
+        // The port has no music graph wired into the app yet (the M2 mixer
+        // lives in pvz-audio), so the stop is recorded rather than performed.
+        tracing::debug!("paper note: music stopped, FOLEY_PAPER");
     }
 
     /// ref: GameSelector::SyncProfile -- rebuild the selector after a
@@ -520,6 +559,16 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     list.update(600);
                 }
             }
+            // ref: `AwardScreen::Update` (425-450) -- the buttons track the
+            // pointer and the note's fade counts down once per tick
+            if kind == OverlayKind::Help {
+                let pointer = session.pointer;
+                let down = session.mouse_down;
+                let dialog_open = session.dialog.is_some();
+                if let Some(screen) = session.award.as_mut() {
+                    screen.update(pointer, down, dialog_open);
+                }
+            }
         }
     }
     if pending_chooser && session.chooser.is_none() {
@@ -624,7 +673,7 @@ pub fn selector_button_clicked(
         }
         // ref: 1217-1220 -- the help note (ShowAwardScreen(AWARD_HELP_ZOMBIENOTE))
         SelectorButton::Help => {
-            session.scene = Scene::Overlay(OverlayKind::Help);
+            session.open_help_note();
             true
         }
         // ref: the trophy pedestal's achievement list

@@ -592,14 +592,26 @@ impl App {
                     self.scene.close_overlay();
                 }
             }
-            // ref: AwardScreen.cpp:452-472 -- space/return continue, escape
-            // takes the menu button (both end at the selector for a help note)
-            Scene::Overlay(OverlayKind::Help)
-                if escape
-                    || matches!(key, Key::Named(NamedKey::Space))
-                    || matches!(key, Key::Named(NamedKey::Enter)) =>
-            {
-                self.scene.close_overlay()
+            // ref: AwardScreen.cpp:452-472 -- space/return press the start
+            // button, escape takes the menu plate when it is live. On the help
+            // note both paths end at the selector (StartButtonPressed 484-488
+            // and MouseUp 591-595)
+            Scene::Overlay(OverlayKind::Help) => {
+                let award_key = match key {
+                    Key::Named(NamedKey::Space) => Some(pvz_ui::award::AwardKey::Space),
+                    Key::Named(NamedKey::Enter) => Some(pvz_ui::award::AwardKey::Enter),
+                    Key::Named(NamedKey::Escape) => Some(pvz_ui::award::AwardKey::Escape),
+                    _ => None,
+                };
+                if let Some(award_key) = award_key {
+                    let action = self
+                        .scene
+                        .award
+                        .as_ref()
+                        .map(|screen| screen.key_down(award_key))
+                        .unwrap_or(pvz_ui::award::AwardAction::Start);
+                    self.finish_award(action);
+                }
             }
             _ => {}
         }
@@ -868,9 +880,16 @@ impl App {
                 }
             }
             Scene::Overlay(OverlayKind::Help) => {
-                // ref: AwardScreen.cpp:583-597 -- any click on the note
-                // continues; the help note returns to the selector
-                self.scene.close_overlay();
+                // ref: AwardScreen.cpp:583-597 -- a release on one of the three
+                // buttons acts; the help note's [MAIN_MENU_BUTTON] returns to
+                // the selector (484-488)
+                let action = self
+                    .scene
+                    .award
+                    .as_ref()
+                    .map(|screen| screen.mouse_up(mx, my))
+                    .unwrap_or(pvz_ui::award::AwardAction::None);
+                self.finish_award(action);
             }
             Scene::Overlay(OverlayKind::Zombatar) => {
                 self.zombatar_release(mx, my);
@@ -879,6 +898,27 @@ impl App {
                 self.scene.close_overlay();
             }
             _ => {}
+        }
+    }
+
+    /// Apply what a press/release on the award screen asked for.
+    ///
+    /// // ref: `AwardScreen::StartButtonPressed` (474-573) and `MouseUp`
+    /// (583-597). The port only ever raises the help note, and both of its
+    /// exits (the [MAIN_MENU_BUTTON] and the hidden menu plate's ESC fallback)
+    /// kill the screen and return to the selector.
+    fn finish_award(&mut self, action: pvz_ui::award::AwardAction) {
+        if action == pvz_ui::award::AwardAction::None {
+            return;
+        }
+        // ref: 484-488 -- `KillAwardScreen(); ShowGameSelector();`
+        self.scene.award = None;
+        self.scene.mouse_down = false;
+        self.scene.close_overlay();
+        // ref: 447 -- the hand cursor belongs to the note's buttons; the
+        // selector picks its own cursor again
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor(winit::window::CursorIcon::Default);
         }
     }
 
@@ -998,6 +1038,24 @@ impl App {
                 if let Some(list) = self.scene.achievements.as_mut() {
                     let rect = pvz_ui::achievements::BACK_BUTTON;
                     list.pressed_more = list.pressed_more && contains(rect, mx, my);
+                }
+            }
+            // ref: `AwardScreen::Update` (444-447) -- the buttons refresh their
+            // hover state and the cursor turns into a hand over any live one
+            Scene::Overlay(OverlayKind::Help) => {
+                let down = self.scene.mouse_down;
+                let dialog_open = self.scene.dialog.is_some();
+                let mut hand = false;
+                if let Some(screen) = self.scene.award.as_mut() {
+                    screen.update((mx, my), down, dialog_open);
+                    hand = screen.wants_hand_cursor();
+                }
+                if let Some(window) = self.window.as_ref() {
+                    window.set_cursor(if hand {
+                        winit::window::CursorIcon::Pointer
+                    } else {
+                        winit::window::CursorIcon::Default
+                    });
                 }
             }
             _ => {}
@@ -1423,6 +1481,10 @@ impl ApplicationHandler for App {
                     // every other overlay answers the mouse itself; the press
                     // is routed in `overlay_press`
                     pvz_app::scene::Scene::Overlay(_) => {
+                        // ref: WidgetManager::mDownButtons -- the held button
+                        // gives the award screen its pressed frame
+                        self.scene.mouse_down = true;
+                        self.scene.pointer = (mx, my);
                         self.overlay_press(mx, my);
                     }
                     _ => {}
@@ -1455,6 +1517,9 @@ impl ApplicationHandler for App {
                 } else {
                     self.scene.selector_hover = None;
                 }
+                // ref: WidgetManager::mLastMouseX/mLastMouseY -- the award
+                // screen's buttons hit-test against the live pointer
+                self.scene.pointer = self.canvas_mouse();
                 self.overlay_hover();
             }
             WindowEvent::MouseInput {
@@ -1467,6 +1532,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 self.scene.selector_down = None;
+                self.scene.mouse_down = false;
                 if self.scene.scene
                     == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge)
                 {

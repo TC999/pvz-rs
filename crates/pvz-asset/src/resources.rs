@@ -34,6 +34,13 @@ pub struct ResourceDef {
     /// Sprite sheet layout (images only). // ref: ImageRes mRows/mCols
     pub rows: i32,
     pub cols: i32,
+    /// The `alphagrid` companion path, already joined with the default path.
+    ///
+    /// ref: ResourceManager.cpp:306-308 -- `mAlphaGridImage = mDefaultPath +
+    /// alphagrid`. A grid resource's colour file is a flat black page and the
+    /// companion holds the per-cel coverage; without the merge the page draws
+    /// as an opaque black rectangle over the note.
+    pub alpha_grid: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -114,6 +121,10 @@ impl ParserState {
         // image defaults // ref: rows/cols default 1
         *out_rows = attrs.get("rows").and_then(|v| v.parse().ok()).unwrap_or(1);
         *out_cols = attrs.get("cols").and_then(|v| v.parse().ok()).unwrap_or(1);
+        // ref: 306-308 -- the companion mask sits in the same default path
+        let alpha_grid = attrs
+            .get("alphagrid")
+            .map(|grid| format!("{}{}", self.default_path, grid));
         Ok(ResourceDef {
             id,
             kind,
@@ -121,6 +132,7 @@ impl ParserState {
             group: self.cur_group.clone(),
             rows: *out_rows,
             cols: *out_cols,
+            alpha_grid,
         })
     }
 }

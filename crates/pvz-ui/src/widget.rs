@@ -39,6 +39,12 @@ pub trait Canvas {
         self.draw_image(image, x, y);
     }
 
+    /// Draw a whole image with the additive blend mode.
+    /// // ref: Graphics::SetDrawMode(DRAWMODE_ADDITIVE) + DrawImage
+    fn draw_image_additive(&mut self, image: &str, x: i32, y: i32) {
+        self.draw_image(image, x, y);
+    }
+
     /// Draw one cel of a sprite sheet.
     /// // ref: Graphics::DrawImageCel
     fn draw_image_cel(&mut self, _image: &str, _x: i32, _y: i32, _cel: i32) {}

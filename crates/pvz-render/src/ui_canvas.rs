@@ -218,6 +218,37 @@ impl Canvas for RenderCanvas<'_> {
         self.image_quad(image, x, y, None, tint, alpha);
     }
 
+    /// ref: `Graphics::SetDrawMode(DRAWMODE_ADDITIVE)` + `DrawImage` -- the
+    /// button glow brightens what is already on screen instead of replacing it.
+    fn draw_image_additive(&mut self, image: &str, x: i32, y: i32) {
+        let Some(sprite) = (self.sprite_of)(image) else {
+            return;
+        };
+        let Some((width, height)) = (self.sizes)(image) else {
+            return;
+        };
+        let dest = [
+            (x as f32, y as f32),
+            (x as f32 + width as f32, y as f32 + height as f32),
+        ];
+        let src = [(0.0, 0.0), (width as f32, height as f32)];
+        let quad = crate::quad_from_rects(dest, src, (width, height));
+        let quad = crate::Quad {
+            corners: quad.corners.map(|(cx, cy)| {
+                let ndc = self.canvas.to_ndc(cx, cy);
+                (ndc[0], ndc[1])
+            }),
+            uv: quad.uv,
+        };
+        self.list.push_tinted(
+            sprite,
+            quad,
+            1.0,
+            [1.0, 1.0, 1.0],
+            crate::DrawMode::Additive,
+        );
+    }
+
     fn draw_image_cel(&mut self, image: &str, x: i32, y: i32, cel: i32) {
         let Some(sprite) = (self.sprite_of)(image) else {
             return;

@@ -479,13 +479,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         }
         Scene::Overlay(OverlayKind::Help) => {
             // ref: AwardScreen AWARD_HELP_ZOMBIENOTE -- the note over the day lawn
-            draw_award_over(
-                session,
-                store,
-                &mut list,
-                canvas,
-                pvz_core::enums::AwardType::AwardHelpZombienote,
-            );
+            draw_award_over(session, store, &mut list, canvas);
         }
         Scene::Overlay(OverlayKind::Achievements) => {
             draw_achievements_over(session, store, &mut list, canvas);
@@ -1306,25 +1300,36 @@ fn draw_award_over(
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
-    award: pvz_core::enums::AwardType,
 ) {
-    let level = session.player.as_ref().map(|p| p.level).unwrap_or(1);
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    // the fade has finished by the time the player sees the note; the port
-    // hands the counter the "done" value
-    // ref: PvzpStringTranslate -- the note text is localized before it draws
+    // ref: PvzpStringTranslate -- the note text and the button labels are
+    // localized before they draw (GameButton::SetLabel 284-287)
     let strings = |key: &str, default: &str| {
         let text = store.strings().translate(key);
-        if text == key && !default.is_empty() {
+        if text.starts_with('<') && !default.is_empty() {
             default.to_string()
         } else {
             text
         }
     };
-    pvz_ui::award::draw_award(&mut rc, award, level, 0, &strings);
+    match session.award.as_ref() {
+        Some(screen) => pvz_ui::award::draw_screen(&mut rc, screen, &strings),
+        // no screen state yet (a snapshot taken before the door opened): draw
+        // the fresh note so the picture is never empty
+        None => {
+            let level = session.player.as_ref().map(|p| p.level).unwrap_or(1);
+            pvz_ui::award::draw_award(
+                &mut rc,
+                pvz_core::enums::AwardType::AwardHelpZombienote,
+                level,
+                0,
+                &strings,
+            )
+        }
+    }
 }
 
 /// The achievement list through the render canvas bridge.
@@ -1520,7 +1525,10 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
             for font in [
                 pvz_ui::award::FONT_DWARVENTODCRAFT24,
                 pvz_ui::award::FONT_DWARVENTODCRAFT18YELLOW,
+                pvz_ui::award::FONT_DWARVENTODCRAFT15,
                 pvz_ui::award::FONT_BRIANNETOD16,
+                pvz_ui::award::FONT_BRIANNETOD12,
+                pvz_ui::award::FONT_HOUSEOFTERROR20,
             ] {
                 store.ensure_font_decoded(font);
             }

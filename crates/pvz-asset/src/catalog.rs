@@ -39,6 +39,9 @@ pub struct ImageEntry {
     /// The image exists only as an alpha mask (`<dir>/_<name>` or `<path>_`),
     /// so it has to be painted white. // ref: ApplyAlphaAsImage
     pub alpha_only: bool,
+    /// The `alphagrid` mask that holds this sheet's per-cel coverage, already
+    /// resolved to a real file. // ref: ImageRes::mAlphaGridImage
+    pub alpha_grid: Option<String>,
 }
 
 impl ImageEntry {
@@ -101,12 +104,19 @@ impl ImageCatalog {
                 None => return false,
             },
         };
+        // ref: 306-308 -- the mask is a separate image; keep the path it
+        // resolves to so the decode can composite it
+        let alpha_grid = def
+            .alpha_grid
+            .as_deref()
+            .and_then(|base| probe_image_path(source, base));
         self.insert(ImageEntry {
             id: def.id.clone(),
             path,
             rows: def.rows.max(1) as u32,
             cols: def.cols.max(1) as u32,
             alpha_only,
+            alpha_grid,
         })
     }
 
@@ -146,6 +156,7 @@ impl ImageCatalog {
                     rows: 1,
                     cols: 1,
                     alpha_only: false,
+                    alpha_grid: None,
                 });
             }
         }
@@ -216,6 +227,22 @@ impl ImageCatalog {
         path: &str,
         alpha_only: bool,
     ) -> Option<(Vec<u8>, (u32, u32))> {
+        Self::load_rgba_with_grid(source, path, alpha_only, None, 1, 1)
+    }
+
+    /// The full decode: alpha mask, then the per-cel `alphagrid` companion.
+    ///
+    /// `alpha_grid` is the mask that holds one cel's coverage; `rows`/`cols`
+    /// say how the sheet tiles it. // ref: ResourceManager::LoadAlphaGridImage
+    /// (602-647)
+    pub fn load_rgba_with_grid(
+        source: &dyn ImageSource,
+        path: &str,
+        alpha_only: bool,
+        alpha_grid: Option<&str>,
+        rows: u32,
+        cols: u32,
+    ) -> Option<(Vec<u8>, (u32, u32))> {
         if alpha_only {
             let (alpha, (width, height)) = source
                 .image_bytes(path)
@@ -248,6 +275,9 @@ impl ImageCatalog {
                 dst[3] = src[0];
             }
             break;
+        }
+        if let Some(grid_path) = alpha_grid {
+            compose_alpha_grid(source, grid_path, &mut rgba, (width, height), rows, cols);
         }
         Some((rgba, (width, height)))
     }
@@ -299,6 +329,50 @@ fn whiten(mut rgba: Vec<u8>) -> Vec<u8> {
         pixel[3] = coverage;
     }
     rgba
+}
+
+/// Take each cel's alpha from the `alphagrid` companion.
+///
+/// ref: `ResourceManager::LoadAlphaGridImage` (602-647) -- the sheet and the
+/// mask are the same size; the mask holds **one** cel and is tiled over the
+/// grid, so cel (i, j) reads the mask at its own local pixel and writes that
+/// coverage into the sheet's alpha byte. A size mismatch is a load failure in
+/// the C++ (618) and leaves the colour page untouched here.
+fn compose_alpha_grid(
+    source: &dyn ImageSource,
+    grid_path: &str,
+    rgba: &mut [u8],
+    (width, height): (u32, u32),
+    rows: u32,
+    cols: u32,
+) {
+    let Some((alpha, (aw, ah))) = source
+        .image_bytes(grid_path)
+        .and_then(|bytes| decode_rgba(&bytes))
+    else {
+        return;
+    };
+    let rows = rows.max(1);
+    let cols = cols.max(1);
+    let cel_w = width / cols;
+    let cel_h = height / rows;
+    if cel_w == 0 || cel_h == 0 || aw != cel_w || ah != cel_h {
+        return;
+    }
+    let (dst_px, _) = rgba.as_chunks_mut::<4>();
+    let (src_px, _) = alpha.as_chunks::<4>();
+    for row in 0..rows {
+        for col in 0..cols {
+            for y in 0..cel_h {
+                let dst_row = (row * cel_h + y) as usize * width as usize + (col * cel_w) as usize;
+                let src_row = y as usize * cel_w as usize;
+                for x in 0..cel_w as usize {
+                    // ref: 633 -- keep RGB, take the mask's low byte as alpha
+                    dst_px[dst_row + x][3] = src_px[src_row + x][0];
+                }
+            }
+        }
+    }
 }
 
 /// Drop a known image extension, so the alpha probe works on the base name.

@@ -188,7 +188,14 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
         }
         "help" => {
-            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Help);
+            session.open_help_note();
+            // the note opens behind a 180-tick black veil (AwardScreen.cpp:420);
+            // run the fade out so the snapshot shows the settled picture
+            for _ in 0..pvz_ui::award::FADE_IN_TICKS {
+                if let Some(screen) = session.award.as_mut() {
+                    screen.update((0, 0), false, false);
+                }
+            }
         }
         "achievements" => {
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Achievements);
@@ -198,8 +205,21 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Zombatar);
             session.zombatar = Some(pvz_ui::zombatar_screen::ZombatarScreen::default());
         }
+        // the note with the pointer over its [MAIN_MENU_BUTTON]: the hover
+        // highlight and the additive glow (GameButton.cpp:183-196)
+        "help_hover" => {
+            session.open_help_note();
+            let rect = session.award.as_ref().unwrap().start_button.rect;
+            let pointer = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+            session.pointer = pointer;
+            for _ in 0..pvz_ui::award::FADE_IN_TICKS {
+                if let Some(screen) = session.award.as_mut() {
+                    screen.update(pointer, false, false);
+                }
+            }
+        }
         "award" => {
-            session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Help);
+            session.open_help_note();
         }
         "challenge" => {
             session.open_challenge(pvz_core::enums::ChallengePage::ChallengePageChallenge);

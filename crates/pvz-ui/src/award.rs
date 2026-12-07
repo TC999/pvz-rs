@@ -18,6 +18,7 @@
 
 use crate::widget::Canvas;
 use pvz_core::enums::{AwardType, BackgroundType, SeedType};
+use pvz_core::rect::Rect;
 
 /// ref: the note backdrop. // ref: AwardScreen.cpp:311-312
 pub const IMAGE_ZOMBIE_NOTE: &str = "IMAGE_ZOMBIE_NOTE";
@@ -52,6 +53,8 @@ pub const FONT_DWARVENTODCRAFT18YELLOW: &str = "FONT_DWARVENTODCRAFT18YELLOW";
 pub const FONT_BRIANNETOD16: &str = "FONT_BRIANNETOD16";
 pub const FONT_HOUSEOFTERROR28: &str = "FONT_HOUSEOFTERROR28";
 pub const FONT_DWARVENTODCRAFT15: &str = "FONT_DWARVENTODCRAFT15";
+pub const FONT_BRIANNETOD12: &str = "FONT_BRIANNETOD12";
+pub const FONT_HOUSEOFTERROR20: &str = "FONT_HOUSEOFTERROR20";
 pub const FONT_DWARVENTODCRAFT12: &str = "FONT_DWARVENTODCRAFT12";
 
 /// ref: BOARD_WIDTH (ConstEnums.h) — the canvas the screen draws in
@@ -60,6 +63,11 @@ pub const BOARD_HEIGHT: i32 = 600;
 
 /// ref: the fade-in length (AwardScreen.cpp:44)
 pub const FADE_IN_TICKS: i32 = 180;
+
+/// ref: the main-menu button art (AwardScreen.cpp:137-147)
+pub const IMAGE_SEEDCHOOSER_BUTTON: &str = "IMAGE_SEEDCHOOSER_BUTTON";
+pub const IMAGE_SEEDCHOOSER_BUTTON_DISABLED: &str = "IMAGE_SEEDCHOOSER_BUTTON_DISABLED";
+pub const IMAGE_SEEDCHOOSER_BUTTON_GLOW: &str = "IMAGE_SEEDCHOOSER_BUTTON_GLOW";
 
 /// Which images the screen draws with.
 /// // ref: the `mLoadedResourceNames` table (49-135)
@@ -96,6 +104,14 @@ pub fn scene_images(award: AwardType, level: i32, paper_note: bool) -> Vec<&'sta
     if paper_note {
         ids.push(IMAGE_ZOMBIE_NOTE);
     }
+    // ref: 137-174 -- the three buttons' art rides every award screen
+    ids.extend([
+        IMAGE_SEEDCHOOSER_BUTTON,
+        IMAGE_SEEDCHOOSER_BUTTON_DISABLED,
+        IMAGE_SEEDCHOOSER_BUTTON_GLOW,
+        IMAGE_SEEDCHOOSER_BUTTON2,
+        IMAGE_SEEDCHOOSER_BUTTON2_GLOW,
+    ]);
     ids
 }
 
@@ -265,6 +281,347 @@ pub fn award_seed_for(level: i32) -> i32 {
     pvz_core::board::Board::award_seed_for_level(level - 1)
 }
 
+/// One `GameButton` of the award screen. // ref: GameButton.h:44-77
+///
+/// The C++ keeps three of them (`mStartButton`, `mMenuButton`,
+/// `mContinueButton`) and draws each one over the note. The port keeps the same
+/// three, with the members that decide what the player sees.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AwardButton {
+    /// the button's label *before* `PvzpStringTranslate`; drawn through the
+    /// caller's `strings` closure
+    pub label: &'static str,
+    /// ref: mX/mY/mWidth/mHeight after `Resize`
+    pub rect: Rect,
+    /// ref: mButtonImage / mOverImage / mDownImage / mDisabledImage
+    pub normal: Option<&'static str>,
+    pub over: Option<&'static str>,
+    pub down: Option<&'static str>,
+    pub disabled_art: Option<&'static str>,
+    /// ref: mOverOverlayImage + `DRAWMODE_ADDITIVE` while hovered
+    pub over_overlay: Option<&'static str>,
+    pub font: &'static str,
+    pub label_color: u32,
+    pub label_hilite_color: u32,
+    /// ref: mButtonOffsetX / mButtonOffsetY -- the art's static offset
+    pub button_offset: (i32, i32),
+    /// ref: mTextOffsetX / mTextOffsetY
+    pub text_offset: (i32, i32),
+    /// ref: mTranslateX / mTranslateY -- the pressed-shift the factory sets to 1
+    pub translate: (i32, i32),
+    /// ref: mBtnNoDraw
+    pub no_draw: bool,
+    /// ref: mDisabled
+    pub disabled: bool,
+    /// ref: mIsOver / mIsDown, refreshed by [`AwardScreen::update`]
+    pub is_over: bool,
+    pub is_down: bool,
+}
+
+impl AwardButton {
+    /// ref: `GameButton::IsMouseOver` (229-247) -- a disabled or hidden button
+    /// never reports the pointer, and neither does one behind a message box.
+    pub fn is_mouse_over(&self, x: i32, y: i32, dialog_open: bool) -> bool {
+        if self.disabled || self.no_draw || dialog_open {
+            return false;
+        }
+        self.rect.contains(x, y)
+    }
+
+    /// ref: `GameButton::IsButtonDown` (133-136)
+    pub fn is_button_down(&self) -> bool {
+        self.is_down && self.is_over && !self.disabled && !self.no_draw
+    }
+
+    /// The image the button paints right now, plus the pressed shift.
+    /// // ref: `GameButton::Draw` (169-216)
+    pub fn paint(&self) -> Option<(&'static str, (i32, i32))> {
+        if self.no_draw {
+            return None;
+        }
+        if self.is_button_down() {
+            let image = self
+                .down
+                .or(self.over)
+                .or(self.normal)
+                .or(self.disabled_art)?;
+            return Some((image, (1, 1)));
+        }
+        if self.disabled {
+            if let Some(image) = self.disabled_art.or(self.normal) {
+                return Some((image, (0, 0)));
+            }
+        }
+        let image = if self.is_over {
+            self.over.or(self.normal)?
+        } else {
+            self.normal?
+        };
+        Some((image, (0, 0)))
+    }
+}
+
+/// What a click or key on the award screen does.
+/// // ref: AwardScreen::MouseUp (583-597) and KeyDown (452-472)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwardAction {
+    None,
+    /// ref: `StartButtonPressed` (474-573): the help note's `[MAIN_MENU_BUTTON]`
+    /// closes the screen and returns to the selector (484-488)
+    Start,
+    /// ref: 591-595 -- the top-right "main menu" plate
+    Menu,
+    /// ref: 589-590 -- the achievements reel's continue
+    Continue,
+}
+
+/// The keys the award screen reacts to. // ref: KeyCode
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwardKey {
+    Space,
+    Enter,
+    Escape,
+}
+
+/// The award screen's state. // ref: `AwardScreen` (Widget/AwardScreen.h)
+///
+/// The C++ owns its buttons as `unique_ptr<GameButton>` members; the port builds
+/// the same three for the requested award type and drives them from
+/// [`AwardScreen::update`], so the fade, the hover highlight and the click all
+/// follow the original.
+#[derive(Debug, Clone)]
+pub struct AwardScreen {
+    pub award_type: AwardType,
+    pub level: i32,
+    /// ref: mFadeInCounter -- 180 on entry, decremented once per tick (449)
+    pub fade_in_counter: i32,
+    /// ref: mStartButton
+    pub start_button: AwardButton,
+    /// ref: mMenuButton
+    pub menu_button: AwardButton,
+    /// ref: mContinueButton
+    pub continue_button: AwardButton,
+    /// ref: `mApp->HasFinishedAdventure()`, which gates the menu plate
+    pub has_finished_adventure: bool,
+}
+
+impl AwardScreen {
+    /// Build the screen for one award type.
+    /// // ref: `AwardScreen::AwardScreen` (40-253)
+    pub fn new(award_type: AwardType, level: i32, has_finished_adventure: bool) -> Self {
+        let mut start = AwardButton {
+            label: "[NEXT_LEVEL_BUTTON]",
+            // ref: 146 -- Resize(324, 500, 156, 42) over IMAGE_SEEDCHOOSER_BUTTON
+            rect: Rect::new(324, 500, 156, 42),
+            normal: Some(IMAGE_SEEDCHOOSER_BUTTON),
+            over: None,
+            down: None,
+            disabled_art: Some(IMAGE_SEEDCHOOSER_BUTTON_DISABLED),
+            over_overlay: Some(IMAGE_SEEDCHOOSER_BUTTON_GLOW),
+            font: FONT_DWARVENTODCRAFT15,
+            label_color: BUTTON_LABEL_COLOR,
+            label_hilite_color: BUTTON_LABEL_COLOR,
+            button_offset: (0, 0),
+            // ref: 147 -- mTextOffsetY = -1
+            text_offset: (0, -1),
+            translate: (1, 1),
+            no_draw: false,
+            disabled: false,
+            is_over: false,
+            is_down: false,
+        };
+        let mut menu = AwardButton {
+            // ref: 165 -- the plate's own label, not the start button's
+            label: "[AWARD_MAIN_MENU_BUTTON]",
+            // ref: 173 -- Resize(677, 16, 111, 26) over IMAGE_SEEDCHOOSER_BUTTON2
+            rect: Rect::new(677, 16, 111, 26),
+            normal: Some(IMAGE_SEEDCHOOSER_BUTTON2),
+            over: Some(IMAGE_SEEDCHOOSER_BUTTON2_GLOW),
+            down: None,
+            disabled_art: None,
+            over_overlay: None,
+            font: FONT_BRIANNETOD12,
+            label_color: MENU_LABEL_COLOR,
+            label_hilite_color: MENU_LABEL_COLOR,
+            button_offset: (0, 0),
+            // ref: 174 -- mTextOffsetY = 1
+            text_offset: (0, 1),
+            translate: (1, 1),
+            no_draw: false,
+            disabled: false,
+            is_over: false,
+            is_down: false,
+        };
+        let continue_button = AwardButton {
+            label: "[CONTINUE_BUTTON]",
+            // ref: 158 -- Resize(324, 515, 156, 42)
+            rect: Rect::new(324, 515, 156, 42),
+            normal: Some(IMAGE_SEEDCHOOSER_BUTTON),
+            over: None,
+            down: None,
+            disabled_art: Some(IMAGE_SEEDCHOOSER_BUTTON_DISABLED),
+            over_overlay: Some(IMAGE_SEEDCHOOSER_BUTTON_GLOW),
+            font: FONT_DWARVENTODCRAFT15,
+            label_color: BUTTON_LABEL_COLOR,
+            label_hilite_color: BUTTON_LABEL_COLOR,
+            button_offset: (0, 0),
+            text_offset: (0, -1),
+            translate: (1, 1),
+            // ref: 161-162 -- hidden and disabled until the reel lands
+            no_draw: true,
+            disabled: true,
+            is_over: false,
+            is_down: false,
+        };
+
+        // ref: 175-179 -- a brand-new save cannot reach the menu yet
+        if !has_finished_adventure && level <= 3 {
+            menu.no_draw = true;
+            menu.disabled = true;
+        }
+
+        match award_type {
+            // ref: 181-198 -- the credit note swaps in the play-button art
+            AwardType::AwardCreditsZombienote => {
+                start.label = "[ROLL_CREDITS]";
+                start.normal = Some(IMAGE_CREDITS_PLAYBUTTON);
+                start.disabled_art = None;
+                start.over_overlay = None;
+                start.font = FONT_HOUSEOFTERROR20;
+                start.label_color = 0xFFFF_FFFF;
+                start.label_hilite_color = BUTTON_LABEL_COLOR;
+                start.rect = Rect::new(325, 505, 190, 73);
+                start.text_offset = (33, -2);
+                start.button_offset = (-2, 8);
+            }
+            // ref: 199-204 -- the help note: one button, the menu plate hidden
+            AwardType::AwardHelpZombienote => {
+                start.label = "[MAIN_MENU_BUTTON]";
+                menu.no_draw = true;
+                menu.disabled = true;
+            }
+            // ref: 205-210 -- every non-adventure award goes back to the menu
+            _ if !is_adventure_award(award_type) => {
+                start.label = "[MAIN_MENU_BUTTON]";
+                menu.no_draw = true;
+                menu.disabled = true;
+            }
+            // ref: 211-217 -- finishing the adventure levels to a "continue"
+            _ if level == 1 && has_finished_adventure => {
+                start.label = "[CONTINUE_BUTTON]";
+                menu.no_draw = true;
+                menu.disabled = true;
+            }
+            // ref: 218-223
+            _ if level == 15 => start.label = "[VIEW_ALMANAC_BUTTON]",
+            _ if level == 25 || level == 35 || level == 45 => start.label = "[CONTINUE_BUTTON]",
+            _ => start.label = "[NEXT_LEVEL_BUTTON]",
+        }
+
+        // ref: 245-250 -- a paper note slides its button down 20 px
+        if is_paper_note(award_type, level) {
+            start.rect.y += 20;
+        }
+
+        Self {
+            award_type,
+            level,
+            // ref: 44 -- mFadeInCounter = 180
+            fade_in_counter: FADE_IN_TICKS,
+            start_button: start,
+            menu_button: menu,
+            continue_button,
+            has_finished_adventure,
+        }
+    }
+
+    /// ref: `AwardScreen::IsPaperNote` (257-264)
+    pub fn is_paper(&self) -> bool {
+        is_paper_note(self.award_type, self.level)
+    }
+
+    /// One logic tick. // ref: `AwardScreen::Update` (425-450)
+    pub fn update(&mut self, pointer: (i32, i32), mouse_down: bool, dialog_open: bool) {
+        self.start_button.is_over =
+            self.start_button
+                .is_mouse_over(pointer.0, pointer.1, dialog_open);
+        self.start_button.is_down = mouse_down && self.start_button.is_over;
+        self.menu_button.is_over =
+            self.menu_button
+                .is_mouse_over(pointer.0, pointer.1, dialog_open);
+        self.menu_button.is_down = mouse_down && self.menu_button.is_over;
+        self.continue_button.is_over =
+            self.continue_button
+                .is_mouse_over(pointer.0, pointer.1, dialog_open);
+        self.continue_button.is_down = mouse_down && self.continue_button.is_over;
+
+        // ref: 449 -- the fade counts down one per tick
+        if self.fade_in_counter > 0 {
+            self.fade_in_counter -= 1;
+        }
+    }
+
+    /// ref: `AwardScreen::MouseUp` (583-597) -- a click counts only when the
+    /// release lands on a button the pointer is still inside of.
+    pub fn mouse_up(&self, x: i32, y: i32) -> AwardAction {
+        if self.start_button.is_mouse_over(x, y, false) {
+            return AwardAction::Start;
+        }
+        if self.continue_button.is_mouse_over(x, y, false) {
+            return AwardAction::Continue;
+        }
+        if self.menu_button.is_mouse_over(x, y, false) {
+            return AwardAction::Menu;
+        }
+        AwardAction::None
+    }
+
+    /// ref: `AwardScreen::KeyDown` (452-472) -- SPACE/RETURN press the start
+    /// button; ESC takes the menu plate when it is live and otherwise does the
+    /// same as start.
+    pub fn key_down(&self, key: AwardKey) -> AwardAction {
+        match key {
+            AwardKey::Space | AwardKey::Enter => AwardAction::Start,
+            AwardKey::Escape => {
+                if !self.menu_button.disabled && !self.menu_button.no_draw {
+                    AwardAction::Menu
+                } else {
+                    AwardAction::Start
+                }
+            }
+        }
+    }
+
+    /// Whether the pointer should show the hand cursor.
+    /// // ref: 447 -- `CURSOR_HAND` over any live button, `CURSOR_POINTER` else
+    pub fn wants_hand_cursor(&self) -> bool {
+        self.start_button.is_over || self.menu_button.is_over || self.continue_button.is_over
+    }
+
+    /// The alpha of the opening veil. // ref: 420-421
+    pub fn veil_alpha(&self) -> i32 {
+        fade_alpha(self.fade_in_counter)
+    }
+}
+
+/// ref: the label colour of the two rounded buttons (144-145)
+pub const BUTTON_LABEL_COLOR: u32 = 0xFF_D5_9F_2B;
+/// ref: the menu plate's label colour (170)
+pub const MENU_LABEL_COLOR: u32 = 0xFF_2A_2A_5A;
+/// ref: the credit note's play button (184)
+pub const IMAGE_CREDITS_PLAYBUTTON: &str = "IMAGE_CREDITS_PLAYBUTTON";
+pub const IMAGE_SEEDCHOOSER_BUTTON2: &str = "IMAGE_SEEDCHOOSER_BUTTON2";
+pub const IMAGE_SEEDCHOOSER_BUTTON2_GLOW: &str = "IMAGE_SEEDCHOOSER_BUTTON2_GLOW";
+
+/// ref: 205 -- `mApp->IsAdventureMode()` for the button table. The port only
+/// raises the award screen for adventure levels and the two notes, so anything
+/// but those two notes counts as adventure.
+fn is_adventure_award(award: AwardType) -> bool {
+    !matches!(
+        award,
+        AwardType::AwardCreditsZombienote | AwardType::AwardHelpZombienote
+    )
+}
 /// Draw the whole award screen.
 ///
 /// `strings` resolves the localization keys the C++ passes through
@@ -277,7 +634,21 @@ pub fn draw_award(
     fade_in_counter: i32,
     strings: &dyn Fn(&str, &str) -> String,
 ) {
-    let paper_note = is_paper_note(award, level);
+    let mut screen = AwardScreen::new(award, level, level > 1);
+    screen.fade_in_counter = fade_in_counter;
+    draw_screen(canvas, &screen, strings);
+}
+
+/// Draw one prepared award screen: the note, its three buttons and the veil.
+/// // ref: `AwardScreen::Draw` (290-423)
+pub fn draw_screen(
+    canvas: &mut dyn Canvas,
+    screen: &AwardScreen,
+    strings: &dyn Fn(&str, &str) -> String,
+) {
+    let award = screen.award_type;
+    let level = screen.level;
+    let paper_note = screen.is_paper();
 
     match award {
         // ref: 308-313 -- the help note the selector opens
@@ -303,14 +674,69 @@ pub fn draw_award(
         _ => draw_level_award(canvas, level, strings),
     }
 
+    // ref: 416-418 -- the three buttons paint over the note
+    draw_button(canvas, &screen.start_button, strings);
+    draw_button(canvas, &screen.menu_button, strings);
+    draw_button(canvas, &screen.continue_button, strings);
+
     // ref: 420-422 -- the opening veil
-    let alpha = fade_alpha(fade_in_counter);
+    let alpha = screen.veil_alpha();
     if alpha > 0 {
         let veil = if paper_note { 0x0000_0000 } else { 0x00FF_FFFF };
         canvas.fill_rect(
             pvz_core::rect::Rect::new(0, 0, BOARD_WIDTH, BOARD_HEIGHT),
             veil | ((alpha as u32) << 24),
         );
+    }
+}
+
+/// One `GameButton` over the note. // ref: `GameButton::Draw` (138-219)
+fn draw_button(
+    canvas: &mut dyn Canvas,
+    button: &AwardButton,
+    strings: &dyn Fn(&str, &str) -> String,
+) {
+    let Some((image, shift)) = button.paint() else {
+        return;
+    };
+    let art_x = button.rect.x + button.button_offset.0;
+    let art_y = button.rect.y + button.button_offset.1;
+    if button.is_button_down() {
+        // ref: 200-205 -- the pressed frame draws the art one pixel down-right
+        canvas.draw_image(image, art_x + shift.0, art_y + shift.1);
+    } else {
+        canvas.draw_image(image, art_x, art_y);
+    }
+
+    // ref: 156-166 -- the label is centred on the button's rect (mLabelJustify
+    // is the default BUTTON_LABEL_CENTER) and the baseline rides its height;
+    // `mButtonOffsetX/Y` moves the art only, not the text
+    let label = strings(button.label, button.label);
+    canvas.set_font(Some(button.font));
+    let text_width = canvas.text_width(&label);
+    let ascent = canvas.font_ascent();
+    let x = button.rect.x + button.text_offset.0 + (button.rect.width - text_width) / 2;
+    let y =
+        button.rect.y + button.text_offset.1 + (button.rect.height - ascent / 6 + ascent - 1) / 2;
+    let (text_x, text_y) = if button.is_button_down() {
+        // ref: 208 -- the pressed label shifts with the art
+        (x + 1, y + 1)
+    } else {
+        (x, y)
+    };
+    let color = if button.is_over || button.is_button_down() {
+        button.label_hilite_color
+    } else {
+        button.label_color
+    };
+    canvas.draw_text(&label, text_x, text_y, color);
+    canvas.set_font(None);
+
+    // ref: 191-196 -- the additive glow rides on top while the pointer is over
+    if (button.is_over || button.is_button_down()) && button.over_overlay.is_some() {
+        if let Some(overlay) = button.over_overlay {
+            canvas.draw_image_additive(overlay, art_x, art_y);
+        }
     }
 }
 
