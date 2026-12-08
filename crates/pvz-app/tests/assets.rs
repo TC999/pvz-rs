@@ -111,3 +111,33 @@ fn the_bitmap_fonts_parse_and_point_at_their_glyph_images() {
     // and the title screen's font is there too
     assert!(store.font("FONT_HOUSEOFTERROR28").is_some());
 }
+
+/// A GIF-backed font atlas really decodes.
+///
+/// Several shipped atlases are GIF (the `_ContinuumBold14` sheet behind
+/// `FONT_CONTINUUMBOLD14` is one). The workspace's `image` crate shipped
+/// without the gif decoder, so `ensure_font_decoded` returned `false` and every
+/// glyph of those fonts silently drew nothing -- which is why the seed bank's
+/// sun counter and the store's prices were blank.
+#[test]
+fn a_gif_backed_font_atlas_decodes() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+
+    // ref: SeedPacket.cpp:985 -- the sun counter's font
+    let font = store
+        .font("FONT_CONTINUUMBOLD14")
+        .expect("ContinuumBold14 is registered");
+    let image = font.layers.first().expect("a layer").image.clone();
+    assert!(
+        store.ensure_font_decoded("FONT_CONTINUUMBOLD14"),
+        "the glyph atlas must decode (its source is a GIF)"
+    );
+    let size = store.size_of(&image).expect("the atlas has a size");
+    assert!(size.0 > 0 && size.1 > 0, "decoded {size:?}");
+
+    // the packet cost font shares the path and must work the same way
+    assert!(store.ensure_font_decoded("FONT_PICO129"));
+}

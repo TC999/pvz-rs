@@ -173,30 +173,24 @@ pub fn draw_seed_packet(
     let offset_y = (offset_y + 1.0) * scale;
     let draws_portrait = draws_portrait(resolved);
 
-    // ref: 225-276 vs 277-283 -- at board scale the oversized plants take the
-    // dedicated portrait strip, everything else draws scaled
-    let portrait_drawn = if scale <= 1.0 {
-        if let Some(cel) = packet_plants_cel(resolved) {
-            canvas.draw_image_cel_scaled(IMAGE_PACKET_PLANTS, x, y, cel, scale, scale, tint);
-            true
-        } else if draws_portrait {
-            canvas.draw_image_cel_scaled(
-                IMAGE_PACKET_PLANTS,
-                x + offset_x,
-                y + offset_y,
-                0,
-                portrait_scale * scale,
-                portrait_scale * scale,
-                tint,
-            );
-            true
-        } else {
-            false
-        }
-    } else {
-        draws_portrait
-    };
-    let _ = portrait_drawn;
+    // ref: 225-276 -- the oversized plants each own a cel of IMAGE_PACKET_PLANTS.
+    // The port used to draw cel 0 (the potato mine) for *every* seed, which is
+    // why the level-1 peashooter packet showed a potato mine.
+    if let Some(cel) = packet_plants_cel(resolved) {
+        canvas.draw_image_cel_scaled(IMAGE_PACKET_PLANTS, x, y, cel, scale, scale, tint);
+    } else if draws_portrait {
+        // ref: 277-283 -- everything else goes through Plant::DrawSeedType,
+        // which paints the plant's reanimation at the packet's scale/offset.
+        // The port has no ReanimatorCache, so the shell hands the draw path the
+        // seed and the placement and lets it render the plant reanimation.
+        canvas.draw_seed_portrait(
+            resolved,
+            x + offset_x,
+            y + offset_y,
+            portrait_scale * scale,
+            tint,
+        );
+    }
 
     // ref: 550-562 -- the recharge shade re-draws the card and the portrait
     // darkened, clipped to the elapsed height
@@ -204,13 +198,15 @@ pub fn draw_seed_packet(
         let darkness_height = (68.0 * percent_dark).round() as i32 + 2;
         let clip = Rect::new(x as i32, y as i32, SEED_PACKET_WIDTH, darkness_height);
         canvas.draw_image_cel_clipped(IMAGE_SEEDS, x as i32, y as i32, background, clip);
-        if draws_portrait {
-            canvas.draw_image_cel_clipped(
-                IMAGE_PACKET_PLANTS,
-                (x + offset_x) as i32,
-                (y + offset_y) as i32,
-                0,
-                clip,
+        if let Some(cel) = packet_plants_cel(resolved) {
+            canvas.draw_image_cel_clipped(IMAGE_PACKET_PLANTS, x as i32, y as i32, cel, clip);
+        } else if draws_portrait {
+            canvas.draw_seed_portrait(
+                resolved,
+                x + offset_x,
+                y + offset_y,
+                portrait_scale * scale,
+                tint,
             );
         }
     }
@@ -272,5 +268,117 @@ mod tests {
         assert_eq!(packet_plants_cel(SeedType::SeedTallnut), Some(3));
         assert_eq!(packet_plants_cel(SeedType::SeedSpikerock), Some(12));
         assert_eq!(packet_plants_cel(SeedType::SeedPeashooter), None);
+    }
+
+    /// A normal seed must not borrow the potato mine's cel.
+    ///
+    /// The packet used to draw cel 0 of `IMAGE_PACKET_PLANTS` for *every* seed
+    /// that was not oversized, and cel 0 is the potato mine -- which is why the
+    /// level-1 peashooter card showed a potato mine. Only the seeds in the
+    /// oversized table may take a cel; the rest go through the portrait hook.
+    #[test]
+    fn only_the_oversized_seeds_take_a_packet_plants_cel() {
+        // ref: SeedPacket.cpp:225-276 -- the cel ladder names these and nothing else
+        for seed in [
+            SeedType::SeedPotatomine,
+            SeedType::SeedChomper,
+            SeedType::SeedHypnoshroom,
+            SeedType::SeedTallnut,
+            SeedType::SeedBlover,
+            SeedType::SeedPumpkinshell,
+            SeedType::SeedTwinsunflower,
+            SeedType::SeedCobcannon,
+            SeedType::SeedCabbagepult,
+            SeedType::SeedKernelpult,
+            SeedType::SeedMelonpult,
+            SeedType::SeedWintermelon,
+            SeedType::SeedSpikerock,
+        ] {
+            assert!(packet_plants_cel(seed).is_some(), "{seed:?} has a cel");
+        }
+        // the level-1 seed is the one that regressed
+        assert_eq!(
+            packet_plants_cel(SeedType::SeedPeashooter),
+            None,
+            "the peashooter draws its reanimation portrait, not a packet cel"
+        );
+        assert!(draws_portrait(SeedType::SeedPeashooter));
+    }
+
+    /// A drawn packet asks for the seed's own portrait, never cel 0.
+    #[test]
+    fn a_peashooter_packet_requests_its_own_portrait() {
+        use crate::widget::Canvas;
+        use pvz_core::rect::Rect;
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Recorder {
+            portraits: RefCell<Vec<SeedType>>,
+            cels: RefCell<Vec<(String, i32)>>,
+            font: Option<String>,
+        }
+        impl Canvas for Recorder {
+            fn fill_rect(&mut self, _r: Rect, _c: u32) {}
+            fn draw_text(&mut self, _t: &str, _x: i32, _y: i32, _c: u32) {}
+            fn text_width(&self, t: &str) -> i32 {
+                t.chars().count() as i32 * 4
+            }
+            fn draw_image_cel(&mut self, image: &str, _x: i32, _y: i32, cel: i32) {
+                self.cels.borrow_mut().push((image.to_string(), cel));
+            }
+            fn draw_image_cel_scaled(
+                &mut self,
+                image: &str,
+                _x: f32,
+                _y: f32,
+                cel: i32,
+                _sx: f32,
+                _sy: f32,
+                _t: [f32; 3],
+            ) {
+                self.cels.borrow_mut().push((image.to_string(), cel));
+            }
+            fn draw_seed_portrait(
+                &mut self,
+                seed: SeedType,
+                _x: f32,
+                _y: f32,
+                _scale: f32,
+                _tint: [f32; 3],
+            ) {
+                self.portraits.borrow_mut().push(seed);
+            }
+            fn set_font(&mut self, font: Option<&str>) {
+                self.font = font.map(|f| f.to_string());
+            }
+        }
+
+        let mut rec = Recorder::default();
+        draw_seed_packet(
+            &mut rec,
+            0.0,
+            0.0,
+            SeedType::SeedPeashooter,
+            SeedType::SeedNone,
+            0.0,
+            255,
+            true,
+            1.0,
+        );
+        assert_eq!(
+            rec.portraits.borrow().as_slice(),
+            &[SeedType::SeedPeashooter],
+            "the card asks for the peashooter's portrait"
+        );
+        // the only cel drawn is the card background; no IMAGE_PACKET_PLANTS cel
+        assert!(
+            rec.cels
+                .borrow()
+                .iter()
+                .all(|(image, _)| image != IMAGE_PACKET_PLANTS),
+            "the packet must not paint a IMAGE_PACKET_PLANTS cel: {:?}",
+            rec.cels.borrow()
+        );
     }
 }

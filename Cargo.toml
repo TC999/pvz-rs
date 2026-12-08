@@ -22,7 +22,10 @@ license = "LGPL-3.0-or-later"
 # xml（reanim/properties/resources 定义解析；流式 reader）
 quick-xml = "0.38"
 # image
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# gif: several shipped bitmap-font atlases are GIF (e.g. the _ContinuumBold14
+# sheet behind FONT_CONTINUUMBOLD14, which draws the seed bank's sun counter and
+# the store prices). Without the decoder those fonts silently draw nothing.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 # error handling / logging
 thiserror = "2"
 anyhow = "1"

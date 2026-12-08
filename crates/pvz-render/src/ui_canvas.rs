@@ -10,6 +10,7 @@
 //! `DrawImage(image, x, y, srcRect)` call (ImageFont.cpp:1500-1604).
 
 use pvz_asset::font::ImageFontDef;
+use pvz_core::enums::SeedType;
 use pvz_core::rect::Rect;
 use pvz_ui::widget::Canvas;
 
@@ -29,6 +30,13 @@ pub struct RenderCanvas<'a> {
     pub fonts: &'a dyn Fn(&str) -> Option<&'a ImageFontDef>,
     /// the font `draw_text` uses right now
     pub font: Option<String>,
+    /// Resolves a plant's seed portrait: (seed, x, y, scale) -> draw commands.
+    ///
+    /// // ref: `Plant::DrawSeedType` (Plant.cpp:4099-4180) -- the packet portrait
+    /// is the plant's own reanimation. The renderer cannot load reanimations
+    /// (that is the app's asset store), so the app installs this hook.
+    pub portrait:
+        Option<&'a dyn Fn(SeedType, f32, f32, f32) -> Option<Vec<pvz_reanim::DrawCommand>>>,
     /// an optional clip rectangle in canvas pixels (absolute)
     pub clip: Option<Rect>,
     /// the colour of the last `fill_rect`, kept for glyph tinting parity
@@ -51,6 +59,7 @@ impl<'a> RenderCanvas<'a> {
             sizes,
             fonts,
             font: None,
+            portrait: None,
             clip: None,
             last_color: 0xFFFF_FFFF,
         }
@@ -381,6 +390,58 @@ impl Canvas for RenderCanvas<'_> {
         };
         self.list
             .push_tinted(sprite, quad, 1.0, [1.0, 1.0, 1.0], crate::DrawMode::Normal);
+    }
+
+    /// Draw one plant's seed portrait from its reanimation.
+    ///
+    /// // ref: SeedPacket.cpp:277-283 -> Plant::DrawSeedType (4099-4180) ->
+    /// `ReanimatorCache::DrawCachedPlant`. The C++ caches a pre-rendered sprite
+    /// per (seed, variation); the port draws the live reanimation through the
+    /// `portrait` hook the app installs, which keeps the art identical to the
+    /// one the plant draws on the lawn.
+    fn draw_seed_portrait(&mut self, seed: SeedType, x: f32, y: f32, scale: f32, tint: [f32; 3]) {
+        let Some(portrait) = self.portrait else {
+            return;
+        };
+        let Some(commands) = portrait(seed, x, y, scale) else {
+            return;
+        };
+        for command in &commands {
+            let Some(image_id) = &command.image else {
+                continue;
+            };
+            let Some(sprite_index) = (self.sprite_of)(image_id) else {
+                continue;
+            };
+            let Some(sprite) = self.list.sprites.get(sprite_index as usize) else {
+                continue;
+            };
+            let Some(uv) = sprite.cel_uv(command.image_frame) else {
+                continue;
+            };
+            let cel = sprite.cel_size();
+            let quad = crate::quad_from_matrix(&command.matrix, cel, uv);
+            let quad = crate::Quad {
+                corners: quad.corners.map(|(cx, cy)| {
+                    let ndc = self.canvas.to_ndc(cx, cy);
+                    (ndc[0], ndc[1])
+                }),
+                uv: quad.uv,
+            };
+            // the packet tint multiplies the reanimation's own colour
+            let colour = [
+                command.tint[0] * tint[0],
+                command.tint[1] * tint[1],
+                command.tint[2] * tint[2],
+            ];
+            self.list.push_tinted(
+                sprite_index,
+                quad,
+                command.alpha,
+                colour,
+                crate::DrawMode::Normal,
+            );
+        }
     }
 
     fn set_font(&mut self, font: Option<&str>) {

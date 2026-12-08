@@ -12,6 +12,7 @@
 //! tab-order linked list. None of them change what the player sees, and all of
 //! them invite the aliasing bugs the rewrite exists to avoid.
 
+use pvz_core::enums::SeedType;
 use pvz_core::rect::Rect;
 
 use crate::event::{Outcome, UiEvent};
@@ -77,6 +78,25 @@ pub trait Canvas {
         _cel: i32,
         _scale_x: f32,
         _scale_y: f32,
+        _tint: [f32; 3],
+    ) {
+    }
+
+    /// Draw one plant's seed portrait at the packet's placement.
+    ///
+    /// // ref: SeedPacket.cpp:277-283 -- every plant that is *not* one of the
+    /// oversized ones goes through `Plant::DrawSeedType`, which paints the
+    /// plant's reanimation at the caller's scale. The C++ does that through
+    /// `ReanimatorCache::DrawCachedPlant` (a pre-rendered sprite); the port has
+    /// no cache, so the hook takes the seed and the placement and the renderer
+    /// draws the live reanimation. Without it the packet fell back to cel 0 of
+    /// `IMAGE_PACKET_PLANTS` -- the potato mine -- for every seed.
+    fn draw_seed_portrait(
+        &mut self,
+        _seed: SeedType,
+        _x: f32,
+        _y: f32,
+        _scale: f32,
         _tint: [f32; 3],
     ) {
     }

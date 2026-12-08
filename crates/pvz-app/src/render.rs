@@ -410,6 +410,10 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     }
     // the intro's screen-space reanimations register their art the same way
     preload_cutscene_reanims(session, store);
+    // the seed packets' plant portraits are reanimations too: loading one
+    // registers its art, so it has to happen before the copy below or the
+    // packet draws an empty card
+    preload_seed_portraits(session, store);
 
     // the overlay screens register their art the same way: every id the draw
     // path names has to exist before the sprite table is copied
@@ -1797,6 +1801,63 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
     }
 }
 
+/// The animation layers a seed's cached portrait frame is composed of.
+///
+/// // ref: ReanimationLawn.cpp:236-255 (`MakeCachedPlantFrame`) -- the body is
+/// always `anim_idle`; the pea family adds `anim_head_idle`, the split pea a
+/// second head layer, and the threepeater its three heads.
+fn plant_portrait_layers(seed: pvz_core::enums::SeedType) -> &'static [&'static str] {
+    use pvz_core::enums::SeedType::*;
+    match seed {
+        SeedPeashooter | SeedSnowpea | SeedRepeater | SeedLeftpeater | SeedGatlingpea => {
+            &["anim_idle", "anim_head_idle"]
+        }
+        SeedSplitpea => &["anim_idle", "anim_head_idle", "anim_splitpea_idle"],
+        SeedThreepeater => &[
+            "anim_idle",
+            "anim_head_idle1",
+            "anim_head_idle3",
+            "anim_head_idle2",
+        ],
+        _ => &["anim_idle"],
+    }
+}
+
+/// Load the plant reanimations the seed packets draw as their portraits.
+///
+/// // ref: SeedPacket.cpp:277-283 -> `Plant::DrawSeedType` -- a packet's portrait
+/// is the plant's reanimation. A first load registers the image ids it draws
+/// with, so this must run before the sprite table is copied into the list;
+/// otherwise the packet paints its card and nothing else.
+fn preload_seed_portraits(session: &AppSession, store: &mut AssetStore) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    for packet in board
+        .seed_packets
+        .iter()
+        .take(board.seed_bank.num_packets.max(0) as usize)
+    {
+        let seed = if packet.packet_type == pvz_core::enums::SeedType::SeedImitater
+            && packet.imitater_type != pvz_core::enums::SeedType::SeedNone
+        {
+            packet.imitater_type
+        } else {
+            packet.packet_type
+        };
+        if seed == pvz_core::enums::SeedType::SeedNone
+            || pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
+            || !pvz_ui::draw_packet::draws_portrait(seed)
+        {
+            continue;
+        }
+        let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+        if let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) {
+            let _ = store.reanim_mut(path);
+        }
+    }
+}
+
 /// Load the intro's screen-space reanimations before the sprite table is
 /// copied, so the ids they name have an index inside the list.
 /// // ref: CutScene.cpp:1202-1224 / 1306-1314
@@ -1992,13 +2053,94 @@ fn draw_seed_bank_ui(
     let Some(board) = session.board.as_ref() else {
         return;
     };
+    // ref: SeedPacket.cpp:583 -- the packet's cost label is drawn with
+    // FONT_PICO129, while the bank's sun counter uses FONT_CONTINUUMBOLD14
+    // (985). Decoding only the latter left every cost label and the sun total
+    // invisible: a font whose glyph atlas was never decoded emits no quads.
     store.ensure_font_decoded(pvz_ui::seed_bank_draw::FONT_CONTINUUMBOLD14);
+    store.ensure_font_decoded(pvz_ui::draw_packet::FONT_PICO129);
+    // ref: SeedBank::Draw reads mSeedBank and mSeedPackets live; the port keeps
+    // both on the board, so the draw path just forwards them.
+    let packets = board.seed_packets;
+    // ref: SeedPacket.cpp:277-283 -> Plant::DrawSeedType (4099-4180) -- the
+    // packet portrait is the plant's own reanimation, drawn at the packet's
+    // scale and offset. The reanimation has to be touched through the asset
+    // store, which the draw path already borrows immutably for its sprite
+    // table, so the portraits are resolved *up front* into plain command
+    // lists; the canvas hook then only replays them.
+    let mut portraits: Vec<(pvz_core::enums::SeedType, Vec<pvz_reanim::DrawCommand>)> = Vec::new();
+    for packet in packets
+        .iter()
+        .take(board.seed_bank.num_packets.max(0) as usize)
+    {
+        let seed = if packet.packet_type == pvz_core::enums::SeedType::SeedImitater
+            && packet.imitater_type != pvz_core::enums::SeedType::SeedNone
+        {
+            packet.imitater_type
+        } else {
+            packet.packet_type
+        };
+        if seed == pvz_core::enums::SeedType::SeedNone
+            || pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
+            || !pvz_ui::draw_packet::draws_portrait(seed)
+            || portraits.iter().any(|(s, _)| *s == seed)
+        {
+            continue;
+        }
+        let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+        let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) else {
+            continue;
+        };
+        // ref: ReanimationLawn.cpp:236-255 (MakeCachedPlantFrame) -- the cached
+        // plant frame is *several* animation layers composed in order: the body
+        // (anim_idle), then the head for the pea family, the split head pair,
+        // or the three heads. Drawing only anim_idle gives a headless plant,
+        // which is exactly what the packet showed before this.
+        let mut commands = Vec::new();
+        for layer in plant_portrait_layers(seed) {
+            let Some(reanim) =
+                store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
+            else {
+                continue;
+            };
+            commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+        }
+        portraits.push((seed, commands));
+    }
+    // the draw path's lookups are installed after the portraits resolved: a
+    // first reanimation load registers its art, so it has to run before these
+    // borrow the store immutably
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
+    let portrait = |seed: pvz_core::enums::SeedType,
+                    x: f32,
+                    y: f32,
+                    scale: f32|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        let (_, commands) = portraits.iter().find(|(s, _)| *s == seed)?;
+        // ref: Plant.cpp:280-281 -- the packet scales the plant's reanimation
+        // (aSeedG.mScaleX/Y = theScale * g->mScaleX) and offsets it. Applying
+        // the same matrix to every command is the port's equivalent of the
+        // C++ Graphics scale.
+        let mut transform = pvz_reanim::Matrix3::identity();
+        transform.m00 = scale;
+        transform.m11 = scale;
+        transform.m02 = x;
+        transform.m12 = y;
+        Some(
+            commands
+                .iter()
+                .map(|command| {
+                    let mut out = command.clone();
+                    out.matrix = pvz_reanim::Matrix3::multiply(&transform, &command.matrix);
+                    out
+                })
+                .collect(),
+        )
+    };
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    // ref: SeedBank::Draw reads mSeedBank and mSeedPackets live; the port keeps
-    // both on the board, so the draw path just forwards them.
+    rc.portrait = Some(&portrait);
     let bank = pvz_core::seed_bank::SeedBank {
         x: board.seed_bank.x,
         y: board.seed_bank.y,
@@ -2012,7 +2154,6 @@ fn draw_seed_bank_ui(
     // `-mBoard->mX` while it draws, so the strip stays pinned to the screen
     // while the intro pans the lawn underneath it. The port paints the bank in
     // screen space, which is the same result.
-    let packets = board.seed_packets;
     // ref: SeedPacket::Draw 652-656 -- during the intro the packets take the
     // bank's darken value and drop their recharge shade
     let darken_active = session.scene != Scene::Playing;
