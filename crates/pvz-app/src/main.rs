@@ -869,6 +869,23 @@ impl App {
         });
     }
 
+    /// The options layout for the current session.
+    ///
+    /// // ref: `NewOptionsDialog::NewOptionsDialog` (NewOptionsDialog.cpp:80-111)
+    /// -- which stone buttons show depends on the opener (selector vs in-game),
+    /// the mode (zen garden / tree of wisdom) and whether the intro is running.
+    fn options_layout(&self) -> pvz_ui::options_draw::OptionsLayout {
+        let mut layout = pvz_ui::options_draw::OptionsLayout::new(self.scene.board.is_none());
+        layout.zen_garden = matches!(
+            self.scene.game_mode,
+            pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+                | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
+        );
+        layout.level_intro = self.scene.scene == pvz_app::scene::Scene::LevelIntro;
+        layout.can_show_almanac = true;
+        layout
+    }
+
     /// A press on one of the non-challenge overlays.
     ///
     /// // ref: the MouseDown of each screen: AlmanacDialog.cpp:647-668,
@@ -910,9 +927,18 @@ impl App {
                 let result = dialog.mouse_up(mx, my);
                 self.scene.almanac = Some(dialog);
                 // ref: AlmanacDialog.cpp:643/675 -- the close button kills the
-                // dialog and control returns to the selector
+                // dialog. It normally returns to the selector, but the in-game
+                // menu opens it *over* the options box (NewOptionsDialog.cpp:
+                // 311-316), so that route goes back to the panel.
                 if result == pvz_ui::almanac::AlmanacMouseUp::Close {
-                    self.scene.close_overlay();
+                    if self.scene.almanac_returns_to_options {
+                        self.scene.almanac_returns_to_options = false;
+                        self.scene.scene =
+                            pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+                        self.scene.scene_age = 0;
+                    } else {
+                        self.scene.close_overlay();
+                    }
                 }
             }
             Scene::Overlay(OverlayKind::Store) => {
@@ -1013,13 +1039,27 @@ impl App {
     /// the app's volumes and flags, so the port applies each one to `settings`
     /// and lets the next `persist_settings` write it back.
     fn options_release(&mut self, mx: i32, my: i32) {
-        use pvz_ui::options_draw::{
-            hit_test_control, slider_value_at, OptionsControl, OptionsLayout,
-        };
+        use pvz_ui::options_draw::{hit_test_control, slider_value_at, OptionsControl};
         // the same opener rule the draw path uses: the selector's door opens the
         // tall variant, an in-game menu (the chooser's options button) the plain
         // one // ref: DoNewOptions(theFromGameSelector) (610-618)
-        let layout = OptionsLayout::new(self.scene.board.is_none());
+        let layout = self.options_layout();
+        // ref: 154-156 -- the three stone plates above Back To Game. They are
+        // tested before the controls because they overlap the slider column
+        // on the in-game variant.
+        if let Some(button) = layout.hit_test_stone_button(mx, my) {
+            use pvz_ui::options_draw::OptionsButton;
+            match button {
+                // ref: 311-316 -- `DoAlmanacDialog(SEED_NONE, ZOMBIE_INVALID)`
+                OptionsButton::ViewAlmanac => self.scene.view_almanac_from_options(),
+                // ref: 342-384 -- ask first, restart on YES
+                OptionsButton::RestartLevel => self.scene.open_restart_confirm(),
+                // ref: 318-340 -- `DoConfirmBackToMain` when there is progress
+                // to lose, otherwise straight back to the selector
+                OptionsButton::MainMenu => self.scene.open_back_to_main_confirm(),
+            }
+            return;
+        }
         // ref: 1056-1069 -- the OK button closes the panel
         if layout.back_to_game_rect().contains(mx, my) {
             self.scene.close_overlay();

@@ -506,7 +506,16 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             let translate = |key: &str| store.strings().translate(key);
             let mut rc =
                 pvz_render::RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
-            let layout = pvz_ui::options_draw::OptionsLayout::new(from_selector);
+            // the draw and the hit test must agree on which buttons exist, so
+            // both go through the same layout rules
+            // ref: NewOptionsDialog.cpp:80-111 + 167-170
+            let mut layout = pvz_ui::options_draw::OptionsLayout::new(from_selector);
+            layout.zen_garden = matches!(
+                session.game_mode,
+                pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+                    | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
+            );
+            layout.level_intro = session.scene == Scene::LevelIntro;
             // ref: 70-75 -- the sliders show `GetMusicVolume()` and
             // `GetSfxVolume() / 0.65`, both already 0..1; dividing them again
             // pinned both knobs to the left of the slot
@@ -1824,11 +1833,23 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
                 pvz_ui::options_draw::IMAGE_OPTIONS_CHECKBOX1,
                 pvz_ui::options_draw::IMAGE_OPTIONS_BACKTOGAMEBUTTON0,
                 pvz_ui::options_draw::IMAGE_OPTIONS_BACKTOGAMEBUTTON2,
+                // ref: NewOptionsDialog.cpp:45-47 -- the three stone plates
+                // (View Almanac / Restart Level / Main Menu) are plain
+                // `MakeButton`s, so they draw with the dialog's stone slices
+                pvz_ui::dialog::IMAGE_BUTTON_LEFT,
+                pvz_ui::dialog::IMAGE_BUTTON_MIDDLE,
+                pvz_ui::dialog::IMAGE_BUTTON_RIGHT,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_LEFT,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_MIDDLE,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_RIGHT,
             ] {
                 store.ensure_resolved(id);
             }
             for font in [
                 pvz_ui::options_draw::FONT_DWARVENTODCRAFT18,
+                // ref: GameButton.cpp:70 -- the stone plates' own label font
+                pvz_ui::dialog::FONT_BUTTON,
+                pvz_ui::dialog::FONT_BUTTON_HILITE,
                 // ref: NewOptionsDialog.cpp:64 -- the OK button's own font
                 pvz_ui::options_draw::FONT_DWARVENTODCRAFT36GREENINSET,
                 pvz_ui::options_draw::FONT_DWARVENTODCRAFT36BRIGHTGREENINSET,

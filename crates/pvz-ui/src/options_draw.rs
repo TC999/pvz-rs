@@ -52,6 +52,12 @@ pub const CHECKBOX_LABELS_X: i32 = 274;
 /// (181-187); the selector's dialog is the tall variant.
 pub struct OptionsLayout {
     pub from_game_selector: bool,
+    /// ref: 167-170 -- zen garden / tree of wisdom push the stone stack down
+    pub zen_garden: bool,
+    /// ref: 100-111 -- during the level intro Restart and Almanac are hidden
+    pub level_intro: bool,
+    /// ref: 104 -- `mApp->CanShowAlmanac()`
+    pub can_show_almanac: bool,
 }
 
 /// ref: IMAGE_OPTIONS_MENUBACK is 423x498; `CenterDialog` puts it at
@@ -64,7 +70,28 @@ pub const BACK_TO_GAME_POS: (i32, i32) = (30, 381);
 
 impl OptionsLayout {
     pub fn new(from_game_selector: bool) -> Self {
-        Self { from_game_selector }
+        Self {
+            from_game_selector,
+            zen_garden: false,
+            level_intro: false,
+            can_show_almanac: true,
+        }
+    }
+
+    /// The in-game menu's variant: the three stone buttons appear.
+    pub fn in_game() -> Self {
+        Self::new(false)
+    }
+
+    /// The zen garden / tree of wisdom variant: Restart and Almanac hide and
+    /// the stack drops one row. // ref: 94-99, 167-170
+    pub fn zen_garden() -> Self {
+        Self {
+            from_game_selector: false,
+            zen_garden: true,
+            level_intro: false,
+            can_show_almanac: false,
+        }
     }
 
     /// Where the OK / back-to-game button sits on the canvas.
@@ -123,6 +150,123 @@ impl OptionsLayout {
         } else {
             0
         }
+    }
+}
+
+/// The three stone buttons the in-game menu adds above Back To Game.
+///
+/// // ref: `NewOptionsDialog::NewOptionsDialog` (NewOptionsDialog.cpp:45-47) +
+/// `Resize` (154-156) -- `[VIEW_ALMANAC_BUTTON]`, `[RESTART_LEVEL]` and
+/// `[MAIN_MENU_BUTTON]`, each 209x46, stacked 43 px apart starting at y = 241.
+/// They are hidden on the selector's variant (82-111), which is why only the
+/// in-game menu shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionsButton {
+    ViewAlmanac,
+    RestartLevel,
+    MainMenu,
+}
+
+impl OptionsButton {
+    /// The three buttons in the C++'s top-to-bottom order.
+    pub const ALL: [OptionsButton; 3] = [
+        OptionsButton::ViewAlmanac,
+        OptionsButton::RestartLevel,
+        OptionsButton::MainMenu,
+    ];
+
+    /// The label key the button was built with. // ref: 45-47
+    pub fn label_key(self) -> &'static str {
+        match self {
+            OptionsButton::ViewAlmanac => "[VIEW_ALMANAC_BUTTON]",
+            // ref: NewOptionsDialog.cpp:46 builds the plate with
+            // "[RESTART_LEVEL]", but this pak maps that key to the confirmation
+            // sentence ("Are you sure that you want to restart the level?"),
+            // which is the *dialog body* at 366. The short label lives under
+            // "[RESTART_LEVEL_BUTTON]", so the plate uses that instead of
+            // painting a question across the button.
+            OptionsButton::RestartLevel => "[RESTART_LEVEL_BUTTON]",
+            OptionsButton::MainMenu => "[MAIN_MENU_BUTTON]",
+        }
+    }
+
+    /// The English fallback when the string table has no entry.
+    pub fn label_default(self) -> &'static str {
+        match self {
+            OptionsButton::ViewAlmanac => "View Almanac",
+            OptionsButton::RestartLevel => "Restart Level",
+            OptionsButton::MainMenu => "Main Menu",
+        }
+    }
+
+    /// Which of the three rows this button occupies. // ref: 154-156
+    fn row(self) -> i32 {
+        match self {
+            OptionsButton::ViewAlmanac => 0,
+            OptionsButton::RestartLevel => 1,
+            OptionsButton::MainMenu => 2,
+        }
+    }
+}
+
+/// ref: `mAlmanacButton->Resize(107, 241, 209, 46)` (154)
+pub const STONE_BUTTON_POS: (i32, i32) = (107, 241);
+pub const STONE_BUTTON_SIZE: (i32, i32) = (209, 46);
+/// ref: 155-156 -- each following button sits 43 px lower
+pub const STONE_BUTTON_STEP: i32 = 43;
+
+impl OptionsLayout {
+    /// Where one of the three stone buttons sits on the canvas.
+    /// // ref: 154-156 + CenterDialog (LawnApp.cpp:1947-1950)
+    pub fn stone_button_rect(&self, button: OptionsButton) -> Rect {
+        let (ox, oy) = DIALOG_ORIGIN;
+        // ref: 167-170 -- the zen garden / tree of wisdom modes push the whole
+        // stack down 43 px to leave room for their own first row
+        let zen_offset = if self.zen_garden {
+            STONE_BUTTON_STEP
+        } else {
+            0
+        };
+        Rect::new(
+            ox + STONE_BUTTON_POS.0,
+            oy + STONE_BUTTON_POS.1 + button.row() * STONE_BUTTON_STEP + zen_offset,
+            STONE_BUTTON_SIZE.0,
+            STONE_BUTTON_SIZE.1,
+        )
+    }
+
+    /// Is this button shown?
+    ///
+    /// // ref: 80-111 -- the selector hides all three (Restart outright, Almanac
+    /// and Main Menu by the same `mFromGameSelector` guard); the ice/zen/tree
+    /// modes hide Restart (94-99); the level intro hides Restart and Almanac
+    /// (100-111).
+    pub fn stone_button_visible(&self, button: OptionsButton) -> bool {
+        if self.from_game_selector {
+            return false;
+        }
+        match button {
+            OptionsButton::RestartLevel => !(self.zen_garden || self.level_intro),
+            OptionsButton::ViewAlmanac => {
+                !(self.zen_garden || self.level_intro) && self.can_show_almanac
+            }
+            OptionsButton::MainMenu => true,
+        }
+    }
+
+    /// Which stone button the point lands on, if any.
+    /// // ref: the widget z-order -- the three buttons sit under Back To Game
+    pub fn hit_test_stone_button(&self, x: i32, y: i32) -> Option<OptionsButton> {
+        for button in OptionsButton::ALL {
+            if !self.stone_button_visible(button) {
+                continue;
+            }
+            let rect = self.stone_button_rect(button);
+            if x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height {
+                return Some(button);
+            }
+        }
+        None
     }
 }
 
@@ -309,6 +453,30 @@ pub fn draw_options(
         !windowed,
     );
 
+    // ref: 154-156 -- the three stone buttons above Back To Game. Only the
+    // in-game menu shows them; the selector's variant hides all three.
+    for button in OptionsButton::ALL {
+        if !layout.stone_button_visible(button) {
+            continue;
+        }
+        let rect = layout.stone_button_rect(button);
+        let label = match translate(button.label_key()) {
+            text if text == button.label_key() || text.starts_with("<Missing ") => {
+                button.label_default().to_string()
+            }
+            text => text,
+        };
+        // ref: 45-47 -- plain `MakeButton` stone plates, no over/down art
+        crate::dialog::draw_stone_plate(
+            canvas,
+            rect,
+            &label,
+            false,
+            false,
+            crate::dialog::DialogArt::SHIPPED,
+        );
+    }
+
     // ref: 49-67 + 157 -- the OK / back-to-game button under the panel
     let back = layout.back_to_game_rect();
     canvas.draw_image(IMAGE_OPTIONS_BACKTOGAMEBUTTON0, back.x, back.y);
@@ -414,6 +582,98 @@ mod tests {
             "[DIALOG_BUTTON_OK]" => "OK".to_string(),
             "[BACK_TO_GAME]" => "Back To Game".to_string(),
             other => other.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_in_game_menu_shows_three_stone_buttons() {
+        // ref: NewOptionsDialog.cpp:45-47 + 154-156 -- View Almanac, Restart
+        // Level and Main Menu, each 209x46, stacked 43 px apart from y = 241
+        let layout = OptionsLayout::in_game();
+        for button in OptionsButton::ALL {
+            assert!(
+                layout.stone_button_visible(button),
+                "{button:?} shows in game"
+            );
+        }
+        let almanac = layout.stone_button_rect(OptionsButton::ViewAlmanac);
+        assert_eq!(
+            (almanac.x, almanac.y, almanac.width, almanac.height),
+            (295, 292, 209, 46)
+        );
+        let restart = layout.stone_button_rect(OptionsButton::RestartLevel);
+        assert_eq!(restart.y - almanac.y, 43, "the rows are 43 px apart");
+        let main = layout.stone_button_rect(OptionsButton::MainMenu);
+        assert_eq!(main.y - restart.y, 43);
+
+        // the selector's variant hides all three (82-111)
+        let selector = OptionsLayout::new(true);
+        for button in OptionsButton::ALL {
+            assert!(!selector.stone_button_visible(button));
+        }
+    }
+
+    #[test]
+    fn the_stone_buttons_hit_test_inside_their_rows() {
+        let layout = OptionsLayout::in_game();
+        assert_eq!(
+            layout.hit_test_stone_button(400, 300),
+            Some(OptionsButton::ViewAlmanac)
+        );
+        assert_eq!(
+            layout.hit_test_stone_button(400, 345),
+            Some(OptionsButton::RestartLevel)
+        );
+        assert_eq!(
+            layout.hit_test_stone_button(400, 390),
+            Some(OptionsButton::MainMenu)
+        );
+        assert_eq!(
+            layout.hit_test_stone_button(400, 200),
+            None,
+            "above the stack"
+        );
+        assert_eq!(
+            layout.hit_test_stone_button(100, 300),
+            None,
+            "left of the stack"
+        );
+    }
+
+    #[test]
+    fn the_zen_garden_hides_restart_and_drops_the_stack() {
+        // ref: 94-99 + 167-170
+        let layout = OptionsLayout::zen_garden();
+        assert!(!layout.stone_button_visible(OptionsButton::RestartLevel));
+        assert!(!layout.stone_button_visible(OptionsButton::ViewAlmanac));
+        assert!(layout.stone_button_visible(OptionsButton::MainMenu));
+        let main = layout.stone_button_rect(OptionsButton::MainMenu);
+        // the zen mode pushes the whole stack down one row
+        assert_eq!(main.y, 51 + 241 + 2 * 43 + 43);
+    }
+
+    #[test]
+    fn the_in_game_menu_draws_its_three_plates() {
+        let mut rec = Recorder::default();
+        draw_options(
+            &mut rec,
+            &OptionsLayout::in_game(),
+            0.5,
+            0.5,
+            true,
+            true,
+            &translate,
+        );
+        // the three labels render, not their raw keys
+        for text in ["View Almanac", "Restart Level", "Main Menu"] {
+            assert!(
+                rec.texts.iter().any(|(t, _, _)| t == text),
+                "{text} was drawn; got {:?}",
+                rec.texts
+                    .iter()
+                    .map(|(t, _, _)| t.as_str())
+                    .collect::<Vec<_>>()
+            );
         }
     }
 

@@ -203,6 +203,10 @@ pub struct AppSession {
     /// whichever screen raised it.
     /// // ref: `LawnApp::DoNewOptions` (610-618)
     pub options_from_board: bool,
+    /// Whether the almanac was opened from the in-game menu's "View Almanac"
+    /// plate. // ref: `NewOptionsDialog::ButtonDepress` (311-316) -- the
+    /// almanac stacks over the options box, so closing it returns there.
+    pub almanac_returns_to_options: bool,
     /// ref: the sod-roll and Ready-Set-Plant reanimations the intro spawns.
     /// They are one-shot screen-space animations the board does not own, so the
     /// session keeps them the way `LawnApp::AddReanimation` keeps its list.
@@ -267,6 +271,11 @@ pub enum DialogIntent {
     /// ref: the game-over box's main-menu plate (491-511) -- back to the
     /// selector with no board
     GameOverToMenu,
+    /// ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:378-380) --
+    /// `BOARDRESULT_RESTART` then `PreNewGame`: the same level starts again
+    RestartLevel,
+    /// ref: 336-338 -- `BOARDRESULT_QUIT` then `DoBackToMain`
+    BackToMain,
 }
 
 impl AppSession {
@@ -332,6 +341,7 @@ impl AppSession {
             menu_button_down: false,
             menu_button_disabled: false,
             options_from_board: false,
+            almanac_returns_to_options: false,
             cutscene_reanims: Vec::new(),
         }
     }
@@ -1551,6 +1561,93 @@ impl AppSession {
         self.scene_age = 0;
     }
 
+    /// The in-game menu's "Restart Level" plate.
+    ///
+    /// // ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:342-384)
+    /// -- it asks `[RESTART_LEVEL_HEADER]` / `[RESTART_LEVEL_BODY]` first and
+    /// only restarts on YES; the restart itself is `PreNewGame(mGameMode,
+    /// false)` with `mBoardResult = BOARDRESULT_RESTART`.
+    pub fn restart_level_confirmed(&mut self) {
+        self.close_overlay();
+        self.board = None;
+        self.cutscene = None;
+        self.pre_new_game();
+    }
+
+    /// The in-game menu's "Main Menu" plate.
+    ///
+    /// // ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:318-340)
+    /// -- `mBoardResult = BOARDRESULT_QUIT` then `DoBackToMain`.
+    pub fn back_to_main_confirmed(&mut self) {
+        self.board_result = pvz_core::enums::BoardResult::BoardresultQuit;
+        self.close_overlay();
+        self.board = None;
+        self.cutscene = None;
+        self.scene = Scene::Selector;
+        self.scene_age = 0;
+        self.sync_selector();
+    }
+
+    /// The in-game menu's "View Almanac" plate.
+    ///
+    /// // ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:311-316)
+    /// -- `DoAlmanacDialog(SEED_NONE, ZOMBIE_INVALID)`, which stacks over the
+    /// options box. The port swaps the overlay and returns to Options on close.
+    pub fn view_almanac_from_options(&mut self) {
+        self.almanac_returns_to_options = true;
+        self.scene = Scene::Overlay(OverlayKind::Almanac {
+            seed: pvz_core::enums::SeedType::SeedNone,
+            zombie: -1,
+        });
+        self.scene_age = 0;
+    }
+
+    /// ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:342-384) --
+    /// the restart prompt. YES restarts the level, NO returns to the menu.
+    pub fn open_restart_confirm(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            MESSAGE_DIALOG_ID,
+            "[RESTART_LEVEL_HEADER]",
+            "[RESTART_LEVEL_BODY]",
+            "",
+            pvz_ui::dialog::ButtonMode::YesNo,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            // ref: 378-380 -- BOARDRESULT_RESTART + PreNewGame
+            on_yes: DialogIntent::RestartLevel,
+            on_no: DialogIntent::Dismiss,
+            store_step: None,
+        });
+    }
+
+    /// ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:318-340) --
+    /// the main-menu prompt. `DoConfirmBackToMain` when the board has progress
+    /// worth saving, the plain exit otherwise.
+    pub fn open_back_to_main_confirm(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            MESSAGE_DIALOG_ID,
+            "[QUIT_HEADER]",
+            "[QUIT_BODY]",
+            "",
+            pvz_ui::dialog::ButtonMode::YesNo,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::BackToMain,
+            on_no: DialogIntent::Dismiss,
+            store_step: None,
+        });
+    }
+
     /// ref: `LawnApp::DoUserDialog` (726-734) -- the profile picker.
     pub fn open_user_dialog(&mut self) {
         let current = self.player.as_ref().map(|p| p.name.clone());
@@ -1803,6 +1900,14 @@ impl AppSession {
                 self.level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
                 self.pre_new_game();
             }
+            // ref: NewOptionsDialog.cpp:378-380 -- BOARDRESULT_RESTART then
+            // PreNewGame, which rebuilds the same level from scratch
+            DialogIntent::RestartLevel => {
+                self.board_result = pvz_core::enums::BoardResult::BoardresultRestart;
+                self.restart_level_confirmed();
+            }
+            // ref: 336-338 -- BOARDRESULT_QUIT then DoBackToMain
+            DialogIntent::BackToMain => self.back_to_main_confirmed(),
             // ref: GameOverDialog's main-menu plate -- KillBoard + selector
             DialogIntent::GameOverToMenu => {
                 self.board = None;
