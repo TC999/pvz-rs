@@ -188,6 +188,21 @@ pub struct AppSession {
     pub cutscene_placed_zombies: bool,
     /// ref: `CutScene::mPlacedLawnItems` -- the flower pots and the rake
     pub cutscene_placed_lawn_items: bool,
+    /// ref: `Board::mMenuButton` -- the in-level menu plate in the top-right
+    /// corner. The C++ keeps it as a `GameButton`; the port keeps the state
+    /// the draw path and the hit test read.
+    pub menu_button_visible: bool,
+    /// ref: `mMenuButton->mIsOver`
+    pub menu_button_over: bool,
+    /// ref: `mMenuButton->mIsDown`
+    pub menu_button_down: bool,
+    /// ref: `mMenuButton->mDisabled`
+    pub menu_button_disabled: bool,
+    /// Whether the options box was opened from the board's menu button (as
+    /// opposed to the selector's options door). The close path returns to
+    /// whichever screen raised it.
+    /// // ref: `LawnApp::DoNewOptions` (610-618)
+    pub options_from_board: bool,
     /// ref: the sod-roll and Ready-Set-Plant reanimations the intro spawns.
     /// They are one-shot screen-space animations the board does not own, so the
     /// session keeps them the way `LawnApp::AddReanimation` keeps its list.
@@ -312,6 +327,11 @@ impl AppSession {
             selector_new_user: false,
             cutscene_placed_zombies: false,
             cutscene_placed_lawn_items: false,
+            menu_button_visible: false,
+            menu_button_over: false,
+            menu_button_down: false,
+            menu_button_disabled: false,
+            options_from_board: false,
             cutscene_reanims: Vec::new(),
         }
     }
@@ -1234,6 +1254,10 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
             // walking onto the lawn
             session.remove_cutscene_zombies();
             session.cutscene_reanims.clear();
+            // ref: CutScene::Update (1444-1445) -- the intro keeps the menu
+            // button hidden and StartPlaying un-hides it
+            session.menu_button_visible = true;
+            session.menu_button_disabled = false;
             session.start_playing();
         }
         SceneExit::SeedsChosen => {
@@ -1510,9 +1534,21 @@ impl AppSession {
     /// the challenge screen's back arrow (ChallengeScreen.cpp:644-665). All of
     /// them end at the selector, which is what the port does here.
     pub fn close_overlay(&mut self) {
-        self.scene = Scene::Selector;
+        // ref: `LawnApp::DoNewOptions` (610-618) -- the options box is a modal
+        // *over* whatever opened it: the selector's options door returns to the
+        // selector, but the in-level menu button returns to the board. Always
+        // going to the selector threw the player out of their level when they
+        // hit Back To Game.
+        let back_to_board = self.board.is_some() && self.options_from_board;
+        // read the flag before clearing it, or the branch below never fires
+        self.options_from_board = false;
+        if back_to_board {
+            self.scene = Scene::Playing;
+        } else {
+            self.scene = Scene::Selector;
+            self.sync_selector();
+        }
         self.scene_age = 0;
-        self.sync_selector();
     }
 
     /// ref: `LawnApp::DoUserDialog` (726-734) -- the profile picker.

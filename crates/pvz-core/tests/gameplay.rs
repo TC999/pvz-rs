@@ -531,8 +531,11 @@ fn planting_starts_the_packet_recharge() {
     pvz_core::gameplay::mouse_down_with_plant(&mut board, 200, 280);
     assert!(board.seed_packets[0].refreshing);
     assert!(!board.seed_packets[0].active);
-    // ref: Plant.cpp:46 -- a peashooter recharges in 750 cs
-    assert_eq!(board.seed_packets[0].refresh_time, 750 * 100);
+    // ref: Plant.cpp:49 -- gPlantDefs' mRefreshTime for the peashooter is 750,
+    // and mRefreshCounter counts logic ticks, so the two are the same unit.
+    // This assertion used to demand 750 * 100, which pinned the bug that made
+    // every packet take 12.5 minutes to recharge.
+    assert_eq!(board.seed_packets[0].refresh_time, 750);
 }
 
 #[test]

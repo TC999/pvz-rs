@@ -24,6 +24,70 @@ pub const METER_COLOR: u32 = 0xFF_E0_BB_62;
 /// ref: 6677 — the level label colour
 pub const LEVEL_COLOR: u32 = 0xFF_E0_BB_62;
 
+/// The in-level menu button: a stone plate in the top-right corner.
+///
+/// // ref: `Board::Board` (Board.cpp:195-216) -- every playing board owns a
+/// `GameButton` with `mDrawStoneButton = true`, labelled `[MENU_BUTTON]` and
+/// sized 117x46 at (681, -10). It slides down with the seed bank and is the
+/// only way back to the main menu mid-level (`Board.cpp:4376`).
+pub const MENU_BUTTON_X: i32 = 681;
+pub const MENU_BUTTON_Y: i32 = -10;
+pub const MENU_BUTTON_WIDTH: i32 = 117;
+pub const MENU_BUTTON_HEIGHT: i32 = 46;
+/// ref: Board.cpp:202/214 -- the zen/tree and upsell modes use a wider plate
+pub const MENU_BUTTON_MAIN_X: i32 = 628;
+pub const MENU_BUTTON_MAIN_WIDTH: i32 = 163;
+/// ref: GameButton.cpp:70 -- the stone plate's label font
+pub const FONT_MENU_BUTTON: &str = "FONT_DWARVENTODCRAFT18GREENINSET";
+
+/// The menu button's rect at the current slide offset.
+///
+/// // ref: `Board::Update` (7117-7122) -- the button's y rides the challenge
+/// counter during the level-end slide; otherwise it rests at -10, which puts
+/// its lower 36 px on screen.
+pub fn menu_button_rect(main_menu: bool) -> pvz_core::rect::Rect {
+    if main_menu {
+        pvz_core::rect::Rect::new(
+            MENU_BUTTON_MAIN_X,
+            MENU_BUTTON_Y,
+            MENU_BUTTON_MAIN_WIDTH,
+            MENU_BUTTON_HEIGHT,
+        )
+    } else {
+        pvz_core::rect::Rect::new(
+            MENU_BUTTON_X,
+            MENU_BUTTON_Y,
+            MENU_BUTTON_WIDTH,
+            MENU_BUTTON_HEIGHT,
+        )
+    }
+}
+
+/// Is (`x`, `y`) on the menu button?
+/// // ref: `GameButton::IsMouseOver` (229-250) -- a plain rect test, and the
+/// part above the top edge (negative y) is not clickable.
+pub fn menu_button_hit(x: i32, y: i32, main_menu: bool) -> bool {
+    let rect = menu_button_rect(main_menu);
+    x >= rect.x && x < rect.x + rect.width && y >= 0 && y < rect.y + rect.height
+}
+
+/// Draw the menu button. // ref: `GameButton::Draw` (138-149) ->
+/// `DrawStoneButton` (41-75)
+pub fn draw_menu_button(
+    canvas: &mut dyn Canvas,
+    label: &str,
+    is_over: bool,
+    is_down: bool,
+    main_menu: bool,
+    art: crate::dialog::DialogArt,
+) {
+    let rect = menu_button_rect(main_menu);
+    // the plate hangs off the top edge (y = -10), so it is drawn at its own
+    // origin; the part above y = 0 simply lands outside the canvas. The C++
+    // relies on the same thing -- there is no clip on the button.
+    crate::dialog::draw_stone_plate(canvas, rect, label, is_down, is_over, art);
+}
+
 /// ref: HasProgressMeter (6488-6508)
 pub fn has_progress_meter(game_mode: GameMode, progress_meter_width: i32) -> bool {
     use GameMode::*;
@@ -172,5 +236,49 @@ mod tests {
             .expect("the level label draws");
         assert!(text.1 < 700, "right-aligned at 593 minus its width");
         assert!(text.0.contains("2-2"), "level 12 renders as 2-2");
+    }
+
+    #[test]
+    fn the_menu_button_sits_in_the_top_right_corner() {
+        // ref: Board.cpp:195-216 -- a stone plate at (681, -10), 117x46,
+        // labelled [MENU_BUTTON]; the zen/tree modes use 628/163.
+        let rect = menu_button_rect(false);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (681, -10, 117, 46)
+        );
+        let main = menu_button_rect(true);
+        assert_eq!(
+            (main.x, main.y, main.width, main.height),
+            (628, -10, 163, 46)
+        );
+
+        // the plate hangs off the top edge, so only y >= 0 is clickable
+        assert!(menu_button_hit(700, 10, false));
+        assert!(
+            !menu_button_hit(700, -5, false),
+            "off-screen is not clickable"
+        );
+        assert!(!menu_button_hit(700, 40, false), "below the plate");
+        assert!(!menu_button_hit(600, 10, false), "left of the plate");
+    }
+
+    #[test]
+    fn the_menu_button_draws_a_stone_plate_with_its_label() {
+        let mut rec = Recorder::default();
+        draw_menu_button(
+            &mut rec,
+            "[MENU_BUTTON]",
+            false,
+            false,
+            false,
+            crate::dialog::DialogArt::SHIPPED,
+        );
+        // ref: GameButton.cpp:43-45 -- the three stone slices
+        let names: Vec<&str> = rec.images.iter().map(|(i, _, _)| i.as_str()).collect();
+        assert!(names.contains(&crate::dialog::IMAGE_BUTTON_LEFT));
+        assert!(names.contains(&crate::dialog::IMAGE_BUTTON_MIDDLE));
+        assert!(names.contains(&crate::dialog::IMAGE_BUTTON_RIGHT));
+        assert!(rec.texts.iter().any(|(t, _, _)| t == "[MENU_BUTTON]"));
     }
 }

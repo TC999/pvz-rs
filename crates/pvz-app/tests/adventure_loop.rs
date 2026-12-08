@@ -310,6 +310,64 @@ fn the_first_level_rolls_its_sod() {
     );
 }
 
+/// Planting a peashooter recharges its packet in 750 ticks, not 12.5 minutes.
+///
+/// // ref: SeedPacket::WasPlanted + gPlantDefs' mRefreshTime -- the definition
+/// value (750) and mRefreshCounter are the same unit (logic ticks). The port
+/// multiplied by 100, which made the packet look permanently unusable.
+#[test]
+fn a_planted_packet_recharges_in_under_a_thousand_ticks() {
+    let mut s = into_playing(1);
+    let board = s.board.as_mut().expect("a board");
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].set_packet_type(
+        pvz_core::enums::SeedType::SeedPeashooter,
+        pvz_core::enums::SeedType::SeedNone,
+        false,
+        false,
+    );
+    board.seed_packets[0].active = false;
+    pvz_core::gameplay::packet_was_planted(board, 0);
+    assert_eq!(board.seed_packets[0].refresh_time, 750);
+
+    let mut ticks = 0;
+    while !s.board.as_ref().unwrap().seed_packets[0].active && ticks < 5000 {
+        pvz_core::gameplay::update_seed_packets(s.board.as_mut().unwrap());
+        ticks += 1;
+    }
+    assert_eq!(ticks, 750, "the packet recharged in {ticks} ticks");
+    assert!(s.board.as_ref().unwrap().seed_packets[0].active);
+}
+
+/// The in-level menu returns to the board, not to the selector.
+///
+/// // ref: `LawnApp::DoNewOptions` (610-618) -- the options box is a modal over
+/// whatever opened it. Back To Game always went to the selector, which threw
+/// the player out of their level.
+#[test]
+fn the_in_game_menu_comes_back_to_the_board() {
+    let mut s = into_playing(1);
+    assert!(s.board.is_some());
+    assert!(
+        s.menu_button_visible,
+        "the menu button shows once play starts"
+    );
+
+    // the menu button opens the box the way `board_release` does
+    s.options_from_board = true;
+    s.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+    s.scene_age = 0;
+    s.close_overlay();
+    assert_eq!(s.scene, Scene::Playing, "Back To Game returns to the lawn");
+    assert!(!s.options_from_board, "the flag clears with the box");
+
+    // the selector's options door still returns to the selector
+    s.board = None;
+    s.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+    s.close_overlay();
+    assert_eq!(s.scene, Scene::Selector);
+}
+
 // =====================================================================
 // The level end, through the scene machine (M7-45)
 // =====================================================================

@@ -593,6 +593,16 @@ impl Reanimation {
         self.find_track_index(name).is_some()
     }
 
+    /// The render group a track currently sits in.
+    /// // ref: `ReanimatorTrackInstance::mRenderGroup` (Reanimator.h) -- the C++
+    /// // reads it back when a caller needs to know whether a part is showing.
+    pub fn track_render_group(&self, track_index: usize) -> i32 {
+        self.track_instances
+            .get(track_index)
+            .map(|inst| inst.render_group)
+            .unwrap_or(RENDER_GROUP_HIDDEN)
+    }
+
     /// Visible-frame check for a track at the current time.
     /// ref: DrawTrack early-outs (frame < 0 or alpha <= 0)
     pub fn track_visible(&self, track_index: usize, ft: &FrameTime) -> bool {

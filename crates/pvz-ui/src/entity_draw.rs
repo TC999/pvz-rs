@@ -431,6 +431,26 @@ fn is_flying_seed(seed: pvz_core::enums::SeedType) -> bool {
     pvz_core::plant_table::is_flying(seed)
 }
 
+/// The extra animation layers a plant's body needs on top of itself.
+///
+/// // ref: `Plant::PlantInitialize` (Plant.cpp:219-287) -- the pea family spawns
+/// a second reanimation playing `anim_head_idle` and attaches it to the body's
+/// `anim_stem` (or `anim_idle`); the split pea adds `anim_splitpea_idle`, the
+/// threepeater three heads. The port draws each layer as its own pass over a
+/// clone of the body reanimation, which is what `AttachToAnotherReanimation`
+/// amounts to when there is no attachment graph.
+pub fn plant_head_layers(seed: pvz_core::enums::SeedType) -> &'static [&'static str] {
+    use pvz_core::enums::SeedType::*;
+    match seed {
+        SeedPeashooter | SeedSnowpea | SeedRepeater | SeedLeftpeater | SeedGatlingpea => {
+            &["anim_head_idle"]
+        }
+        SeedSplitpea => &["anim_head_idle", "anim_splitpea_idle"],
+        SeedThreepeater => &["anim_head_idle1", "anim_head_idle3", "anim_head_idle2"],
+        _ => &[],
+    }
+}
+
 /// How one render item turns into pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityPlacement {
@@ -442,6 +462,14 @@ pub struct EntityPlacement {
     /// ref: `mRenderOrder + 1` — the C++ offsets the body reanimation one past
     /// the object so attachments land in front of it
     pub reanim_z_offset: i32,
+    /// Extra animation layers drawn on top of the body at the same position.
+    ///
+    /// // ref: `Plant::PlantInitialize` (Plant.cpp:219-287) -- a peashooter's
+    /// head is a *second* reanimation playing `anim_head_idle`, attached to the
+    /// body's `anim_stem`; the split pea and threepeater add more. The port has
+    /// no attachment graph, so the layer name rides here and the renderer
+    /// plays it on a clone of the body at the same transform.
+    pub extra_layers: &'static [&'static str],
 }
 
 /// Resolve one render item into a draw placement.
@@ -472,6 +500,9 @@ pub fn placement_for(
                 x: plant.x as f32,
                 y: plant.y as f32 + offset,
                 reanim_z_offset: 1,
+                // ref: Plant.cpp:219-287 -- the pea family's head is a second
+                // animation layer, and the split pea / threepeater add more
+                extra_layers: plant_head_layers(plant.seed_type),
             })
         }
         RenderItemKind::Zombie => {
@@ -482,6 +513,7 @@ pub fn placement_for(
                 x: zombie.pos_x,
                 y: zombie.pos_y,
                 reanim_z_offset: 0,
+                extra_layers: &[],
             })
         }
         RenderItemKind::Coin => {
@@ -492,6 +524,7 @@ pub fn placement_for(
                 x: coin.pos_x,
                 y: coin.pos_y,
                 reanim_z_offset: 0,
+                extra_layers: &[],
             })
         }
         RenderItemKind::Mower => {
@@ -503,6 +536,7 @@ pub fn placement_for(
                 x: mower.pos_x,
                 y: mower.pos_y + 18.0,
                 reanim_z_offset: 0,
+                extra_layers: &[],
             })
         }
         RenderItemKind::Projectile => {
@@ -513,6 +547,7 @@ pub fn placement_for(
                 x: projectile.pos_x,
                 y: projectile.pos_y,
                 reanim_z_offset: 0,
+                extra_layers: &[],
             })
         }
         RenderItemKind::GridItem => {
@@ -523,6 +558,7 @@ pub fn placement_for(
                 x: grid_item.pos_x,
                 y: grid_item.pos_y,
                 reanim_z_offset: 0,
+                extra_layers: &[],
             })
         }
         _ => None,

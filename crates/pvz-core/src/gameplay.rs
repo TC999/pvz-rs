@@ -1122,9 +1122,13 @@ pub fn packet_was_planted(board: &mut Board, index: i32) {
         return;
     }
     let packet = &mut board.seed_packets[index as usize];
+    // ref: SeedPacket::WasPlanted -- `mRefreshTime` is the gPlantDefs value
+    // (750 for the peashooter), and `mRefreshCounter` counts logic ticks, so
+    // the two are already in the same unit. The port multiplied by 100 here,
+    // turning a 7.5 s recharge into 12.5 minutes: the packet looked like it
+    // could never be used again.
     let refresh_time =
         crate::plant_table::plant_refresh_time(packet.packet_type, packet.imitater_type)
-            .map(|t| t * 100)
             .unwrap_or(0);
     packet.refresh_counter = 0;
     packet.refresh_time = refresh_time;

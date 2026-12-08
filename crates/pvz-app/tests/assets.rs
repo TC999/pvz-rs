@@ -141,3 +141,160 @@ fn a_gif_backed_font_atlas_decodes() {
     // the packet cost font shares the path and must work the same way
     assert!(store.ensure_font_decoded("FONT_PICO129"));
 }
+
+// =====================================================================
+// Layer visibility: a plain zombie wears nothing, a peashooter has a head
+// =====================================================================
+
+/// A plain zombie must not draw the cone / bucket / door / flag layers.
+///
+/// // ref: `Zombie::SetupReanimLayers` (Zombie.cpp:927-966) -- the zombie
+/// reanimation ships every accessory as its own track group, and the C++ hides
+/// all of them before enabling the one its type uses. The port never ran that
+/// setup, so a plain zombie walked in wearing a bucket and carrying a door.
+#[test]
+fn a_plain_zombie_hides_every_optional_layer() {
+    use pvz_core::enums::ZombieType;
+    use pvz_reanim::RENDER_GROUP_NORMAL;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieNormal,
+    ))
+    .expect("the zombie reanimation");
+    let Some(reanim) = store.reanim_mut(path) else {
+        return;
+    };
+    pvz_app::render::apply_zombie_layers(reanim, ZombieType::ZombieNormal);
+
+    // every optional part is in the hidden group now
+    for prefix in [
+        "anim_cone",
+        "anim_bucket",
+        "anim_screendoor",
+        "Zombie_flaghand",
+        "Zombie_duckytube",
+        "Zombie_mustache",
+    ] {
+        let lowered = prefix.to_ascii_lowercase();
+        for (idx, track) in reanim.definition.tracks.iter().enumerate() {
+            if !track.name.to_ascii_lowercase().starts_with(&lowered) {
+                continue;
+            }
+            assert_ne!(
+                reanim.track_render_group(idx),
+                RENDER_GROUP_NORMAL,
+                "{} must be hidden on a plain zombie",
+                track.name
+            );
+        }
+    }
+
+    // and the body itself still draws
+    let commands = reanim.draw_commands(RENDER_GROUP_NORMAL);
+    assert!(
+        commands.iter().any(|c| c.image.is_some()),
+        "the body still draws"
+    );
+}
+
+/// The cone zombie keeps its cone, exactly like the C++.
+#[test]
+fn a_cone_zombie_shows_its_cone() {
+    use pvz_core::enums::ZombieType;
+    use pvz_reanim::RENDER_GROUP_NORMAL;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieTrafficCone,
+    ))
+    .expect("the zombie reanimation");
+    let Some(reanim) = store.reanim_mut(path) else {
+        return;
+    };
+    pvz_app::render::apply_zombie_layers(reanim, ZombieType::ZombieTrafficCone);
+
+    let mut any_visible = false;
+    for (idx, track) in reanim.definition.tracks.iter().enumerate() {
+        if track.name.to_ascii_lowercase().starts_with("anim_cone")
+            && reanim.track_render_group(idx) == RENDER_GROUP_NORMAL
+        {
+            any_visible = true;
+        }
+    }
+    assert!(any_visible, "the cone draws on a cone zombie");
+}
+
+/// The pea family's head is a second animation layer, not part of the body.
+#[test]
+fn the_pea_family_has_a_head_layer() {
+    // ref: Plant.cpp:219-237
+    use pvz_core::enums::SeedType;
+    for seed in [
+        SeedType::SeedPeashooter,
+        SeedType::SeedSnowpea,
+        SeedType::SeedRepeater,
+        SeedType::SeedLeftpeater,
+        SeedType::SeedGatlingpea,
+    ] {
+        assert_eq!(
+            pvz_ui::entity_draw::plant_head_layers(seed),
+            &["anim_head_idle"],
+            "{seed:?} needs its head layer"
+        );
+    }
+    assert_eq!(
+        pvz_ui::entity_draw::plant_head_layers(SeedType::SeedSplitpea),
+        &["anim_head_idle", "anim_splitpea_idle"]
+    );
+    assert_eq!(
+        pvz_ui::entity_draw::plant_head_layers(SeedType::SeedThreepeater),
+        &["anim_head_idle1", "anim_head_idle3", "anim_head_idle2"]
+    );
+    // a sunflower has no separate head
+    assert!(pvz_ui::entity_draw::plant_head_layers(SeedType::SeedSunflower).is_empty());
+}
+
+/// A peashooter's head layer really contributes art the body lacks.
+#[test]
+fn a_peashooter_head_layer_draws_extra_art() {
+    use pvz_core::enums::SeedType;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(
+        SeedType::SeedPeashooter,
+    ))
+    .expect("the peashooter reanimation");
+
+    let body = store
+        .reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0)
+        .map(|r| r.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
+        .expect("the body");
+    let head = store
+        .reanim_mut_with(
+            path,
+            "anim_head_idle",
+            pvz_reanim::ReanimLoopType::Loop,
+            12.0,
+        )
+        .map(|r| r.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
+        .expect("the head layer");
+
+    assert!(!body.is_empty(), "the body draws something");
+    assert!(!head.is_empty(), "the head layer draws something");
+    let body_images: Vec<&str> = body.iter().filter_map(|c| c.image.as_deref()).collect();
+    let head_images: Vec<&str> = head.iter().filter_map(|c| c.image.as_deref()).collect();
+    assert!(
+        head_images.iter().any(|h| !body_images.contains(h)),
+        "the head layer contributes art the body lacks"
+    );
+}

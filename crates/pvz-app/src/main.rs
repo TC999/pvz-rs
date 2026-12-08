@@ -1158,12 +1158,53 @@ impl App {
     /// every click land 220 px to the right, so no seed packet could ever be
     /// picked up and nothing could be planted.
     fn board_press(&mut self, mx: i32, my: i32) {
+        // ref: Board.cpp:4376 -- the menu button takes the click before the
+        // board does, and only while the board accepts interaction
+        if self.scene.menu_button_visible && !self.scene.menu_button_disabled {
+            let main_menu = matches!(
+                self.scene.game_mode,
+                pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+                    | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
+            );
+            if pvz_ui::board_hud::menu_button_hit(mx, my, main_menu) {
+                self.scene.menu_button_over = true;
+                self.scene.menu_button_down = true;
+                return;
+            }
+        }
         let Some(board) = self.scene.board.as_mut() else {
             return;
         };
         let outcome = pvz_core::gameplay::board_mouse_down(board, mx, my);
         if outcome != pvz_core::gameplay::ClickOutcome::Nothing {
             tracing::debug!(?outcome, "board click");
+        }
+    }
+
+    /// A release while the board is playing: the menu button fires here.
+    /// // ref: `Board::MouseUp` (4595-4598) + `Board::ButtonDepress` -- the
+    /// menu plate opens the in-level options box, which is the route back to
+    /// the main menu.
+    fn board_release(&mut self, mx: i32, my: i32) {
+        let was_down = self.scene.menu_button_down;
+        self.scene.menu_button_down = false;
+        if !self.scene.menu_button_visible || self.scene.menu_button_disabled {
+            return;
+        }
+        let main_menu = matches!(
+            self.scene.game_mode,
+            pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+                | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
+        );
+        let inside = pvz_ui::board_hud::menu_button_hit(mx, my, main_menu);
+        self.scene.menu_button_over = inside;
+        if was_down && inside {
+            // ref: Board.cpp:4376 -> LawnApp::DoNewOptions -- the pause menu.
+            // The box is modal *over* the board, so Back To Game has to return
+            // here rather than to the selector.
+            self.scene.options_from_board = true;
+            self.scene.scene = pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+            self.scene.scene_age = 0;
         }
     }
 
@@ -1741,6 +1782,10 @@ impl ApplicationHandler for App {
                             &mut Vec::new(),
                         );
                     }
+                    return;
+                }
+                if self.scene.scene == pvz_app::scene::Scene::Playing {
+                    self.board_release(mx, my);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {

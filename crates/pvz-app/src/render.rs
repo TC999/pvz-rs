@@ -109,29 +109,15 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
             ]);
         }
         Scene::Selector => ids.extend(selector_scene_images()),
-        // the options dialog is a modal over the selector (LawnApp.cpp:610-618),
-        // so the backdrop behind it needs the selector's art too
-        Scene::Overlay(OverlayKind::Options) => ids.extend(selector_scene_images()),
-        Scene::LevelIntro | Scene::Playing => {
-            ids.extend([
-                "IMAGE_BACKGROUND1",
-                "IMAGE_BACKGROUND2",
-                "IMAGE_BACKGROUND3",
-                "IMAGE_BACKGROUND4",
-                "IMAGE_BACKGROUND5",
-                "IMAGE_BACKGROUND1UNSODDED",
-                "IMAGE_SOD1ROW",
-                "IMAGE_SOD3ROW",
-                // ref: SeedBank::Draw (SeedPacket.cpp:929-993) -- the bank and
-                // its conveyor/sun-bank flavours draw on every board scene
-                pvz_ui::seed_bank_draw::IMAGE_SEEDBANK,
-                pvz_ui::seed_bank_draw::IMAGE_SUNBANK,
-                pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT,
-                pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT_BACKDROP,
-                pvz_ui::draw_packet::IMAGE_SEEDS,
-                pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
-            ]);
+        // the options dialog is a modal over whatever opened it
+        // (LawnApp.cpp:610-618): the selector's options door, or the in-level
+        // menu button. Both backdrops have to be decoded, or the panel paints
+        // over a blank screen.
+        Scene::Overlay(OverlayKind::Options) => {
+            ids.extend(selector_scene_images());
+            ids.extend(board_scene_images());
         }
+        Scene::LevelIntro | Scene::Playing => ids.extend(board_scene_images()),
         Scene::SeedChoosing => {
             ids.extend([
                 "IMAGE_BACKGROUND1",
@@ -194,6 +180,31 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
         Scene::Overlay(_) => {}
     }
     ids
+}
+
+/// The art a board scene draws with.
+///
+/// // ref: `Board::DrawBackdrop` (Board.cpp:5850-5924) + `SeedBank::Draw`
+/// (SeedPacket.cpp:929-993) -- the backdrops, the sod strips, and the seed
+/// bank with its conveyor/sun-bank flavours. Split out because the in-level
+/// options dialog is a modal *over* the board and keeps painting it.
+fn board_scene_images() -> Vec<&'static str> {
+    vec![
+        "IMAGE_BACKGROUND1",
+        "IMAGE_BACKGROUND2",
+        "IMAGE_BACKGROUND3",
+        "IMAGE_BACKGROUND4",
+        "IMAGE_BACKGROUND5",
+        "IMAGE_BACKGROUND1UNSODDED",
+        "IMAGE_SOD1ROW",
+        "IMAGE_SOD3ROW",
+        pvz_ui::seed_bank_draw::IMAGE_SEEDBANK,
+        pvz_ui::seed_bank_draw::IMAGE_SUNBANK,
+        pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT,
+        pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT_BACKDROP,
+        pvz_ui::draw_packet::IMAGE_SEEDS,
+        pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+    ]
 }
 
 /// The images the selector draws with.
@@ -1113,6 +1124,16 @@ fn draw_board_hud(
 ) {
     store.ensure_resolved(pvz_ui::board_hud::IMAGE_FLAGMETER);
     store.ensure_font_decoded(pvz_ui::board_hud::FONT_HOUSEOFTERROR16);
+    // ref: Board.cpp:195-216 + GameButton.cpp:41-75 -- the menu button is a
+    // stone plate, so its three slices and its label font must be decoded
+    store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_LEFT);
+    store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_MIDDLE);
+    store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_RIGHT);
+    store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_DOWN_LEFT);
+    store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_DOWN_MIDDLE);
+    store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_DOWN_RIGHT);
+    store.ensure_font_decoded(pvz_ui::board_hud::FONT_MENU_BUTTON);
+    store.ensure_font_decoded(pvz_ui::dialog::FONT_BUTTON_HILITE);
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
@@ -1132,6 +1153,32 @@ fn draw_board_hud(
     }
     let level = session.board.as_ref().map(|b| b.base.level).unwrap_or(1);
     pvz_ui::board_hud::draw_level_label(&mut rc, level, has_meter);
+
+    // ref: Board.cpp:6732 / 7132 -- the menu button draws with the HUD layer
+    // whenever it is not flagged no-draw (the cut scene clears that flag when
+    // the intro ends, CutScene.cpp:1444-1445).
+    if session.menu_button_visible {
+        let main_menu = matches!(
+            session.game_mode,
+            pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+                | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
+        );
+        let label = if main_menu {
+            "[MAIN_MENU_BUTTON]"
+        } else {
+            "[MENU_BUTTON]"
+        };
+        let is_over = session.menu_button_over && !session.menu_button_disabled;
+        let is_down = session.menu_button_down && is_over;
+        pvz_ui::board_hud::draw_menu_button(
+            &mut rc,
+            label,
+            is_over,
+            is_down,
+            main_menu,
+            pvz_ui::dialog::DialogArt::SHIPPED,
+        );
+    }
 }
 
 /// The zen garden's backdrop + toolbar.
@@ -1567,6 +1614,86 @@ fn draw_zombatar_over(
     pvz_ui::zombatar_screen::draw_zombatar(&mut rc, screen, &heads, &strings);
 }
 
+/// Hide every optional zombie part, then re-enable the ones this type uses.
+///
+/// // ref: `Zombie::SetupReanimLayers` (Zombie.cpp:927-966) + `SetupDoorArms`
+/// (908-925). The zombie reanimation ships every accessory as its own track
+/// group, so the C++ starts by hiding all of them and turns on exactly what
+/// the type wears. Without this a plain zombie draws the cone, the bucket,
+/// the screen door and the flag hand all at once.
+pub fn apply_zombie_layers(
+    reanim: &mut pvz_reanim::Reanimation,
+    zombie_type: pvz_core::enums::ZombieType,
+) {
+    use pvz_core::enums::ZombieType as Z;
+    use pvz_reanim::{RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL};
+
+    // ref: 929-936 -- the blanket hide
+    for prefix in [
+        "anim_cone",
+        "anim_bucket",
+        "anim_screendoor",
+        "Zombie_flaghand",
+        "Zombie_duckytube",
+        "anim_tongue",
+        "Zombie_mustache",
+    ] {
+        reanim.assign_render_group_to_prefix(prefix, RENDER_GROUP_HIDDEN);
+    }
+    setup_door_arms(reanim, false);
+
+    // ref: 938-965 -- the per-type exception
+    match zombie_type {
+        Z::ZombieTrafficCone => {
+            reanim.assign_render_group_to_prefix("anim_cone", RENDER_GROUP_NORMAL);
+            reanim.assign_render_group_to_prefix("anim_hair", RENDER_GROUP_HIDDEN);
+        }
+        Z::ZombiePail => {
+            reanim.assign_render_group_to_prefix("anim_bucket", RENDER_GROUP_NORMAL);
+            reanim.assign_render_group_to_prefix("anim_hair", RENDER_GROUP_HIDDEN);
+        }
+        Z::ZombieDoor => setup_door_arms(reanim, true),
+        Z::ZombieNewspaper => {
+            reanim.assign_render_group_to_prefix("Zombie_paper_paper", RENDER_GROUP_HIDDEN);
+        }
+        Z::ZombieFlag => {
+            reanim.assign_render_group_to_prefix("anim_innerarm", RENDER_GROUP_HIDDEN);
+            reanim.assign_render_group_to_track("Zombie_flaghand", RENDER_GROUP_NORMAL);
+            reanim.assign_render_group_to_track("Zombie_innerarm_screendoor", RENDER_GROUP_NORMAL);
+        }
+        Z::ZombieDuckyTube => {
+            reanim.assign_render_group_to_prefix("Zombie_duckytube", RENDER_GROUP_NORMAL);
+        }
+        _ => {}
+    }
+}
+
+/// ref: `Zombie::SetupDoorArms` (Zombie.cpp:908-925) -- the screen-door zombie
+/// swaps its normal arms for the ones holding the door.
+fn setup_door_arms(reanim: &mut pvz_reanim::Reanimation, show_door: bool) {
+    use pvz_reanim::{RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL};
+    let (arm_group, door_group) = if show_door {
+        (RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL)
+    } else {
+        (RENDER_GROUP_NORMAL, RENDER_GROUP_HIDDEN)
+    };
+    for prefix in [
+        "Zombie_outerarm_hand",
+        "Zombie_outerarm_lower",
+        "Zombie_outerarm_upper",
+        "anim_innerarm",
+    ] {
+        reanim.assign_render_group_to_prefix(prefix, arm_group);
+    }
+    for prefix in [
+        "Zombie_outerarm_screendoor",
+        "Zombie_innerarm_screendoor",
+        "Zombie_innerarm_screendoor_hand",
+    ] {
+        reanim.assign_render_group_to_prefix(prefix, door_group);
+    }
+}
+
 /// The board's entities, in the C++ z-order.
 ///
 /// `pvz-ui::entity_draw` collects and sorts the render items (the clean-room
@@ -1615,6 +1742,17 @@ fn draw_board_entities(
             let Some(reanim) = store.reanim_get_mut(path) else {
                 continue;
             };
+            // ref: Zombie::SetupReanimLayers (Zombie.cpp:927-966) -- a zombie
+            // reanimation carries every optional part at once (cone, bucket,
+            // screen door, flag hand, ducky tube, tongue, moustache). The C++
+            // hides them all up front and re-enables only the one its type
+            // uses; the port showed every layer, so a plain zombie walked in
+            // wearing a bucket and carrying a screen door.
+            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
+                if let Some(zombie) = board.zombies.get_at(item.index) {
+                    apply_zombie_layers(reanim, zombie.zombie_type);
+                }
+            }
             // ref: the C++ sets the position through the overlay matrix on the
             // body reanimation (AddReanimation(x, y, z, type)).
             //
@@ -1637,6 +1775,33 @@ fn draw_board_entities(
             &canvas,
             pvz_render::DrawMode::Normal,
         );
+
+        // ref: Plant.cpp:219-287 -- the pea family's head (and the split /
+        // three heads) are separate animations layered over the body. The C++
+        // attaches them to a body track; the port replays each layer on the
+        // same reanimation at the same transform, which lands in the same
+        // place because the layer's own track matrices already carry the stem
+        // offset.
+        for layer in place.extra_layers {
+            let extra = {
+                let Some(reanim) =
+                    store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
+                else {
+                    continue;
+                };
+                reanim.overlay_matrix =
+                    pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
+                reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+            };
+            let sprite_of = |id: &str| store.sprite_of(id);
+            pvz_render::build_reanim_list(
+                list,
+                &extra,
+                &sprite_of,
+                &canvas,
+                pvz_render::DrawMode::Normal,
+            );
+        }
     }
 }
 
