@@ -18,6 +18,7 @@
 
 use crate::board::Board;
 use crate::challenge::{weighted_pick_index, NUM_ZOMBIE_TYPES};
+use crate::constants::{BOARD_IMAGE_WIDTH_OFFSET, SEED_BANK_OFFSET_X, SEED_BANK_OFFSET_X_END};
 use crate::curve::animate_curve;
 use crate::enums::{BackgroundType, GameMode, ZombieType};
 use crate::rng::MTRand;
@@ -555,6 +556,194 @@ impl Cutscene {
             0
         }
     }
+
+    /// ref: AnimateBoard (1096-1324) -- one tick of the intro's staging.
+    ///
+    /// This is what the port was missing entirely: entering Adventure built a
+    /// board and a `Cutscene` but only ever drew the backdrop, so the player saw
+    /// a still picture of the day lawn for the whole intro instead of the
+    /// original's pan, seed-bank slide, sod roll, mower roll and Ready-Set-Plant
+    /// banner.
+    ///
+    /// `choose_seeds` is `Board::ChooseSeedsOnCurrentLevel()`; `seed_bank_height`
+    /// is `IMAGE_SEEDBANK->GetHeight()` (the bank starts one bank-height above
+    /// the screen and slides down). `screen_width` is `mApp->mWidth`.
+    ///
+    /// Returns the staging values the shell applies to the board/seed bank.
+    pub fn animate_board(
+        &self,
+        choose_seeds: bool,
+        seed_bank_height: i32,
+        screen_width: i32,
+        is_challenge_without_seed_bank: bool,
+        current_board_x: i32,
+    ) -> BoardStaging {
+        let dave = self.durations.crazy_dave_time;
+        let pan_right_start = TIME_PAN_RIGHT_START + dave;
+        let pan_right_end = TIME_PAN_RIGHT_END + dave;
+        let pan_left_start = TIME_PAN_LEFT_START + dave;
+        let pan_left_end = TIME_PAN_LEFT_END + dave;
+        let t = self.cutscene_time;
+
+        // ref: 1131-1140 -- the board pans right off the house.
+        //
+        // The C++ calls `mBoard->Move` *only* inside the two pan windows, so the
+        // board holds whatever position the last window left it at. Starting
+        // from the live value (instead of the initial offset) is what keeps the
+        // board parked off-screen between the pan right and the pan left --
+        // resetting it there snapped the lawn back under the house mid-intro.
+        let board_offset = if self.durations.scrolled_left_at_start {
+            BOARD_OFFSET
+        } else {
+            0
+        };
+        let mut board_x = current_board_x;
+        if t <= pan_right_start {
+            board_x = board_offset;
+        }
+        if t > pan_right_start && t <= pan_right_end {
+            let pan = self.calc_position(
+                pan_right_start,
+                pan_right_end,
+                -board_offset,
+                BOARD_IMAGE_WIDTH_OFFSET - screen_width,
+            );
+            board_x = -pan;
+        }
+
+        // ref: 1166-1170 -- then back left once the chooser closes
+        if t > pan_left_start {
+            let pan = self.calc_position(
+                pan_left_start,
+                pan_left_end,
+                BOARD_IMAGE_WIDTH_OFFSET - screen_width,
+                0,
+            );
+            board_x = -pan;
+        }
+
+        // ref: 1143-1163 -- the chooser's slide window
+        let chooser_slide = self.chooser_slide(choose_seeds);
+
+        // ref: 1173-1193 -- the seed bank slides down, then right + darkens
+        let mut seed_bank_y = -seed_bank_height;
+        let mut seed_bank_x = SEED_BANK_OFFSET_X;
+        let mut seed_bank_darken = 255;
+        let mut a_time_prepare_end = 0;
+        if !choose_seeds {
+            // ref: 1174-1177 -- without a chooser the bank waits for the
+            // mower/sod/grave/fog/boss chain
+            a_time_prepare_end = self.durations.boss_time
+                + self.durations.fog_time
+                + self.durations.grave_stone_time
+                + self.durations.sod_time
+                - TIME_SEED_CHOOSER_SLIDE_ON_START
+                + TIME_PAN_LEFT_END;
+        }
+        let bank_on_start = TIME_SEED_BANK_ON_START + a_time_prepare_end + dave;
+        let bank_on_end = TIME_SEED_BANK_ON_END + a_time_prepare_end + dave;
+        // ref: 1180-1184 -- the C++ only calls Move inside the window, so after
+        // it the bank simply stays where the slide left it (y = 0). The port
+        // has to spell that out because it recomputes the whole staging every
+        // tick instead of holding widget state.
+        if !is_challenge_without_seed_bank && t > bank_on_end {
+            seed_bank_y = 0;
+        } else if !is_challenge_without_seed_bank && t > bank_on_start {
+            seed_bank_y = self.calc_position(bank_on_start, bank_on_end, -seed_bank_height, 0);
+        }
+        // ref: 1185-1193 -- the "right" slide + darkening once it has landed
+        let bank_right_start = TIME_SEED_BANK_RIGHT_START + dave;
+        let bank_right_end = TIME_SEED_BANK_RIGHT_END + dave;
+        if t > bank_right_start {
+            seed_bank_x = self.calc_position(
+                bank_right_start,
+                bank_right_end,
+                SEED_BANK_OFFSET_X,
+                SEED_BANK_OFFSET_X_END,
+            );
+            seed_bank_darken = animate_curve(
+                bank_right_start,
+                bank_right_end,
+                t,
+                255,
+                128,
+                crate::enums::PvzpCurves::CurveEaseOut,
+            );
+        }
+        // ref: 1195-1230 -- the sod roll
+        let mut sod_position = self.durations.sod_position;
+        let mut sod_roll_started = false;
+        let mut sod_roll_ended = false;
+        if self.durations.sod_time > 0 {
+            let roll_start = TIME_ROLL_SOD_START + dave;
+            let roll_end = TIME_ROLL_SOD_END + dave;
+            sod_position = animate_curve(
+                roll_start,
+                roll_end,
+                t,
+                0,
+                1000,
+                crate::enums::PvzpCurves::CurveLinear,
+            );
+            sod_roll_started = t == roll_start;
+            sod_roll_ended = t == roll_end;
+        }
+
+        // ref: 1244-1247 -- the lawn items land when the board starts panning left
+        let place_lawn_items = t == pan_left_start;
+
+        // ref: 1304-1321 -- the Ready Set Plant banner
+        let ready_set_at = TIME_READY_SET_PLANT_START
+            + self.durations.lawn_mower_time
+            + self.durations.sod_time
+            + self.durations.grave_stone_time
+            + dave
+            + self.durations.fog_time
+            + self.durations.boss_time;
+        let ready_set_plant = self.durations.ready_set_plant_time > 0 && t == ready_set_at;
+        // ref: 1315-1321 -- without the banner the music fades early instead
+        let music_fade_early = self.durations.ready_set_plant_time == 0 && t == ready_set_at - 2000;
+
+        BoardStaging {
+            board_x,
+            chooser_slide,
+            seed_bank_x,
+            seed_bank_y,
+            seed_bank_darken,
+            sod_position,
+            sod_roll_started,
+            sod_roll_ended,
+            place_lawn_items,
+            ready_set_plant,
+            music_fade_early,
+        }
+    }
+}
+
+/// What `CutScene::AnimateBoard` moves this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardStaging {
+    /// ref: `mBoard->Move(x, 0)` -- the board's horizontal scroll
+    pub board_x: i32,
+    /// the chooser's slide (None outside the two windows)
+    pub chooser_slide: Option<ChooserSlide>,
+    /// ref: `mSeedBank->Move(x, y)`
+    pub seed_bank_x: i32,
+    pub seed_bank_y: i32,
+    /// ref: `mSeedBank->mCutSceneDarken`
+    pub seed_bank_darken: i32,
+    /// ref: `mBoard->mSodPosition`
+    pub sod_position: i32,
+    /// ref: 1202-1224 -- the sod roll's start foley/reanimations
+    pub sod_roll_started: bool,
+    /// ref: 1226-1229 -- the digger foley stops
+    pub sod_roll_ended: bool,
+    /// ref: 1244-1247 -- PlaceLawnItems fires at the pan-left start
+    pub place_lawn_items: bool,
+    /// ref: 1306-1314 -- the Ready-Set-Plant banner + sound
+    pub ready_set_plant: bool,
+    /// ref: 1315-1321 -- the banner-less levels fade the music early
+    pub music_fade_early: bool,
 }
 
 /// The chooser's per-tick placement (AnimateBoard 1149-1162).
@@ -589,6 +778,14 @@ pub enum CutsceneEvent {
     MusicFadeOut,
     /// ref: 1546 -- the shovel tutorial starts
     ShovelTutorialStart,
+    /// ref: 1202-1224 -- the sod roll begins (FOLEY_DIGGER + REANIM_SODROLL)
+    SodRollStarted,
+    /// ref: 1226-1229 -- the digger foley stops
+    SodRollEnded,
+    /// ref: 1306-1314 -- the Ready-Set-Plant banner + SOUND_READYSETPLANT
+    ReadySetPlant,
+    /// ref: 1315-1321 -- no banner: the music fades 2 s early instead
+    MusicFadeOutEarly,
 }
 
 // =====================================================================

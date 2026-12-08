@@ -158,6 +158,159 @@ fn the_wave_counter_climbs_to_the_level_total() {
 }
 
 // =====================================================================
+// The level-intro staging (CutScene::AnimateBoard)
+// =====================================================================
+//
+// Entering Adventure used to build the board and the cut scene but never run
+// the staging, so the player saw a still picture of the day lawn for the whole
+// opening. These pin the pieces that now move.
+
+/// The board pans right off the house and holds there, then comes back.
+#[test]
+fn the_intro_pans_the_board_off_the_house() {
+    let mut s = AppSession::new(None, false, false);
+    s.level = 6;
+    let mut events = Vec::new();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut events);
+    selector_adventure_clicked(&mut s, &mut events);
+    apply_exit(&mut s, SceneExit::AdventureSelected, &mut events);
+
+    let start_x = s.board.as_ref().unwrap().offset_x;
+    assert_eq!(start_x, 220, "the board starts offset by the house");
+
+    let mut seen_street = false;
+    let mut ticks = 0;
+    while s.scene == Scene::LevelIntro && ticks < 900 {
+        tick(&mut s, 1.0, &mut events);
+        ticks += 1;
+        let x = s.board.as_ref().map(|b| b.offset_x).unwrap_or(0);
+        if x < -300 {
+            seen_street = true;
+        }
+    }
+    assert!(seen_street, "the board panned right to the street");
+    assert_eq!(
+        s.board.as_ref().map(|b| b.offset_x),
+        Some(0),
+        "and came back to rest before play"
+    );
+}
+
+/// The intro lines the wave's zombies up on the street, then sweeps them away.
+#[test]
+fn the_intro_previews_the_zombies_and_clears_them() {
+    // ref: PlaceStreetZombies (501-601) + RemoveCutsceneZombies (1441)
+    let mut s = AppSession::new(None, false, false);
+    s.level = 6;
+    let mut events = Vec::new();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut events);
+    selector_adventure_clicked(&mut s, &mut events);
+    apply_exit(&mut s, SceneExit::AdventureSelected, &mut events);
+
+    let mut ticks = 0;
+    while ticks < 400 {
+        tick(&mut s, 1.0, &mut events);
+        ticks += 1;
+    }
+    let board = s.board.as_ref().expect("the board is up");
+    let previews: Vec<_> = board
+        .zombies
+        .iter()
+        .filter(|(_, z)| z.from_wave == -2)
+        .collect();
+    assert!(
+        !previews.is_empty(),
+        "the intro placed the street preview zombies"
+    );
+    // ref: PlaceAZombie (141-142) -- they stand on the street, right of the lawn
+    for (_, zombie) in &previews {
+        assert!(
+            zombie.pos_x > 800.0,
+            "a preview zombie stands at x={} on the street",
+            zombie.pos_x
+        );
+    }
+
+    // the intro finishes and the props leave with it
+    let mut guard = 0;
+    while s.scene == Scene::LevelIntro && guard < 2000 {
+        tick(&mut s, 1.0, &mut events);
+        guard += 1;
+        if events.contains(&SceneEvent::StartPlaying) {
+            apply_exit(&mut s, SceneExit::IntroFinished, &mut events);
+        }
+    }
+    assert_eq!(s.scene, Scene::Playing);
+    let left = s
+        .board
+        .as_ref()
+        .map(|b| b.zombies.iter().filter(|(_, z)| z.from_wave == -2).count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "RemoveCutsceneZombies swept the preview");
+}
+
+/// The seed bank slides down during the intro instead of popping in.
+#[test]
+fn the_intro_slides_the_seed_bank_down() {
+    // ref: AnimateBoard 1173-1193 -- level 6 has no chooser, so the bank's
+    // window is 6000..6250 (aTimePrepareEnd = 2000 for the mower/sod chain)
+    let mut s = AppSession::new(None, false, false);
+    s.level = 6;
+    let mut events = Vec::new();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut events);
+    selector_adventure_clicked(&mut s, &mut events);
+    apply_exit(&mut s, SceneExit::AdventureSelected, &mut events);
+
+    let start_y = s.board.as_ref().unwrap().seed_bank.y;
+    assert_eq!(start_y, -87, "the bank starts one bank height up");
+
+    let mut ticks = 0;
+    while s.board.as_ref().map(|b| b.seed_bank.y < 0).unwrap_or(false) && ticks < 900 {
+        tick(&mut s, 1.0, &mut events);
+        ticks += 1;
+    }
+    assert_eq!(
+        s.board.as_ref().map(|b| b.seed_bank.y),
+        Some(0),
+        "the bank landed after {ticks} ticks"
+    );
+}
+
+/// The first level rolls the sod: the lawn starts unsodded and fills in.
+#[test]
+fn the_first_level_rolls_its_sod() {
+    // ref: AnimateBoard 1195-1230 + DrawBackdrop 5868-5874
+    let mut s = AppSession::new(None, false, false);
+    s.level = 1;
+    let mut events = Vec::new();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut events);
+    selector_adventure_clicked(&mut s, &mut events);
+    apply_exit(&mut s, SceneExit::AdventureSelected, &mut events);
+
+    assert_eq!(
+        s.board.as_ref().map(|b| b.base.sod_position),
+        Some(0),
+        "level 1 starts with bare dirt"
+    );
+    let mut ticks = 0;
+    while s
+        .board
+        .as_ref()
+        .map(|b| b.base.sod_position < 1000)
+        .unwrap_or(false)
+        && ticks < 1200
+    {
+        tick(&mut s, 1.0, &mut events);
+        ticks += 1;
+    }
+    assert_eq!(
+        s.board.as_ref().map(|b| b.base.sod_position),
+        Some(1000),
+        "the sod finished rolling in {ticks} ticks"
+    );
+}
+
+// =====================================================================
 // The level end, through the scene machine (M7-45)
 // =====================================================================
 

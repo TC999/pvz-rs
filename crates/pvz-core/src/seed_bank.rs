@@ -134,6 +134,10 @@ impl SeedPacket {
     }
 }
 
+/// ref: IMAGE_SEEDBANK's height (the bank's art is 87 px tall; the intro
+/// slides the whole strip down from one bank height above the screen).
+pub const SEED_BANK_HEIGHT: i32 = 87;
+
 /// The bank widget strip. // ref: class SeedBank (SeedPacket.h:64-90)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeedBank {

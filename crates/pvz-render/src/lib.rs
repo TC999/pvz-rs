@@ -481,7 +481,14 @@ pub fn build_reanim_list(
         let Some(sprite_index) = sprite_of(image_id) else {
             continue;
         };
-        let sprite = &list.sprites[sprite_index as usize];
+        // the sprite table is a snapshot taken before the scene drew, so an id
+        // registered *during* the draw (a lazily loaded reanimation) has no
+        // entry in it. Skipping is the same "the first frame may have holes"
+        // rule the app already lives by, and it keeps one late registration
+        // from panicking the whole frame.
+        let Some(sprite) = list.sprites.get(sprite_index as usize) else {
+            continue;
+        };
         let Some(uv) = sprite.cel_uv(command.image_frame) else {
             continue;
         };

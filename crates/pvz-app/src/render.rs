@@ -408,6 +408,8 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     if session.board.is_some() {
         preload_board_entities(session, store);
     }
+    // the intro's screen-space reanimations register their art the same way
+    preload_cutscene_reanims(session, store);
 
     // the overlay screens register their art the same way: every id the draw
     // path names has to exist before the sprite table is copied
@@ -1306,6 +1308,11 @@ fn data_width(font: &pvz_asset::font::ImageFontDef, ch: char) -> f32 {
 }
 
 /// The board backdrop plus the sod roll. // ref: Board.cpp:5850-5901
+///
+/// The whole board is translated by its `mX` (the intro pans it right off the
+/// house, CutScene.cpp:1130-1170), which is why every coordinate below carries
+/// `-board.offset_x`. Without it the pan moved the entities but not the art,
+/// and the intro looked like a still frame.
 fn draw_board(
     session: &AppSession,
     store: &mut AssetStore,
@@ -1313,51 +1320,143 @@ fn draw_board(
     canvas: Canvas,
     background: BackgroundType,
 ) {
-    let first_time_tutorial = session
+    let board_x = session
         .board
         .as_ref()
-        .map(|board| board.base.level == 1)
+        .map(|board| board.offset_x)
+        .unwrap_or(0);
+    let level = session
+        .board
+        .as_ref()
+        .map(|board| board.base.level)
+        .unwrap_or(0);
+    // ref: Board::DrawBackdrop (5868-5890) -- the tutorial levels paint the
+    // unsodded lawn and roll the sod over it; levels 2/3 and 4 use the other
+    // two art combinations
+    let first_time = session
+        .board
+        .as_ref()
+        .map(|board| board.first_time_adventure)
         .unwrap_or(false);
     let sod_position = session
-        .cutscene
+        .board
         .as_ref()
-        .map(|cutscene| cutscene.durations.sod_position)
+        .map(|board| board.base.sod_position)
         .unwrap_or(1000);
 
-    if first_time_tutorial {
-        // ref: 5868-5873 -- the unsodded lawn, then the sod rolling over it
+    // ref: GameObject::BeginDraw (43) -- `g->Translate(mX, mY)`, so the board
+    // offset is *added* to every board-space coordinate. The C++ then paints
+    // the backdrop at `-BOARD_OFFSET` inside that frame (Board.cpp:5870), which
+    // is why the sign below is `-BOARD_OFFSET + mX`.
+    // ref: Board::DrawBackdrop (5868-5901) -- a single if/else-if chain, so the
+    // tutorial branches *replace* the plain backdrop instead of stacking on top
+    // of it. Drawing the full lawn over the unsodded one would hide the sod
+    // rolling across it, which is exactly what the player used to see.
+    if first_time && level == 1 {
+        // ref: 5868-5874 -- the unsodded lawn, then the sod rolling over it
         push_image_at(
             store,
             list,
             canvas,
             "IMAGE_BACKGROUND1UNSODDED",
-            -BOARD_OFFSET,
+            -BOARD_OFFSET + board_x,
             0,
         );
         let width = animate_sod(sod_position, 773);
         if width > 0 {
-            let Some(height) = store.size_of("IMAGE_SOD1ROW").map(|(_, h)| h) else {
-                return;
-            };
+            if let Some(height) = store.size_of("IMAGE_SOD1ROW").map(|(_, h)| h) {
+                push_image_rect_at(
+                    store,
+                    list,
+                    canvas,
+                    "IMAGE_SOD1ROW",
+                    239 - BOARD_OFFSET + board_x,
+                    265,
+                    [0, 0, width, height as i32],
+                );
+            }
+        }
+    } else if first_time && (level == 2 || level == 3) {
+        // ref: 5875-5882 -- the unsodded lawn, the already-sodded first row,
+        // then the 3-row strip rolling over it
+        push_image_at(
+            store,
+            list,
+            canvas,
+            "IMAGE_BACKGROUND1UNSODDED",
+            -BOARD_OFFSET + board_x,
+            0,
+        );
+        push_image_at(
+            store,
+            list,
+            canvas,
+            "IMAGE_SOD1ROW",
+            239 - BOARD_OFFSET + board_x,
+            265,
+        );
+        let width = animate_sod(sod_position, 900);
+        if width > 0 {
+            if let Some(height) = store.size_of("IMAGE_SOD3ROW").map(|(_, h)| h) {
+                push_image_rect_at(
+                    store,
+                    list,
+                    canvas,
+                    "IMAGE_SOD3ROW",
+                    235 - BOARD_OFFSET + board_x,
+                    149,
+                    [0, 0, width, height as i32],
+                );
+            }
+        }
+    } else if first_time && level == 4 {
+        // ref: 5883-5890 -- the 3-row strip is in place and the day art rolls
+        // in from the left
+        push_image_at(
+            store,
+            list,
+            canvas,
+            "IMAGE_BACKGROUND1UNSODDED",
+            -BOARD_OFFSET + board_x,
+            0,
+        );
+        push_image_at(
+            store,
+            list,
+            canvas,
+            "IMAGE_SOD3ROW",
+            235 - BOARD_OFFSET + board_x,
+            149,
+        );
+        let width = animate_sod(sod_position, 773);
+        if width > 0 {
+            let height = store
+                .size_of("IMAGE_BACKGROUND1")
+                .map(|(_, h)| h as i32)
+                .unwrap_or(600);
             push_image_rect_at(
                 store,
                 list,
                 canvas,
-                "IMAGE_SOD1ROW",
-                239 - BOARD_OFFSET,
-                265,
-                [0, 0, width, height as i32],
+                "IMAGE_BACKGROUND1",
+                232 - BOARD_OFFSET + board_x,
+                0,
+                [232, 0, width, height],
             );
         }
-    }
-
-    if let Some(id) = background_image(background) {
-        push_image_at(store, list, canvas, id, -BOARD_OFFSET, 0);
+    } else if let Some(id) = background_image(background) {
+        // ref: 5891-5901 -- every other level paints the plain backdrop
+        push_image_at(store, list, canvas, id, -BOARD_OFFSET + board_x, 0);
     }
 
     // ref: Board::Draw -- DrawGameObjects paints the entities over the
     // backdrop, under the HUD
     draw_board_entities(session, store, list, canvas);
+
+    // ref: CutScene::AnimateBoard (1202-1224 / 1306-1314) -- the sod-roll and
+    // Ready-Set-Plant reanimations the intro spawns. They are screen-space
+    // overlays, so they take no board offset.
+    draw_cutscene_reanims(session, store, list, canvas);
 
     // ref: Board.cpp:7419 -- mApp->DrawCrazyDave rides the bottom-UI layer,
     // above the entities and below the seed bank
@@ -1518,8 +1617,12 @@ fn draw_board_entities(
             // Board space *is* screen space: the backdrop is the only thing
             // drawn at `-BOARD_OFFSET`, because the background art carries 220 px
             // of house to the left of the lawn. Entities use their board
-            // coordinates as-is (column 0 sits at x = LAWN_XMIN = 40).
-            reanim.overlay_matrix = pvz_reanim::Matrix3::translation(place.x, place.y);
+            // coordinates as-is (column 0 sits at x = LAWN_XMIN = 40), minus the
+            // board's own scroll offset -- `GameObject::BeginDraw`
+            // (GameObject.cpp:49-54) translates the whole widget, so the intro's
+            // pan moves the zombies with the backdrop.
+            reanim.overlay_matrix =
+                pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
             reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
         };
         let sprite_of = |id: &str| store.sprite_of(id);
@@ -1694,6 +1797,58 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
     }
 }
 
+/// Load the intro's screen-space reanimations before the sprite table is
+/// copied, so the ids they name have an index inside the list.
+/// // ref: CutScene.cpp:1202-1224 / 1306-1314
+fn preload_cutscene_reanims(session: &AppSession, store: &mut AssetStore) {
+    for entry in &session.cutscene_reanims {
+        if store.reanim_get_mut(entry.path).is_none() {
+            let _ = store.reanim_mut_with(
+                entry.path,
+                "anim_idle",
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                12.0,
+            );
+        }
+    }
+}
+
+/// The intro's screen-space reanimations (the sod roll and the Ready-Set-Plant
+/// banner). // ref: CutScene.cpp:1202-1224 / 1306-1314
+fn draw_cutscene_reanims(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    if session.cutscene_reanims.is_empty() {
+        return;
+    }
+    for entry in &session.cutscene_reanims {
+        // the borrow of the reanimation ends before the sprite table is read
+        let commands = {
+            let Some(reanim) = store.reanim_mut_with(
+                entry.path,
+                "anim_idle",
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                12.0,
+            ) else {
+                continue;
+            };
+            reanim.overlay_matrix = pvz_reanim::Matrix3::translation(entry.x, entry.y);
+            reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+        };
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &commands,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
+    }
+}
+
 /// Crazy Dave and his speech bubble.
 /// // ref: LawnApp::DrawCrazyDave (LawnApp.cpp:2885-2938)
 fn draw_crazy_dave_over(
@@ -1853,6 +2008,10 @@ fn draw_seed_bank_ui(
         cut_scene_darken: board.seed_bank.cut_scene_darken,
         conveyor_belt_counter: board.seed_bank.conveyor_belt_counter,
     };
+    // ref: SeedPacket.cpp:938-991 -- the bank widget translates itself by
+    // `-mBoard->mX` while it draws, so the strip stays pinned to the screen
+    // while the intro pans the lawn underneath it. The port paints the bank in
+    // screen space, which is the same result.
     let packets = board.seed_packets;
     // ref: SeedPacket::Draw 652-656 -- during the intro the packets take the
     // bank's darken value and drop their recharge shade

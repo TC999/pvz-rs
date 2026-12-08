@@ -302,6 +302,15 @@ impl App {
         if let Some(board) = self.scene.board.as_ref() {
             self.assets.advance_entity_reanims(board);
         }
+        // ref: LawnApp::UpdateReanimations (LawnApp.cpp:2630-2665) -- the
+        // screen-space reanimations the cut scene added (the sod roll, the
+        // Ready-Set-Plant banner) advance on the same tick.
+        for entry in self.scene.cutscene_reanims.iter_mut() {
+            if let Some(reanim) = self.assets.reanim_get_mut(entry.path) {
+                reanim.update();
+            }
+            entry.age = entry.age.saturating_add(1);
+        }
         // The title screen must not advance on its own: the C++ waits for the
         // player to press start (TitleScreen.cpp:531-537). `tick` reports
         // `StartPlaying` only once a cutscene is running, so the title never
@@ -1800,11 +1809,33 @@ impl ApplicationHandler for App {
                 let list = pvz_app::render::build_frame(&mut self.scene, &mut self.assets, canvas);
                 let clear = clear_color_for(self.scene.scene);
                 if std::env::var_os("PVZ_TRACE_FRAMES").is_some() && self.frame_counter % 30 == 1 {
+                    let board_x = self.scene.board.as_ref().map(|b| b.offset_x).unwrap_or(0);
+                    let bank_y = self
+                        .scene
+                        .board
+                        .as_ref()
+                        .map(|b| b.seed_bank.y)
+                        .unwrap_or(0);
+                    let zombies = self
+                        .scene
+                        .board
+                        .as_ref()
+                        .map(|b| b.zombies.size())
+                        .unwrap_or(0);
+                    let ct = self
+                        .scene
+                        .cutscene
+                        .as_ref()
+                        .map(|c| c.cutscene_time)
+                        .unwrap_or(-1);
                     tracing::debug!(
                         frame = self.frame_counter,
                         ticks = self.clock.tick_count,
                         scene = ?self.scene.scene,
-                        title_state = ?self.scene.title.title_state,
+                        cutscene_time = ct,
+                        board_x,
+                        bank_y,
+                        zombies,
                         quads = list.quad_count(),
                         batches = list.batches.len(),
                         "frame"

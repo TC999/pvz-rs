@@ -7,7 +7,8 @@ use pvz_core::board::Board;
 use pvz_core::cutscene::{
     advance_crazy_dave_dialog, compute_durations, house_name, intro_music,
     is_non_scrolling_cutscene, packet_upgrade_cost, Cutscene, CutsceneDave, CutsceneEvent,
-    HouseName, IntroFacts, IntroMusic, TIME_SEED_CHOOSER_SLIDE_OFF_END,
+    HouseName, IntroFacts, IntroMusic, TIME_PAN_LEFT_END, TIME_PAN_LEFT_START, TIME_PAN_RIGHT_END,
+    TIME_ROLL_SOD_END, TIME_ROLL_SOD_START, TIME_SEED_CHOOSER_SLIDE_OFF_END,
     TIME_SEED_CHOOSER_SLIDE_OFF_START, TIME_SEED_CHOOSER_SLIDE_ON_END,
 };
 use pvz_core::enums::{BackgroundType, GameMode};
@@ -427,6 +428,190 @@ fn update_finishes_the_intro_and_fires_start_playing() {
         scene.update(&b, false, false, false, &mut events);
     }
     assert!(events.contains(&CutsceneEvent::StartPlaying));
+}
+
+// =====================================================================
+// AnimateBoard -- the intro's staging (1096-1324)
+// =====================================================================
+
+/// The intro pans the board right off the house and leaves it there.
+///
+/// This is the batch's headline fix: the port used to build the board and the
+/// cut scene but never ran AnimateBoard, so the player saw a still picture of
+/// the day lawn for the whole opening.
+#[test]
+fn animate_board_pans_right_and_holds_the_scrolled_position() {
+    let b = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        6,
+    );
+    let d = compute_durations(&facts(&b, 6));
+    let mut scene = Cutscene::new(d);
+
+    // ref: 1132-1135 -- before the pan starts the board sits at BOARD_OFFSET
+    scene.cutscene_time = 0;
+    let staging = scene.animate_board(false, 87, 800, false, 0);
+    assert_eq!(staging.board_x, 220, "the board starts offset by the house");
+
+    // ref: 1136-1140 -- the pan right ends off the house
+    scene.cutscene_time = TIME_PAN_RIGHT_END;
+    let staging = scene.animate_board(false, 87, 800, false, 220);
+    assert_eq!(staging.board_x, -(1180 - 800), "panned to the street edge");
+
+    // ref: 1141-1170 -- between the pans the C++ stops calling Move, so the
+    // board stays where the right pan left it
+    scene.cutscene_time = TIME_PAN_LEFT_START;
+    let staging = scene.animate_board(false, 87, 800, false, -380);
+    assert_eq!(
+        staging.board_x, -380,
+        "the board holds its position between the pan windows"
+    );
+
+    // ref: 1166-1170 -- the left pan brings the lawn back under the house
+    scene.cutscene_time = TIME_PAN_LEFT_END;
+    let staging = scene.animate_board(false, 87, 800, false, -380);
+    assert_eq!(staging.board_x, 0, "the lawn is back at rest");
+}
+
+/// The seed bank slides down from one bank height above the screen.
+#[test]
+fn animate_board_slides_the_seed_bank_in() {
+    let b = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        6,
+    );
+    let d = compute_durations(&facts(&b, 6));
+    assert_eq!(d.sod_time, 0, "level 6 has no sod");
+    let mut scene = Cutscene::new(d);
+    // ref: 1174-1179 -- level 6 has no chooser, so the bank waits for the
+    // mower/sod chain: aTimePrepareEnd = 0 + 0 + 0 + 0 - 4000 + 6000 = 2000,
+    // which puts the slide at 6000..6250
+    let bank_on_start = 4000 + 2000;
+    let bank_on_end = 4250 + 2000;
+
+    scene.cutscene_time = bank_on_start;
+    let staging = scene.animate_board(false, 87, 800, false, 0);
+    assert_eq!(
+        staging.seed_bank_y, -87,
+        "the bank is still above the screen"
+    );
+
+    scene.cutscene_time = bank_on_end;
+    let staging = scene.animate_board(false, 87, 800, false, 0);
+    assert_eq!(staging.seed_bank_y, 0, "the bank has landed");
+    // ref: 1185-1193 -- it then slides right and darkens
+    assert_eq!(staging.seed_bank_x, 10);
+    assert_eq!(staging.seed_bank_darken, 128);
+}
+
+/// A level that picks seeds slides the bank in far earlier: its window is not
+/// pushed back by the mower/sod chain, and it is already down when the chooser
+/// slides on.
+#[test]
+fn animate_board_lands_the_bank_before_the_chooser_opens() {
+    let b = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        12,
+    );
+    let d = compute_durations(&facts(&b, 12));
+    let mut scene = Cutscene::new(d);
+    // ref: 1174-1179 -- ChooseSeedsOnCurrentLevel leaves aTimePrepareEnd at 0,
+    // so the bank's window is the plain 4000..4250 (+ Dave's screen time)
+    let dave = d.crazy_dave_time;
+    scene.cutscene_time = 4250 + dave;
+    let staging = scene.animate_board(true, 87, 800, false, 0);
+    assert_eq!(staging.seed_bank_y, 0, "the bank is down for the chooser");
+}
+
+/// The sod roll only runs on the first-playthrough tutorial levels.
+#[test]
+fn animate_board_rolls_the_sod_on_level_one() {
+    let b = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        1,
+    );
+    let d = compute_durations(&facts(&b, 1));
+    assert!(d.sod_time > 0, "level 1 rolls the sod");
+    let mut scene = Cutscene::new(d);
+
+    // ref: 1200 -- the roll starts at TimeRollSodStart and ends at its end
+    scene.cutscene_time = TIME_ROLL_SOD_START;
+    let staging = scene.animate_board(false, 87, 800, false, 0);
+    assert_eq!(staging.sod_position, 0, "no sod yet");
+    assert!(staging.sod_roll_started, "the digger foley fires here");
+
+    scene.cutscene_time = (TIME_ROLL_SOD_START + TIME_ROLL_SOD_END) / 2;
+    let staging = scene.animate_board(false, 87, 800, false, 0);
+    assert!(
+        (400..=600).contains(&staging.sod_position),
+        "half way across: {}",
+        staging.sod_position
+    );
+
+    scene.cutscene_time = TIME_ROLL_SOD_END;
+    let staging = scene.animate_board(false, 87, 800, false, 0);
+    assert_eq!(staging.sod_position, 1000, "the lawn is fully sodded");
+    assert!(staging.sod_roll_ended, "the digger foley stops here");
+}
+
+/// The Ready-Set-Plant banner fires at its exact instant, and only when the
+/// level has one.
+#[test]
+fn animate_board_fires_the_ready_set_plant_banner() {
+    // level 6 has the banner (the tutorial levels 1-2 do not)
+    let b = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        6,
+    );
+    let d = compute_durations(&facts(&b, 6));
+    assert!(d.ready_set_plant_time > 0, "level 6 shows the banner");
+    let mut scene = Cutscene::new(d);
+    let at = 6000
+        + d.lawn_mower_time
+        + d.sod_time
+        + d.grave_stone_time
+        + d.crazy_dave_time
+        + d.fog_time
+        + d.boss_time;
+
+    scene.cutscene_time = at - 10;
+    assert!(
+        !scene
+            .animate_board(false, 87, 800, false, 0)
+            .ready_set_plant
+    );
+    scene.cutscene_time = at;
+    assert!(
+        scene
+            .animate_board(false, 87, 800, false, 0)
+            .ready_set_plant
+    );
+
+    // level 1 has no banner: the music fades 2 s early instead
+    let b1 = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        1,
+    );
+    let d1 = compute_durations(&facts(&b1, 1));
+    assert_eq!(d1.ready_set_plant_time, 0);
+    let mut scene1 = Cutscene::new(d1);
+    let at1 = 6000
+        + d1.lawn_mower_time
+        + d1.sod_time
+        + d1.grave_stone_time
+        + d1.crazy_dave_time
+        + d1.fog_time
+        + d1.boss_time;
+    scene1.cutscene_time = at1 - 2000;
+    let staging = scene1.animate_board(false, 87, 800, false, 0);
+    assert!(!staging.ready_set_plant);
+    assert!(staging.music_fade_early);
 }
 
 // =====================================================================

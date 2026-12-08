@@ -183,6 +183,29 @@ pub struct AppSession {
     /// ref: `mSelectorState == SELECTOR_NEW_USER` -- the selector is parked
     /// waiting for a first profile, so the create box owns the screen
     pub selector_new_user: bool,
+    /// ref: `CutScene::mPlacedZombies` -- the intro's street-zombie preview has
+    /// been placed, so it only runs once per level
+    pub cutscene_placed_zombies: bool,
+    /// ref: `CutScene::mPlacedLawnItems` -- the flower pots and the rake
+    pub cutscene_placed_lawn_items: bool,
+    /// ref: the sod-roll and Ready-Set-Plant reanimations the intro spawns.
+    /// They are one-shot screen-space animations the board does not own, so the
+    /// session keeps them the way `LawnApp::AddReanimation` keeps its list.
+    pub cutscene_reanims: Vec<CutsceneReanim>,
+}
+
+/// One screen-space reanimation the intro added.
+/// // ref: `LawnApp::AddReanimation` (LawnApp.cpp:2680-2695)
+#[derive(Debug, Clone)]
+pub struct CutsceneReanim {
+    /// the pak path of the definition
+    pub path: &'static str,
+    /// ref: the widget position the reanimation was added at
+    pub x: f32,
+    pub y: f32,
+    /// how many logic ticks it has been alive (the shell advances the
+    /// reanimation and drops it once it holds its last frame)
+    pub age: i32,
 }
 
 /// A message box the scene machine is holding open.
@@ -287,6 +310,9 @@ impl AppSession {
             pending_selector_message: false,
             pending_user: None,
             selector_new_user: false,
+            cutscene_placed_zombies: false,
+            cutscene_placed_lawn_items: false,
+            cutscene_reanims: Vec::new(),
         }
     }
 
@@ -475,6 +501,19 @@ impl AppSession {
         let durations = compute_durations(&facts);
         // ref: Board::BoardInitialize -- the mowers spawn with the board
         board.init_lawn_mowers(false, false);
+        // ref: CutScene::StartLevelIntro (685-706, 876) -- the bank starts one
+        // bank height above the screen, and a scrolled-left level starts the
+        // board at BOARD_OFFSET. Without these the first intro tick would have
+        // to guess, and the very first frame showed the lawn already in place.
+        board.seed_bank.x = pvz_core::constants::SEED_BANK_OFFSET_X;
+        board.seed_bank.y = -pvz_core::seed_bank::SEED_BANK_HEIGHT;
+        board.seed_bank.cut_scene_darken = 255;
+        board.offset_x = if pvz_core::cutscene::is_scrolled_left_at_start(&board, 0) {
+            pvz_core::cutscene::BOARD_OFFSET
+        } else {
+            0
+        };
+        board.offset_y = 0;
         self.board = Some(board);
         self.cutscene = Some(Cutscene::new(durations));
         self.scene = Scene::LevelIntro;
@@ -492,6 +531,24 @@ impl AppSession {
             self.selector_hover == Some(button),
             self.selector_down == Some(button),
         )
+    }
+
+    /// ref: `CutScene::Update` (1441) + `Board::RemoveCutsceneZombies`
+    /// (Board.cpp:5112-5127) -- drop the intro's preview zombies. The C++ marks
+    /// them with `mFromWave == -2`; the port uses the same marker.
+    pub fn remove_cutscene_zombies(&mut self) {
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        let mut doomed = Vec::new();
+        for (id, zombie) in board.zombies.iter() {
+            if zombie.from_wave == -2 {
+                doomed.push(id);
+            }
+        }
+        for id in doomed {
+            let _ = board.zombies.free(id);
+        }
     }
 
     /// ref: LawnApp::StartPlaying -- the cutscene finished; play begins.
@@ -712,6 +769,81 @@ impl AppSession {
     }
 }
 
+/// ref: `AnimateBoard` (1202-1224) -- where each sod-roll reanimation lands.
+///
+/// Level 1 rolls one strip at (0, 0); levels 2 and 4 roll two, offset by the
+/// number of rows the strip covers.
+fn sod_roll_placements(level: i32) -> Vec<(f32, f32)> {
+    match level {
+        1 => vec![(0.0, 0.0)],
+        2 => vec![(-102.0, 0.0), (111.0, 0.0)],
+        4 => vec![(-198.0, -3.0), (203.0, -3.0)],
+        _ => Vec::new(),
+    }
+}
+
+/// ref: `CutScene::PlaceStreetZombies` (501-601) -- fill the street behind the
+/// house with one preview zombie per wave entry, scaled to the preview
+/// capacity.
+///
+/// The zombies are ordinary board zombies placed at `from_wave = -2`, which is
+/// the C++'s marker for "this one is a cutscene prop": the wave logic skips
+/// them (`RemoveCutsceneZombies` sweeps them when the intro ends) but the
+/// draw path paints them like any other zombie.
+fn place_intro_zombies(board: &mut Board, already_placed: bool, events: &mut Vec<SceneEvent>) {
+    if already_placed {
+        return;
+    }
+    // ref: 507-508 -- the boss level has no preview
+    if board.is_final_boss_level() {
+        return;
+    }
+    let facts = pvz_core::cutscene::StreetZombieFacts {
+        is_final_boss: board.is_final_boss_level(),
+        is_stormy_night: board.is_stormy_night_level(),
+        is_little_trouble: board.is_little_trouble_level(),
+        is_mini_boss: board.is_mini_boss_level(),
+        adventure_mode: board.is_adventure_mode(),
+        bobsled_bonanza: board.game_mode
+            == pvz_core::enums::GameMode::GamemodeChallengeBobsledBonanza,
+        last_stand: board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeLastStand,
+        stage_has_pool: board.stage.has_pool(),
+    };
+    let street = pvz_core::cutscene::StreetFacts {
+        stage_has_pool: board.stage.has_pool(),
+        stage_has_roof: board.stage.has_roof(),
+        stage_has_fog: board.stage_has_fog(),
+        is_little_trouble: board.is_little_trouble_level(),
+        can_show_almanac_or_store: true,
+        war_and_peas_2: board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeWarAndPeas2,
+        is_bungee_blitz: board.is_bungee_blitz_level(),
+    };
+    let waves = board.zombies_in_wave_roster();
+    let allowed = board.zombie_allowed_types();
+    // ref: the preview placement draws from the board's own generator, so a
+    // replay of the same level lines the same zombies up
+    let placed = pvz_core::cutscene::place_street_zombies(
+        &waves,
+        &allowed,
+        &facts,
+        &street,
+        &mut board.rand,
+    );
+    for preview in placed {
+        // ref: 139 -- AddZombieInRow(type, gridY, -2)
+        if let Some(index) =
+            pvz_core::gameplay::add_zombie_in_row(board, preview.spawn_type, preview.row, -2)
+        {
+            if let Some(zombie) = board.zombies.get_at_mut(index as u32) {
+                zombie.pos_x = preview.pos_x;
+                zombie.pos_y = preview.pos_y;
+                zombie.render_order = preview.render_order;
+            }
+        }
+    }
+    let _ = events;
+}
+
 /// ref: the level -> background map (LawnApp.cpp 2076-2155, rewritten)
 pub fn background_for_level(level: i32) -> BackgroundType {
     let area = (level - 1) / 10;
@@ -797,12 +929,77 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             let in_shovel = false; // the shovel tutorial is M6
             let upsell = false;
             cutscene.update(board, finished, in_shovel, upsell, &mut Vec::new());
+            // ref: CutScene::AnimateBoard (1096-1324) -- the intro's staging.
+            //
+            // This is what makes the adventure opening *move*: the board pans
+            // right off the house, the seed bank slides down and darkens, the
+            // sod rolls over the tutorial lawn, the mowers roll on and the
+            // Ready-Set-Plant banner drops in. Without it the player saw a
+            // still picture of the day lawn for the whole cutscene.
+            let choose_seeds = board.choose_seeds_on_current_level(finished);
+            let screen_width = pvz_core::constants::BOARD_WIDTH;
+            // ref: StartLevelIntro (685) -- the bank starts one bank height up
+            // (IMAGE_SEEDBANK->GetHeight(); the art is 87 px tall)
+            let seed_bank_height = pvz_core::seed_bank::SEED_BANK_HEIGHT;
+            let no_bank = board.is_challenge_without_seed_bank();
+            let current_board_x = board.offset_x;
+            let staging = cutscene.animate_board(
+                choose_seeds,
+                seed_bank_height,
+                screen_width,
+                no_bank,
+                current_board_x,
+            );
+            // ref: CutScene::PlaceStreetZombies (501-601) -- the zombies that
+            // line up on the street behind the house while the intro pans
+            // right. This is the biggest visible piece of the original opening
+            // and the port never placed them at all.
+            let place_zombies = cutscene.preloaded && !session.cutscene_placed_zombies;
             // ref: CutScene::AnimateBoard (1249-1265) -- the mowers roll onto
             // the lawn during the intro. Without this they stay parked at
             // -160, where a zombie walking to BOARD_EDGE (-100) is never
             // overlapped by the mower and the level is simply lost.
             let roll_in = cutscene.lawn_mower_roll_in();
+            // ref: AnimateBoard 1202-1224 -- the sod roll spawns one REANIM_SODROLL
+            // per covered row (levels 1/2/4 differ in where it lands)
+            if staging.sod_roll_started {
+                let level = board.base.level;
+                for (y, offset_x) in sod_roll_placements(level) {
+                    session.cutscene_reanims.push(CutsceneReanim {
+                        path: "reanim/SodRoll.reanim",
+                        x: offset_x,
+                        y,
+                        age: 0,
+                    });
+                }
+                events.push(SceneEvent::SodRollStarted);
+            }
+            if staging.sod_roll_ended {
+                events.push(SceneEvent::SodRollEnded);
+            }
+            // ref: 1306-1314 -- the Ready-Set-Plant banner at (400, 324)
+            if staging.ready_set_plant {
+                session.cutscene_reanims.push(CutsceneReanim {
+                    path: "reanim/StartReadySetPlant.reanim",
+                    x: 400.0,
+                    y: 324.0,
+                    age: 0,
+                });
+                events.push(SceneEvent::ReadySetPlant);
+            }
+            if staging.music_fade_early {
+                events.push(SceneEvent::MusicFadeOutEarly);
+            }
+            if staging.place_lawn_items {
+                events.push(SceneEvent::PlaceLawnItems);
+            }
             if let Some(board) = session.board.as_mut() {
+                board.offset_x = staging.board_x;
+                board.offset_y = 0;
+                board.seed_bank.x = staging.seed_bank_x;
+                board.seed_bank.y = staging.seed_bank_y;
+                board.seed_bank.cut_scene_darken = staging.seed_bank_darken;
+                board.base.sod_position = staging.sod_position;
                 for (row, pos_x) in roll_in {
                     for index in 0..board.lawn_mowers.max_used_count() {
                         if let Some(mower) = board.lawn_mowers.get_at_mut(index) {
@@ -813,7 +1010,15 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                         }
                     }
                 }
+                // ref: PlaceStreetZombies (501-601) -- the preview zombies
+                if place_zombies {
+                    place_intro_zombies(board, session.cutscene_placed_zombies, events);
+                }
             }
+            if place_zombies {
+                session.cutscene_placed_zombies = true;
+            }
+
             if cutscene.seed_choosing {
                 if session.scene != Scene::SeedChoosing {
                     pending_chooser = true;
@@ -1024,6 +1229,11 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
             session.scene_age = 0;
         }
         SceneExit::IntroFinished => {
+            // ref: CutScene::Update (1441) -- RemoveCutsceneZombies: the street
+            // preview is a prop, so it leaves with the cut scene instead of
+            // walking onto the lawn
+            session.remove_cutscene_zombies();
+            session.cutscene_reanims.clear();
             session.start_playing();
         }
         SceneExit::SeedsChosen => {
@@ -1070,6 +1280,16 @@ pub enum SceneEvent {
     ShowAward,
     /// ref: KillBoard + ShowGameSelector -- the level (and its board) are gone
     LeaveBoard,
+    /// ref: CutScene.cpp:1202-1224 -- FOLEY_DIGGER + the REANIM_SODROLL pair
+    SodRollStarted,
+    /// ref: CutScene.cpp:1226-1229 -- StopFoley(FOLEY_DIGGER)
+    SodRollEnded,
+    /// ref: CutScene.cpp:1306-1314 -- SOUND_READYSETPLANT + the banner
+    ReadySetPlant,
+    /// ref: CutScene.cpp:1315-1321 -- no banner levels fade the music early
+    MusicFadeOutEarly,
+    /// ref: CutScene.cpp:1244-1247 -- PlaceLawnItems at the pan-left start
+    PlaceLawnItems,
 }
 
 /// ref: ButtonDepress (GameSelector.cpp:1176-1258) -- the non-adventure

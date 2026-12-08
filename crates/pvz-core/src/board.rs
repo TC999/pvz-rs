@@ -149,6 +149,13 @@ pub struct Board {
     /// the bank slot it came from (`mType`/`mSeedBankIndex`/`mImitaterType`).
     /// `None` means the cursor is empty (`CURSOR_TYPE_NORMAL`).
     pub cursor_plant: Option<CursorPlant>,
+    /// ref: the widget position `mX`/`mY` -- `CutScene::AnimateBoard` pans the
+    /// whole board during the intro (CutScene.cpp:1130-1170), and every entity
+    /// and the backdrop draw translated by it (`GameObject::BeginDraw` 49-54).
+    /// The C++ keeps these on the `Widget` base, which the port has no need of,
+    /// so they live here as the runtime scroll offset.
+    pub offset_x: i32,
+    pub offset_y: i32,
 }
 
 /// ref: `mCursorObject` while a seed packet is in hand.
@@ -202,6 +209,8 @@ impl Board {
             finished_adventure: false,
             packet_upgrades: 0,
             cursor_plant: None,
+            offset_x: 0,
+            offset_y: 0,
         }
     }
 
@@ -534,6 +543,38 @@ impl Board {
     /// ref: mZombiesInWave[wave][index] read
     pub fn zombie_in_wave(&self, wave: i32, index: i32) -> u32 {
         self.base.zombies_in_wave[wave as usize][index as usize]
+    }
+
+    /// ref: `mZombiesInWave` -- the wave plan as per-wave type lists, each
+    /// terminated by `ZOMBIE_INVALID`. `CutScene::PlaceStreetZombies`
+    /// (501-601) reads exactly this shape.
+    pub fn zombies_in_wave_roster(&self) -> Vec<Vec<crate::enums::ZombieType>> {
+        let mut waves = Vec::new();
+        for wave in self
+            .base
+            .zombies_in_wave
+            .iter()
+            .take(self.base.num_waves.max(0) as usize)
+        {
+            let mut list = Vec::new();
+            for &raw in wave {
+                // ref: ZOMBIE_INVALID terminates the wave
+                if raw == crate::enums::ZombieType::ZombieInvalid as u32 {
+                    break;
+                }
+                match crate::enums::ZombieType::try_from(raw as i32) {
+                    Ok(zombie_type) => list.push(zombie_type),
+                    Err(_) => break,
+                }
+            }
+            waves.push(list);
+        }
+        waves
+    }
+
+    /// ref: `mZombieAllowed` -- indexed by `ZombieType`
+    pub fn zombie_allowed_types(&self) -> Vec<bool> {
+        self.base.zombie_allowed.to_vec()
     }
 
     // =====================================================================
