@@ -48,6 +48,12 @@ pub const IMAGE_DIALOG_HEADER: &str = "IMAGE_DIALOG_HEADER";
 pub const IMAGE_BUTTON_LEFT: &str = "IMAGE_BUTTON_LEFT";
 pub const IMAGE_BUTTON_MIDDLE: &str = "IMAGE_BUTTON_MIDDLE";
 pub const IMAGE_BUTTON_RIGHT: &str = "IMAGE_BUTTON_RIGHT";
+/// ref: DrawStoneButton (GameButton.cpp:52-55) -- the pressed slices. The C++
+/// swaps all three while the button is held, so a pressed stone plate is its
+/// own art and not a tint of the released one.
+pub const IMAGE_BUTTON_DOWN_LEFT: &str = "IMAGE_BUTTON_DOWN_LEFT";
+pub const IMAGE_BUTTON_DOWN_MIDDLE: &str = "IMAGE_BUTTON_DOWN_MIDDLE";
+pub const IMAGE_BUTTON_DOWN_RIGHT: &str = "IMAGE_BUTTON_DOWN_RIGHT";
 
 /// Every image the box draws with. // ref: `LawnDialog::Draw` (304-387)
 pub fn scene_images() -> Vec<&'static str> {
@@ -68,6 +74,9 @@ pub fn scene_images() -> Vec<&'static str> {
         IMAGE_BUTTON_LEFT,
         IMAGE_BUTTON_MIDDLE,
         IMAGE_BUTTON_RIGHT,
+        IMAGE_BUTTON_DOWN_LEFT,
+        IMAGE_BUTTON_DOWN_MIDDLE,
+        IMAGE_BUTTON_DOWN_RIGHT,
     ]
 }
 
@@ -75,8 +84,13 @@ pub fn scene_images() -> Vec<&'static str> {
 pub const FONT_HEADER: &str = "FONT_DWARVENTODCRAFT24";
 /// ref: FONT_DWARVENTODCRAFT15 (52)
 pub const FONT_LINES: &str = "FONT_DWARVENTODCRAFT15";
-/// ref: the button label font the C++ inherits from `mDefaultFont`
-pub const FONT_BUTTON: &str = "FONT_BRIANNETOD12";
+/// ref: `DrawStoneButton` (GameButton.cpp:71-72) -- a stone plate labels itself
+/// with `FONT_DWARVENTODCRAFT18GREENINSET`, and swaps in the bright-green
+/// inset variant while hovered. `LawnDialog` builds its OK/CANCEL pair with
+/// `MakeButton` (LawnDialog.cpp:58-68), so every dialog button is a stone
+/// button and carries this font rather than the framework default.
+pub const FONT_BUTTON: &str = "FONT_DWARVENTODCRAFT18GREENINSET";
+pub const FONT_BUTTON_HILITE: &str = "FONT_DWARVENTODCRAFT18BRIGHTGREENINSET";
 
 /// ref: DIALOG_HEADER_OFFSET (LawnDialog.cpp:35)
 pub const DIALOG_HEADER_OFFSET: i32 = 45;
@@ -650,32 +664,14 @@ impl LawnDialog {
         let Some(label) = self.button_text(which) else {
             return;
         };
-        let art = self.art;
-        let (x, y, w, h) = (
-            button.rect.x,
-            button.rect.y,
-            button.rect.width,
-            button.rect.height,
+        draw_stone_plate(
+            canvas,
+            button.rect,
+            &label,
+            button.is_down && button.is_over,
+            button.is_over,
+            self.art,
         );
-        // ref: `IsButtonDown` -- the label and the art shift by one pixel
-        let (dx, dy) = if button.is_down { (1, 1) } else { (0, 0) };
-        let mut image_x = x + dx;
-        let repeat = (w - art.button_left.0 - art.button_right.0) / art.button_middle.0.max(1);
-        canvas.draw_image(IMAGE_BUTTON_LEFT, image_x, y + dy);
-        image_x += art.button_left.0;
-        for _ in 0..repeat {
-            canvas.draw_image(IMAGE_BUTTON_MIDDLE, image_x, y + dy);
-            image_x += art.button_middle.0;
-        }
-        canvas.draw_image(IMAGE_BUTTON_RIGHT, image_x, y + dy);
-
-        canvas.set_font(Some(FONT_BUTTON));
-        let text_width = canvas.text_width(&label);
-        let ascent = canvas.font_ascent();
-        let text_x = x + (w - text_width) / 2 + 1 + dx;
-        let text_y = y + (h - ascent / 6 - 1 + ascent) / 2 - 4 + dy;
-        canvas.draw_text(&label, text_x, text_y, BUTTON_LABEL_COLOR);
-        canvas.set_font(None);
     }
 
     fn button_text(&self, which: usize) -> Option<String> {
@@ -769,6 +765,61 @@ impl LawnDialog {
         }
         result
     }
+}
+
+/// Draw a stone button plate with its label. // ref: `DrawStoneButton`
+/// (GameButton.cpp:41-75)
+///
+/// The plate is three slices repeated across the width; holding the button
+/// swaps in the `IMAGE_BUTTON_DOWN_*` art *and* shifts the art and the label by
+/// one pixel, and hovering swaps the label font for the bright-green inset
+/// variant. Both are what the original does, and both are visible: the pressed
+/// plate is a different picture, not a tint.
+pub fn draw_stone_plate(
+    canvas: &mut dyn Canvas,
+    rect: Rect,
+    label: &str,
+    is_down: bool,
+    is_highlighted: bool,
+    art: DialogArt,
+) {
+    let (x, y, w) = (rect.x, rect.y, rect.width);
+    if w <= 0 {
+        return;
+    }
+    // ref: 52-59 -- the pressed slices, and the one-pixel nudge
+    let (left, middle, right) = if is_down {
+        (
+            IMAGE_BUTTON_DOWN_LEFT,
+            IMAGE_BUTTON_DOWN_MIDDLE,
+            IMAGE_BUTTON_DOWN_RIGHT,
+        )
+    } else {
+        (IMAGE_BUTTON_LEFT, IMAGE_BUTTON_MIDDLE, IMAGE_BUTTON_RIGHT)
+    };
+    let (dx, dy) = if is_down { (1, 1) } else { (0, 0) };
+    let mut image_x = x + dx;
+    let repeat = (w - art.button_left.0 - art.button_right.0) / art.button_middle.0.max(1);
+    canvas.draw_image(left, image_x, y);
+    image_x += art.button_left.0;
+    for _ in 0..repeat {
+        canvas.draw_image(middle, image_x, y);
+        image_x += art.button_middle.0;
+    }
+    canvas.draw_image(right, image_x, y);
+
+    // ref: 71-78 -- the bright-green inset font while hovered, then the centred
+    // label; the measurement always uses the base font, exactly like the C++
+    canvas.set_font(Some(FONT_BUTTON));
+    let text_width = canvas.text_width(label);
+    let ascent = canvas.font_ascent();
+    let text_x = x + (w - text_width) / 2 + 1 + dx;
+    let text_y = y + (rect.height - ascent / 6 - 1 + ascent) / 2 - 4 + dy;
+    if is_highlighted {
+        canvas.set_font(Some(FONT_BUTTON_HILITE));
+    }
+    canvas.draw_text(label, text_x, text_y, BUTTON_LABEL_COLOR);
+    canvas.set_font(None);
 }
 
 /// ref: 253-265 -- a non-positive extra width clamps to zero, otherwise it

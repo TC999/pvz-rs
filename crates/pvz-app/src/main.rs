@@ -454,6 +454,24 @@ impl App {
                 dialog.backspace();
                 return true;
             }
+            // ref: EditWidget::KeyDown (622-628) -- the editing keys go through
+            // ProcessKey, so delete and the arrow keys move the caret instead
+            // of inserting anything
+            match event.logical_key {
+                Key::Named(NamedKey::Delete) => {
+                    dialog.delete_forward();
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowLeft) => {
+                    dialog.move_cursor(-1);
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    dialog.move_cursor(1);
+                    return true;
+                }
+                _ => {}
+            }
             let rename_mode = dialog.rename_mode;
             match dialog.key_down(code) {
                 pvz_ui::user_dialog::NameAnswer::Accepted(name) => {
@@ -1190,24 +1208,41 @@ impl App {
             modal.dialog.mouse_down(mx, my);
             return true;
         }
+        // ref: WidgetManager::GetWidgetAt -- the frontmost widget takes the
+        // click, and the create/rename box is added *after* the picker
+        // (LawnApp::DoRenameUserDialog 925-933 leaves DIALOG_USERDIALOG up), so
+        // the name box must be offered the press first. With the order the
+        // other way round the picker swallowed every press and the rename box
+        // could never be clicked at all.
+        if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
+            // ref: WidgetManager::MouseDown -- the edit field is a widget of its
+            // own and takes a press that lands on it (EditWidget::MouseDown
+            // parks the caret); otherwise the OK/CANCEL pair sees the press, or
+            // the matching release never completes the click
+            let width = |text: &str| {
+                self.assets
+                    .font(pvz_ui::user_dialog::FONT_LIST)
+                    .map(|f| f.string_width(text))
+                    .unwrap_or_else(|| text.chars().count() as i32 * 8)
+            };
+            if dialog.edit_click(mx, my, &width) {
+                return true;
+            }
+            dialog.box_dialog.mouse_down(mx, my);
+            return true;
+        }
         // ref: WidgetManager::MouseDown -- the click count decides whether the
         // list only selects or also accepts (UserDialog.cpp:159-166)
         let clicks = self.click_count(mx, my);
         if let Some(dialog) = self.scene.user_dialog.as_mut() {
             match dialog.mouse_down(mx, my, clicks) {
+                // only the list answers a press; the three stone plates are
+                // ButtonWidgets and report on release (ButtonWidget.cpp:277-294)
                 pvz_ui::user_dialog::UserAction::Create => {
                     self.scene.open_create_user_dialog();
                 }
-                pvz_ui::user_dialog::UserAction::Rename => {
-                    if let Some(name) = dialog.selected_name().map(str::to_string) {
-                        self.scene.open_rename_user_dialog(&name);
-                    }
-                }
-                pvz_ui::user_dialog::UserAction::Delete => {
-                    if let Some(name) = dialog.selected_name().map(str::to_string) {
-                        self.scene.open_delete_user_confirm(&name);
-                    }
-                }
+                // ref: UserDialog::ListClicked (159-166) -- a double click
+                // accepts straight away, without waiting for a release
                 pvz_ui::user_dialog::UserAction::Select => {
                     if let Some(name) = dialog.selected_name().map(str::to_string) {
                         self.scene.switch_user(&name);
@@ -1217,13 +1252,6 @@ impl App {
                 }
                 _ => {}
             }
-            return true;
-        }
-        // a name field is up: it owns the click even though it has no hit rect
-        if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
-            // ref: ButtonWidget::MouseDown -- the OK/CANCEL pair has to see the
-            // press, or the matching release never completes the click
-            dialog.box_dialog.mouse_down(mx, my);
             return true;
         }
         false
@@ -1278,23 +1306,8 @@ impl App {
             }
             return true;
         }
-        if let Some(dialog) = self.scene.user_dialog.as_mut() {
-            let action = dialog.mouse_up(mx, my);
-            match action {
-                pvz_ui::user_dialog::UserAction::Select => {
-                    if let Some(name) = dialog.selected_name().map(str::to_string) {
-                        self.scene.switch_user(&name);
-                        self.persist_current_user();
-                    }
-                    self.scene.user_dialog = None;
-                }
-                pvz_ui::user_dialog::UserAction::Cancel => {
-                    self.scene.user_dialog = None;
-                }
-                _ => {}
-            }
-            return true;
-        }
+        // ref: WidgetManager::MouseUp (581-611) -- the release goes to the
+        // widget that took the press, so the name box comes first here too
         if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
             let rename_mode = dialog.rename_mode;
             match dialog.mouse_up(mx, my) {
@@ -1308,6 +1321,36 @@ impl App {
             }
             return true;
         }
+        if let Some(dialog) = self.scene.user_dialog.as_mut() {
+            // ref: UserDialog::ButtonDepress (169-186) -- the release answers
+            // for the plate that was held, the list only for OK/CANCEL
+            let action = dialog.mouse_up(mx, my);
+            let name = dialog.selected_name().map(str::to_string);
+            match action {
+                pvz_ui::user_dialog::UserAction::Rename => {
+                    if let Some(name) = name {
+                        self.scene.open_rename_user_dialog(&name);
+                    }
+                }
+                pvz_ui::user_dialog::UserAction::Delete => {
+                    if let Some(name) = name {
+                        self.scene.open_delete_user_confirm(&name);
+                    }
+                }
+                pvz_ui::user_dialog::UserAction::Select => {
+                    if let Some(name) = name {
+                        self.scene.switch_user(&name);
+                        self.persist_current_user();
+                    }
+                    self.scene.user_dialog = None;
+                }
+                pvz_ui::user_dialog::UserAction::Cancel => {
+                    self.scene.user_dialog = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
         false
     }
 
@@ -1318,26 +1361,35 @@ impl App {
     /// `DIALOG_CREATEUSERERROR`, a duplicate raises the `[NAME_CONFLICT]` box,
     /// and only a fresh, unique name creates the record and makes it current.
     fn finish_new_user_dialog(&mut self, rename_mode: bool, name: &str) {
-        // ref: 777-800 -- an empty name keeps the box up and explains why
+        // ref: 777-800 -- an empty name on the *create* box keeps it up and
+        // explains why. The rename box is silent instead: 951-952 returns
+        // without a word when `GetName()` came back empty, so no warning box
+        // is raised for it.
         if name.is_empty() {
-            self.scene.open_name_error(rename_mode);
-            return;
-        }
-        self.scene.new_user_dialog = None;
-        if rename_mode {
-            let old = self.scene.pending_user.clone();
-            match old {
-                Some(old) => {
-                    // ref: 955-966 -- a clash keeps the rename box and warns
-                    if !self.scene.rename_user(&old, name) {
-                        self.scene.open_rename_user_dialog(&old);
-                        self.scene.open_name_conflict(true);
-                    }
-                }
-                None => tracing::warn!("the rename box had no target profile"),
+            if !rename_mode {
+                self.scene.open_name_error(false);
             }
             return;
         }
+        if rename_mode {
+            // ref: 945-952 -- the rename box reads the old name off the picker
+            // and returns without closing when it has no target at all; a
+            // cancel path with nothing to rename must not fall through to the
+            // create branch and add a second record.
+            let Some(old) = self.scene.pending_user.clone() else {
+                tracing::warn!("the rename box had no target profile");
+                self.scene.new_user_dialog = None;
+                return;
+            };
+            self.scene.new_user_dialog = None;
+            // ref: 955-966 -- a clash keeps the rename box and warns
+            if !self.scene.rename_user(&old, name) {
+                self.scene.open_rename_user_dialog(&old);
+                self.scene.open_name_conflict(true);
+            }
+            return;
+        }
+        self.scene.new_user_dialog = None;
         // ref: LawnApp.cpp:807-823 -- AddProfile, save the list, then make
         // the new record current
         match self.scene.profile_store.as_mut() {
@@ -1369,13 +1421,18 @@ impl App {
     ///
     /// // ref: LawnApp.cpp:789-804 -- `mPlayerInfo == nullptr` (a first run) turns
     /// a cancel into the name warning, because the game cannot continue without
-    /// a profile; otherwise the box just closes (804).
+    /// a profile; otherwise the box just closes (804). A rename cancel never
+    /// raises that warning: `FinishRenameUserDialog` (938-943) only kills the
+    /// box and hands the focus back to the picker.
     fn cancel_new_user_dialog(&mut self, rename_mode: bool) {
         if !rename_mode && self.scene.player.is_none() {
             self.scene.open_name_error(false);
             return;
         }
         self.scene.new_user_dialog = None;
+        if rename_mode {
+            self.scene.pending_user = None;
+        }
     }
 
     /// The last cursor position mapped into the 800x600 game canvas.
@@ -1613,6 +1670,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse = (position.x, position.y);
+                // ref: WidgetManager::MouseMove -- the hovered widget updates its
+                // mIsOver, which is what lights a stone plate's label
+                let (mx, my) = self.canvas_mouse();
+                if let Some(dialog) = self.scene.user_dialog.as_mut() {
+                    dialog.mouse_move(mx, my);
+                } else if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
+                    dialog.box_dialog.update_mouse(mx, my);
+                }
                 // ref: WidgetManager::MouseMove -- the selector's doors track
                 // mIsOver so the wood signs can swap in their pressed art
                 if self.scene.scene == pvz_app::scene::Scene::Selector {

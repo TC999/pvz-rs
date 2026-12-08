@@ -39,7 +39,11 @@ pub const EDIT_HEIGHT: i32 = 28;
 pub const LIST_BACKGROUND: u32 = 0xFF_17_18_23;
 pub const LIST_OUTLINE: u32 = 0xFF_00_00_00;
 pub const LIST_TEXT: u32 = 0xFF_EB_E1_B4;
-pub const LIST_SELECTED_TEXT: u32 = 0xFF_14_B4_0F;
+/// ref: `gUserListWidgetColors.mHilite` (35) -- the hovered line's text colour
+pub const LIST_HILITE_TEXT: u32 = 0xFF_FF_FF_FF;
+/// ref: `gUserListWidgetColors.mSelect` (36) -- the selected line's background.
+/// `mSelectText` is `std::nullopt` there, so the selected text keeps `LIST_TEXT`.
+pub const LIST_SELECTED_BACKGROUND: u32 = 0xFF_14_B4_0F;
 /// ref: FONT_BRIANNETOD16 (44)
 pub const FONT_LIST: &str = "FONT_BRIANNETOD16";
 
@@ -159,6 +163,17 @@ pub struct UserDialog {
     /// ref: UserDialog.cpp:50-51 -- the two stone buttons' labels
     pub rename_label: String,
     pub delete_label: String,
+    /// ref: `mRenameButton->mIsDown` / `mDeleteButton->mIsDown` -- the stone
+    /// plate that is being held. A click only counts when the release lands on
+    /// the same plate (`ButtonWidget::MouseUp`, 286-294), so the press state has
+    /// to outlive the event.
+    pub rename_down: bool,
+    pub delete_down: bool,
+    /// ref: `mIsOver` -- the plate the pointer is over, which lights its label
+    pub rename_over: bool,
+    pub delete_over: bool,
+    /// ref: `mUserList->mHiliteIdx` -- the hovered list line, -1 outside
+    pub hilite: i32,
 }
 
 impl UserDialog {
@@ -209,6 +224,11 @@ impl UserDialog {
             rename_mode: false,
             rename_label: RENAME_BUTTON.to_string(),
             delete_label: DELETE_BUTTON.to_string(),
+            rename_down: false,
+            delete_down: false,
+            rename_over: false,
+            delete_over: false,
+            hilite: -1,
         }
     }
 
@@ -331,28 +351,60 @@ impl UserDialog {
         }
     }
 
-    /// The whole box's press routing. // ref: `ButtonDepress` (169-186)
+    /// Hover: track the plate and the list line under the pointer.
+    /// // ref: `WidgetManager::MouseMove` -> `ButtonWidget`'s `mIsOver` and
+    /// `ListWidget::MouseMove` (447-474), which is what lights a plate's label
+    /// and the list's hilite line.
+    pub fn mouse_move(&mut self, x: i32, y: i32) {
+        self.rename_over = rect_contains(self.rename_rect, x, y);
+        self.delete_over = rect_contains(self.delete_rect, x, y);
+        self.hilite = if rect_contains(self.list_rect, x, y) {
+            self.line_at(y)
+        } else {
+            -1
+        };
+        self.box_dialog.update_mouse(x, y);
+    }
+
+    /// A press: hold the plate, or click a list line.
+    ///
+    /// // ref: `WidgetManager::MouseDown` (614-660) -- the widget under the
+    /// pointer takes the press; a `ButtonWidget` only records `mIsDown` and
+    /// reports the click on release (286-294), and the list reports
+    /// `ListClicked` from `MouseDown` (476-480).
+    ///
+    /// The C++ rename/delete plates are `DialogButton`s built with
+    /// `MakeButton`, so they behave exactly like the OK/CANCEL pair: holding
+    /// them does nothing on its own.
     pub fn mouse_down(&mut self, x: i32, y: i32, clicks: i32) -> UserAction {
         self.box_dialog.mouse_down(x, y);
         if rect_contains(self.rename_rect, x, y) {
-            return if self.selected_name().is_some() {
-                UserAction::Rename
-            } else {
-                UserAction::None
-            };
+            self.rename_down = true;
+            return UserAction::None;
         }
         if rect_contains(self.delete_rect, x, y) {
-            return if self.selected_name().is_some() {
-                UserAction::Delete
-            } else {
-                UserAction::None
-            };
+            self.delete_down = true;
+            return UserAction::None;
         }
         self.list_clicked(x, y, clicks)
     }
 
-    /// Release: the box's own buttons. // ref: `Dialog::ButtonDepress`
+    /// A release: the plate that was held answers, the list does not.
+    ///
+    /// // ref: `ButtonWidget::MouseUp` (286-294) -- `mIsOver && mHasFocus`
+    /// fires `ButtonDepress`; `UserDialog::ButtonDepress` (169-186) then
+    /// ignores both plates while `GetSelName()` is empty.
     pub fn mouse_up(&mut self, x: i32, y: i32) -> UserAction {
+        self.rename_over = rect_contains(self.rename_rect, x, y);
+        self.delete_over = rect_contains(self.delete_rect, x, y);
+        let rename_clicked = std::mem::replace(&mut self.rename_down, false) && self.rename_over;
+        let delete_clicked = std::mem::replace(&mut self.delete_down, false) && self.delete_over;
+        if rename_clicked && self.selected_name().is_some() {
+            return UserAction::Rename;
+        }
+        if delete_clicked && self.selected_name().is_some() {
+            return UserAction::Delete;
+        }
         match self.box_dialog.mouse_up(x, y) {
             crate::dialog::DialogResult::Yes => UserAction::Select,
             crate::dialog::DialogResult::No => UserAction::Cancel,
@@ -397,11 +449,20 @@ impl UserDialog {
             if y + ITEM_HEIGHT > self.list_rect.y + self.list_rect.height {
                 break;
             }
-            let color = if index as i32 == self.selected {
-                LIST_SELECTED_TEXT
-            } else {
-                LIST_TEXT
-            };
+            // ref: ListWidget::Draw (387-402) -- a selected line gets the
+            // `mSelect` background (and `mSelectText`, which the user list
+            // leaves unset, so the text stays `mText`); the hilited line only
+            // recolours its text. Without the background a selected profile is
+            // indistinguishable from the rest.
+            let selected = index as i32 == self.selected;
+            let hilited = index as i32 == self.hilite;
+            if selected {
+                canvas.fill_rect(
+                    Rect::new(self.list_rect.x, y, self.list_rect.width, ITEM_HEIGHT),
+                    LIST_SELECTED_BACKGROUND,
+                );
+            }
+            let color = if hilited { LIST_HILITE_TEXT } else { LIST_TEXT };
             // ref: `JUSTIFY_CENTER` (47)
             let width = canvas.text_width(name);
             canvas.draw_text(
@@ -413,8 +474,23 @@ impl UserDialog {
         }
         canvas.set_font(None);
 
-        draw_stone_label(canvas, self.rename_rect, &self.rename_label);
-        draw_stone_label(canvas, self.delete_rect, &self.delete_label);
+        let art = self.box_dialog.art;
+        draw_stone_label(
+            canvas,
+            self.rename_rect,
+            &self.rename_label,
+            self.rename_down && self.rename_over,
+            self.rename_over,
+            art,
+        );
+        draw_stone_label(
+            canvas,
+            self.delete_rect,
+            &self.delete_label,
+            self.delete_down && self.delete_over,
+            self.delete_over,
+            art,
+        );
         // the OK/Cancel row the base dialog already paints
     }
 }
@@ -432,26 +508,15 @@ fn fill_outline(canvas: &mut dyn Canvas, rect: Rect, color: u32) {
     );
 }
 
-fn draw_stone_label(canvas: &mut dyn Canvas, rect: Rect, label: &str) {
-    if rect.width <= 0 {
-        return;
-    }
-    canvas.draw_image(crate::dialog::IMAGE_BUTTON_LEFT, rect.x, rect.y);
-    canvas.draw_image(crate::dialog::IMAGE_BUTTON_MIDDLE, rect.x + 36, rect.y);
-    canvas.draw_image(
-        crate::dialog::IMAGE_BUTTON_RIGHT,
-        rect.x + rect.width - 35,
-        rect.y,
-    );
-    canvas.set_font(Some(crate::dialog::FONT_BUTTON));
-    let width = canvas.text_width(label);
-    canvas.draw_text(
-        label,
-        rect.x + (rect.width - width) / 2,
-        rect.y + 26,
-        crate::dialog::BUTTON_LABEL_COLOR,
-    );
-    canvas.set_font(None);
+fn draw_stone_label(
+    canvas: &mut dyn Canvas,
+    rect: Rect,
+    label: &str,
+    is_down: bool,
+    is_over: bool,
+    art: crate::dialog::DialogArt,
+) {
+    crate::dialog::draw_stone_plate(canvas, rect, label, is_down, is_over, art);
 }
 
 // =====================================================================
@@ -482,6 +547,10 @@ pub struct NewUserDialog {
     pub rename_mode: bool,
     /// the blink phase of the caret, in ticks
     pub caret_phase: i32,
+    /// ref: `EditWidget::mCursorPos` -- where the next character lands, counted
+    /// in characters. Without it every key appends to the end, so a rename
+    /// could only be fixed by backspacing all the way back to the edit.
+    pub cursor_pos: usize,
 }
 
 impl NewUserDialog {
@@ -509,6 +578,9 @@ impl NewUserDialog {
             edit_rect: Rect::default(),
             rename_mode,
             caret_phase: 0,
+            // ref: LawnApp::DoRenameUserDialog (931) -- SetName puts the cursor
+            // after the seeded name (NewUserDialog.cpp:119)
+            cursor_pos: initial.chars().take(MAX_NAME_CHARS).count(),
         }
     }
 
@@ -548,12 +620,14 @@ impl NewUserDialog {
         out
     }
 
-    /// ref: 116-121 -- prefill for a rename
+    /// ref: 116-121 -- prefill for a rename. `SetName` also parks the cursor
+    /// after the text and clears the hilite (119-120).
     pub fn set_name(&mut self, name: &str) {
         self.edit_text = name.chars().take(MAX_NAME_CHARS).collect();
+        self.cursor_pos = self.edit_text.chars().count();
     }
 
-    /// Type one character. // ref: `EditWidget::KeyChar`
+    /// Type one character at the cursor. // ref: `EditWidget::KeyChar`
     pub fn key_char(&mut self, ch: char) {
         if !Self::allow_char(ch) {
             return;
@@ -561,12 +635,85 @@ impl NewUserDialog {
         if self.edit_text.chars().count() >= MAX_NAME_CHARS {
             return;
         }
-        self.edit_text.push(ch);
+        let at = self.cursor_pos.min(self.edit_text.chars().count());
+        let mut chars: Vec<char> = self.edit_text.chars().collect();
+        chars.insert(at, ch);
+        self.edit_text = chars.into_iter().collect();
+        self.cursor_pos = at + 1;
+        self.caret_phase = 0;
     }
 
-    /// Backspace. // ref: `EditWidget::KeyDown(KEYCODE_BACK)`
+    /// Backspace: drop the character before the cursor.
+    /// // ref: `EditWidget::ProcessKey`'s `KEYCODE_BACK` arm (428-455)
     pub fn backspace(&mut self) {
-        self.edit_text.pop();
+        let at = self.cursor_pos.min(self.edit_text.chars().count());
+        if at == 0 {
+            return;
+        }
+        let mut chars: Vec<char> = self.edit_text.chars().collect();
+        chars.remove(at - 1);
+        self.edit_text = chars.into_iter().collect();
+        self.cursor_pos = at - 1;
+        self.caret_phase = 0;
+    }
+
+    /// Delete: drop the character after the cursor.
+    /// // ref: `EditWidget::ProcessKey`'s `KEYCODE_DELETE` arm (456-481)
+    pub fn delete_forward(&mut self) {
+        let count = self.edit_text.chars().count();
+        let at = self.cursor_pos.min(count);
+        if at >= count {
+            return;
+        }
+        let mut chars: Vec<char> = self.edit_text.chars().collect();
+        chars.remove(at);
+        self.edit_text = chars.into_iter().collect();
+        self.caret_phase = 0;
+    }
+
+    /// Move the caret one character. // ref: `KEYCODE_LEFT` / `KEYCODE_RIGHT`
+    pub fn move_cursor(&mut self, delta: i32) {
+        let count = self.edit_text.chars().count() as i32;
+        self.cursor_pos = (self.cursor_pos as i32 + delta).clamp(0, count) as usize;
+        self.caret_phase = 0;
+    }
+
+    /// Put the caret where the player clicked. // ref: `EditWidget::GetCharAt`
+    /// (637-657) plus `MouseDown`, which sets `mCursorPos` from it.
+    ///
+    /// `text_width` measures a slice with the field's font, so the mapping stays
+    /// correct for any font the renderer hands in.
+    pub fn set_cursor_from_x(&mut self, x: i32, text_width: &dyn Fn(&str) -> i32) {
+        // ref: 643-654 -- GetCharAt walks the string from `mLeftPos` (always 0
+        // here) and takes each boundary whose midpoint plus the 5 px bias the
+        // click already passed
+        let target = (x - self.edit_rect.x).max(0);
+        let chars: Vec<char> = self.edit_text.chars().collect();
+        let mut pos = 0usize;
+        for end in 1..=chars.len() {
+            let slice: String = chars[..end].iter().collect();
+            let lo: String = chars[..end - 1].iter().collect();
+            let lo_len = text_width(&lo);
+            let hi_len = text_width(&slice);
+            if target >= (lo_len + hi_len) / 2 + 5 {
+                pos = end;
+            }
+        }
+        self.cursor_pos = pos;
+        self.caret_phase = 0;
+    }
+
+    /// A press inside the edit field parks the caret.
+    ///
+    /// // ref: `EditWidget::MouseDown` -- the field takes the click itself and
+    /// moves `mCursorPos` to `GetCharAt(x)`; without this a click in the text
+    /// does nothing and the player can only edit from the end.
+    pub fn edit_click(&mut self, x: i32, y: i32, text_width: &dyn Fn(&str) -> i32) -> bool {
+        if !rect_contains(self.edit_rect, x, y) {
+            return false;
+        }
+        self.set_cursor_from_x(x, text_width);
+        true
     }
 
     /// The OK/Cancel routing.
@@ -617,9 +764,12 @@ impl NewUserDialog {
             self.edit_rect.y + 19,
             0xFF_FF_FF_FF,
         );
-        // ref: `EditWidget::Draw` -- the caret blinks at the end of the text
+        // ref: `EditWidget::Draw` -- the caret blinks at the cursor position, not
+        // always at the end, and `DrawEditBox` frames the field with the sunken
+        // art (`DrawImageBox(IMAGE_EDITBOX)`, LawnCommon.cpp:149-153)
         if self.caret_on() {
-            let width = canvas.text_width(&self.edit_text);
+            let before: String = self.edit_text.chars().take(self.cursor_pos).collect();
+            let width = canvas.text_width(&before);
             canvas.fill_rect(
                 Rect::new(self.edit_rect.x + 6 + width, self.edit_rect.y + 5, 1, 18),
                 0xFF_FF_FF_FF,
@@ -803,6 +953,85 @@ mod tests {
     }
 
     #[test]
+    fn return_answers_the_name_and_escape_cancels() {
+        // ref: EditWidget::ProcessKey (KEYCODE_RETURN -> EditWidgetText) and
+        // NewUserDialog::EditWidgetText (78-81), which is what turns a return
+        // into the dialog's yes answer
+        let mut name_box = NewUserDialog::new(false, "");
+        name_box.edit_text = "Dave".to_string();
+        assert_eq!(
+            name_box.key_down(0x0D),
+            NameAnswer::Accepted("Dave".to_string())
+        );
+        assert_eq!(name_box.key_down(0x1B), NameAnswer::Cancelled);
+    }
+
+    #[test]
+    fn a_rename_box_is_prefilled_and_says_so() {
+        // ref: NewUserDialog.cpp:28-36 -- the header and the dialog id flip
+        // with isRename, and LawnApp::DoRenameUserDialog (931) seeds the field
+        let mut name_box = NewUserDialog::new(true, "Dave");
+        assert_eq!(name_box.box_dialog.id, RENAME_USER_DIALOG_ID);
+        assert_eq!(name_box.box_dialog.header, RENAME_USER_HEADER);
+        assert!(name_box.rename_mode);
+        assert_eq!(name_box.edit_text, "Dave");
+        assert_eq!(name_box.name(), "Dave");
+
+        let create = NewUserDialog::new(false, "");
+        assert_eq!(create.box_dialog.id, CREATE_USER_DIALOG_ID);
+        assert_eq!(create.box_dialog.header, NEW_USER_HEADER);
+    }
+
+    #[test]
+    fn typing_lands_at_the_cursor_not_always_at_the_end() {
+        // ref: EditWidget::InsertTextAtCursor -- the caret is where the next
+        // character goes, so a rename can be fixed in the middle
+        let mut name_box = NewUserDialog::new(true, "Dave");
+        assert_eq!(
+            name_box.cursor_pos, 4,
+            "a rename seeds the cursor at the end"
+        );
+        name_box.move_cursor(-2);
+        assert_eq!(name_box.cursor_pos, 2);
+        name_box.key_char('Z');
+        assert_eq!(name_box.edit_text, "DaZve");
+        assert_eq!(name_box.cursor_pos, 3);
+    }
+
+    #[test]
+    fn backspace_and_delete_work_around_the_cursor() {
+        // ref: ProcessKey's KEYCODE_BACK (428-455) / KEYCODE_DELETE (456-481)
+        let mut name_box = NewUserDialog::new(false, "Dave");
+        name_box.move_cursor(-2);
+        name_box.backspace();
+        assert_eq!(name_box.edit_text, "Dve");
+        assert_eq!(name_box.cursor_pos, 1);
+        name_box.delete_forward();
+        assert_eq!(name_box.edit_text, "De");
+        // the caret clamps at both ends
+        name_box.move_cursor(-99);
+        assert_eq!(name_box.cursor_pos, 0);
+        name_box.move_cursor(99);
+        assert_eq!(name_box.cursor_pos, 2);
+    }
+
+    #[test]
+    fn clicking_the_field_parks_the_caret_under_the_pointer() {
+        // ref: EditWidget::GetCharAt (637-657) -- the click snaps to the nearer
+        // character boundary
+        let mut name_box = NewUserDialog::new(true, "Dave");
+        name_box.layout(&RoughFonts, (400, 300));
+        let measure = |text: &str| text.chars().count() as i32 * 10;
+        let field = name_box.edit_rect;
+        // 4 px of padding plus two 10 px characters
+        assert!(name_box.edit_click(field.x + 4 + 25, field.y + 5, &measure));
+        assert_eq!(name_box.cursor_pos, 2);
+        // a click outside the field is not the field's
+        assert!(!name_box.edit_click(field.x - 40, field.y + 5, &measure));
+        assert_eq!(name_box.cursor_pos, 2, "and it did not move");
+    }
+
+    #[test]
     fn the_caret_blinks() {
         let mut name_box = NewUserDialog::new(false, "");
         assert!(name_box.caret_on(), "it starts visible");
@@ -857,6 +1086,65 @@ mod tests {
             dialog.mouse_down(rename.x + 5, rename.y + 5, 1),
             UserAction::None
         );
+    }
+
+    #[test]
+    fn the_rename_plate_answers_on_release_not_on_press() {
+        // ref: ButtonWidget::MouseDown (277-284) records mIsDown only;
+        // MouseUp (286-294) is what fires ButtonDepress
+        let mut dialog = UserDialog::new(Some("Dave"), &names());
+        dialog.layout(&RoughFonts, (400, 300));
+        let rename = dialog.rename_rect;
+        let (x, y) = (rename.x + 5, rename.y + 5);
+        assert_eq!(
+            dialog.mouse_down(x, y, 1),
+            UserAction::None,
+            "holding the plate does nothing yet"
+        );
+        assert!(dialog.rename_down, "but the plate is held");
+        assert_eq!(dialog.mouse_up(x, y), UserAction::Rename);
+        assert!(!dialog.rename_down, "and released");
+    }
+
+    #[test]
+    fn the_delete_plate_answers_on_release_not_on_press() {
+        let mut dialog = UserDialog::new(Some("Dave"), &names());
+        dialog.layout(&RoughFonts, (400, 300));
+        let delete = dialog.delete_rect;
+        let (x, y) = (delete.x + 5, delete.y + 5);
+        assert_eq!(dialog.mouse_down(x, y, 1), UserAction::None);
+        assert_eq!(dialog.mouse_up(x, y), UserAction::Delete);
+    }
+
+    #[test]
+    fn releasing_off_the_plate_answers_nothing() {
+        // ref: ButtonWidget::MouseUp (290) -- the release must land on the
+        // widget that took the press
+        let mut dialog = UserDialog::new(Some("Dave"), &names());
+        dialog.layout(&RoughFonts, (400, 300));
+        let rename = dialog.rename_rect;
+        assert_eq!(
+            dialog.mouse_down(rename.x + 5, rename.y + 5, 1),
+            UserAction::None
+        );
+        assert_eq!(
+            dialog.mouse_up(rename.x + 5, rename.y + rename.height + 60),
+            UserAction::None,
+            "a release elsewhere cancels the click"
+        );
+        assert!(!dialog.rename_down);
+    }
+
+    #[test]
+    fn a_press_on_the_plates_never_selects_a_list_line() {
+        // the plates sit above the OK row, well outside the list; a press there
+        // used to fall through to list_clicked and could change the selection
+        let mut dialog = UserDialog::new(Some("Dave"), &names());
+        dialog.layout(&RoughFonts, (400, 300));
+        let before = dialog.selected;
+        let rename = dialog.rename_rect;
+        dialog.mouse_down(rename.x + 5, rename.y + 5, 1);
+        assert_eq!(dialog.selected, before);
     }
 
     #[test]

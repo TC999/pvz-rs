@@ -136,6 +136,29 @@ fn creating_the_first_profile_closes_the_box_and_ends_the_wait() {
 }
 
 #[test]
+fn a_rename_with_no_target_never_creates_a_profile() {
+    // ref: LawnApp::FinishRenameUserDialog (945-952) -- the rename path reads
+    // the old name off the picker and returns when it is empty; it must never
+    // fall through into the create branch and add a second record
+    let dir = temp_dir("rename-no-target");
+    let mut store = ProfileStore::new(&dir);
+    store.load().unwrap();
+    store.add_profile("Dave");
+    store.save().unwrap();
+    let store = ProfileStore::new(&dir);
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.pending_user = None;
+    session.open_create_user_dialog();
+    if let Some(dialog) = session.new_user_dialog.as_mut() {
+        dialog.rename_mode = true;
+    }
+    // rename_user with no target is refused, and the profile list is untouched
+    assert!(!session.rename_user("Nobody", "Penny"));
+    assert_eq!(session.profiles, vec!["Dave".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_name_warning_box_uses_the_lawn_strings() {
     // ref: LawnApp.cpp:777-800 -- `[ENTER_YOUR_NAME]` / `[USER_ERROR_MESSAGE]`
     let mut session = AppSession::new(None, false, false);

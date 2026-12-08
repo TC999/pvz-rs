@@ -200,6 +200,41 @@ fn the_change_user_sign_opens_the_profile_picker() {
 }
 
 #[test]
+fn the_rename_plate_opens_the_rename_box_above_the_picker() {
+    // ref: UserDialog::ButtonDepress (169-186) -> LawnApp::DoRenameUserDialog
+    // (925-933), which leaves DIALOG_USERDIALOG up under DIALOG_RENAMEUSER
+    let mut s = to_selector();
+    s.profiles = vec!["Dave".to_string(), "Penny".to_string()];
+    s.switch_user("Dave");
+    s.open_user_dialog();
+    let picker = s.user_dialog.as_mut().expect("the picker");
+    let plate = picker.rename_rect;
+    let (x, y) = (plate.x + 5, plate.y + 5);
+    assert_eq!(
+        picker.mouse_down(x, y, 1),
+        pvz_ui::user_dialog::UserAction::None,
+        "the press only holds the plate"
+    );
+    assert_eq!(
+        picker.mouse_up(x, y),
+        pvz_ui::user_dialog::UserAction::Rename
+    );
+
+    let name = s
+        .user_dialog
+        .as_ref()
+        .unwrap()
+        .selected_name()
+        .unwrap()
+        .to_string();
+    s.open_rename_user_dialog(&name);
+    let box_ = s.new_user_dialog.as_ref().expect("the rename box");
+    assert!(box_.rename_mode);
+    assert_eq!(box_.edit_text, "Dave", "prefilled with the old name");
+    assert!(s.user_dialog.is_some(), "the picker stays up underneath");
+}
+
+#[test]
 fn switching_profiles_rebuilds_the_selector() {
     // ref: LawnApp::FinishUserDialog (736-758)
     let mut s = to_selector();
