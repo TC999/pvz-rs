@@ -177,6 +177,56 @@ fn the_name_warning_box_uses_the_lawn_strings() {
 }
 
 #[test]
+fn the_delete_confirm_stacks_above_the_picker() {
+    // ref: LawnApp::DoConfirmDeleteUserDialog (869-880) -- the confirm is added
+    // *after* DIALOG_USERDIALOG, so it is the frontmost box. The port used to
+    // paint the message box first, which hid the confirm completely behind the
+    // "WHO ARE YOU?" window.
+    let mut session = AppSession::new(None, false, false);
+    session.profiles = vec!["Dave".to_string(), "Penny".to_string()];
+    session.open_user_dialog();
+    session.open_delete_user_confirm("Dave");
+    assert!(session.user_dialog.is_some(), "the picker stays up");
+    assert!(session.dialog.is_some(), "and the confirm is on top of it");
+    // the render list must paint the confirm last: the paint order is the
+    // reverse of the C++ widget list
+    let order = pvz_app::render::dialog_paint_order(&session);
+    assert_eq!(
+        order,
+        vec!["user", "dialog"],
+        "the picker paints first, the confirm last"
+    );
+}
+
+#[test]
+fn the_name_warning_stacks_above_the_create_box() {
+    // ref: LawnApp.cpp:777-800 -- the warning is raised over DIALOG_CREATEUSER
+    let mut session = AppSession::new(None, false, false);
+    session.open_create_user_dialog();
+    session.open_name_error(false);
+    assert!(session.new_user_dialog.is_some());
+    assert!(session.dialog.is_some());
+    assert_eq!(
+        pvz_app::render::dialog_paint_order(&session),
+        vec!["new_user", "dialog"],
+        "the create box paints first, the warning last"
+    );
+}
+
+#[test]
+fn the_rename_box_stacks_above_the_picker() {
+    // ref: LawnApp::DoRenameUserDialog (925-933)
+    let mut session = AppSession::new(None, false, false);
+    session.profiles = vec!["Dave".to_string()];
+    session.open_user_dialog();
+    session.open_rename_user_dialog("Dave");
+    assert_eq!(
+        pvz_app::render::dialog_paint_order(&session),
+        vec!["user", "new_user"]
+    );
+}
+
+#[test]
 fn the_delete_warning_names_the_profile() {
     // ref: LawnApp.cpp:869-880 -- `GetFormattedString(DELETE_USER_WARNING, ...)`
     let mut session = AppSession::new(None, false, false);

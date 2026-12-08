@@ -1520,6 +1520,19 @@ impl AppSession {
                     self.delete_user(&name);
                 }
             }
+            // ref: `WidgetManager::SetFocus` -- LawnApp::FinishConfirmDeleteUserDialog
+            // (889) hands the focus back to the picker, so the box that was
+            // under the confirm owns the pointer again. Its hover state has to
+            // be re-derived instead of left over from the press that raised
+            // the confirm, or Delete keeps painting its bright hover label.
+            DialogIntent::Dismiss => {
+                if let Some(dialog) = self.user_dialog.as_mut() {
+                    dialog.release_buttons();
+                }
+                if let Some(dialog) = self.new_user_dialog.as_mut() {
+                    dialog.release_buttons();
+                }
+            }
             DialogIntent::RenameUser => {
                 if let Some(name) = self.pending_user.take() {
                     self.open_rename_user_dialog(&name);

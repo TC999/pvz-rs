@@ -351,6 +351,20 @@ impl UserDialog {
         }
     }
 
+    /// Drop every held plate without answering.
+    ///
+    /// // ref: `WidgetManager::SetFocus` -- when a confirm or warning box takes
+    /// the focus, the picker under it never sees the matching `MouseUp`, so the
+    /// press has to be released by hand; otherwise the plate would still be
+    /// down when the box closes and the next release anywhere would fire it.
+    pub fn release_buttons(&mut self) {
+        self.rename_down = false;
+        self.delete_down = false;
+        self.rename_over = false;
+        self.delete_over = false;
+        self.box_dialog.release_buttons();
+    }
+
     /// Hover: track the plate and the list line under the pointer.
     /// // ref: `WidgetManager::MouseMove` -> `ButtonWidget`'s `mIsOver` and
     /// `ListWidget::MouseMove` (447-474), which is what lights a plate's label
@@ -797,15 +811,7 @@ impl NewUserDialog {
     /// // ref: `WidgetManager::SetFocus` -- the focused widget is swapped, so the
     /// original button never sees its `MouseUp`
     pub fn release_buttons(&mut self) {
-        for button in [
-            self.box_dialog.yes_button.as_mut(),
-            self.box_dialog.no_button.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            button.is_down = false;
-        }
+        self.box_dialog.release_buttons();
     }
 
     /// Resolve the header / body / button labels through a `[KEY]` lookup.
@@ -1133,6 +1139,20 @@ mod tests {
             "a release elsewhere cancels the click"
         );
         assert!(!dialog.rename_down);
+    }
+
+    #[test]
+    fn a_confirm_box_releases_the_held_plate() {
+        // ref: WidgetManager::SetFocus -- the picker under the confirm never
+        // sees the MouseUp, so its press has to be cleared by hand
+        let mut dialog = UserDialog::new(Some("Dave"), &names());
+        dialog.layout(&RoughFonts, (400, 300));
+        let delete = dialog.delete_rect;
+        dialog.mouse_down(delete.x + 5, delete.y + 5, 1);
+        assert!(dialog.delete_down);
+        dialog.release_buttons();
+        assert!(!dialog.delete_down);
+        assert!(!dialog.delete_over, "and the hover label goes back");
     }
 
     #[test]

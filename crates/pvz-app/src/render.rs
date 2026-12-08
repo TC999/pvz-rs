@@ -530,15 +530,26 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         // ref: AwardScreen::Draw (290-423)
         Scene::Award => draw_award_over(session, store, &mut list, canvas),
     }
-    // the modal message box paints over everything the scene drew
-    if let Some(modal) = session.dialog.as_ref() {
-        draw_modal_dialog(store, &mut list, canvas, &modal.dialog);
-    }
+    // The dialog stack paints bottom-up, in the order the boxes were added.
+    //
+    // // ref: `LawnApp::DoUserDialog` (726-734) adds DIALOG_USERDIALOG, then
+    // `DoCreateUserDialog`/`DoRenameUserDialog` (760-767 / 925-933) add the name
+    // box *on top* of it, and a warning or the delete confirm
+    // (`DoConfirmDeleteUserDialog` 869-880) goes on top of both. The C++ widget
+    // list is back-to-front, so the last one added is the last one drawn.
+    //
+    // The port used to paint `dialog` first, which put every confirm and
+    // warning box *under* the picker and the name box: the "Are You Sure?"
+    // confirm for Delete, and the "Enter Your Name" warning, were both
+    // completely hidden behind the window that raised them.
     if let Some(dialog) = session.user_dialog.as_ref() {
         draw_user_dialog(store, &mut list, canvas, dialog);
     }
     if let Some(dialog) = session.new_user_dialog.as_ref() {
         draw_new_user_dialog(store, &mut list, canvas, dialog);
+    }
+    if let Some(modal) = session.dialog.as_ref() {
+        draw_modal_dialog(store, &mut list, canvas, &modal.dialog);
     }
     list
 }
@@ -574,6 +585,29 @@ fn draw_challenge_over(
     let lookup = |key: &str| store.strings().translate(key);
     let strings = pvz_ui::challenge_screen::ChallengeStrings { lookup: &lookup };
     pvz_ui::challenge_screen::draw_screen(&mut rc, screen, &facts, &strings);
+}
+
+/// The dialog stack in paint order (back to front).
+///
+/// // ref: the C++ widget list -- `AddWidget` appends, and `Draw` walks it
+/// back-to-front, so the last box added is the last one painted. The port keeps
+/// the boxes in separate `Option`s instead of one list, so this spells out the
+/// order the C++ gets for free.
+///
+/// Used by the tests to pin the stacking: a confirm or warning box has to land
+/// *above* the window that raised it.
+pub fn dialog_paint_order(session: &AppSession) -> Vec<&'static str> {
+    let mut order = Vec::new();
+    if session.user_dialog.is_some() {
+        order.push("user");
+    }
+    if session.new_user_dialog.is_some() {
+        order.push("new_user");
+    }
+    if session.dialog.is_some() {
+        order.push("dialog");
+    }
+    order
 }
 
 /// The dialog metrics backed by the decoded bitmap fonts.

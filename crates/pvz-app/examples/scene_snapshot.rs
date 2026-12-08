@@ -314,6 +314,22 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             session.scene = Scene::Selector;
             session.open_create_user_dialog();
         }
+        // the delete confirm over the picker: the box has to be visible, not
+        // buried under "WHO ARE YOU?"
+        "delete_confirm" => {
+            session.scene = Scene::Selector;
+            session.profiles = vec!["Dave".to_string(), "Penny".to_string()];
+            session.player = Some(pvz_core::save::player::PlayerInfo::new());
+            session.player.as_mut().unwrap().name = "Dave".to_string();
+            session.open_user_dialog();
+            session.open_delete_user_confirm("Dave");
+        }
+        // the name warning over the create box: same stacking rule
+        "name_error" => {
+            session.scene = Scene::Selector;
+            session.open_create_user_dialog();
+            session.open_name_error(false);
+        }
         other => {
             eprintln!("unknown scene {other:?}; using title");
             apply_scene(session, "title");

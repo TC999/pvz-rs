@@ -682,6 +682,21 @@ impl LawnDialog {
         }
     }
 
+    /// Drop every held button and hover flag without answering.
+    ///
+    /// // ref: `WidgetManager::SetFocus` -- a box that takes the focus leaves
+    /// the one underneath without its `MouseUp`, so the press has to be cleared
+    /// by hand or the button stays visually held.
+    pub fn release_buttons(&mut self) {
+        for button in [self.yes_button.as_mut(), self.no_button.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            button.is_down = false;
+            button.is_over = false;
+        }
+    }
+
     /// The box's own hit test. // ref: `Widget::Contains`
     pub fn contains(&self, x: i32, y: i32) -> bool {
         rect_contains(self.bounds, x, y)
