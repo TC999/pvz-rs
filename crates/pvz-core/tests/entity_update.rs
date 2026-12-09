@@ -60,6 +60,7 @@ fn zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
         zombie_age: 0,
         anim_ticks_per_frame: 12,
         dropped_loot: false,
+        zombie_fade: -1,
     }
 }
 
@@ -188,5 +189,46 @@ fn a_dead_zombie_is_not_updated() {
         board.zombies.get_at(0).expect("the zombie is there").pos_x,
         700.0,
         "a dead zombie stays where it fell"
+    );
+}
+
+#[test]
+fn a_dying_zombie_fades_out_and_is_reaped() {
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    // put a peashooter right next to a weak zombie so the pea kills it quickly
+    let mut z = zombie(300.0, 0);
+    z.body_health = 20; // one pea (20 dmg) kills it
+    z.body_max_health = 20;
+    let _ = board.zombies.alloc(z);
+    let _ = board.plants.alloc(peashooter(0, 0));
+
+    // run until the zombie dies
+    let mut died = false;
+    for _ in 0..500 {
+        board.update(true);
+        if board
+            .zombies
+            .get_at(0)
+            .map(|z| z.zombie_phase == ZombiePhase::PhaseZombieDying)
+            .unwrap_or(false)
+        {
+            died = true;
+            break;
+        }
+    }
+    assert!(died, "the pea kills the zombie");
+
+    // the core counts the fade down from the seeded value; the view seeds it,
+    // so seed it directly here to prove the reap.
+    if let Some(z) = board.zombies.get_at_mut(0) {
+        z.zombie_fade = 3;
+    }
+    // reaping happens inside update_death_fade, reached through zombie.update
+    board.update(true);
+    board.update(true);
+    board.update(true);
+    assert!(
+        board.zombies.get_at(0).map(|z| z.dead).unwrap_or(false),
+        "the fading zombie is reaped when the fade reaches zero"
     );
 }

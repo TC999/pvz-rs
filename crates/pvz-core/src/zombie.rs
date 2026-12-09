@@ -142,6 +142,10 @@ pub struct Zombie {
     pub dropped_loot: bool,
     /// ref: mAnimTicksPerFrame (12 for a slow zombie, 15 for a fast one)
     pub anim_ticks_per_frame: i32,
+    /// ref: mZombieFade (Zombie.cpp:4380-4386, 9280-9283) -- the death fade
+    /// counter. -1 means no fade; when > 0 the body fades out over that many
+    /// ticks and the zombie is reaped when it reaches 0.
+    pub zombie_fade: i32,
 }
 
 impl Zombie {
@@ -589,6 +593,7 @@ mod tests {
             zombie_age: 0,
             anim_ticks_per_frame: 12,
             dropped_loot: false,
+            zombie_fade: -1,
         }
     }
 

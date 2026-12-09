@@ -399,3 +399,26 @@ fn a_peashooter_head_layer_draws_extra_art() {
         "the head layer contributes art the body lacks"
     );
 }
+
+#[test]
+fn projectile_sprites_resolve_against_the_pak() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    // ref: Projectile::Draw -- the straight-flying projectiles are static
+    // sprites, not reanimations. Each id must resolve so the renderer can
+    // paint the pea the peashooter fires.
+    for id in [
+        "IMAGE_PROJECTILEPEA",
+        "IMAGE_PROJECTILESNOWPEA",
+        "IMAGE_PROJECTILE_STAR",
+        "IMAGE_PROJECTILECACTUS",
+        "IMAGE_PUFFSHROOM_PUFF1",
+        "IMAGE_REANIM_CABBAGEPULT_CABBAGE",
+        "IMAGE_REANIM_MELONPULT_MELON",
+        "IMAGE_REANIM_WINTERMELON_PROJECTILE",
+    ] {
+        assert!(store.ensure_resolved(id).is_some(), "{id} did not resolve");
+    }
+}

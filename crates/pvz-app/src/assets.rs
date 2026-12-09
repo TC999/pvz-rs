@@ -647,7 +647,7 @@ impl AssetStore {
     ///
     /// The paths are de-duplicated here, so a path shared by many entities
     /// advances once per tick, not once per entity.
-    pub fn advance_entity_reanims(&mut self, board: &pvz_core::board::Board) {
+    pub fn advance_entity_reanims(&mut self, board: &mut pvz_core::board::Board) {
         use pvz_core::reanim_defs as rd;
         use std::collections::HashSet;
 
@@ -680,6 +680,12 @@ impl AssetStore {
                 continue;
             };
             if zombie.dead {
+                continue;
+            }
+            // ref: PlayDeathAnim (Zombie.cpp:8963) -- a dying zombie plays
+            // anim_death on its own per-entity instance, not the path-wide
+            // walk/idle reanimation, so it is skipped here.
+            if zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseZombieDying {
                 continue;
             }
             let reanim_type = rd::zombie_reanim(zombie.zombie_type);
@@ -735,6 +741,52 @@ impl AssetStore {
                 continue;
             }
             self.advance_reanim(path, "anim_idle", 12.0);
+        }
+
+        // ref: UpdateDeath (Zombie.cpp:9280-9283) -- when the death animation
+        // completes one loop the body fades out over 100 ticks. The reanimation
+        // lives in the per-entity instance; the fade counter and the reap live
+        // in the core zombie update.
+        self.drive_zombie_death_fades(board);
+    }
+
+    /// ref: UpdateDeath (Zombie.cpp:9280-9283) -- a dying zombie's body fades
+    /// out once its death animation completes one loop. The per-entity reanimation
+    /// instance (tag `zombie:{index}`, created by the draw path) holds the
+    /// animation; this seeds `zombie_fade` on the board zombie when the animation
+    /// has looped, and the core zombie update counts it down and reaps the body.
+    fn drive_zombie_death_fades(&mut self, board: &mut pvz_core::board::Board) {
+        use pvz_core::enums::ZombiePhase;
+        use pvz_core::reanim_defs as rd;
+
+        for index in 0..board.zombies.max_used_count() {
+            let Some(zombie) = board.zombies.get_at(index) else {
+                continue;
+            };
+            if zombie.dead || zombie.zombie_phase != ZombiePhase::PhaseZombieDying {
+                continue;
+            }
+            // once the fade has started the core counts it down; do not re-seed
+            if zombie.zombie_fade >= 0 {
+                continue;
+            }
+            let reanim_type = rd::zombie_reanim(zombie.zombie_type);
+            let Some(path) = rd::reanim_file(reanim_type) else {
+                continue;
+            };
+            let key = format!("{}#zombie:{}", path, index);
+            let looped = self
+                .reanim_instances
+                .get(&key)
+                .map(|inst| inst.loop_count >= 1)
+                .unwrap_or(false);
+            if looped {
+                // ref: 9282 -- a normal zombie fades over 100 ticks (10 in pool)
+                let fade = if zombie.in_pool { 10 } else { 100 };
+                if let Some(slot) = board.zombies.get_at_mut(index) {
+                    slot.zombie_fade = fade;
+                }
+            }
         }
     }
 

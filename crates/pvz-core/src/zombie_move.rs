@@ -247,6 +247,13 @@ impl Zombie {
             // ref: 4333-4337 -- the dying zombie still slides to a stop
             ZombiePhase::PhaseZombieDying => {
                 self.update_zombie_walking();
+                // ref: Zombie.cpp:4380-4386 -- once the death animation has
+                // run, the fade counter ticks down and the zombie is reaped
+                // when it reaches zero. The *start* of the fade (setting
+                // `zombie_fade` to 100) is view-driven: the app seeds it when
+                // the `anim_death` reanimation completes a loop. The countdown
+                // and the reap live here, so the logic stays deterministic.
+                self.update_death_fade();
             }
             _ => {
                 // ref: 4338-4369 -- the live zombie
@@ -286,6 +293,20 @@ impl Zombie {
             // chimney, pole vaulter, bungee, pogo). Not ported yet, so the
             // walking/position update below is what moves.
             self.update_zombie_position(board.pos_y_based_on_row(self.pos_x, self.row));
+        }
+    }
+
+    /// ref: Zombie.cpp:4380-4386 -- the death fade countdown. The app seeds
+    /// `zombie_fade` when the dying zombie's death animation completes one
+    /// loop; here it counts down to zero and reaps the zombie.
+    pub fn update_death_fade(&mut self) {
+        if self.zombie_fade > 0 {
+            self.zombie_fade -= 1;
+            if self.zombie_fade == 0 {
+                // ref: DieNoLoot (7419-7442) -- the body is gone; mark the
+                // zombie dead so the board skips it and the draw reaps it.
+                self.dead = true;
+            }
         }
     }
 }
@@ -350,6 +371,7 @@ mod tests {
             zombie_age: 0,
             anim_ticks_per_frame: 12,
             dropped_loot: false,
+            zombie_fade: -1,
         }
     }
 
@@ -478,5 +500,21 @@ mod tests {
         let alive = z.update_zombie_position(80.0);
         assert_eq!(alive, Some(true));
         assert!((z.pos_y - 500.0).abs() < 1e-4, "bungee ignores settle");
+    }
+    #[test]
+    fn death_fade_counts_down_and_reaps() {
+        let mut z = walker();
+        z.zombie_phase = ZombiePhase::PhaseZombieDying;
+        // not fading yet: update keeps it alive
+        z.update_death_fade();
+        assert!(!z.dead);
+        // seed the fade (the view does this when the death anim loops)
+        z.zombie_fade = 3;
+        z.update_death_fade();
+        assert!(!z.dead && z.zombie_fade == 2);
+        z.update_death_fade();
+        assert!(!z.dead && z.zombie_fade == 1);
+        z.update_death_fade();
+        assert!(z.dead && z.zombie_fade == 0, "reaped at zero");
     }
 }

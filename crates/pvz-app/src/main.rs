@@ -299,7 +299,7 @@ impl App {
         // Plant.cpp:2870) -- the board entities' reanimations advance with the
         // logic tick. Without this the zombies stand still even though their
         // positions move.
-        if let Some(board) = self.scene.board.as_ref() {
+        if let Some(board) = self.scene.board.as_mut() {
             self.assets.advance_entity_reanims(board);
         }
         // ref: LawnApp::UpdateReanimations (LawnApp.cpp:2630-2665) -- the

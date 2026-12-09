@@ -97,6 +97,8 @@ pub fn update_zombie_tail_from(zombie: &Zombie, object: &GameObject, tail: &mut 
     tail.zombie_age = zombie.zombie_age;
     tail.anim_ticks_per_frame = zombie.anim_ticks_per_frame;
     tail.dropped_loot = zombie.dropped_loot;
+    // ref: mZombieFade (Zombie.cpp:4380-4386) -- the death fade counter
+    tail.zombie_fade = zombie.zombie_fade;
 }
 
 /// Build a logic `Zombie` from a tail record.
@@ -149,6 +151,8 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         anim_ticks_per_frame: tail.anim_ticks_per_frame,
         // ref: SaveGame.cpp:796 -- the tail carries mDroppedLoot
         dropped_loot: tail.dropped_loot,
+        // ref: mZombieFade (Zombie.cpp:4380-4386) -- the death fade counter
+        zombie_fade: tail.zombie_fade,
     }
 }
 

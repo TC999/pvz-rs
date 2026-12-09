@@ -51,6 +51,9 @@ fn main() {
         }
     }
 
+    // board_pea_death is a static fixture: the scene injects a dying mid-fade
+    // zombie and a pea in flight directly, so no gameplay ticks are needed.
+
     let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
     let list = pvz_app::render::build_frame(&mut session, &mut store, canvas);
 
@@ -193,6 +196,84 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                     pvz_core::enums::SeedType::SeedPeashooter,
                     pvz_core::enums::SeedType::SeedNone,
                 );
+            }
+        }
+        // a live level-1 board with a peashooter and a zombie, so the snapshot
+        // can show the pea the shooter fires and a dying zombie's death anim.
+        "board_pea_death" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 1;
+                // a peashooter on row 0 and a weak zombie just ahead of it
+                pvz_core::gameplay::add_plant(
+                    board,
+                    0,
+                    1,
+                    pvz_core::enums::SeedType::SeedPeashooter,
+                    pvz_core::enums::SeedType::SeedNone,
+                );
+                let z = pvz_core::zombie::Zombie {
+                    zombie_type: pvz_core::enums::ZombieType::ZombieNormal,
+                    zombie_phase: pvz_core::enums::ZombiePhase::PhaseZombieDying,
+                    zombie_height: pvz_core::enums::ZombieHeight::HeightZombieNormal,
+                    pos_x: 300.0,
+                    pos_y: 80.0,
+                    vel_x: 0.0,
+                    vel_z: 0.0,
+                    row: 0,
+                    altitude: 0.0,
+                    dead: false,
+                    has_head: true,
+                    has_arm: true,
+                    has_object: false,
+                    in_pool: false,
+                    on_high_ground: false,
+                    is_eating: false,
+                    mind_controlled: false,
+                    body_health: 20,
+                    body_max_health: 20,
+                    helm_type: pvz_core::enums::HelmType::HelmtypeNone,
+                    helm_health: 0,
+                    helm_max_health: 0,
+                    shield_type: pvz_core::enums::ShieldType::ShieldtypeNone,
+                    shield_health: 0,
+                    shield_max_health: 0,
+                    flying_health: 0,
+                    flying_max_health: 0,
+                    just_got_shot_counter: 0,
+                    shield_just_got_shot_counter: 0,
+                    shield_recoil_counter: 0,
+                    chilled_counter: 0,
+                    buttered_counter: 0,
+                    ice_trap_counter: 0,
+                    blowing_away: false,
+                    target_col: -1,
+                    width: 40,
+                    height: 40,
+                    render_order: 0,
+                    zombie_rect: pvz_core::rect::Rect::new(36, 0, 42, 115),
+                    zombie_attack_rect: pvz_core::rect::Rect::new(50, 0, 20, 115),
+                    from_wave: 1,
+                    zombie_age: 0,
+                    anim_ticks_per_frame: 12,
+                    dropped_loot: false,
+                    // mid-fade so the alpha dims the corpse a little
+                    zombie_fade: 5,
+                };
+                let _ = board.zombies.alloc(z);
+                // a pea in flight, so the snapshot shows the static sprite draw
+                let mut pea = pvz_core::projectile::Projectile::new(
+                    pvz_core::enums::ProjectileType::ProjectilePea,
+                    pvz_core::enums::ProjectileMotion::MotionStraight,
+                    0,
+                    200.0,
+                    80.0,
+                );
+                pea.damage_range_flags = 1;
+                let _ = board.projectiles.alloc(pea);
             }
         }
         "store" => {

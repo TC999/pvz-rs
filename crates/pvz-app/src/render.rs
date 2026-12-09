@@ -1709,6 +1709,28 @@ fn setup_door_arms(reanim: &mut pvz_reanim::Reanimation, show_door: bool) {
 /// `Board::DrawGameObjects`); this function resolves each item to a reanimation
 /// path + position and appends the quads. Entities draw in board space, so the
 /// board offset is subtracted here exactly as the backdrop does it.
+/// ref: Projectile::Draw (Projectile.cpp:975-1071) -- most projectiles are
+/// drawn as a **static sprite cel**, not a reanimation; only the cobbig
+/// (and the fireball, which is a particle) has no static image. `placement_for`
+/// resolves the cobbig to a reanimation; everything else that returns a static
+/// id is painted directly here.
+fn projectile_static_image(t: pvz_core::enums::ProjectileType) -> Option<&'static str> {
+    use pvz_core::enums::ProjectileType::*;
+    match t {
+        ProjectilePea | ProjectileZombiePea => Some("IMAGE_PROJECTILEPEA"),
+        ProjectileSnowpea => Some("IMAGE_PROJECTILESNOWPEA"),
+        ProjectileSpike => Some("IMAGE_PROJECTILECACTUS"),
+        ProjectileStar => Some("IMAGE_PROJECTILE_STAR"),
+        ProjectilePuff => Some("IMAGE_PUFFSHROOM_PUFF1"),
+        ProjectileBasketball => Some("IMAGE_REANIM_ZOMBIE_CATAPULT_BASKETBALL"),
+        ProjectileCabbage => Some("IMAGE_REANIM_CABBAGEPULT_CABBAGE"),
+        ProjectileKernel => Some("IMAGE_REANIM_CORNPULT_KERNAL"),
+        ProjectileButter => Some("IMAGE_REANIM_CORNPULT_BUTTER"),
+        ProjectileMelon => Some("IMAGE_REANIM_MELONPULT_MELON"),
+        ProjectileWintermelon => Some("IMAGE_REANIM_WINTERMELON_PROJECTILE"),
+        ProjectileFireball | ProjectileCobbig => None,
+    }
+}
 fn draw_board_entities(
     session: &AppSession,
     store: &mut AssetStore,
@@ -1743,6 +1765,31 @@ fn draw_board_entities(
         else {
             continue;
         };
+        // ref: Projectile::Draw -- a projectile that is a static sprite (a pea
+        // is IMAGE_PROJECTILEPEA, not a reanimation) is painted directly. The
+        // cobbig has a reanimation, so it falls through to the path below.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Projectile && place.reanim.is_none() {
+            if let Some(projectile) = board.projectiles.get_at(item.index) {
+                if let Some(img) = projectile_static_image(projectile.projectile_type) {
+                    if let Some(sprite) = store.sprite_of(img) {
+                        // ref: DrawImageMirror draws the cel at the translated
+                        // board position; the pea cel is small and centred in
+                        // its sheet, so the top-left lands on the projectile.
+                        pvz_render::push_image_cel(
+                            list,
+                            sprite,
+                            &canvas,
+                            place.x + board.offset_x as f32,
+                            place.y,
+                            0,
+                            [1.0, 1.0, 1.0],
+                            1.0,
+                        );
+                    }
+                }
+            }
+            continue;
+        }
         let Some(path) = place.reanim else {
             continue;
         };
@@ -1767,9 +1814,20 @@ fn draw_board_entities(
             pvz_ui::entity_draw::RenderItemKind::Zombie => format!("zombie:{}", item.index),
             _ => format!("body:{}", item.index),
         };
-        let draw = |store: &mut AssetStore, tag: &str, anim: &str| {
-            let reanim =
-                store.reanim_instance(path, tag, anim, pvz_reanim::ReanimLoopType::Loop, 12.0)?;
+        let draw = |store: &mut AssetStore,
+                    tag: &str,
+                    anim: &str,
+                    loop_type: pvz_reanim::ReanimLoopType,
+                    rate: f32| {
+            let reanim = store.reanim_instance(path, tag, anim, loop_type, rate)?;
+            // `reanim_instance` only starts `anim` on the *first* creation; a
+            // shared per-entity instance that already plays another animation
+            // (a dying zombie switching from idle to death) has to be switched
+            // here. Re-playing the already-running animation would reset its
+            // progress every frame, so the current layer is checked first.
+            if reanim.current_layer() != Some(anim) {
+                reanim.play_reanim(anim, loop_type, 0, rate);
+            }
             if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie)
                 && anim == "anim_idle"
             {
@@ -1781,9 +1839,40 @@ fn draw_board_entities(
             // ref: the C++ sets the position through the overlay matrix
             reanim.overlay_matrix =
                 pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
+            // ref: DrawZombieBody (Zombie.cpp:5132-5138) -- a fading zombie
+            // is drawn with a colour alpha of clamp(255 * fade / 10); the port
+            // multiplies the whole reanimation by that alpha. Only the final
+            // 10 ticks actually dim the body.
+            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
+                if let Some(z) = board.zombies.get_at(item.index) {
+                    if z.zombie_fade >= 0 {
+                        let alpha = (z.zombie_fade as f32 / 10.0).clamp(0.0, 1.0);
+                        reanim.color_override[3] = alpha;
+                    }
+                }
+            }
             Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
         };
-        let commands = match draw(store, &body_tag, "anim_idle") {
+        // ref: PlayDeathAnim (Zombie.cpp:8963, 9027) -- a dying zombie plays
+        // anim_death once and holds the last frame; the body fades out over
+        // zombie_fade ticks once the animation has looped.
+        let (body_anim, body_loop, body_rate) =
+            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie)
+                && board
+                    .zombies
+                    .get_at(item.index)
+                    .map(|z| z.zombie_phase == pvz_core::enums::ZombiePhase::PhaseZombieDying)
+                    .unwrap_or(false)
+            {
+                (
+                    "anim_death",
+                    pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                    24.0,
+                )
+            } else {
+                ("anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0)
+            };
+        let commands = match draw(store, &body_tag, body_anim, body_loop, body_rate) {
             Some(commands) => commands,
             None => continue,
         };
@@ -1810,7 +1899,13 @@ fn draw_board_entities(
         // its base.
         for layer in place.extra_layers {
             let head_tag = format!("plant:{}:head:{}", item.index, layer);
-            let Some(extra) = draw(store, &head_tag, layer) else {
+            let Some(extra) = draw(
+                store,
+                &head_tag,
+                layer,
+                pvz_reanim::ReanimLoopType::Loop,
+                12.0,
+            ) else {
                 continue;
             };
             let sprite_of = |id: &str| store.sprite_of(id);
@@ -2233,6 +2328,20 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
         // ref: Plant.cpp:165-167 / Zombie.cpp:905
         if store.reanim_get_mut(path).is_none() {
             store.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0);
+        }
+    }
+    // ref: Projectile::Draw -- a projectile drawn as a static sprite (the pea
+    // family) has no reanimation, so its image has to be registered here or the
+    // sprite table never contains it and the draw emits no quad.
+    for index in 0..board.projectiles.max_used_count() {
+        let Some(projectile) = board.projectiles.get_at(index) else {
+            continue;
+        };
+        if projectile.dead {
+            continue;
+        }
+        if let Some(img) = projectile_static_image(projectile.projectile_type) {
+            let _ = store.ensure_resolved(img);
         }
     }
 }
