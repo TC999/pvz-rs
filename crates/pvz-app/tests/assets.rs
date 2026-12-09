@@ -422,3 +422,36 @@ fn projectile_sprites_resolve_against_the_pak() {
         assert!(store.ensure_resolved(id).is_some(), "{id} did not resolve");
     }
 }
+
+/// ref: GameSelector.cpp:1162-1168 -- a pressed mode door spawns the zombie
+/// hand as its own reanimation instance, once.
+#[test]
+fn spawn_zombie_hand_creates_a_single_play_once_and_hold_instance() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    store.spawn_zombie_hand();
+
+    let key = "reanim/Zombie_hand.reanim#zombie_hand";
+    let hand = store
+        .reanim_instance_by_key(key)
+        .expect("the zombie hand instance exists");
+    assert_eq!(
+        hand.loop_type,
+        pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+        "the hand rises once and holds"
+    );
+    // the rock track draws outside the clip rect // ref: 1166-1168
+    let rock_ignores_clip = hand.definition.tracks.iter().enumerate().any(|(i, t)| {
+        t.name.len() >= 4
+            && t.name[..4].eq_ignore_ascii_case("rock")
+            && hand.track_instances[i].ignore_clip_rect
+    });
+    assert!(rock_ignores_clip, "the rock track ignores the clip rect");
+
+    // spawning twice does not duplicate the instance
+    store.spawn_zombie_hand();
+    let keys = store.reanim_instance_keys("reanim/Zombie_hand.reanim");
+    assert_eq!(keys.len(), 1, "exactly one zombie-hand instance");
+}

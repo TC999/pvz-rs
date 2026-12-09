@@ -132,7 +132,11 @@ mod tests {
     fn a_bottom_hint_draws_the_strip_at_527() {
         // ref: 408-416 -- HINT_FAST sits at y=527 with a 55 px strip
         let mut rec = Recorder::default();
-        draw_message(&mut rec, "Can't plant there", MessageStyle::MessageStyleHintFast);
+        draw_message(
+            &mut rec,
+            "Can't plant there",
+            MessageStyle::MessageStyleHintFast,
+        );
         assert!(rec
             .rects
             .iter()
@@ -151,9 +155,6 @@ mod tests {
     fn a_big_middle_message_sits_at_300() {
         let mut rec = Recorder::default();
         draw_message(&mut rec, "A HUGE WAVE", MessageStyle::MessageStyleBigMiddle);
-        assert!(rec
-            .rects
-            .iter()
-            .any(|(_x, y, _w, _h)| *y == 300 && *y != 0));
+        assert!(rec.rects.iter().any(|(_x, y, _w, _h)| *y == 300 && *y != 0));
     }
 }

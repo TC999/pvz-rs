@@ -1017,7 +1017,18 @@ pub fn button_art(
 /// the same colour is pushed onto its reanimation track.
 pub const LOCKED_TINT: [f32; 3] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0];
 
-/// ref: 298 -- `AssignRenderGroupToTrack("SelectorScreen_BG", 1)`. Group 1 is
+/// ref: GameSelector.cpp:794 -- the starting-game countdown flickers the
+/// adventure door between a dark grey and white every 10 ticks.
+/// // ref: SetBkgColor(mStartingGameCounter % 20 < 10 ? Color(80,80,80) : White)
+pub fn starting_game_flicker_tint(counter: i32) -> [f32; 3] {
+    if counter % 20 < 10 {
+        [80.0 / 255.0, 80.0 / 255.0, 80.0 / 255.0]
+    } else {
+        [1.0, 1.0, 1.0]
+    }
+}
+
+/// ref: 298 -- AssignRenderGroupToTrack("SelectorScreen_BG", 1). Group 1 is
 /// painted before the cloud instances, so the clouds stay behind the gravestone
 /// and the signs (which live in the normal group).
 pub const SELECTOR_BG_GROUP: i32 = 1;
@@ -1347,5 +1358,20 @@ mod mode_door_tests {
             hit_test_door(&tracks, &signs, right, 327 + 40, 428 + 40),
             Some(SelectorButton::Almanac)
         );
+    }
+
+    /// ref: GameSelector.cpp:794 -- the starting-game countdown flickers the
+    /// adventure door between grey and white every 10 ticks.
+    #[test]
+    fn the_starting_game_flicker_tint_alternates_grey_and_white() {
+        let grey = [80.0 / 255.0, 80.0 / 255.0, 80.0 / 255.0];
+        let white = [1.0, 1.0, 1.0];
+        // counter % 20 < 10 is grey, else white
+        assert_eq!(starting_game_flicker_tint(0), grey);
+        assert_eq!(starting_game_flicker_tint(9), grey);
+        assert_eq!(starting_game_flicker_tint(10), white);
+        assert_eq!(starting_game_flicker_tint(19), white);
+        assert_eq!(starting_game_flicker_tint(20), grey);
+        assert_eq!(starting_game_flicker_tint(450), white);
     }
 }

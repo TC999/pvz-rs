@@ -928,6 +928,26 @@ fn draw_selector(
         pvz_render::DrawMode::Normal,
     );
 
+    // ref: DrawOverlay 670-674 -- the zombie hand rises from the bottom-left
+    // while the starting-game countdown runs. It lives in screen space at
+    // (-70, 10) and is drawn between the clouds and the leaf/flowers. The hand
+    // instance only exists once a mode door is pressed (spawn_zombie_hand).
+    if session.starting_game {
+        let hand_cmds = store.instance_draw_commands(
+            "reanim/Zombie_hand.reanim",
+            &|tag| tag == "zombie_hand",
+            &|_| pvz_reanim::Matrix3::identity(),
+        );
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &hand_cmds,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
+    }
+
     // the leaves on the tree crown and the three flowers attach to the
     // BG_Right track // ref: DrawOverlay 677-679 + 900-911 + 322-331
     {
@@ -1113,11 +1133,16 @@ fn draw_selector_doors(
         let image = if is_over { highlight } else { normal };
         // ref: SyncButtons 407-442 -- a locked mode door is tinted grey; the
         // same colour rides onto its reanimation track
-        let tint = if door.dimmed {
+        let mut tint = if door.dimmed {
             pvz_ui::selector::LOCKED_TINT
         } else {
             [1.0, 1.0, 1.0]
         };
+        // ref: 794 -- the starting-game countdown flickers the adventure door
+        // between dark grey and white.
+        if session.starting_game && button == SelectorButton::Adventure {
+            tint = pvz_ui::selector::starting_game_flicker_tint(session.starting_game_counter);
+        }
         store.ensure_resolved(image);
         draw_button_at_tinted(store, list, canvas, image, x, y, tint);
     }

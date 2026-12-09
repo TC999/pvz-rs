@@ -474,7 +474,6 @@ fn the_lost_cut_scene_keeps_painting_the_board() {
     );
 }
 
-
 /// A plain walking zombie helper for the fade-residue test.
 
 fn zombie_reanim_file() -> &'static str {

@@ -214,6 +214,13 @@ pub struct AppSession {
     /// The board's advice line (MessageWidget): the current bottom/middle
     /// hint. The board's update drives it; the render layer draws it.
     pub message: pvz_core::message::Message,
+    /// ref: `mStartingGame` -- a mode door was pressed and the selector is
+    /// running its countdown (the zombie hand rises, the adventure button
+    /// flickers) before the board builds.
+    pub starting_game: bool,
+    /// ref: `mStartingGameCounter` -- ticks since the countdown began; the C++
+    /// waits 450 before starting the level.
+    pub starting_game_counter: i32,
 }
 
 /// One screen-space reanimation the intro added.
@@ -347,6 +354,10 @@ impl AppSession {
             almanac_returns_to_options: false,
             cutscene_reanims: Vec::new(),
             message: pvz_core::message::Message::none(),
+            // ref: GameSelector.cpp:285 -- mStartingGame = false
+            starting_game: false,
+            // ref: GameSelector.cpp:286 -- mStartingGameCounter = 0
+            starting_game_counter: 0,
         }
     }
 
@@ -592,7 +603,11 @@ impl AppSession {
         // ref: Board.cpp:5676-5688 -- on the very first playthrough the first
         // two levels open with a tutorial hint at the bottom of the lawn.
         if self.game_mode == GameMode::GamemodeAdventure && !self.has_finished_adventure() {
-            let level = self.board.as_ref().map(|b| b.base.level).unwrap_or(self.level);
+            let level = self
+                .board
+                .as_ref()
+                .map(|b| b.base.level)
+                .unwrap_or(self.level);
             use pvz_core::enums::MessageStyle;
             if level == 1 {
                 self.message.set(
@@ -934,6 +949,26 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::Selector => {
+            // ref: GameSelector.cpp:758-766 -- a mode door was pressed and the
+            // selector runs its starting-game countdown before building the
+            // board: the zombie hand rises, the adventure button flickers, and
+            // after 450 ticks the selector is killed and the level starts.
+            if session.starting_game {
+                session.starting_game_counter += 1;
+                // ref: 794 -- the adventure button flickers between grey and
+                // white while the countdown runs (the render layer reads the
+                // counter to pick the tint).
+                // ref: 795 -- an evil laugh plays part-way through.
+                if session.starting_game_counter == 125 {
+                    events.push(SceneEvent::Sound("SOUND_EVILLAUGH"));
+                }
+                if session.starting_game_counter > 450 {
+                    // ref: 762-793 -- KillGameSelector, then route the level.
+                    session.starting_game = false;
+                    session.starting_game_counter = 0;
+                    route_starting_game(session, events);
+                }
+            }
             // ref: GameSelector.cpp:836-843 -- with no profile the selector
             // parks in SELECTOR_NEW_USER and puts the create box up. The port
             // keeps asking every tick, so a cancel on a first run reopens it
@@ -2147,6 +2182,20 @@ pub fn locked_mode_body(
     }
 }
 
+/// ref: GameSelector::ClickedAdventure (1146-1173) -- a mode door was
+/// pressed: stop the music, disable every door and start the 450-tick
+/// starting-game countdown. The zombie hand itself is spawned by the shell
+/// (the AssetStore owns it); this only arms the countdown the update loop
+/// runs, and the board does not build until route_starting_game fires.
+pub fn start_selector_countdown(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
+    // ref: 1146 -- StopAllMusic, then a lose-music sample
+    session.starting_game = true;
+    events.push(SceneEvent::MusicChange("STOP_MUSIC"));
+    events.push(SceneEvent::Sound("SOUND_LOSEMUSIC"));
+    // ref: 1147-1173 -- every door is disabled (the draw path reads
+    // starting_game to stop answering the hover) and the hand is raised.
+}
+
 /// ref: GameSelector::ClickedAdventure (rewritten) -- the selector's
 /// adventure click with the trial-reset + zen-tutorial gates.
 pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<SceneEvent>) -> bool {
@@ -2178,6 +2227,49 @@ pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<Sce
         return true;
     }
     true
+}
+
+/// ref: GameSelector::Update (761-793) -- the starting-game countdown finished
+/// (450 ticks) and the selector is killed; route which mode the board builds.
+///
+/// The C++ checks the ice demo, the first-time intro, the magic-taco store and
+/// the zen tutorial in order, falling through to a normal adventure. The port
+/// only reaches the adventure and zen-tutorial branches today (ice demo is
+/// hard-coded off and the store intro is M6), but the ordering is kept.
+pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
+    // ref: 763 -- KillGameSelector (the selector is gone; the scene changes)
+    // ref: 764-767 -- IsIceDemo -> GAMEMODE_CHALLENGE_ICE (unreachable in port)
+    // ref: 768-772 -- first-time adventure + level 1 + no save file -> INTRO
+    let first_time = session
+        .player
+        .as_ref()
+        .map(|p| p.finished_adventure == 0)
+        .unwrap_or(true);
+    if first_time && session.level == 1 && session.player.is_none() {
+        session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
+        session.pre_new_game();
+        return;
+    }
+    // ref: 773-780 -- mNeedsMagicTacoReward + level 35 -> store intro then
+    // adventure (the store intro is M6, so fall through to the adventure below)
+    // ref: 781-787 -- the zen tutorial (already gated at click time)
+    if pvz_ui::selector::SelectorState::should_do_zen_tutorial_before_adventure(
+        session.player.as_ref(),
+        &AppFacts {
+            is_ice_demo: false,
+            is_trial_stage_locked: session.trial_locked,
+            has_finished_adventure: !first_time,
+            unlock_selector_cheat: session.cheat_keys,
+        },
+    ) {
+        session.game_mode = pvz_core::enums::GameMode::GamemodeChallengeZenGarden;
+        session.pre_new_game();
+        return;
+    }
+    // ref: 788-793 -- otherwise a normal adventure
+    session.game_mode = pvz_ui::selector::SelectorState::adventure_mode();
+    session.pre_new_game();
+    let _ = events;
 }
 
 // =====================================================================

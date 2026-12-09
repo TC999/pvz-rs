@@ -506,6 +506,49 @@ impl AssetStore {
         self.reanim_instances.get_mut(&key)
     }
 
+    /// Spawn the selector's zombie-hand reanimation.
+    pub fn spawn_zombie_hand(&mut self) {
+        let path = "reanim/Zombie_hand.reanim";
+        const TAG: &str = "zombie_hand";
+        let key = format!("{}#{}", path, TAG);
+        if self.reanim_instances.contains_key(&key) {
+            return;
+        }
+        let def = match self.reanim_defs.get(path) {
+            Some(def) => def.clone(),
+            None => {
+                let bytes = match self.pak.as_ref().and_then(|pak| pak.read(path)) {
+                    Some(bytes) => bytes,
+                    None => return,
+                };
+                let def = match pvz_asset::reanim::load_reanim_from_bytes(&bytes) {
+                    Ok(def) => def,
+                    Err(_) => return,
+                };
+                self.reanim_defs.insert(path.to_string(), def.clone());
+                def
+            }
+        };
+        let mut inst = pvz_reanim::Reanimation::new(def);
+        inst.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+        for (i, track) in inst.definition.tracks.iter().enumerate() {
+            if track.name.len() >= 4 && track.name[..4].eq_ignore_ascii_case("rock") {
+                if let Some(ti) = inst.track_instances.get_mut(i) {
+                    ti.ignore_clip_rect = true;
+                }
+            }
+        }
+        let ids: Vec<String> = inst
+            .definition
+            .tracks
+            .iter()
+            .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+            .collect();
+        for id in ids {
+            let _ = self.ensure_resolved(&id);
+        }
+        self.reanim_instances.insert(key, inst);
+    }
     /// Advance every named instance by one logic tick.
     pub fn update_reanim_instances(&mut self) {
         for inst in self.reanim_instances.values_mut() {

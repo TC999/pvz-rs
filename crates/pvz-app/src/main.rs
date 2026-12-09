@@ -1682,21 +1682,35 @@ impl ApplicationHandler for App {
                         tracing::debug!(mx, my, ?door, "selector click");
                         if let Some(door) = door {
                             self.scene.selector_down = Some(door);
-                            let mut events = Vec::new();
-                            if door == pvz_ui::selector::SelectorButton::Adventure
-                                || pvz_app::scene::selector_button_clicked(
+                            if door == pvz_ui::selector::SelectorButton::Adventure {
+                                // ref: GameSelector::ClickedAdventure (1146-1173) --
+                                // the adventure door runs its gates, then starts
+                                // the 450-tick countdown: stop the music, disable
+                                // every door, raise the zombie hand. The board
+                                // does not build until that countdown ends (the
+                                // update loop routes it via route_starting_game).
+                                let mut events = Vec::new();
+                                if pvz_app::scene::selector_adventure_clicked(
+                                    &mut self.scene,
+                                    &mut events,
+                                ) && self.scene.scene == pvz_app::scene::Scene::Selector
+                                {
+                                    pvz_app::scene::start_selector_countdown(
+                                        &mut self.scene,
+                                        &mut events,
+                                    );
+                                    self.assets.spawn_zombie_hand();
+                                    // ref: 1164 -- the dirt rises with the hand
+                                    events
+                                        .push(pvz_app::scene::SceneEvent::Sound("SOUND_DIRT_RISE"));
+                                }
+                            } else {
+                                let mut events: Vec<pvz_app::scene::SceneEvent> = Vec::new();
+                                let _ = pvz_app::scene::selector_button_clicked(
                                     &mut self.scene,
                                     door,
                                     &mut events,
-                                )
-                            {
-                                if door == pvz_ui::selector::SelectorButton::Adventure {
-                                    pvz_app::scene::apply_exit(
-                                        &mut self.scene,
-                                        pvz_app::scene::SceneExit::AdventureSelected,
-                                        &mut Vec::new(),
-                                    );
-                                }
+                                );
                             }
                         }
                     }

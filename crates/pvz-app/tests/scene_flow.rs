@@ -83,8 +83,7 @@ fn the_first_level_opens_with_a_tutorial_hint() {
         "level 1 first-time opens with a tutorial hint"
     );
     assert_eq!(
-        s.message.label,
-        "[ADVICE_CLICK_SEED_PACKET]",
+        s.message.label, "[ADVICE_CLICK_SEED_PACKET]",
         "the first hint names the seed packet"
     );
 }
@@ -432,4 +431,79 @@ fn deleting_a_zombatar_head_keeps_the_cursor_valid() {
     };
     assert_eq!(heads.head_count(), 1);
     assert_eq!(s.zombatar.as_ref().unwrap().current_index, 0);
+}
+
+// =====================================================================
+// The starting-game countdown (GameSelector.cpp:758-793)
+// =====================================================================
+
+use pvz_app::scene::start_selector_countdown;
+
+/// ref: GameSelector.cpp:1162-1168 -- a mode door spawns the zombie hand and
+/// the countdown does not build the board until 450 ticks have passed.
+#[test]
+fn the_starting_countdown_builds_the_board_after_450_ticks() {
+    let mut s = session();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+    assert!(s.starting_game, "the countdown is armed");
+    assert_eq!(s.starting_game_counter, 0);
+
+    // 450 ticks in the board has not built yet
+    for _ in 0..450 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    assert_eq!(s.scene, Scene::Selector, "still the selector");
+    assert!(s.board.is_none(), "the board has not built");
+    assert!(s.starting_game, "the countdown keeps running");
+
+    // the 451st tick kills the selector and routes the adventure
+    tick(&mut s, 1.0, &mut events);
+    assert!(!s.starting_game, "the countdown is over");
+    assert_eq!(s.scene, Scene::LevelIntro, "the level intro starts");
+    assert!(s.board.is_some(), "the board has built");
+}
+
+/// ref: GameSelector.cpp:795 -- an evil laugh plays part-way through.
+#[test]
+fn the_evil_laugh_plays_at_tick_125() {
+    let mut s = session();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+
+    for _ in 0..125 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    assert!(
+        events.contains(&SceneEvent::Sound("SOUND_EVILLAUGH")),
+        "the evil laugh plays at 125"
+    );
+    // and only once
+    let count = events
+        .iter()
+        .filter(|e| matches!(e, SceneEvent::Sound("SOUND_EVILLAUGH")))
+        .count();
+    assert_eq!(count, 1, "played exactly once");
+}
+
+/// ref: GameSelector.cpp:768-772 -- a first-time level-1 adventure with no
+/// save file routes to the intro cutscene (GAMEMODE_INTRO).
+#[test]
+fn a_fresh_profile_routes_to_the_intro_mode() {
+    let mut s = session(); // player is None, level 1
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+    for _ in 0..451 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    assert_eq!(
+        s.game_mode,
+        pvz_core::enums::GameMode::GamemodeIntro,
+        "a brand-new profile plays the intro"
+    );
+    assert_eq!(s.scene, Scene::LevelIntro);
 }

@@ -234,7 +234,10 @@ mod tests {
             .iter()
             .find(|(img, _, _, _, w)| img == IMAGE_FLAGMETER && *w > 0)
             .expect("the half meter still draws");
-        assert_eq!(half_w.4, (PROGRESS_METER_COUNTER / 2) * 143 / PROGRESS_METER_COUNTER);
+        assert_eq!(
+            half_w.4,
+            (PROGRESS_METER_COUNTER / 2) * 143 / PROGRESS_METER_COUNTER
+        );
 
         // ref: 6498-6499 -- a zero width means no waves yet: no strip at all
         let mut empty = Recorder::default();
