@@ -1632,13 +1632,23 @@ impl AppSession {
         if self.dialog.is_some() {
             return;
         }
+        // ref: LawnApp::DoConfirmBackToMain (593-608) -- the box uses the
+        // LEAVE_GAME keys (not QUIT_*), and the buttons are relabelled
+        // [LEAVE_BUTTON] / [DIALOG_BUTTON_CANCEL]. The port used [QUIT_HEADER]/
+        // [QUIT_BODY], whose body key is absent from the pak -- the box drew a
+        // bare "Quit" header and a `<Missing ...>` placeholder body.
         let mut dialog = pvz_ui::dialog::LawnDialog::new(
             MESSAGE_DIALOG_ID,
-            "[QUIT_HEADER]",
-            "[QUIT_BODY]",
+            "[LEAVE_GAME_HEADER]",
+            "[LEAVE_GAME]",
             "",
             pvz_ui::dialog::ButtonMode::YesNo,
         );
+        // ref: 605-606 -- the yes/no plates get the LEAVE / CANCEL labels
+        dialog.button_labels = Some((
+            "[LEAVE_BUTTON]".to_string(),
+            Some("[DIALOG_BUTTON_CANCEL]".to_string()),
+        ));
         dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
         self.dialog = Some(ModalDialog {
             dialog,

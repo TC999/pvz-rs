@@ -1746,35 +1746,46 @@ fn draw_board_entities(
         let Some(path) = place.reanim else {
             continue;
         };
-        // the borrow of the reanimation ends before the sprite table is read
-        let commands = {
-            let Some(reanim) = store.reanim_get_mut(path) else {
-                continue;
-            };
-            // ref: Zombie::SetupReanimLayers (Zombie.cpp:927-966) -- a zombie
-            // reanimation carries every optional part at once (cone, bucket,
-            // screen door, flag hand, ducky tube, tongue, moustache). The C++
-            // hides them all up front and re-enables only the one its type
-            // uses; the port showed every layer, so a plain zombie walked in
-            // wearing a bucket and carrying a screen door.
-            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
+        // Every entity gets its own reanimation instance (`reanim_instance`),
+        // keyed by its entity id. The C++ spawns a fresh `Reanimation` per
+        // plant and per zombie (AddReanimation in the constructors), so two
+        // peashooters are two independent animations. The port used to share
+        // one reanimation per definition path, which is why the head-layer
+        // switch below corrupted the *next* plant's body: the shared
+        // animation's current layer was left on `anim_head_idle`, so the
+        // following peashooter drew only its head and lost its base.
+        // The C++ splits a plant into a body reanimation (`mBodyReanimID`)
+        // and one reanimation per head (`mHeadReanimID`, Plant.cpp:227-284);
+        // a zombie is a single body. The port mirrors that with one named
+        // instance per entity per animation: `plant:{id}` for the body and
+        // `plant:{id}:head:{layer}` for each head layer. Sharing one
+        // reanimation across every plant of a type left the previous plant's
+        // animation layer stuck on `anim_head_idle`, so the next peashooter
+        // drew only its head and lost its base.
+        let body_tag = match item.kind {
+            pvz_ui::entity_draw::RenderItemKind::Plant => format!("plant:{}", item.index),
+            pvz_ui::entity_draw::RenderItemKind::Zombie => format!("zombie:{}", item.index),
+            _ => format!("body:{}", item.index),
+        };
+        let draw = |store: &mut AssetStore, tag: &str, anim: &str| {
+            let reanim =
+                store.reanim_instance(path, tag, anim, pvz_reanim::ReanimLoopType::Loop, 12.0)?;
+            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie)
+                && anim == "anim_idle"
+            {
+                // ref: Zombie::SetupReanimLayers (Zombie.cpp:927-966)
                 if let Some(zombie) = board.zombies.get_at(item.index) {
                     apply_zombie_layers(reanim, zombie.zombie_type);
                 }
             }
-            // ref: the C++ sets the position through the overlay matrix on the
-            // body reanimation (AddReanimation(x, y, z, type)).
-            //
-            // Board space *is* screen space: the backdrop is the only thing
-            // drawn at `-BOARD_OFFSET`, because the background art carries 220 px
-            // of house to the left of the lawn. Entities use their board
-            // coordinates as-is (column 0 sits at x = LAWN_XMIN = 40), minus the
-            // board's own scroll offset -- `GameObject::BeginDraw`
-            // (GameObject.cpp:49-54) translates the whole widget, so the intro's
-            // pan moves the zombies with the backdrop.
+            // ref: the C++ sets the position through the overlay matrix
             reanim.overlay_matrix =
                 pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
-            reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+            Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
+        };
+        let commands = match draw(store, &body_tag, "anim_idle") {
+            Some(commands) => commands,
+            None => continue,
         };
         let sprite_of = |id: &str| store.sprite_of(id);
         pvz_render::build_reanim_list(
@@ -1791,16 +1802,16 @@ fn draw_board_entities(
         // same reanimation at the same transform, which lands in the same
         // place because the layer's own track matrices already carry the stem
         // offset.
+        // ref: Plant.cpp:219-287 -- the pea family's head (and the split /
+        // three heads) are separate animations layered over the body, each a
+        // reanimation of its own. The port gives each head layer its own
+        // instance (`plant:{id}:head:{layer}`) so it never disturbs the body
+        // instance -- the shared-reanimation bug made the *next* plant lose
+        // its base.
         for layer in place.extra_layers {
-            let extra = {
-                let Some(reanim) =
-                    store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
-                else {
-                    continue;
-                };
-                reanim.overlay_matrix =
-                    pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
-                reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+            let head_tag = format!("plant:{}:head:{}", item.index, layer);
+            let Some(extra) = draw(store, &head_tag, layer) else {
+                continue;
             };
             let sprite_of = |id: &str| store.sprite_of(id);
             pvz_render::build_reanim_list(

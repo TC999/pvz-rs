@@ -142,6 +142,107 @@ fn a_gif_backed_font_atlas_decodes() {
     assert!(store.ensure_font_decoded("FONT_PICO129"));
 }
 
+/// The back-to-main confirmation uses the LEAVE_GAME keys, which the pak
+/// actually carries.
+///
+/// // ref: LawnApp::DoConfirmBackToMain (593-608) -- the box is built with
+/// `GetString("LEAVE_GAME_HEADER")` and `GetString("LEAVE_GAME")`. The port
+/// used [QUIT_HEADER]/[QUIT_BODY], and the body key is absent from the pak, so
+/// the box drew a `<Missing ...>` placeholder.
+#[test]
+fn the_back_to_main_box_keys_resolve() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let store = AssetStore::open(Some(&pak));
+    let t = store.strings();
+
+    let header = t.translate("[LEAVE_GAME_HEADER]");
+    assert!(!header.contains("Missing"), "header resolves, got {header}");
+    let body = t.translate("[LEAVE_GAME]");
+    assert!(!body.contains("Missing"), "body resolves, got {body}");
+    let yes = t.translate("[LEAVE_BUTTON]");
+    assert!(!yes.contains("Missing"), "leave label resolves, got {yes}");
+    // the old key the port used is genuinely absent
+    assert!(t.translate("[QUIT_BODY]").contains("Missing"));
+}
+
+/// Two peashooters get independent reanimation instances, so the head layer
+/// of one never corrupts the other's body.
+///
+/// // ref: Plant.cpp:227-284 -- each plant owns a body reanimation and one per
+/// head (`mBodyReanimID` / `mHeadReanimID`). The port used to share one
+/// reanimation across every plant of a type; the head-layer switch left the
+/// shared current layer on `anim_head_idle`, so the next peashooter drew only
+/// its head and lost its base.
+#[test]
+fn two_peashooters_keep_separate_body_and_head_instances() {
+    use pvz_core::enums::SeedType;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(
+        SeedType::SeedPeashooter,
+    ))
+    .expect("the peashooter reanimation");
+
+    // two plants in adjacent columns, each with a body and a head layer
+    for (idx, col) in [(0usize, 0i32), (1usize, 1i32)] {
+        let body_tag = format!("plant:{idx}");
+        let body = store
+            .reanim_instance(
+                path,
+                &body_tag,
+                "anim_idle",
+                pvz_reanim::ReanimLoopType::Loop,
+                12.0,
+            )
+            .expect("body instance");
+        let body_commands = body.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+        let body_images: Vec<&str> = body_commands
+            .iter()
+            .filter_map(|c| c.image.as_deref())
+            .collect();
+        let _ = col;
+
+        let head_tag = format!("plant:{idx}:head:anim_head_idle");
+        let head = store
+            .reanim_instance(
+                path,
+                &head_tag,
+                "anim_head_idle",
+                pvz_reanim::ReanimLoopType::Loop,
+                12.0,
+            )
+            .expect("head instance");
+        let head_commands = head.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+        let head_images: Vec<&str> = head_commands
+            .iter()
+            .filter_map(|c| c.image.as_deref())
+            .collect();
+
+        // the body draws the stalk/leaves art the head does not
+        assert!(
+            body_images
+                .iter()
+                .any(|i| i.contains("STALK") || i.contains("LEAF")),
+            "plant {idx} body keeps its base: {body_images:?}"
+        );
+        assert!(!head_images.is_empty(), "plant {idx} head draws");
+    }
+
+    // the two bodies are distinct instances, not the same shared one
+    let b0 = store
+        .reanim_instance_by_key(&format!("{path}#plant:0"))
+        .map(|r| r.overlay_matrix);
+    let b1 = store
+        .reanim_instance_by_key(&format!("{path}#plant:1"))
+        .map(|r| r.overlay_matrix);
+    assert!(b0.is_some() && b1.is_some(), "both body instances exist");
+}
+
 // =====================================================================
 // Layer visibility: a plain zombie wears nothing, a peashooter has a head
 // =====================================================================
