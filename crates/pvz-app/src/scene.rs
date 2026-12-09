@@ -211,6 +211,9 @@ pub struct AppSession {
     /// They are one-shot screen-space animations the board does not own, so the
     /// session keeps them the way `LawnApp::AddReanimation` keeps its list.
     pub cutscene_reanims: Vec<CutsceneReanim>,
+    /// The board's advice line (MessageWidget): the current bottom/middle
+    /// hint. The board's update drives it; the render layer draws it.
+    pub message: pvz_core::message::Message,
 }
 
 /// One screen-space reanimation the intro added.
@@ -343,6 +346,7 @@ impl AppSession {
             options_from_board: false,
             almanac_returns_to_options: false,
             cutscene_reanims: Vec::new(),
+            message: pvz_core::message::Message::none(),
         }
     }
 
@@ -585,6 +589,23 @@ impl AppSession {
     pub fn start_playing(&mut self) {
         self.scene = Scene::Playing;
         self.scene_age = 0;
+        // ref: Board.cpp:5676-5688 -- on the very first playthrough the first
+        // two levels open with a tutorial hint at the bottom of the lawn.
+        if self.game_mode == GameMode::GamemodeAdventure && !self.has_finished_adventure() {
+            let level = self.board.as_ref().map(|b| b.base.level).unwrap_or(self.level);
+            use pvz_core::enums::MessageStyle;
+            if level == 1 {
+                self.message.set(
+                    "[ADVICE_CLICK_SEED_PACKET]",
+                    MessageStyle::MessageStyleTutorialLevel1Stay,
+                );
+            } else if level == 2 {
+                self.message.set(
+                    "[ADVICE_PLANT_SUNFLOWER1]",
+                    MessageStyle::MessageStyleTutorialLevel2,
+                );
+            }
+        }
     }
 
     /// Whether the profile has already beaten the adventure.
@@ -1081,12 +1102,37 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 min + (session.scene_age * 37) % span
             };
             session.crazy_dave.update(loop_count, &mut rand);
+            // ref: MessageWidget::Update (238-256) -- the advice line counts
+            // down its remaining time each playing tick.
+            session.message.update();
 
             // ref: Board::Update (Board.cpp:5693-5800) -- the board drives its
             // six entity arrays every tick. This is what makes the zombies
             // walk, the plants fire and the coins fall.
             if let Some(board) = session.board.as_mut() {
                 board.update(true);
+
+                // ref: Coin.cpp:1224 -- a collected award coin queued the
+                // end-of-level fanfare on the board; play it here.
+                if !board.pending_level_end_events.is_empty() {
+                    for event in board.pending_level_end_events.drain(..) {
+                        match event {
+                            pvz_core::level_end::LevelEndEvent::WinMusic => {
+                                events.push(SceneEvent::MusicChange("WIN_MUSIC"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::FinalFanfare => {
+                                events.push(SceneEvent::Sound("FOLEY_FINAL_FANFARE"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::LightFill => {
+                                events.push(SceneEvent::Sound("SOUND_LIGHTFILL"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::MowerScore => {
+                                events.push(SceneEvent::Sound("SOUND_POINTS"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::LevelComplete => {}
+                        }
+                    }
+                }
 
                 // ref: UpdateGame (5651-5691) -- the main counter, then the sun
                 // and the waves. The board's own `update` above only walks the

@@ -18,7 +18,7 @@ pub const IMAGE_FLAGMETER: &str = "IMAGE_FLAGMETER";
 pub const FONT_DWARVENTODCRAFT12: &str = "FONT_DWARVENTODCRAFT12";
 pub const FONT_HOUSEOFTERROR16: &str = "FONT_HOUSEOFTERROR16";
 /// ref: PROGRESS_METER_COUNTER — the wave counter this meter fills to
-pub const PROGRESS_METER_COUNTER: i32 = 2000;
+pub const PROGRESS_METER_COUNTER: i32 = 150;
 /// ref: the meter colour (6542)
 pub const METER_COLOR: u32 = 0xFF_E0_BB_62;
 /// ref: 6677 — the level label colour
@@ -134,7 +134,7 @@ pub fn draw_progress_meter(canvas: &mut dyn Canvas, progress: i32) {
     // ref: 6532 -- the pole cel at (600, 575)
     canvas.draw_image_cel(IMAGE_FLAGMETER, 600, 575, 0);
     // ref: 6535-6538 -- the fill strip animates left-to-right up to 143 px
-    let clip_width = (progress * 143).min(143);
+    let clip_width = (progress * 143 / PROGRESS_METER_COUNTER).min(143);
     if clip_width > 0 {
         canvas.draw_image_rect(
             IMAGE_FLAGMETER,
@@ -212,17 +212,40 @@ mod tests {
     #[test]
     fn the_meter_draws_the_pole_and_the_fill_strip() {
         let mut rec = Recorder::default();
-        draw_progress_meter(&mut rec, 500);
+        // ref: 6535-6538 -- the fill strip maps the width (0..=PROGRESS_METER_
+        // COUNTER) onto the 143-px strip. A full meter draws 143 px.
+        draw_progress_meter(&mut rec, PROGRESS_METER_COUNTER);
         // ref: 6532 -- the pole cel
         assert!(rec
             .images
             .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
-        // ref: 6535-6538 -- the fill strip: 500 * 143 / PROGRESS_METER_COUNTER
-        // (500 waves here maps to 36 px — the draw_image_rect records it)
-        assert!(rec
+        let full = rec
             .rects
             .iter()
-            .any(|(img, _x, _, _, w)| img == IMAGE_FLAGMETER && *w > 0));
+            .find(|(img, _x, _, _, w)| img == IMAGE_FLAGMETER && *w > 0)
+            .expect("the fill strip draws");
+        assert_eq!(full.4, 143, "a full meter fills the whole strip");
+
+        // a half meter draws half the strip: 75 * 143 / 150 = 71
+        let mut half = Recorder::default();
+        draw_progress_meter(&mut half, PROGRESS_METER_COUNTER / 2);
+        let half_w = half
+            .rects
+            .iter()
+            .find(|(img, _, _, _, w)| img == IMAGE_FLAGMETER && *w > 0)
+            .expect("the half meter still draws");
+        assert_eq!(half_w.4, (PROGRESS_METER_COUNTER / 2) * 143 / PROGRESS_METER_COUNTER);
+
+        // ref: 6498-6499 -- a zero width means no waves yet: no strip at all
+        let mut empty = Recorder::default();
+        draw_progress_meter(&mut empty, 0);
+        assert!(
+            !empty
+                .rects
+                .iter()
+                .any(|(img, _, _, _, w)| img == IMAGE_FLAGMETER && *w > 0),
+            "no strip before the first wave"
+        );
     }
 
     #[test]

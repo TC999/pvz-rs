@@ -9,6 +9,7 @@ pub mod almanac;
 pub mod almanac_draw;
 pub mod award;
 pub mod board_hud;
+pub mod message;
 pub mod challenge_screen;
 pub mod crazy_dave;
 pub mod dialog;

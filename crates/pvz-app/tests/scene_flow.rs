@@ -61,6 +61,35 @@ fn the_intro_runs_to_start_playing() {
 }
 
 #[test]
+fn the_first_level_opens_with_a_tutorial_hint() {
+    // ref: Board.cpp:5676-5688 -- level 1 on a first play-through opens with
+    // the "click the seed packet" tutorial hint at the bottom of the lawn.
+    let mut s = session();
+    let mut events = Vec::new();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut events);
+    assert!(selector_adventure_clicked(&mut s, &mut events));
+    apply_exit(&mut s, SceneExit::AdventureSelected, &mut events);
+    let mut ticks = 0;
+    while s.scene != Scene::Playing && ticks < 5000 {
+        tick(&mut s, 1.0, &mut events);
+        ticks += 1;
+        if events.contains(&SceneEvent::StartPlaying) {
+            apply_exit(&mut s, SceneExit::IntroFinished, &mut events);
+        }
+    }
+    assert_eq!(s.scene, Scene::Playing);
+    assert!(
+        s.message.is_being_displayed(),
+        "level 1 first-time opens with a tutorial hint"
+    );
+    assert_eq!(
+        s.message.label,
+        "[ADVICE_CLICK_SEED_PACKET]",
+        "the first hint names the seed packet"
+    );
+}
+
+#[test]
 fn level_13_opens_the_seed_chooser_mid_intro() {
     let mut s = session();
     s.level = 13; // past the level-7 gate: the chooser opens (slot pitch: Dave 2500 ticks)

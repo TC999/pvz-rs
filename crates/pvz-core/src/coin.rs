@@ -90,6 +90,11 @@ pub trait CoinBoard {
     fn add_diamond(&mut self);
     /// ref: RandRangeFloat (wall bounce) — deterministic RNG
     fn rand_range_f32(&mut self, min: f32, max: f32) -> f32;
+    /// ref: Coin::UpdateCollected (Coin.cpp:1158-1224) — a picked-up
+    /// level-award coin starts the end-of-level fade. The board plays the win
+    /// music and sets the fade-out counter; fade_out_level is idempotent, so
+    /// calling it on every collected tick only fires the fanfare once.
+    fn on_level_award_collected(&mut self);
 }
 
 /// ref: Coin::GetCoinValue (Coin.cpp:1302-1305)
@@ -313,6 +318,8 @@ impl Coin {
         }
 
         if self.is_level_award() {
+            // ref: 1158-1224 -- a picked-up award coin starts the level fade.
+            board.on_level_award_collected();
             // zoom/flight animation // ref: lines 659-665
             self.scale = animate_curve_f32(
                 0,
@@ -424,6 +431,7 @@ mod tests {
         sun: i32,
         money: i32,
         diamonds: i32,
+        award_collected: i32,
     }
 
     impl TestBoard {
@@ -433,6 +441,7 @@ mod tests {
                 sun: 0,
                 money: 0,
                 diamonds: 0,
+                award_collected: 0,
             }
         }
     }
@@ -458,6 +467,9 @@ mod tests {
         }
         fn add_diamond(&mut self) {
             self.diamonds += 1;
+        }
+        fn on_level_award_collected(&mut self) {
+            self.award_collected += 1;
         }
         fn rand_range_f32(&mut self, _min: f32, _max: f32) -> f32 {
             0.2
@@ -639,5 +651,19 @@ mod tests {
         }
         assert!(died, "FROM_PRESENT coins auto-collect at age 80");
         // damping applied
+    }
+
+    #[test]
+    fn level_award_collect_fires_the_fade() {
+        // ref: Coin.cpp:1158-1224 -- picking up a level-award coin starts the
+        // end-of-level fade on the very first collected tick.
+        let mut board = TestBoard::new();
+        let mut c = Coin::default();
+        c.initialize(100.0, 100.0, CoinType::CoinFinalSeedPacket, CoinMotion::CoinMotionCoin);
+        c.is_being_collected = true;
+        c.collect_x = 100.0;
+        c.collect_y = 100.0;
+        c.update(&mut board, true);
+        assert_eq!(board.award_collected, 1, "the award coin fires the fade");
     }
 }

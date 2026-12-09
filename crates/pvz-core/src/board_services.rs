@@ -305,6 +305,14 @@ impl CoinBoard for Board {
         let range = (max - min).max(0.0);
         min + self.rand.next_f32(range)
     }
+
+    fn on_level_award_collected(&mut self) {
+        // ref: Coin.cpp:1224 -- a collected award coin starts the fade.
+        // fade_out_level returns the win-music events once (it is idempotent);
+        // they are buffered here for the app layer to play.
+        let events = crate::level_end::fade_out_level(self, self.finished_adventure);
+        self.pending_level_end_events.extend(events);
+    }
 }
 
 // =====================================================================

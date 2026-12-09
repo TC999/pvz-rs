@@ -1143,22 +1143,29 @@ fn draw_board_hud(
     store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_DOWN_RIGHT);
     store.ensure_font_decoded(pvz_ui::board_hud::FONT_MENU_BUTTON);
     store.ensure_font_decoded(pvz_ui::dialog::FONT_BUTTON_HILITE);
+    store.ensure_font_decoded(pvz_ui::message::FONT_CONTINUUMBOLD14);
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
     let game_mode = session.game_mode;
-    let meter_width = session.cutscene.as_ref().map(|_| 500).unwrap_or(0);
-    let has_meter = pvz_ui::board_hud::has_progress_meter(game_mode, meter_width);
+    // ref: HasProgressMeter (6488-6508) -- the decision rides the board's
+    // own progress-meter width. It stays 0 until the first wave starts, so
+    // the meter is hidden before any zombie appears, and fills to 150 as the
+    // waves advance (UpdateProgressMeter, gameplay.rs).
+    let progress = session
+        .board
+        .as_ref()
+        .map(|b| b.base.progress_meter_width)
+        .unwrap_or(0);
+    let has_meter = pvz_ui::board_hud::has_progress_meter(game_mode, progress);
     if has_meter {
-        // the wave counter rides the base's progress meter width; the M3
-        // entity batch owns the real counter, the shell holds at half
-        let progress = session
-            .board
-            .as_ref()
-            .map(|b| b.base.progress_meter_width)
-            .unwrap_or(0);
-        pvz_ui::board_hud::draw_progress_meter(&mut rc, progress / 2);
+        pvz_ui::board_hud::draw_progress_meter(&mut rc, progress);
+    }
+    // ref: MessageWidget::Draw (363-521) -- the advice line at the bottom.
+    if session.message.is_being_displayed() {
+        let text = store.strings().translate(session.message.label);
+        pvz_ui::message::draw_message(&mut rc, &text, session.message.style);
     }
     let level = session.board.as_ref().map(|b| b.base.level).unwrap_or(1);
     pvz_ui::board_hud::draw_level_label(&mut rc, level, has_meter);

@@ -156,6 +156,11 @@ pub struct Board {
     /// so they live here as the runtime scroll offset.
     pub offset_x: i32,
     pub offset_y: i32,
+    /// ref: mBoard->FadeOutLevel's win-music events -- the collected award
+    /// coin calls fade_out_level, which returns the events once. They are
+    /// buffered here (a runtime-only field, never serialized) so the app layer
+    /// can play the fanfare without the board owning the music player.
+    pub pending_level_end_events: Vec<crate::level_end::LevelEndEvent>,
 }
 
 /// ref: `mCursorObject` while a seed packet is in hand.
@@ -211,6 +216,7 @@ impl Board {
             cursor_plant: None,
             offset_x: 0,
             offset_y: 0,
+            pending_level_end_events: Vec::new(),
         }
     }
 
