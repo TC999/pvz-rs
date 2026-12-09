@@ -9,6 +9,7 @@ use std::path::Path;
 use pvz_app::assets::AssetStore;
 use pvz_app::render;
 use pvz_app::scene::{AppSession, Scene};
+use pvz_reanim as reanim;
 use pvz_render::Canvas;
 
 fn pak() -> Option<std::path::PathBuf> {
@@ -730,5 +731,75 @@ fn the_welcome_name_centres_inside_the_wood_sign() {
     assert!(
         gy0 > sy0 + (sy1 - sy0) * 0.5,
         "the name belongs on the lower board (name top {gy0}, sign {sy0}..{sy1})"
+    );
+}
+
+/// The zombie hand rises on top of every other selector sprite: once a mode
+/// door is pressed it is the last thing the scene paints, so neither the doors,
+/// the level numbers nor the welcome name cover it.
+/// // ref: GameSelector.cpp:670-674 -- the C++ draws the hand in DrawOverlay,
+/// after the normal group, so it wins the overlap.
+#[test]
+fn the_zombie_hand_draws_on_top_of_the_selector() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    session.starting_game = true;
+    session.starting_game_counter = 5;
+    store.spawn_zombie_hand();
+
+    // the hand's sprite ids, resolved from its own definition
+    let hand_images: Vec<String> = {
+        let hand = store
+            .reanim_instance_by_key("reanim/Zombie_hand.reanim#zombie_hand")
+            .expect("the hand instance");
+        hand.definition
+            .tracks
+            .iter()
+            .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+            .collect()
+    };
+    assert!(
+        !hand_images.is_empty(),
+        "the hand definition carries some art"
+    );
+
+    // advance the hand to a risen frame so it actually paints art. At anim_time 0
+    // the hand is still below the grass line and every track frame is empty.
+    for _ in 0..200 {
+        if let Some(hand) = store.reanim_instance_by_key("reanim/Zombie_hand.reanim#zombie_hand") {
+            hand.update();
+        }
+    }
+    // ref: 1163 -- PLAY_ONCE_AND_HOLD: a fully-rise hand holds its last frame
+    let hand_now_draws = {
+        let hand = store
+            .reanim_instance_by_key("reanim/Zombie_hand.reanim#zombie_hand")
+            .expect("the hand instance");
+        !hand
+            .draw_commands(reanim::RENDER_GROUP_NORMAL)
+            .iter()
+            .filter_map(|c| c.image.as_deref())
+            .collect::<Vec<_>>()
+            .is_empty()
+    };
+    assert!(hand_now_draws, "a fully-risen hand must draw some art");
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    // the very last batch that carries a sprite is a hand sprite
+    let last_sprite_id = list
+        .batches
+        .iter()
+        .rev()
+        .filter_map(|b| list.batch_sprite(b).map(|s| s.id.clone()))
+        .next()
+        .expect("the scene draws at least one sprite");
+    assert!(
+        hand_images.contains(&last_sprite_id),
+        "the hand must be the topmost sprite (got {last_sprite_id:?}, hand {hand_images:?})"
     );
 }

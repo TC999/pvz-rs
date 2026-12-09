@@ -928,26 +928,6 @@ fn draw_selector(
         pvz_render::DrawMode::Normal,
     );
 
-    // ref: DrawOverlay 670-674 -- the zombie hand rises from the bottom-left
-    // while the starting-game countdown runs. It lives in screen space at
-    // (-70, 10) and is drawn between the clouds and the leaf/flowers. The hand
-    // instance only exists once a mode door is pressed (spawn_zombie_hand).
-    if session.starting_game {
-        let hand_cmds = store.instance_draw_commands(
-            "reanim/Zombie_hand.reanim",
-            &|tag| tag == "zombie_hand",
-            &|_| pvz_reanim::Matrix3::identity(),
-        );
-        let sprite_of = |id: &str| store.sprite_of(id);
-        pvz_render::build_reanim_list(
-            list,
-            &hand_cmds,
-            &sprite_of,
-            &canvas,
-            pvz_render::DrawMode::Normal,
-        );
-    }
-
     // the leaves on the tree crown and the three flowers attach to the
     // BG_Right track // ref: DrawOverlay 677-679 + 900-911 + 322-331
     {
@@ -1040,6 +1020,28 @@ fn draw_selector(
         let local = pvz_reanim::Matrix3::translation(170.5 - width as f32 * 0.5, 102.5);
         let matrix = pvz_reanim::Matrix3::multiply(&overlay, &local);
         draw_string_matrix(list, &canvas, store, &matrix, &name, [0.96, 0.96, 0.78]);
+    }
+
+    // ref: DrawOverlay 670-674 -- the zombie hand rises from the bottom-left
+    // while the starting-game countdown runs. It is drawn *last* so nothing
+    // (the doors, the level numbers, the welcome name) paints over it: the C++
+    // draws it in the overlay pass on top of the normal group. It lives in
+    // screen space at (-70, 10); the instance only exists once a mode door is
+    // pressed (spawn_zombie_hand).
+    if session.starting_game {
+        let hand_cmds = store.instance_draw_commands(
+            "reanim/Zombie_hand.reanim",
+            &|tag| tag == "zombie_hand",
+            &|_| pvz_reanim::Matrix3::identity(),
+        );
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &hand_cmds,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
     }
 }
 
