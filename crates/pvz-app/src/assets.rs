@@ -680,6 +680,15 @@ impl AssetStore {
                 continue;
             };
             if zombie.dead {
+                // A dead zombie's per-entity reanimation instance is gone for
+                // good; prune it so a later level's first zombie (which reuses
+                // the same `zombie:{index}` tag) cannot pick up the dead
+                // zombie's leftover fade alpha or death-anim state.
+                let reanim_type = rd::zombie_reanim(zombie.zombie_type);
+                if let Some(path) = rd::reanim_file(reanim_type) {
+                    let key = format!("{}#zombie:{}", path, index);
+                    self.reanim_instances.remove(&key);
+                }
                 continue;
             }
             // ref: PlayDeathAnim (Zombie.cpp:8963) -- a dying zombie plays

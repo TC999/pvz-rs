@@ -473,3 +473,131 @@ fn the_lost_cut_scene_keeps_painting_the_board() {
         "the board backdrop is still drawn (got {ids:?})"
     );
 }
+
+
+/// A plain walking zombie helper for the fade-residue test.
+
+fn zombie_reanim_file() -> &'static str {
+    let t = pvz_core::reanim_defs::zombie_reanim(pvz_core::enums::ZombieType::ZombieNormal);
+    pvz_core::reanim_defs::reanim_file(t).unwrap_or("")
+}
+
+fn normal_zombie(x: f32, fade: i32) -> pvz_core::zombie::Zombie {
+    use pvz_core::enums::ZombiePhase;
+    use pvz_core::rect::Rect;
+    pvz_core::zombie::Zombie {
+        zombie_type: pvz_core::enums::ZombieType::ZombieNormal,
+        zombie_phase: if fade >= 0 {
+            ZombiePhase::PhaseZombieDying
+        } else {
+            ZombiePhase::PhaseZombieNormal
+        },
+        zombie_height: pvz_core::enums::ZombieHeight::HeightZombieNormal,
+        pos_x: x,
+        pos_y: 80.0,
+        vel_x: 0.0,
+        vel_z: 0.0,
+        row: 0,
+        altitude: 0.0,
+        dead: fade == 0,
+        has_head: true,
+        has_arm: true,
+        has_object: false,
+        in_pool: false,
+        on_high_ground: false,
+        is_eating: false,
+        mind_controlled: false,
+        body_health: 270,
+        body_max_health: 270,
+        helm_type: pvz_core::enums::HelmType::HelmtypeNone,
+        helm_health: 0,
+        helm_max_health: 0,
+        shield_type: pvz_core::enums::ShieldType::ShieldtypeNone,
+        shield_health: 0,
+        shield_max_health: 0,
+        flying_health: 0,
+        flying_max_health: 0,
+        just_got_shot_counter: 0,
+        shield_just_got_shot_counter: 0,
+        shield_recoil_counter: 0,
+        chilled_counter: 0,
+        buttered_counter: 0,
+        ice_trap_counter: 0,
+        blowing_away: false,
+        target_col: -1,
+        width: 40,
+        height: 40,
+        render_order: 0,
+        zombie_rect: Rect::new(36, 0, 42, 115),
+        zombie_attack_rect: Rect::new(50, 0, 20, 115),
+        from_wave: 1,
+        zombie_age: 0,
+        anim_ticks_per_frame: 12,
+        dropped_loot: false,
+        zombie_fade: fade,
+    }
+}
+
+/// A dead zombie's per-entity reanimation instance is pruned, so the next
+/// board's first zombie (which reuses the same `zombie:0` tag) draws fully
+/// opaque instead of inheriting the corpse's leftover fade alpha.
+///
+/// Before the fix the instance survived across levels with `color_override[3]`
+/// left at a dead zombie's near-zero fade, and the draw path only wrote it when
+/// the fade counter was active -- so a live zombie on the second playthrough
+/// came up translucent (or invisible).
+#[test]
+fn a_dead_zombie_instance_does_not_bleed_into_the_next_level() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.level = 1;
+    session.pre_new_game();
+
+    // first playthrough: a zombie fades out (mid-fade, alpha dims the body)
+    let _ = session
+        .board
+        .as_mut()
+        .unwrap()
+        .zombies
+        .alloc(normal_zombie(300.0, 5));
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    // the dying zombie's instance now holds a dimmed override
+    assert!(
+        store
+            .reanim_instance_keys(zombie_reanim_file())
+            .iter()
+            .any(|k| k.contains("#zombie:0")),
+        "the first zombie drew, so its instance exists"
+    );
+
+    // second playthrough: the same `zombie:0` slot reopens with a live zombie
+    session.board = None;
+    session.pre_new_game();
+    let _ = session
+        .board
+        .as_mut()
+        .unwrap()
+        .zombies
+        .alloc(normal_zombie(400.0, -1));
+    // the app advances entity reanimations every tick; that is what prunes the
+    // dead instance now
+    if let Some(board) = session.board.as_mut() {
+        store.advance_entity_reanims(board);
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    // the live zombie's per-entity instance must be fully opaque again
+    for key in store.reanim_instance_keys(zombie_reanim_file()) {
+        if key.contains("#zombie:0") {
+            let alpha = store.reanim_instance_by_key(&key).unwrap().color_override[3];
+            assert!(
+                (alpha - 1.0).abs() < 1e-4,
+                "a live zombie draws opaque (got alpha {alpha})"
+            );
+        }
+    }
+}

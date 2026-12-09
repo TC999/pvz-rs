@@ -1849,13 +1849,18 @@ fn draw_board_entities(
             // ref: DrawZombieBody (Zombie.cpp:5132-5138) -- a fading zombie
             // is drawn with a colour alpha of clamp(255 * fade / 10); the port
             // multiplies the whole reanimation by that alpha. Only the final
-            // 10 ticks actually dim the body.
+            // 10 ticks actually dim the body. The override is *always* written
+            // (a live zombie resets it to 1.0): a per-entity reanimation
+            // instance survives across levels under its `zombie:{index}` tag,
+            // and a previous death's fade would otherwise leave the next
+            // board's zombie permanently translucent.
             if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
                 if let Some(z) = board.zombies.get_at(item.index) {
-                    if z.zombie_fade >= 0 {
-                        let alpha = (z.zombie_fade as f32 / 10.0).clamp(0.0, 1.0);
-                        reanim.color_override[3] = alpha;
-                    }
+                    reanim.color_override[3] = if z.zombie_fade >= 0 {
+                        (z.zombie_fade as f32 / 10.0).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
                 }
             }
             Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
