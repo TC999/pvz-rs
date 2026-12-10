@@ -407,6 +407,35 @@ impl Canvas for RenderCanvas<'_> {
             .push_tinted(sprite, quad, 1.0, tint, crate::DrawMode::Normal);
     }
 
+    /// ref: PvzpDrawImageCelCenterScaledF -- centred, scaled cel.
+    fn draw_image_cel_centered(&mut self, image: &str, cx: f32, cy: f32, cel: i32, scale: f32) {
+        let Some(sprite) = (self.sprite_of)(image) else {
+            return;
+        };
+        let s = &self.list.sprites[sprite as usize];
+        let Some(uv) = s.cel_uv(cel) else {
+            return;
+        };
+        let (cel_w, cel_h) = s.cel_size();
+        let w = cel_w * scale;
+        let h = cel_h * scale;
+        let dest = [(cx - w * 0.5, cy - h * 0.5), (cx + w * 0.5, cy + h * 0.5)];
+        let src = [
+            (uv.u0 * s.width as f32, uv.v0 * s.height as f32),
+            (uv.u1 * s.width as f32, uv.v1 * s.height as f32),
+        ];
+        let quad = crate::quad_from_rects(dest, src, (s.width, s.height));
+        let quad = crate::Quad {
+            corners: quad.corners.map(|(px, py)| {
+                let ndc = self.canvas.to_ndc(px, py);
+                (ndc[0], ndc[1])
+            }),
+            uv: quad.uv,
+        };
+        self.list
+            .push_tinted(sprite, quad, 1.0, [1.0, 1.0, 1.0], crate::DrawMode::Normal);
+    }
+
     fn draw_image_rotated(&mut self, image: &str, x: f32, y: f32, rotation: f32, scale: f32) {
         let Some(sprite) = (self.sprite_of)(image) else {
             return;

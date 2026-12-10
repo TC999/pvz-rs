@@ -388,6 +388,23 @@ impl Coin {
         }
     }
 
+    /// The clickable box.
+    ///
+    /// ref: `Coin::CoinInitialize` (132-186) -- a level award takes its
+    /// `mWidth`/`mHeight` from the prop's cel and draws it *centred* on the
+    /// position, so the C++ hit box is the prop's own art. The logic layer
+    /// cannot measure image sizes, so the port uses one box centred on the
+    /// position that covers every award prop (the packet is ~50x70, the
+    /// trophies a bit larger). Without this the reward packet -- the object the
+    /// player must click to finish the level -- had the generic 60x60 box that
+    /// starts at its centre, so clicking the visible art's upper half missed.
+    pub fn hit_rect(&self) -> Rect {
+        if self.is_level_award() {
+            return Rect::new(self.pos_x as i32 - 45, self.pos_y as i32 - 45, 130, 130);
+        }
+        self.rect()
+    }
+
     /// Collision rect for mouse hit test.
     pub fn rect(&self) -> Rect {
         Rect::new(

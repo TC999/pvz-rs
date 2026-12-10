@@ -431,6 +431,92 @@ fn is_flying_seed(seed: pvz_core::enums::SeedType) -> bool {
     pvz_core::plant_table::is_flying(seed)
 }
 
+/// How one coin draws this frame.
+///
+/// // ref: `Coin::Draw` (Coin.cpp:799-1004). A sun / silver / gold coin / diamond
+/// is a reanimation; every *level award* (the seed packet, the trophy, the
+/// shovel, the note, ...) is a static image cel centred on the coin's board
+/// position, and the final seed packet is the ordinary `DrawSeedPacket` card.
+/// The port used to treat every coin as a reanimation, so the reward packet --
+/// the thing the player has to click to finish the level -- never drew at all.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CoinVisual {
+    /// a reanimation (sun / silver / gold / diamond)
+    Reanim,
+    /// a static image cel centred on the coin position
+    Sprite {
+        image: &'static str,
+        cel: i32,
+        /// the C++ multiplies `mScale` by this (0.5 / 0.6 on the big props)
+        scale: f32,
+        /// offset added to the coin position before centring
+        dx: f32,
+        dy: f32,
+    },
+    /// the seed-packet card (`DrawSeedPacket`)
+    SeedPacket,
+}
+
+/// Which art a coin draws with. // ref: Coin::Draw (799-1004)
+pub fn coin_visual(coin: &pvz_core::coin::Coin) -> CoinVisual {
+    use pvz_core::enums::CoinType as C;
+    let sprite = |image, scale, dx, dy| CoinVisual::Sprite {
+        image,
+        cel: 0,
+        scale,
+        dx,
+        dy,
+    };
+    match coin.coin_type {
+        // ref: 874-877 -- the suns are reanimations
+        C::CoinSun | C::CoinSmallsun | C::CoinLargesun => CoinVisual::Reanim,
+        // ref: 862-873 -- the silver / gold dollar bills are plain cels
+        C::CoinSilver => sprite("IMAGE_REANIM_COIN_SILVER_DOLLAR", 1.0, 8.0, 10.0),
+        C::CoinGold => sprite("IMAGE_REANIM_COIN_GOLD_DOLLAR", 1.0, 8.0, 10.0),
+        // ref: 839-842 -- the diamond is a reanimation
+        C::CoinDiamond => CoinVisual::Reanim,
+        // ref: 878-885 / 974-995 -- the packet card
+        C::CoinFinalSeedPacket | C::CoinUsableSeedPacket => CoinVisual::SeedPacket,
+        // ref: 923-929 -- the trophy
+        C::CoinTrophy => sprite("IMAGE_TROPHY_HI_RES", 0.5, 0.0, 0.0),
+        // ref: 930-942 -- the sunflower trophies (cel 0 silver, cel 1 gold)
+        C::CoinAwardSilverSunflower => CoinVisual::Sprite {
+            image: "IMAGE_SUNFLOWER_TROPHY",
+            cel: 0,
+            scale: 0.6,
+            dx: -5.0,
+            dy: 0.0,
+        },
+        C::CoinAwardGoldSunflower => CoinVisual::Sprite {
+            image: "IMAGE_SUNFLOWER_TROPHY",
+            cel: 1,
+            scale: 0.6,
+            dx: -5.0,
+            dy: 0.0,
+        },
+        // ref: 943-949
+        C::CoinShovel => sprite("IMAGE_SHOVEL_HI_RES", 0.5, -20.0, -20.0),
+        C::CoinCarkeys => sprite("IMAGE_CARKEYS", 1.0, 0.0, 0.0),
+        C::CoinAlmanac => sprite("IMAGE_ALMANAC", 1.0, 0.0, 0.0),
+        C::CoinTaco => sprite("IMAGE_TACO", 1.0, 0.0, 0.0),
+        C::CoinVase => sprite("IMAGE_SCARY_POT", 1.0, 0.0, 0.0),
+        C::CoinWateringCan => sprite("IMAGE_WATERINGCAN", 1.0, 0.0, 0.0),
+        C::CoinNote => sprite("IMAGE_ZOMBIE_NOTE_SMALL", 1.0, 0.0, 0.0),
+        // ref: 912-918 -- the money bag is a hi-res prop drawn at half scale
+        C::CoinAwardMoneyBag | C::CoinAwardBagDiamond => {
+            sprite("IMAGE_MONEYBAG_HI_RES", 0.5, 0.0, 0.0)
+        }
+        // ref: 919-922
+        C::CoinChocolate | C::CoinAwardChocolate => sprite("IMAGE_CHOCOLATE", 1.0, 0.0, 0.0),
+        // ref: 886-911 -- presents sit 20 px up
+        C::CoinPresentPlant | C::CoinAwardPresent => sprite("IMAGE_PRESENT", 1.0, 0.0, -20.0),
+        C::CoinPresentMinigames | C::CoinPresentPuzzleMode | C::CoinPresentSurvivalMode => {
+            sprite("IMAGE_PRESENT", 1.0, 0.0, -20.0)
+        }
+        C::CoinNone => CoinVisual::Reanim,
+    }
+}
+
 /// The extra animation layers a plant's body needs on top of itself.
 ///
 /// // ref: `Plant::PlantInitialize` (Plant.cpp:219-287) -- the pea family spawns

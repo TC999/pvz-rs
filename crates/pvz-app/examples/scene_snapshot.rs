@@ -406,6 +406,37 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 }
             }
         }
+        // the level's reward packet lying on the lawn, waiting for the click
+        // that ends the level (ref: Coin.cpp:799-1004)
+        "board_award_coin" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 1;
+                board.first_time_adventure = true;
+                board.add_coin_at(
+                    360,
+                    260,
+                    pvz_core::enums::CoinType::CoinFinalSeedPacket,
+                    pvz_core::enums::CoinMotion::CoinMotionCoin,
+                );
+                // the milestone awards use the same code path
+                board.add_coin_at(
+                    520,
+                    260,
+                    pvz_core::enums::CoinType::CoinTrophy,
+                    pvz_core::enums::CoinMotion::CoinMotionCoin,
+                );
+                board.add_coin_at(
+                    640,
+                    260,
+                    pvz_core::enums::CoinType::CoinShovel,
+                    pvz_core::enums::CoinMotion::CoinMotionCoin,
+                );
+            }
+        }
         "store" => {
             session.pre_new_game();
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Store);

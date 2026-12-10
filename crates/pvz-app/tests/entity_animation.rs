@@ -201,6 +201,67 @@ fn a_shooting_peashooter_opens_its_head() {
     );
 }
 
+/// The level's reward has to be visible -- it is the object the player clicks
+/// to finish the level.
+///
+/// // ref: Coin::Draw (Coin.cpp:799-1004) -- the awards are static cels (the
+/// seed packet is `DrawSeedPacket` itself), not reanimations. The port drew
+/// nothing for them, so a won level offered nothing to click and the whole
+/// end-of-level chain stalled.
+#[test]
+fn the_level_award_coin_draws_its_props() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    board.first_time_adventure = true;
+    board.base.level = 1;
+    board.add_coin_at(
+        320,
+        260,
+        pvz_core::enums::CoinType::CoinFinalSeedPacket,
+        pvz_core::enums::CoinMotion::CoinMotionCoin,
+    );
+    board.add_coin_at(
+        420,
+        260,
+        pvz_core::enums::CoinType::CoinTrophy,
+        pvz_core::enums::CoinMotion::CoinMotionCoin,
+    );
+    board.add_coin_at(
+        520,
+        260,
+        pvz_core::enums::CoinType::CoinShovel,
+        pvz_core::enums::CoinMotion::CoinMotionCoin,
+    );
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<String> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_SEEDS"),
+        "the reward packet card draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter()
+            .any(|id| id.starts_with("IMAGE_REANIM_SUNFLOWER")),
+        "the packet's plant portrait draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_TROPHY_HI_RES"),
+        "the trophy draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_SHOVEL_HI_RES"),
+        "the shovel draws (got {ids:?})"
+    );
+}
+
 #[test]
 fn the_end_of_level_veil_fades_the_screen() {
     // ref: Board::DrawFadeOut (7094-7109) -- the last 200 fade ticks paint a

@@ -109,6 +109,21 @@ pub trait Canvas {
     ) {
     }
 
+    /// Draw one cel centred on (`cx`, `cy`) and scaled about that centre.
+    ///
+    /// // ref: PvzpDrawImageCelCenterScaledF (PvzpCommon.cpp) -- the coin draw
+    /// centres its art on the board position, so a reward packet / trophy /
+    /// shovel hangs from the point the player clicks.
+    fn draw_image_cel_centered(
+        &mut self,
+        _image: &str,
+        _cx: f32,
+        _cy: f32,
+        _cel: i32,
+        _scale: f32,
+    ) {
+    }
+
     /// Draw one plant's seed portrait at the packet's placement.
     ///
     /// // ref: SeedPacket.cpp:277-283 -- every plant that is *not* one of the

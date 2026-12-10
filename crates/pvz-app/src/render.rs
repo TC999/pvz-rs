@@ -266,6 +266,24 @@ fn board_scene_images() -> Vec<&'static str> {
         pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT_BACKDROP,
         pvz_ui::draw_packet::IMAGE_SEEDS,
         pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+        // ref: Coin::Draw (Coin.cpp:799-1004) -- the money drops and the level
+        // awards are static image cels, not reanimations. A reward that never
+        // registered its art would come up invisible, and an invisible reward
+        // is one the player cannot click -- which is what kept a won level from
+        // ever reaching its award note.
+        "IMAGE_REANIM_COIN_SILVER_DOLLAR",
+        "IMAGE_REANIM_COIN_GOLD_DOLLAR",
+        "IMAGE_TROPHY_HI_RES",
+        "IMAGE_SUNFLOWER_TROPHY",
+        "IMAGE_SHOVEL_HI_RES",
+        "IMAGE_CARKEYS",
+        "IMAGE_TACO",
+        "IMAGE_SCARY_POT",
+        "IMAGE_WATERINGCAN",
+        "IMAGE_ZOMBIE_NOTE_SMALL",
+        "IMAGE_MONEYBAG_HI_RES",
+        "IMAGE_CHOCOLATE",
+        "IMAGE_PRESENT",
     ]
 }
 
@@ -503,6 +521,10 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // an id registered after the copy would index past the list's sprite table
     if session.board.is_some() {
         preload_board_entities(session, store);
+        // ref: Coin::Draw 878-885 -> DrawSeedPacket -- the level's reward packet
+        // paints the plant portrait once it lands, so that reanimation has to be
+        // registered before the sprite table is copied too
+        preload_level_award_seed(session, store);
     }
     // the intro's screen-space reanimations register their art the same way
     preload_cutscene_reanims(session, store);
@@ -1925,6 +1947,186 @@ fn projectile_static_image(t: pvz_core::enums::ProjectileType) -> Option<&'stati
         ProjectileFireball | ProjectileCobbig => None,
     }
 }
+/// Draw one level-award coin. // ref: Coin::Draw (Coin.cpp:799-1004)
+///
+/// The award is the clickable object that ends a won level, so it has to be
+/// visible: the port used to skip it entirely because it is not a reanimation.
+fn draw_coin_award(
+    board: &pvz_core::board::Board,
+    coin: &pvz_core::coin::Coin,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    use pvz_ui::entity_draw::CoinVisual;
+
+    // ref: 844-848 -- every uncollected level award flashes
+    let grayness = if coin.is_being_collected {
+        255
+    } else {
+        flashing_grayness(coin.coin_age as u32, 75)
+    };
+    let base_x = coin.pos_x + board.offset_x as f32;
+    let base_y = coin.pos_y;
+
+    match pvz_ui::entity_draw::coin_visual(coin) {
+        CoinVisual::Reanim => {}
+        CoinVisual::Sprite {
+            image,
+            cel,
+            scale,
+            dx,
+            dy,
+        } => {
+            let Some(sprite) = store.sprite_of(image) else {
+                return;
+            };
+            let (uv, cel_w, cel_h, tex_w, tex_h) = {
+                let Some(s) = list.sprites.get(sprite as usize) else {
+                    return;
+                };
+                let Some(uv) = s.cel_uv(cel) else {
+                    return;
+                };
+                let (cel_w, cel_h) = s.cel_size();
+                (uv, cel_w, cel_h, s.width as f32, s.height as f32)
+            };
+            // ref: PvzpDrawImageCelCenterScaledF -- centred on the coin
+            let draw_scale = scale * coin.scale;
+            let dw = cel_w * draw_scale;
+            let dh = cel_h * draw_scale;
+            let cx = base_x + dx;
+            let cy = base_y + dy;
+            let dest = [
+                (cx - dw * 0.5, cy - dh * 0.5),
+                (cx + dw * 0.5, cy + dh * 0.5),
+            ];
+            let src = [
+                (uv.u0 * tex_w, uv.v0 * tex_h),
+                (uv.u1 * tex_w, uv.v1 * tex_h),
+            ];
+            let quad = pvz_render::quad_from_rects(dest, src, (tex_w as u32, tex_h as u32));
+            let quad = pvz_render::Quad {
+                corners: quad.corners.map(|(px, py)| {
+                    let ndc = canvas.to_ndc(px, py);
+                    (ndc[0], ndc[1])
+                }),
+                uv: quad.uv,
+            };
+            let tint = [
+                grayness as f32 / 255.0,
+                grayness as f32 / 255.0,
+                grayness as f32 / 255.0,
+            ];
+            list.push_tinted(sprite, quad, 1.0, tint, pvz_render::DrawMode::Normal);
+        }
+        CoinVisual::SeedPacket => {
+            // ref: 878-885 -- the packet is drawn by DrawSeedPacket itself
+            let Some(seed) = level_award_seed(board) else {
+                return;
+            };
+            let mut portraits: Vec<(pvz_core::enums::SeedType, Vec<pvz_reanim::DrawCommand>)> =
+                Vec::new();
+            if let Some(path) =
+                pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(seed))
+            {
+                let mut commands = Vec::new();
+                for layer in plant_portrait_layers(seed) {
+                    let Some(reanim) =
+                        store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
+                    else {
+                        continue;
+                    };
+                    commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+                }
+                if !commands.is_empty() {
+                    portraits.push((seed, commands));
+                }
+            }
+            let sprite_of = |id: &str| store.sprite_of(id);
+            let sizes = |id: &str| store.size_of(id);
+            let fonts = |id: &str| store.font(id);
+            let portrait = |seed: pvz_core::enums::SeedType,
+                            x: f32,
+                            y: f32,
+                            scale: f32|
+             -> Option<Vec<pvz_reanim::DrawCommand>> {
+                let (_, commands) = portraits.iter().find(|(s, _)| *s == seed)?;
+                let mut transform = pvz_reanim::Matrix3::identity();
+                transform.m00 = scale;
+                transform.m11 = scale;
+                transform.m02 = x;
+                transform.m12 = y;
+                Some(
+                    commands
+                        .iter()
+                        .map(|command| {
+                            let mut out = command.clone();
+                            out.matrix = pvz_reanim::Matrix3::multiply(&transform, &command.matrix);
+                            out
+                        })
+                        .collect(),
+                )
+            };
+            let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+            rc.portrait = Some(&portrait);
+            pvz_ui::draw_packet::draw_seed_packet(
+                &mut rc,
+                base_x,
+                base_y,
+                seed,
+                pvz_core::enums::SeedType::SeedNone,
+                0.0,
+                grayness,
+                true,
+                1.0,
+            );
+        }
+    }
+}
+
+/// Load the plant reanimation the level's reward packet draws.
+///
+/// // ref: `Coin::GetFinalSeedPacketType` (789-797) -- a first-time adventure
+/// level's award packet is `GetAwardSeedForLevel(mLevel)`. The packet is the
+/// thing the player must click to end the level, so its portrait has to be
+/// registered before the sprite table is copied.
+fn preload_level_award_seed(session: &AppSession, store: &mut AssetStore) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    let Some(seed) = level_award_seed(board) else {
+        return;
+    };
+    if !pvz_ui::draw_packet::draws_portrait(seed) {
+        return;
+    }
+    if let Some(path) =
+        pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(seed))
+    {
+        let _ = store.reanim_mut(path);
+    }
+}
+
+/// The seed a first-time adventure level's reward packet shows.
+/// // ref: Coin::GetFinalSeedPacketType (789-797)
+fn level_award_seed(board: &pvz_core::board::Board) -> Option<pvz_core::enums::SeedType> {
+    if !board.first_time_adventure || board.base.level > 50 {
+        return None;
+    }
+    let index = pvz_core::board::Board::award_seed_for_level(board.base.level);
+    pvz_core::enums::SeedType::try_from(index).ok()
+}
+
+/// The flashing grey tint an uncollected award draws with.
+/// // ref: GetFlashingColor (PvzpCommon.cpp:969-977)
+fn flashing_grayness(counter: u32, flash_time: u32) -> i32 {
+    let flash_time = flash_time.max(2);
+    let age = (counter % flash_time) as i32;
+    let half = (flash_time / 2) as i32;
+    (200 * (half - age).abs() / half + 55).clamp(0, 255)
+}
+
 /// The fallback animation: a plain idle loop.
 fn idle_body_animation() -> pvz_ui::entity_anim::BodyAnimation {
     pvz_ui::entity_anim::BodyAnimation {
@@ -2050,6 +2252,18 @@ fn draw_board_entities(
         if item.kind == pvz_ui::entity_draw::RenderItemKind::ScreenFade {
             draw_screen_fade(board, list, canvas);
             continue;
+        }
+        // ref: Coin::Draw (799-1004) -- a level award is a static cel (or the
+        // seed-packet card), not a reanimation. Everything else (the suns, the
+        // money, the diamond) keeps the reanimation path below.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Coin {
+            if let Some(coin) = board.coins.get_at(item.index) {
+                if pvz_ui::entity_draw::coin_visual(coin) != pvz_ui::entity_draw::CoinVisual::Reanim
+                {
+                    draw_coin_award(board, coin, store, list, canvas);
+                    continue;
+                }
+            }
         }
         let Some(place) =
             pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)

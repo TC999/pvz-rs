@@ -1202,7 +1202,9 @@ fn coin_at(board: &Board, x: i32, y: i32) -> Option<usize> {
         if coin.dead || coin.is_being_collected || coin.fade_count != 0 {
             continue;
         }
-        let rect = coin.rect();
+        // ref: the C++ compares against the coin's own art-sized rect; the port
+        // uses `hit_rect`, which widens a level award around its centre
+        let rect = coin.hit_rect();
         if x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height {
             return Some(id.index() as usize);
         }
