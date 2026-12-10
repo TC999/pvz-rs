@@ -364,6 +364,27 @@ impl LawnDialog {
         self.layout(fonts, extra, center);
     }
 
+    /// Localize the text and re-run the layout in place.
+    ///
+    /// The draw path has always localized a clone and re-laid it out with the
+    /// decoded fonts, but the click rects stayed on the opening (rough,
+    /// untranslated) layout. For the [QUIT_HEADER] box the two disagreed by
+    /// ~27 px vertically and for [RESTART_LEVEL_HEADER] by ~47 px
+    /// horizontally as well, so most of the painted stone plate was dead: a
+    /// press on the visible button never armed a button. The app runs this
+    /// before hit-testing, which makes the stored rects the ones the player
+    /// sees.
+    // ref: LawnDialog::LawnDialog (47-48) + CalcSize (98-154) -- the C++
+    // translates the text and measures the real fonts before the first click.
+    pub fn localized_relayout(
+        &mut self,
+        fonts: &dyn DialogFonts,
+        translate: &dyn Fn(&str) -> String,
+    ) {
+        self.translate_with(translate);
+        self.relayout(fonts);
+    }
+
     /// ref: 1000/1001 -- the ids the C++ hands its buttons
     ///
     /// // ref: Dialog.cpp:76-91 -- a YES/NO or OK/CANCEL pair carries the
@@ -456,6 +477,10 @@ impl LawnDialog {
 
     /// ref: `LawnDialog::Resize` (241-302) -- the button row.
     fn resize_buttons(&mut self) {
+        // A relayout during a press/drag/hover must not disarm the plate: the
+        // renderer re-lays out a clone every frame too, and losing `is_over`
+        // there would erase the hover highlight the same frame set it.
+        let held = [self.yes_button, self.no_button];
         let art = self.art;
         let content = (36, 35, 46, 36);
         let background = (0, 0, 0, 0);
@@ -522,6 +547,17 @@ impl LawnDialog {
         } else {
             self.yes_button = None;
             self.no_button = None;
+        }
+        for state in held.into_iter().flatten() {
+            let slot = if state.id == ID_YES {
+                self.yes_button.as_mut()
+            } else {
+                self.no_button.as_mut()
+            };
+            if let Some(button) = slot {
+                button.is_over = state.is_over;
+                button.is_down = state.is_down;
+            }
         }
         let _ = &mut area_x;
     }
@@ -947,6 +983,25 @@ mod tests {
         assert!(yes.rect.x < no.rect.x, "yes sits left of no");
         assert_eq!(yes.rect.y, no.rect.y);
         assert!(!yes.contains(no.rect.x + 1, no.rect.y + 1));
+    }
+
+    #[test]
+    fn a_relayout_keeps_the_held_and_hover_flags() {
+        // The shell syncs the box before the release and the renderer re-lays
+        // out a clone every frame; either one rebuilding the buttons must not
+        // disarm the press or erase the hover highlight.
+        let mut dialog = laid_out("[QUIT_HEADER]", "[QUIT_MESSAGE]", ButtonMode::YesNo);
+        let yes = dialog.yes_button.expect("a yes button").rect;
+        dialog.mouse_down(yes.x + 2, yes.y + 2);
+        assert!(dialog.yes_button.unwrap().is_down, "the press armed");
+        assert!(dialog.yes_button.unwrap().is_over, "the hover is lit");
+
+        dialog.relayout(&RoughFonts);
+        assert!(dialog.yes_button.unwrap().is_down, "the press survives");
+        assert!(dialog.yes_button.unwrap().is_over, "the hover survives");
+
+        // and the hold still answers on the release
+        assert_eq!(dialog.mouse_up(yes.x + 2, yes.y + 2), DialogResult::Yes);
     }
 
     #[test]

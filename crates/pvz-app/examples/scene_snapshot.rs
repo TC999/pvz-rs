@@ -366,6 +366,15 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             session.scene = Scene::Selector;
             session.open_quit_confirm();
         }
+        // the in-game menu's two confirm boxes, drawn over the selector
+        "leave_game" => {
+            session.scene = Scene::Selector;
+            session.open_back_to_main_confirm();
+        }
+        "restart_game" => {
+            session.scene = Scene::Selector;
+            session.open_restart_confirm();
+        }
         "mode_locked" => {
             session.scene = Scene::Selector;
             session.open_mode_locked("[MINIGAME_LOCKED_MESSAGE]");

@@ -481,6 +481,12 @@ impl AppSession {
         let background = background_for_level(self.level);
         let mut board = Board::new(background, self.game_mode);
         board.base.level = self.level;
+        // ref: Board::InitLevel (1329) -- `mPrevBoardResult = mApp->mBoardResult`.
+        // The intro reads it (CutScene.cpp:750-753): a level entered after a
+        // loss or a restart plays the shortened restart prologue. The port
+        // always passed `is_restart: false`, so Restart Level replayed the
+        // full first-time opening.
+        board.base.prev_board_result = self.board_result;
 
         // ref: Board::InitLevel (Board.cpp:1323-1525) -- the lawn, the sun
         // meter, the seed bank and the wave plan all come from here. Without
@@ -533,12 +539,19 @@ impl AppSession {
             .as_ref()
             .map(|p| p.finished_adventure > 0)
             .unwrap_or(false);
+        // ref: CutScene.cpp:750-753 -- a lost or restarted board gets the short
+        // restart prologue instead of the full level intro.
+        let is_restart = matches!(
+            self.board_result,
+            pvz_core::enums::BoardResult::BoardresultLost
+                | pvz_core::enums::BoardResult::BoardresultRestart
+        );
         let facts = IntroFacts {
             board: &board,
             finished_adventure: finished,
             level: self.level,
             survival_stage: 0,
-            is_restart: false,
+            is_restart,
             packet_upgrade_ready: false,
             second_packet_upgrade_ready: false,
             tree_food_owned: false,
@@ -563,6 +576,9 @@ impl AppSession {
         self.cutscene = Some(Cutscene::new(durations));
         self.scene = Scene::LevelIntro;
         self.scene_age = 0;
+        // ref: LawnApp::NewGame (430) / EndLevel (577) -- the result is cleared
+        // once the fresh board has recorded it in `mPrevBoardResult`.
+        self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
     }
 
     /// The image override a wood-sign track should use this frame.
@@ -1557,6 +1573,11 @@ impl AppSession {
             "",
             pvz_ui::dialog::ButtonMode::OkCancel,
         );
+        // ref: LawnApp::ConfirmQuit (1775) -- only the YES plate is
+        // relabelled, to [QUIT_BUTTON] ("Quit"); the NO plate keeps the
+        // Dialog default literal "CANCEL". The port showed OK / CANCEL, so the
+        // box did not read as the quit prompt at all.
+        dialog.button_labels = Some(("[QUIT_BUTTON]".to_string(), Some("CANCEL".to_string())));
         dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
         self.dialog = Some(ModalDialog {
             dialog,
@@ -1661,6 +1682,12 @@ impl AppSession {
     /// -- `mBoardResult = BOARDRESULT_QUIT` then `DoBackToMain`.
     pub fn back_to_main_confirmed(&mut self) {
         self.board_result = pvz_core::enums::BoardResult::BoardresultQuit;
+        // ref: LawnApp::DoBackToMain (585-590) -- stop the music, cancel the
+        // paused foley, `WriteCurrentUserConfig()`, then kill the options box
+        // and the board. The port has no music graph in the app yet, so the
+        // audible half is logged; the profile is written for real.
+        tracing::debug!("back to main: music stopped, FOLEY paused");
+        self.persist_player();
         self.close_overlay();
         self.board = None;
         self.cutscene = None;
@@ -1685,17 +1712,27 @@ impl AppSession {
 
     /// ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:342-384) --
     /// the restart prompt. YES restarts the level, NO returns to the menu.
+    ///
+    /// The header/body come from the mode (348-367) and the YES plate is
+    /// relabelled [RESTART_LABEL] ("RESTART") with [DIALOG_BUTTON_CANCEL] on NO
+    /// (369-371). The port always drew the adventure text and the generic
+    /// YES / NO pair.
     pub fn open_restart_confirm(&mut self) {
         if self.dialog.is_some() {
             return;
         }
+        let (header, body) = restart_prompt_keys(self.game_mode);
         let mut dialog = pvz_ui::dialog::LawnDialog::new(
-            MESSAGE_DIALOG_ID,
-            "[RESTART_LEVEL_HEADER]",
-            "[RESTART_LEVEL_BODY]",
+            CONFIRM_RESTART_DIALOG_ID,
+            header,
+            body,
             "",
             pvz_ui::dialog::ButtonMode::YesNo,
         );
+        dialog.button_labels = Some((
+            "[RESTART_LABEL]".to_string(),
+            Some("[DIALOG_BUTTON_CANCEL]".to_string()),
+        ));
         dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
         self.dialog = Some(ModalDialog {
             dialog,
@@ -1719,7 +1756,7 @@ impl AppSession {
         // [QUIT_BODY], whose body key is absent from the pak -- the box drew a
         // bare "Quit" header and a `<Missing ...>` placeholder body.
         let mut dialog = pvz_ui::dialog::LawnDialog::new(
-            MESSAGE_DIALOG_ID,
+            CONFIRM_BACK_TO_MAIN_DIALOG_ID,
             "[LEAVE_GAME_HEADER]",
             "[LEAVE_GAME]",
             "",
@@ -2158,11 +2195,49 @@ pub const RENAME_NAME_ERROR_DIALOG_ID: i32 = 34;
 pub const ZOMBATAR_DELETE_DIALOG_ID: i32 = 52;
 /// ref: ConstEnums.h:287 -- DIALOG_GAME_OVER
 pub const GAME_OVER_DIALOG_ID: i32 = 17;
+/// ref: ConstEnums.h:292-293 -- DIALOG_CONFIRM_BACK_TO_MAIN 22 and
+/// DIALOG_CONFIRM_RESTART 23. These are the in-game menu's two confirm boxes;
+/// the port used DIALOG_MESSAGE for both.
+pub const CONFIRM_BACK_TO_MAIN_DIALOG_ID: i32 = 22;
+pub const CONFIRM_RESTART_DIALOG_ID: i32 = 23;
 
 /// ref: LawnApp.cpp:876 -- `GetFormattedString("DELETE_USER_WARNING", ...)`
 pub const DELETE_USER_WARNING: &str = "[DELETE_USER_WARNING]";
 pub const DELETE_USER_WARNING_DEFAULT: &str =
     "This will permanently remove '%s' from the player roster!";
+
+/// The restart prompt's header/body for a mode.
+///
+/// // ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:348-367) --
+/// puzzle, challenge and survival each ask their own question; everything else
+/// falls back to the adventure level text. The C++ checks `IsPuzzleMode`,
+/// then `IsChallengeMode` (the complement of the other three), then
+/// `IsSurvivalMode`; checking survival before the complement gives the same
+/// split.
+pub fn restart_prompt_keys(mode: GameMode) -> (&'static str, &'static str) {
+    let value = mode as i32;
+    // ref: LawnApp::IsPuzzleMode (1985-1990)
+    let puzzle = (GameMode::GamemodeScaryPotter1 as i32
+        ..=GameMode::GamemodeScaryPotterEndless as i32)
+        .contains(&value)
+        || (GameMode::GamemodePuzzleIZombie1 as i32
+            ..=GameMode::GamemodePuzzleIZombieEndless as i32)
+            .contains(&value);
+    // ref: LawnApp::IsSurvivalMode (1980-1983)
+    let survival = (GameMode::GamemodeSurvivalNormalStage1 as i32
+        ..=GameMode::GamemodeSurvivalEndlessStage5 as i32)
+        .contains(&value);
+    if puzzle {
+        ("[RESTART_PUZZLE_HEADER]", "[RESTART_PUZZLE_BODY]")
+    } else if survival {
+        ("[RESTART_SURVIVAL_HEADER]", "[RESTART_SURVIVAL_BODY]")
+    } else if mode != GameMode::GamemodeAdventure {
+        // ref: LawnApp::IsChallengeMode (1992-1995)
+        ("[RESTART_CHALLENGE_HEADER]", "[RESTART_CHALLENGE_BODY]")
+    } else {
+        ("[RESTART_LEVEL_HEADER]", "[RESTART_LEVEL_BODY]")
+    }
+}
 
 /// The "[MODE_LOCKED]" body a dimmed door answers with, if any.
 /// // ref: GameSelector.cpp:1181-1195

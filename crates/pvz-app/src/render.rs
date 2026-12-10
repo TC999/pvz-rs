@@ -642,6 +642,13 @@ pub struct CanvasFontMetrics<'a> {
     store: &'a AssetStore,
 }
 
+impl<'a> CanvasFontMetrics<'a> {
+    /// Borrow the decoded fonts of an asset store.
+    pub fn new(store: &'a AssetStore) -> Self {
+        Self { store }
+    }
+}
+
 impl pvz_ui::dialog::DialogFonts for CanvasFontMetrics<'_> {
     fn header_width(&self, text: &str) -> i32 {
         self.store
@@ -705,6 +712,18 @@ impl pvz_ui::dialog::DialogFonts for CanvasFontMetrics<'_> {
         }
         lines.max(1) * line_height
     }
+}
+
+/// Bring a modal box's stored text and geometry in line with what the renderer
+/// draws: localized strings and the decoded font metrics.
+///
+/// The draw path always did this on a clone, so the picture was right while
+/// the click rects stayed on the rough opening layout. Calling this before
+/// hit-testing (and before the hover probe) makes the stored rects the visible
+/// ones. // ref: LawnDialog::LawnDialog (47-48) + CalcSize (98-154)
+pub fn sync_dialog_layout(dialog: &mut pvz_ui::dialog::LawnDialog, store: &AssetStore) {
+    let translate = |text: &str| store.strings().translate(text);
+    dialog.localized_relayout(&CanvasFontMetrics::new(store), &translate);
 }
 
 /// The modal message box. // ref: LawnDialog::Draw (304-387)

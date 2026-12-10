@@ -1290,10 +1290,29 @@ impl App {
         }
     }
 
+    /// Keep the modal box's stored geometry on the layout the player sees.
+    ///
+    /// The box opens before the fonts are decoded and before the `[KEY]`
+    /// strings are translated, while the renderer draws a localized copy laid
+    /// out with the real fonts. Hit-testing the opening rects left most of the
+    /// painted plate dead -- the quit box was 27 px off vertically and the
+    /// restart box 47 px horizontally too, so clicking the visible button did
+    /// nothing. Every press, release and hover re-syncs first.
+    /// // ref: LawnDialog::LawnDialog (47-48) + CalcSize (98-154)
+    fn sync_modal_geometry(&mut self) {
+        let Some(modal) = self.scene.dialog.as_mut() else {
+            return;
+        };
+        pvz_app::render::sync_dialog_layout(&mut modal.dialog, &self.assets);
+    }
+
     /// A press while a modal box (or a user dialog) is up. Returns `true` when
     /// the box swallowed it.
     /// // ref: WidgetManager dispatch -- a modal dialog owns the click
     fn press_modal(&mut self, mx: i32, my: i32) -> bool {
+        if self.scene.dialog.is_some() {
+            self.sync_modal_geometry();
+        }
         if let Some(modal) = self.scene.dialog.as_mut() {
             modal.dialog.mouse_down(mx, my);
             return true;
@@ -1382,6 +1401,7 @@ impl App {
         // button, so the release has to be offered even when a message box
         // (the name warning) sits on top of it
         if self.scene.dialog.is_some() {
+            self.sync_modal_geometry();
             let result = self
                 .scene
                 .dialog
@@ -1781,6 +1801,15 @@ impl ApplicationHandler for App {
                     dialog.mouse_move(mx, my);
                 } else if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
                     dialog.box_dialog.update_mouse(mx, my);
+                }
+                // ref: WidgetManager::MouseMove -- the modal box's two plates
+                // light up on hover; without this they never swapped to the
+                // bright-green label
+                if self.scene.dialog.is_some() {
+                    self.sync_modal_geometry();
+                }
+                if let Some(modal) = self.scene.dialog.as_mut() {
+                    modal.dialog.update_mouse(mx, my);
                 }
                 // ref: WidgetManager::MouseMove -- the selector's doors track
                 // mIsOver so the wood signs can swap in their pressed art
