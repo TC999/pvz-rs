@@ -1,0 +1,242 @@
+//! The board entities' animation state (M7-57).
+//!
+//! The port used to draw every plant on `anim_idle` and every zombie on
+//! `anim_idle` too (except a dying one), so zombies slid across the lawn
+//! without moving their legs and a peashooter never opened its mouth. This
+//! file pins the state -> animation mapping at the renderer:
+//!
+//! * a walking zombie plays `anim_walk`, an eating one `anim_eat`,
+//! * a shooting pea plays the shooting layer on its *head* reanimation and
+//!   keeps the body idling (Plant.cpp:751-768),
+//! * the walk layer actually advances over ticks (the ground-track rate is not
+//!   zero, which would freeze the legs while the body slides).
+
+use std::path::Path;
+
+use pvz_app::assets::AssetStore;
+use pvz_app::render;
+use pvz_app::scene::{AppSession, Scene};
+use pvz_core::enums::{SeedType, ZombiePhase, ZombieType};
+use pvz_core::zombie::Zombie;
+use pvz_render::Canvas;
+
+fn pak() -> Option<std::path::PathBuf> {
+    ["main.pak", "../../main.pak", "../../../main.pak"]
+        .iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+}
+
+fn canvas() -> Canvas {
+    Canvas::new(800, 600)
+}
+
+fn board_session() -> Option<(AppSession, AssetStore)> {
+    let pak = pak()?;
+    let store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    Some((session, store))
+}
+
+fn zombie(pos_x: f32, row: i32) -> Zombie {
+    Zombie {
+        zombie_type: ZombieType::ZombieNormal,
+        zombie_phase: ZombiePhase::PhaseZombieNormal,
+        zombie_height: pvz_core::enums::ZombieHeight::HeightZombieNormal,
+        pos_x,
+        pos_y: row as f32 * 100.0 + 80.0,
+        vel_x: 0.5,
+        vel_z: 0.0,
+        row,
+        altitude: 0.0,
+        dead: false,
+        has_head: true,
+        has_arm: true,
+        has_object: false,
+        in_pool: false,
+        on_high_ground: false,
+        is_eating: false,
+        mind_controlled: false,
+        body_health: 200,
+        body_max_health: 200,
+        helm_type: pvz_core::enums::HelmType::HelmtypeNone,
+        helm_health: 0,
+        helm_max_health: 0,
+        shield_type: pvz_core::enums::ShieldType::ShieldtypeNone,
+        shield_health: 0,
+        shield_max_health: 0,
+        flying_health: 0,
+        flying_max_health: 0,
+        just_got_shot_counter: 0,
+        shield_just_got_shot_counter: 0,
+        shield_recoil_counter: 0,
+        chilled_counter: 0,
+        buttered_counter: 0,
+        ice_trap_counter: 0,
+        blowing_away: false,
+        target_col: -1,
+        width: 40,
+        height: 40,
+        render_order: 0,
+        zombie_rect: pvz_core::rect::Rect::new(36, 0, 42, 115),
+        zombie_attack_rect: pvz_core::rect::Rect::new(50, 0, 20, 115),
+        from_wave: 1,
+        zombie_age: 0,
+        dropped_loot: false,
+        anim_ticks_per_frame: 12,
+        zombie_fade: -1,
+    }
+}
+
+/// The current layer of one named instance, if it was created this frame.
+fn layer_of(store: &mut AssetStore, path: &str, tag: &str) -> Option<String> {
+    let key = format!("{path}#{tag}");
+    store
+        .reanim_instance_by_key(&key)
+        .and_then(|reanim| reanim.current_layer().map(|s| s.to_string()))
+}
+
+#[test]
+fn a_walking_zombie_plays_the_walk_layer() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    let _ = board.zombies.alloc(zombie(500.0, 0));
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    // ref: StartWalkAnim (Zombie.cpp:6786-6789)
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieNormal,
+    ))
+    .expect("zombie reanim");
+    assert_eq!(
+        layer_of(&mut store, path, "zombie:0").as_deref(),
+        Some("anim_walk")
+    );
+}
+
+#[test]
+fn an_eating_zombie_plays_the_eat_layer() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    let mut eater = zombie(500.0, 0);
+    eater.is_eating = true;
+    let _ = board.zombies.alloc(eater);
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    // ref: StartEating (Zombie.cpp:6737)
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieNormal,
+    ))
+    .expect("zombie reanim");
+    assert_eq!(
+        layer_of(&mut store, path, "zombie:0").as_deref(),
+        Some("anim_eat")
+    );
+}
+
+#[test]
+fn a_dying_zombie_plays_the_death_layer() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    let mut corpse = zombie(500.0, 0);
+    corpse.zombie_phase = ZombiePhase::PhaseZombieDying;
+    let _ = board.zombies.alloc(corpse);
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    // ref: PlayDeathAnim (Zombie.cpp:9009-9027)
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieNormal,
+    ))
+    .expect("zombie reanim");
+    assert_eq!(
+        layer_of(&mut store, path, "zombie:0").as_deref(),
+        Some("anim_death")
+    );
+}
+
+#[test]
+fn a_shooting_peashooter_opens_its_head() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    pvz_core::gameplay::add_plant(board, 0, 1, SeedType::SeedPeashooter, SeedType::SeedNone);
+    if let Some(plant) = board.plants.get_at_mut(0) {
+        plant.state = pvz_core::plant::PlantState::Ready;
+        plant.shooting_counter = 30;
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    // ref: FindTargetAndFire (Plant.cpp:751-768) -- the head plays the shooting
+    // layer while the body stays on anim_idle
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(
+        SeedType::SeedPeashooter,
+    ))
+    .expect("peashooter reanim");
+    assert_eq!(
+        layer_of(&mut store, path, "plant:0:head:anim_head_idle").as_deref(),
+        Some("anim_shooting")
+    );
+    assert_eq!(
+        layer_of(&mut store, path, "plant:0").as_deref(),
+        Some("anim_idle")
+    );
+}
+
+#[test]
+fn the_walk_animation_advances_over_ticks() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    let _ = board.zombies.alloc(zombie(500.0, 0));
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieNormal,
+    ))
+    .expect("zombie reanim");
+    let time_before = {
+        let key = format!("{path}#zombie:0");
+        store
+            .reanim_instance_by_key(&key)
+            .map(|reanim| reanim.anim_time)
+            .unwrap_or(-1.0)
+    };
+    // the walk rate comes from the `_ground` track; a zero rate would freeze
+    // the legs, so the clock must move
+    for _ in 0..12 {
+        store.update_reanim_instances();
+    }
+    let time_after = {
+        let key = format!("{path}#zombie:0");
+        store
+            .reanim_instance_by_key(&key)
+            .map(|reanim| reanim.anim_time)
+            .unwrap_or(-1.0)
+    };
+    assert!(
+        time_after > time_before,
+        "the walk clock advances ({time_before} -> {time_after})"
+    );
+}

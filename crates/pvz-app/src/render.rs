@@ -169,17 +169,79 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 "IMAGE_ZOMBIES_WON_DOOR",
             ]);
         }
-        // ref: the award screen's delay-loaded group (AwardScreen.cpp:88-110)
-        Scene::Award => {
-            ids.extend(pvz_ui::award::scene_images(
-                pvz_core::enums::AwardType::AwardForlevel,
-                1,
-                false,
-            ));
-        }
+        // ref: the award screen's delay-loaded group (AwardScreen.cpp:88-110).
+        // The group depends on *which* note is up (the milestone levels load a
+        // story page and its backdrop, the plain levels load the seed-packet
+        // card), so the app adds it through `award_screen_images` -- a scene
+        // enum alone cannot tell a level-10 note from a level-4 award.
+        Scene::Award => {}
         Scene::Overlay(_) => {}
     }
     ids
+}
+
+/// The art the award screen draws with, chosen from the note that is up.
+///
+/// // ref: the `mLoadedResourceNames` table (AwardScreen.cpp:49-135) -- the
+/// group is picked by the award type and, for a level award, by the profile
+/// level: a milestone (10/20/30/40/50) loads a story page and its backdrop, an
+/// ordinary level loads the seed-packet card and the plant portrait.
+fn award_screen_images(session: &AppSession) -> Vec<&'static str> {
+    let (award, level, paper) = match session.award.as_ref() {
+        Some(screen) => (screen.award_type, screen.level, screen.is_paper()),
+        // no screen state yet (a snapshot taken before the door opened)
+        None => (
+            pvz_core::enums::AwardType::AwardForlevel,
+            session.player.as_ref().map(|p| p.level).unwrap_or(1),
+            false,
+        ),
+    };
+    let mut ids = pvz_ui::award::scene_images(award, level, paper);
+    // ref: SeedPacket.cpp:315-318 -- the award's packet is drawn at 2x, and a
+    // scaled packet paints `IMAGE_SEEDPACKET_LARGER` instead of `IMAGE_SEEDS`
+    ids.push(pvz_ui::draw_packet::IMAGE_SEEDPACKET_LARGER);
+    ids
+}
+
+/// Register the plant reanimation the award's seed packet draws its portrait
+/// from, before the sprite table is copied.
+///
+/// // ref: AwardScreen.cpp:274-288 -> `DrawSeedPacket` -> `Plant::DrawSeedType`
+/// (Plant.cpp:4099-4180). `GetAwardSeedForLevel(level - 1)` decides the seed;
+/// the packet paints the plant's reanimation at twice its size.
+fn preload_award_seed_portrait(session: &AppSession, store: &mut AssetStore) {
+    let Some(seed) = award_seed(session) else {
+        return;
+    };
+    if pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
+        || !pvz_ui::draw_packet::draws_portrait(seed)
+    {
+        return;
+    }
+    let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+    if let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) {
+        let _ = store.reanim_mut(path);
+    }
+}
+
+/// The seed a level award hands out, when the note has one.
+///
+/// // ref: AwardScreen.cpp:410-413 -- every level except the five story-note
+/// milestones and the finished-adventure trophy shows the new plant.
+fn award_seed(session: &AppSession) -> Option<pvz_core::enums::SeedType> {
+    use pvz_core::enums::AwardType;
+    let screen = session.award.as_ref()?;
+    if screen.award_type != AwardType::AwardForlevel {
+        return None;
+    }
+    match screen.level {
+        5 | 10 | 15 | 20 | 25 | 30 | 35 | 40 | 45 | 50 => None,
+        1 if session.has_finished_adventure() => None,
+        level => {
+            let seed = pvz_ui::award::award_seed_for(level);
+            pvz_core::enums::SeedType::try_from(seed).ok()
+        }
+    }
 }
 
 /// The art a board scene draws with.
@@ -246,7 +308,30 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // 1. decode whatever this scene draws. This has to happen before the sprite
     //    table is copied: a decoded image is what gives its sprite its pixel
     //    size, and a zero-sized sprite would emit a degenerate quad.
-    for id in scene_images(session.scene) {
+    let mut scene_ids = scene_images(session.scene);
+    if session.scene == Scene::Award {
+        scene_ids.extend(award_screen_images(session));
+        // the note prints its title, the award name and the description
+        // through three fonts, and its two plates through two more. A font
+        // whose glyph atlas was never decoded emits no quads at all, so the
+        // whole note used to come up blank.
+        // ref: AwardScreen.cpp:268-272 + 146 / 174 / 184 / 205
+        for font in [
+            pvz_ui::award::FONT_DWARVENTODCRAFT24,
+            pvz_ui::award::FONT_DWARVENTODCRAFT18YELLOW,
+            pvz_ui::award::FONT_BRIANNETOD16,
+            pvz_ui::award::FONT_DWARVENTODCRAFT15,
+            pvz_ui::award::FONT_BRIANNETOD12,
+            pvz_ui::award::FONT_HOUSEOFTERROR20,
+        ] {
+            store.ensure_font_decoded(font);
+        }
+        // ref: AwardScreen.cpp:285-287 -- the award's big seed packet paints the
+        // plant's own reanimation, so it has to be loaded before the sprite
+        // table is copied (a first load is what registers its art)
+        preload_award_seed_portrait(session, store);
+    }
+    for id in scene_ids {
         store.ensure_resolved(id);
     }
     let background = session
@@ -1594,10 +1679,58 @@ fn draw_award_over(
     list: &mut RenderList,
     canvas: Canvas,
 ) {
+    // ref: AwardScreen.cpp:274-288 -- the award's big seed packet draws the
+    // plant portrait through `Plant::DrawSeedType`; the packet path needs the
+    // portrait hook, or the card comes up empty. The commands are resolved
+    // before the sprite table is borrowed, exactly like the seed bank does it.
+    let mut portraits: Vec<(pvz_core::enums::SeedType, Vec<pvz_reanim::DrawCommand>)> = Vec::new();
+    if let Some(seed) = award_seed(session) {
+        if let Some(path) =
+            pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(seed))
+        {
+            let mut commands = Vec::new();
+            for layer in plant_portrait_layers(seed) {
+                let Some(reanim) =
+                    store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
+                else {
+                    continue;
+                };
+                commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+            }
+            if !commands.is_empty() {
+                portraits.push((seed, commands));
+            }
+        }
+    }
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
+    let portrait = |seed: pvz_core::enums::SeedType,
+                    x: f32,
+                    y: f32,
+                    scale: f32|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        let (_, commands) = portraits.iter().find(|(s, _)| *s == seed)?;
+        // ref: Plant.cpp:280-281 -- the packet scales the portrait by the
+        // graphics scale (2x for the award) and offsets it inside the card
+        let mut transform = pvz_reanim::Matrix3::identity();
+        transform.m00 = scale;
+        transform.m11 = scale;
+        transform.m02 = x;
+        transform.m12 = y;
+        Some(
+            commands
+                .iter()
+                .map(|command| {
+                    let mut out = command.clone();
+                    out.matrix = pvz_reanim::Matrix3::multiply(&transform, &command.matrix);
+                    out
+                })
+                .collect(),
+        )
+    };
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    rc.portrait = Some(&portrait);
     // ref: PvzpStringTranslate -- the note text and the button labels are
     // localized before they draw (GameButton::SetLabel 284-287)
     let strings = |key: &str, default: &str| {
@@ -1792,6 +1925,45 @@ fn projectile_static_image(t: pvz_core::enums::ProjectileType) -> Option<&'stati
         ProjectileFireball | ProjectileCobbig => None,
     }
 }
+/// The fallback animation: a plain idle loop.
+fn idle_body_animation() -> pvz_ui::entity_anim::BodyAnimation {
+    pvz_ui::entity_anim::BodyAnimation {
+        layer: "anim_idle",
+        loop_type: pvz_ui::entity_anim::BodyLoop::Loop,
+        rate: Some(12.0),
+    }
+}
+
+/// The playback rate that makes a walk layer cover the ground it travels.
+///
+/// // ref: `Zombie::UpdateAnimSpeed` (Zombie.cpp:6683-6693): the C++ measures
+/// the `_ground` track's total X displacement across the layer's frame span
+/// and converts the zombie's speed into frames per tick:
+///
+///   rate = speed * frameCount / groundDistance * 47
+///
+/// The 47 is the conversion constant the C++ uses (it is the same for every
+/// walking zombie). Returns `None` when the layer has no ground track, so the
+/// caller keeps its default rate.
+fn ground_track_rate(reanim: &pvz_reanim::Reanimation, layer: &str, speed: f32) -> Option<f32> {
+    if speed <= 0.0 {
+        return None;
+    }
+    let (start, count) = reanim.frames_for_layer(layer);
+    if count <= 1 || start < 0 {
+        return None;
+    }
+    let index = reanim.find_track_index("_ground")?;
+    let track = reanim.definition.tracks.get(index)?;
+    let first = track.transforms.get(start as usize)?.trans_x;
+    let last = track.transforms.get((start + count - 1) as usize)?.trans_x;
+    let distance = last - first;
+    if distance.abs() < 1e-6 {
+        return None;
+    }
+    Some(speed * count as f32 / distance.abs() * 47.0)
+}
+
 fn draw_board_entities(
     session: &AppSession,
     store: &mut AssetStore,
@@ -1877,24 +2049,57 @@ fn draw_board_entities(
         };
         let draw = |store: &mut AssetStore,
                     tag: &str,
-                    anim: &str,
-                    loop_type: pvz_reanim::ReanimLoopType,
-                    rate: f32| {
-            let reanim = store.reanim_instance(path, tag, anim, loop_type, rate)?;
+                    anim: pvz_ui::entity_anim::BodyAnimation,
+                    speed: f32| {
+            let loop_type = match anim.loop_type {
+                pvz_ui::entity_anim::BodyLoop::Loop => pvz_reanim::ReanimLoopType::Loop,
+                pvz_ui::entity_anim::BodyLoop::PlayOnceAndHold => {
+                    pvz_reanim::ReanimLoopType::PlayOnceAndHold
+                }
+            };
+            let initial_rate = anim.rate.unwrap_or(12.0);
+            let reanim = store.reanim_instance(path, tag, anim.layer, loop_type, initial_rate)?;
+            // a reanimation that carries no such track (the water death, a
+            // swim layer) has to keep drawing something: the C++ checks
+            // `TrackExists` before it plays, the port falls back to the idle
+            // pose instead of drawing a one-frame layer at the wrong offset.
+            let layer = if reanim.track_exists(anim.layer) {
+                anim.layer
+            } else {
+                "anim_idle"
+            };
+            // ref: Zombie::UpdateAnimSpeed (6683-6693) -- the walk rate is
+            // derived from the `_ground` track so the feet match the distance
+            // actually travelled; `None` asks for exactly that.
+            let rate = match anim.rate {
+                Some(rate) => rate,
+                None => ground_track_rate(reanim, layer, speed).unwrap_or(12.0),
+            };
             // `reanim_instance` only starts `anim` on the *first* creation; a
             // shared per-entity instance that already plays another animation
             // (a dying zombie switching from idle to death) has to be switched
             // here. Re-playing the already-running animation would reset its
             // progress every frame, so the current layer is checked first.
-            if reanim.current_layer() != Some(anim) {
-                reanim.play_reanim(anim, loop_type, 0, rate);
+            if reanim.current_layer() != Some(layer) {
+                reanim.play_reanim(layer, loop_type, 0, rate);
             }
-            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie)
-                && anim == "anim_idle"
-            {
-                // ref: Zombie::SetupReanimLayers (Zombie.cpp:927-966)
+            // the rate can change while the layer stays: a chilled walker
+            // halves it, an ice-trapped one stops. `play_reanim` ignores a zero
+            // rate, so the field is written directly.
+            reanim.anim_rate = rate;
+            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
+                // ref: Zombie::SetupReanimLayers (Zombie.cpp:927-966) -- the
+                // accessory groups are re-applied every frame because the layer
+                // switches (walk/eat/death) rebuild the render groups
                 if let Some(zombie) = board.zombies.get_at(item.index) {
                     apply_zombie_layers(reanim, zombie.zombie_type);
+                    // ref: StartEating (6740-6743) -- an eating screen-door
+                    // zombie lets go of the door arm so the mouth is free
+                    if zombie.zombie_type == pvz_core::enums::ZombieType::ZombieDoor
+                        && zombie.is_eating
+                    {
+                        setup_door_arms(reanim, false);
+                    }
                 }
             }
             // ref: the C++ sets the position through the overlay matrix
@@ -1908,37 +2113,57 @@ fn draw_board_entities(
             // instance survives across levels under its `zombie:{index}` tag,
             // and a previous death's fade would otherwise leave the next
             // board's zombie permanently translucent.
-            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
-                if let Some(z) = board.zombies.get_at(item.index) {
-                    reanim.color_override[3] = if z.zombie_fade >= 0 {
-                        (z.zombie_fade as f32 / 10.0).clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
-                }
-            }
-            Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
-        };
-        // ref: PlayDeathAnim (Zombie.cpp:8963, 9027) -- a dying zombie plays
-        // anim_death once and holds the last frame; the body fades out over
-        // zombie_fade ticks once the animation has looped.
-        let (body_anim, body_loop, body_rate) =
-            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie)
-                && board
+            // ref: Zombie::DrawReanim (5668-5727) / Plant::UpdateReanimColor
+            // (2640-2722) -- the death fade, the chill blue, the shot flash and
+            // the bitten-plant flash all ride on the reanimation's colour
+            // override. The override is *always* written: a per-entity instance
+            // survives across levels under its tag, so a previous death's fade
+            // would otherwise leave the next board's entity translucent.
+            let color = match item.kind {
+                pvz_ui::entity_draw::RenderItemKind::Zombie => board
                     .zombies
                     .get_at(item.index)
-                    .map(|z| z.zombie_phase == pvz_core::enums::ZombiePhase::PhaseZombieDying)
-                    .unwrap_or(false)
-            {
-                (
-                    "anim_death",
-                    pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-                    24.0,
-                )
-            } else {
-                ("anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0)
+                    .map(pvz_ui::entity_anim::zombie_color)
+                    .unwrap_or(pvz_ui::entity_anim::EntityColor::WHITE),
+                pvz_ui::entity_draw::RenderItemKind::Plant => board
+                    .plants
+                    .get_at(item.index)
+                    .map(pvz_ui::entity_anim::plant_color)
+                    .unwrap_or(pvz_ui::entity_anim::EntityColor::WHITE),
+                _ => pvz_ui::entity_anim::EntityColor::WHITE,
             };
-        let commands = match draw(store, &body_tag, body_anim, body_loop, body_rate) {
+            reanim.color_override = color.color;
+            reanim.extra_additive_color = color.extra_additive;
+            reanim.enable_extra_additive_draw = color.enable_extra_additive;
+            Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
+        };
+        // The body animation is a pure function of the entity's logic state
+        // (`pvz_ui::entity_anim`): a walking zombie plays `anim_walk`, an eating
+        // one `anim_eat`, a dying one its death track; a plant plays whatever
+        // its ability is doing. `speed` feeds the walk's ground-track rate, so
+        // the legs keep pace with the board distance.
+        let (body, speed) = match item.kind {
+            pvz_ui::entity_draw::RenderItemKind::Zombie => {
+                let zombie = board.zombies.get_at(item.index);
+                let anim = zombie
+                    .map(pvz_ui::entity_anim::zombie_body_animation)
+                    .unwrap_or_else(idle_body_animation);
+                let speed = zombie
+                    .map(|z| z.vel_x.abs() * pvz_ui::entity_anim::zombie_anim_rate_factor(z))
+                    .unwrap_or(0.0);
+                (anim, speed)
+            }
+            pvz_ui::entity_draw::RenderItemKind::Plant => {
+                let anim = board
+                    .plants
+                    .get_at(item.index)
+                    .map(pvz_ui::entity_anim::plant_body_animation)
+                    .unwrap_or_else(idle_body_animation);
+                (anim, 0.0)
+            }
+            _ => (idle_body_animation(), 0.0),
+        };
+        let commands = match draw(store, &body_tag, body, speed) {
             Some(commands) => commands,
             None => continue,
         };
@@ -1965,13 +2190,15 @@ fn draw_board_entities(
         // its base.
         for layer in place.extra_layers {
             let head_tag = format!("plant:{}:head:{}", item.index, layer);
-            let Some(extra) = draw(
-                store,
-                &head_tag,
-                layer,
-                pvz_reanim::ReanimLoopType::Loop,
-                12.0,
-            ) else {
+            // ref: Plant.cpp:742-851 -- a shooting pea swaps its head layer to
+            // the shooting track and back to `anim_head_idle` when the counter
+            // runs out; the threepeater and split pea name their own tracks.
+            let head = board
+                .plants
+                .get_at(item.index)
+                .map(|plant| pvz_ui::entity_anim::plant_head_animation(plant, layer))
+                .unwrap_or_else(idle_body_animation);
+            let Some(extra) = draw(store, &head_tag, head, 0.0) else {
                 continue;
             };
             let sprite_of = |id: &str| store.sprite_of(id);

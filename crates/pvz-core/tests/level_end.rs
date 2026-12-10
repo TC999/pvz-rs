@@ -343,7 +343,12 @@ fn a_collected_award_coin_starts_the_fade() {
     board.finished_adventure = false;
     board.base.score_next_mower_counter = 0;
     let mut coin = pvz_core::coin::Coin::default();
-    coin.initialize(400.0, 200.0, CoinType::CoinFinalSeedPacket, CoinMotion::CoinMotionCoin);
+    coin.initialize(
+        400.0,
+        200.0,
+        CoinType::CoinFinalSeedPacket,
+        CoinMotion::CoinMotionCoin,
+    );
     let id = board.add_coin(coin).unwrap();
     // pick it up and let one collected tick run
     if let Some(c) = board.coins.get_at_mut(id.index()) {
@@ -356,5 +361,9 @@ fn a_collected_award_coin_starts_the_fade() {
     }
     // fade_out_level fired: the counter is set and the win music queued
     assert!(board.base.board_fade_out_counter >= 0, "the fade started");
-    assert_eq!(board.pending_level_end_events.len(), 1, "the win music is queued once");
+    assert_eq!(
+        board.pending_level_end_events.len(),
+        1,
+        "the win music is queued once"
+    );
 }

@@ -659,7 +659,12 @@ mod tests {
         // end-of-level fade on the very first collected tick.
         let mut board = TestBoard::new();
         let mut c = Coin::default();
-        c.initialize(100.0, 100.0, CoinType::CoinFinalSeedPacket, CoinMotion::CoinMotionCoin);
+        c.initialize(
+            100.0,
+            100.0,
+            CoinType::CoinFinalSeedPacket,
+            CoinMotion::CoinMotionCoin,
+        );
         c.is_being_collected = true;
         c.collect_x = 100.0;
         c.collect_y = 100.0;

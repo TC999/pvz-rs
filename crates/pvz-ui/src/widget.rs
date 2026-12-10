@@ -58,6 +58,33 @@ pub trait Canvas {
     /// // ref: Graphics::DrawImage(image, x, y, srcRect)
     fn draw_image_rect(&mut self, _image: &str, _x: i32, _y: i32, _src: Rect) {}
 
+    /// Draw a whole image stretched into a destination rectangle.
+    ///
+    /// // ref: `Graphics::DrawImage(image, x, y, w, h)` -- the C++ form with
+    /// four coordinates *stretches* the whole image. `draw_image_rect` above is
+    /// the different `DrawImage(image, x, y, srcRect)` form, which takes a
+    /// source sub-rectangle; using one for the other smears the image's edge
+    /// pixels across the destination (the award note's backdrop did exactly
+    /// that).
+    fn draw_image_scaled(&mut self, image: &str, x: i32, y: i32, _w: i32, _h: i32) {
+        self.draw_image(image, x, y);
+    }
+
+    /// The tinted form of draw_image_scaled.
+    /// // ref: Graphics::SetColorizeImages + DrawImage(image, x, y, w, h)
+    fn draw_image_scaled_tinted(
+        &mut self,
+        image: &str,
+        x: i32,
+        y: i32,
+        _w: i32,
+        _h: i32,
+        tint: [f32; 3],
+        alpha: f32,
+    ) {
+        self.draw_image_tinted(image, x, y, tint, alpha);
+    }
+
     /// Draw a whole image rotated and scaled around its centre at (`x`, `y`).
     ///
     /// `rotation` is in radians, negative clockwise, matching the C++ call

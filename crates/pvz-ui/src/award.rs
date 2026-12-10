@@ -253,12 +253,9 @@ fn draw_note_page(
 ) {
     // ref: DrawImage(IMAGE_BACKGROUND1, -700, -300, 2800, 1200) — the backdrop
     // is stretched well past the canvas
-    canvas.draw_image_rect(
-        background,
-        -700,
-        -300,
-        pvz_core::rect::Rect::new(0, 0, 2800, 1200),
-    );
+    // ref: Graphics::DrawImage(image, x, y, w, h) -- the backdrop is *stretched*
+    // over the whole screen, not clipped to a source rectangle
+    canvas.draw_image_scaled(background, -700, -300, 2800, 1200);
     canvas.draw_image(IMAGE_ZOMBIE_NOTE, 80, 80);
     canvas.draw_image(page, page_x, page_y);
     if let Some(text) = caption {
@@ -653,18 +650,23 @@ pub fn draw_screen(
     match award {
         // ref: 308-313 -- the help note the selector opens
         AwardType::AwardHelpZombienote => {
-            canvas.draw_image_rect(
-                IMAGE_BACKGROUND1,
-                -700,
-                -300,
-                pvz_core::rect::Rect::new(0, 0, 2800, 1200),
-            );
+            // ref: 310 -- DrawImage(image, x, y, w, h) stretches the backdrop
+            canvas.draw_image_scaled(IMAGE_BACKGROUND1, -700, -300, 2800, 1200);
             canvas.draw_image(IMAGE_ZOMBIE_NOTE, 80, 80);
             canvas.draw_image(IMAGE_ZOMBIE_NOTE_HELP, 131, 132);
         }
         // ref: 297-307 -- the credit roll's note (the roll itself is CreditScreen)
         AwardType::AwardCreditsZombienote => {
-            canvas.draw_image_tinted(IMAGE_BACKGROUND6BOSS, -900, -400, [0.49, 0.78, 1.0], 1.0);
+            // ref: 299-302 -- a blue colourize over the stretched boss backdrop
+            canvas.draw_image_scaled_tinted(
+                IMAGE_BACKGROUND6BOSS,
+                -900,
+                -400,
+                2800,
+                1200,
+                [0.49, 0.78, 1.0],
+                1.0,
+            );
             canvas.fill_rect(
                 pvz_core::rect::Rect::new(0, 525, BOARD_WIDTH, BOARD_HEIGHT),
                 0x40_00_00_00,
@@ -949,6 +951,23 @@ mod tests {
         fn draw_image_rect(&mut self, img: &str, x: i32, y: i32, src: pvz_core::rect::Rect) {
             self.rects
                 .push((img.to_string(), x, y, src.width, src.height));
+        }
+        // ref: Graphics::DrawImage(image, x, y, w, h) -- recorded with the
+        // destination size, which is what the note's backdrop uses
+        fn draw_image_scaled(&mut self, img: &str, x: i32, y: i32, w: i32, h: i32) {
+            self.rects.push((img.to_string(), x, y, w, h));
+        }
+        fn draw_image_scaled_tinted(
+            &mut self,
+            img: &str,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            _tint: [f32; 3],
+            _alpha: f32,
+        ) {
+            self.rects.push((img.to_string(), x, y, w, h));
         }
         fn draw_image_cel_scaled(
             &mut self,

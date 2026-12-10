@@ -13,6 +13,7 @@ pub mod challenge_screen;
 pub mod crazy_dave;
 pub mod dialog;
 pub mod draw_packet;
+pub mod entity_anim;
 pub mod entity_draw;
 pub mod event;
 pub mod message;

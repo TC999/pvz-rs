@@ -72,6 +72,45 @@ impl<'a> RenderCanvas<'a> {
         (self.fonts)(font_name)?.layers.first()
     }
 
+    /// One whole image stretched into (`x`, `y`, `w`, `h`), tinted.
+    // ref: Graphics::DrawImage(image, x, y, w, h)
+    #[allow(clippy::too_many_arguments)]
+    fn stretched_quad(
+        &mut self,
+        image: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        tint: [f32; 3],
+        alpha: f32,
+    ) {
+        let Some(sprite) = (self.sprite_of)(image) else {
+            return;
+        };
+        let Some((width, height)) = (self.sizes)(image) else {
+            return;
+        };
+        if w <= 0 || h <= 0 || width == 0 || height == 0 {
+            return;
+        }
+        let dest = [
+            (x as f32, y as f32),
+            (x as f32 + w as f32, y as f32 + h as f32),
+        ];
+        let src = [(0.0, 0.0), (width as f32, height as f32)];
+        let quad = crate::quad_from_rects(dest, src, (width, height));
+        let quad = crate::Quad {
+            corners: quad.corners.map(|(cx, cy)| {
+                let ndc = self.canvas.to_ndc(cx, cy);
+                (ndc[0], ndc[1])
+            }),
+            uv: quad.uv,
+        };
+        self.list
+            .push_tinted(sprite, quad, alpha, tint, crate::DrawMode::Normal);
+    }
+
     fn image_quad(
         &mut self,
         id: &str,
@@ -310,6 +349,27 @@ impl Canvas for RenderCanvas<'_> {
 
     fn draw_image_rect(&mut self, image: &str, x: i32, y: i32, src: Rect) {
         self.image_quad(image, x, y, Some(src), [1.0, 1.0, 1.0], 1.0);
+    }
+
+    /// ref: `Graphics::DrawImage(image, x, y, w, h)` -- the whole image
+    /// stretched into the destination rectangle.
+    fn draw_image_scaled(&mut self, image: &str, x: i32, y: i32, w: i32, h: i32) {
+        self.stretched_quad(image, x, y, w, h, [1.0, 1.0, 1.0], 1.0);
+    }
+
+    /// The colourized form of the stretched draw.
+    // ref: Graphics::SetColorizeImages(true) + DrawImage(image, x, y, w, h)
+    fn draw_image_scaled_tinted(
+        &mut self,
+        image: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        tint: [f32; 3],
+        alpha: f32,
+    ) {
+        self.stretched_quad(image, x, y, w, h, tint, alpha);
     }
 
     fn draw_image_cel_scaled(

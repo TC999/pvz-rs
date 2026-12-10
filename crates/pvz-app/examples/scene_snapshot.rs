@@ -51,6 +51,22 @@ fn main() {
         }
     }
 
+    // the board entity animations advance with the render ticks (`anim_walk`
+    // starts at frame 0), so the snapshot winds them forward like the game loop
+    if which == "board_anim" {
+        // SNAPSHOT_TICKS picks how far the animations are wound forward, so two
+        // runs can be diffed to prove the layers actually move
+        let ticks: usize = std::env::var("SNAPSHOT_TICKS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(36);
+        let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
+        for _ in 0..ticks {
+            let _ = pvz_app::render::build_frame(&mut session, &mut store, canvas);
+            store.update_reanim_instances();
+        }
+    }
+
     // board_pea_death is a static fixture: the scene injects a dying mid-fade
     // zombie and a pea in flight directly, so no gameplay ticks are needed.
 
@@ -63,6 +79,26 @@ fn main() {
     for chunk in chunks.iter_mut() {
         chunk.copy_from_slice(&[0, 0, 0, 255]);
     }
+    // SNAPSHOT_DEBUG=1 lists every quad the frame asked for, with the sprite
+    // id and the pixel box it landed in -- the quickest way to find out *what*
+    // is painting a region (a wrong cel, a missing sprite, a stray quad).
+    if std::env::var_os("SNAPSHOT_DEBUG").is_some() {
+        for batch in &list.batches {
+            let name = batch
+                .sprite
+                .and_then(|s| list.sprites.get(s as usize))
+                .map(|s| s.id.as_str())
+                .unwrap_or("<solid>");
+            for q in &batch.quads {
+                println!(
+                    "{name} {:?} alpha={} tint={:?}",
+                    quad_pixel_bounds(&q.quad),
+                    q.alpha,
+                    q.tint
+                );
+            }
+        }
+    }
     let drawn = rasterise(&list, &store, &mut pixels);
     write_png(Path::new(&out), &pixels);
     println!(
@@ -74,6 +110,57 @@ fn main() {
         out
     );
     println!("rasterised {drawn} quads");
+}
+
+/// A bare walking zombie for the animation snapshots.
+fn snapshot_zombie(pos_x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie {
+    pvz_core::zombie::Zombie {
+        zombie_type: pvz_core::enums::ZombieType::ZombieNormal,
+        zombie_phase: pvz_core::enums::ZombiePhase::PhaseZombieNormal,
+        zombie_height: pvz_core::enums::ZombieHeight::HeightZombieNormal,
+        pos_x,
+        pos_y,
+        vel_x: 0.5,
+        vel_z: 0.0,
+        row,
+        altitude: 0.0,
+        dead: false,
+        has_head: true,
+        has_arm: true,
+        has_object: false,
+        in_pool: false,
+        on_high_ground: false,
+        is_eating: false,
+        mind_controlled: false,
+        body_health: 200,
+        body_max_health: 200,
+        helm_type: pvz_core::enums::HelmType::HelmtypeNone,
+        helm_health: 0,
+        helm_max_health: 0,
+        shield_type: pvz_core::enums::ShieldType::ShieldtypeNone,
+        shield_health: 0,
+        shield_max_health: 0,
+        flying_health: 0,
+        flying_max_health: 0,
+        just_got_shot_counter: 0,
+        shield_just_got_shot_counter: 0,
+        shield_recoil_counter: 0,
+        chilled_counter: 0,
+        buttered_counter: 0,
+        ice_trap_counter: 0,
+        blowing_away: false,
+        target_col: -1,
+        width: 40,
+        height: 40,
+        render_order: 0,
+        zombie_rect: pvz_core::rect::Rect::new(36, 0, 42, 115),
+        zombie_attack_rect: pvz_core::rect::Rect::new(50, 0, 20, 115),
+        from_wave: 1,
+        zombie_age: 0,
+        dropped_loot: false,
+        anim_ticks_per_frame: 12,
+        zombie_fade: -1,
+    }
 }
 
 /// Put the session into the requested scene.
@@ -276,6 +363,43 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 let _ = board.projectiles.alloc(pea);
             }
         }
+        // the entity animations: a walking zombie (anim_walk), an eating one
+        // (anim_eat) and a peashooter that has just fired (head anim_shooting)
+        "board_anim" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 1;
+                pvz_core::gameplay::add_plant(
+                    board,
+                    0,
+                    1,
+                    pvz_core::enums::SeedType::SeedPeashooter,
+                    pvz_core::enums::SeedType::SeedNone,
+                );
+                pvz_core::gameplay::add_plant(
+                    board,
+                    1,
+                    5,
+                    pvz_core::enums::SeedType::SeedSunflower,
+                    pvz_core::enums::SeedType::SeedNone,
+                );
+                let mut walker = snapshot_zombie(250.0, 0, 80.0);
+                walker.vel_x = 0.5;
+                let _ = board.zombies.alloc(walker);
+                let mut eater = snapshot_zombie(500.0, 1, 180.0);
+                eater.is_eating = true;
+                let _ = board.zombies.alloc(eater);
+                // wind the peashooter's shot up so its head plays the shooting
+                // layer when the snapshot is taken
+                if let Some(plant) = board.plants.get_at_mut(0) {
+                    plant.state = pvz_core::plant::PlantState::Ready;
+                    plant.shooting_counter = 30;
+                }
+            }
+        }
         "store" => {
             session.pre_new_game();
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Store);
@@ -352,6 +476,39 @@ fn apply_scene(session: &mut AppSession, which: &str) {
         }
         "award" => {
             session.open_help_note();
+        }
+        // a finished adventure level: the note hands out the level's plant
+        // packet (AwardScreen.cpp:274-288 + DrawAwardSeed). The profile level
+        // is already the *next* one when the note opens (the C++ reads
+        // mPlayerInfo->GetLevel() at draw time), so level 4 shows the level-3
+        // award.
+        "award_level" => {
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.name = "Dave".into();
+            player.level = 4;
+            session.player = Some(player);
+            session.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+            for _ in 0..pvz_ui::award::FADE_IN_TICKS {
+                if let Some(screen) = session.award.as_mut() {
+                    screen.update((0, 0), false, false);
+                }
+            }
+        }
+        // the note page a milestone level shows instead of a seed packet: the
+        // profile is already at the *next* level when the note opens, so a
+        // level-10 note (ref: AwardScreen.cpp:350-356) needs player level 10,
+        // i.e. the profile that just finished level 9
+        "award_note" => {
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.name = "Dave".into();
+            player.level = 10;
+            session.player = Some(player);
+            session.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+            for _ in 0..pvz_ui::award::FADE_IN_TICKS {
+                if let Some(screen) = session.award.as_mut() {
+                    screen.update((0, 0), false, false);
+                }
+            }
         }
         "challenge" => {
             session.open_challenge(pvz_core::enums::ChallengePage::ChallengePageChallenge);

@@ -451,6 +451,49 @@ fn the_award_screen_paints_its_note_and_buttons() {
     );
 }
 
+/// A finished level's award note must paint the new plant on its card.
+///
+/// The card is `IMAGE_SEEDPACKET_LARGER` (the 2x packet), the portrait is the
+/// plant's own reanimation and the labels are bitmap-font glyph quads. All
+/// three used to be missing: the award scene preloaded the level-1 group, never
+/// decoded its fonts, and never installed the portrait hook -- so the note came
+/// up as an empty brown card.
+/// // ref: AwardScreen.cpp:274-288 + 314-413
+#[test]
+fn the_level_award_paints_the_new_plant_card() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.name = "Dave".into();
+    // the profile is already one level further when the note opens; level 4
+    // means "just finished level 3", which awards the wall-nut
+    player.level = 4;
+    session.player = Some(player);
+    session.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+
+    let list = render::build_frame(&mut session, &mut store, RenderCanvasSurface::new(800, 600));
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_SEEDPACKET_LARGER"),
+        "the 2x packet card draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id.starts_with("IMAGE_REANIM_WALLNUT")),
+        "the plant portrait draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id.contains("FONTIMAGE")),
+        "the note's labels draw (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_AWARDSCREEN_BACK"),
+        "the note panel draws (got {ids:?})"
+    );
+}
+
 #[test]
 fn the_lost_cut_scene_keeps_painting_the_board() {
     // ref: Board::Draw -- SCENE_ZOMBIES_WON still draws the board backdrop and

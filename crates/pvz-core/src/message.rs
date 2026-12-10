@@ -50,10 +50,7 @@ impl Message {
                 | MessageStyle::MessageStyleHintTallLong
         ) {
             self.duration = 1500;
-        } else if matches!(
-            style,
-            MessageStyle::MessageStyleHintTallUnlockmessage
-        ) {
+        } else if matches!(style, MessageStyle::MessageStyleHintTallUnlockmessage) {
             self.duration = 500;
         } else if matches!(
             style,
@@ -137,7 +134,10 @@ mod tests {
     #[test]
     fn a_stay_hint_never_expires() {
         let mut m = Message::none();
-        m.set("[ADVICE_TEST]", MessageStyle::MessageStyleTutorialLevel1Stay);
+        m.set(
+            "[ADVICE_TEST]",
+            MessageStyle::MessageStyleTutorialLevel1Stay,
+        );
         assert_eq!(m.duration, 10000);
         for _ in 0..20000 {
             m.update();

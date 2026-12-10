@@ -666,133 +666,43 @@ impl AssetStore {
         }
         loaded
     }
-    /// Advance the board entities' reanimations by one logic tick.
+    /// The per-tick housekeeping the board entities' reanimations need.
     ///
     /// ref: the `Animate()` call in the C++ entity updates (Zombie.cpp:4368,
-    /// Plant.cpp:2870) -- every live entity owns a reanimation and advances
-    /// it once per tick.
+    /// Plant.cpp:2870) -- every live entity advances its own reanimation once
+    /// per tick.
     ///
-    /// ## The sharing difference
+    /// ## Where the advancing happens now
     ///
-    /// The C++ gives every entity its **own** `Reanimation` (a zombie holds
-    /// `mBodyReanimID`), so two zombies of the same type walk out of step.
-    /// The port keeps the reanimations in one table keyed by the pak path,
-    /// so two zombies of the same type share the animation and walk in
-    /// step.
+    /// The port gives every entity its own **named instance** of the shared
+    /// definition (`reanim_instance`, tag `zombie:{slot}` / `plant:{slot}`),
+    /// exactly like the C++ gives every entity its own `Reanimation`. Those
+    /// instances advance through `update_reanim_instances`, which the shell
+    /// calls once per logic tick, and the *draw path* decides which layer each
+    /// one plays (`pvz_ui::entity_anim`).
     ///
-    /// That is a visible difference, and it is deliberate for now: giving
-    /// every entity its own instance means the asset store has to own one
-    /// reanimation per entity slot, and the draw path would have to look
-    /// the instance up by entity id rather than by path. The port already
-    /// does the latter for the selector's clouds (see `reanim_instance`),
-    /// so the change is mechanical -- but it belongs with the entity layer
-    /// rather than in this batch.
-    ///
-    /// The paths are de-duplicated here, so a path shared by many entities
-    /// advances once per tick, not once per entity.
+    /// This function therefore only does what needs the board: pruning a dead
+    /// zombie's instance (its slot is reused by the next spawn) and seeding the
+    /// death fade once the death animation has looped.
     pub fn advance_entity_reanims(&mut self, board: &mut pvz_core::board::Board) {
         use pvz_core::reanim_defs as rd;
-        use std::collections::HashSet;
 
-        let mut advanced: HashSet<String> = HashSet::new();
-
-        // the plants -- ref: Plant::Update -> Animate (Plant.cpp:2870)
-        for index in 0..board.plants.max_used_count() {
-            let Some(plant) = board.plants.get_at(index) else {
-                continue;
-            };
-            if plant.dead {
-                continue;
-            }
-            let reanim_type = rd::plant_reanim(plant.seed_type);
-            let Some(path) = rd::reanim_file(reanim_type) else {
-                continue;
-            };
-            if !advanced.insert(path.to_string()) {
-                continue;
-            }
-            // the C++ plays `anim_idle` for a plant that is ready and
-            // `anim_shoot` when it fires; the port plays the idle loop and
-            // lets the plant logic switch it when it shoots.
-            self.advance_reanim(path, "anim_idle", 12.0);
-        }
-
-        // the zombies -- ref: Zombie::Update -> Animate (Zombie.cpp:4368)
+        // A dead zombie's per-entity reanimation instance is gone for good;
+        // prune it so a later level's first zombie (which reuses the same
+        // `zombie:{index}` tag) cannot pick up the dead zombie's leftover fade
+        // alpha or death-anim state.
         for index in 0..board.zombies.max_used_count() {
             let Some(zombie) = board.zombies.get_at(index) else {
                 continue;
             };
-            if zombie.dead {
-                // A dead zombie's per-entity reanimation instance is gone for
-                // good; prune it so a later level's first zombie (which reuses
-                // the same `zombie:{index}` tag) cannot pick up the dead
-                // zombie's leftover fade alpha or death-anim state.
-                let reanim_type = rd::zombie_reanim(zombie.zombie_type);
-                if let Some(path) = rd::reanim_file(reanim_type) {
-                    let key = format!("{}#zombie:{}", path, index);
-                    self.reanim_instances.remove(&key);
-                }
-                continue;
-            }
-            // ref: PlayDeathAnim (Zombie.cpp:8963) -- a dying zombie plays
-            // anim_death on its own per-entity instance, not the path-wide
-            // walk/idle reanimation, so it is skipped here.
-            if zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseZombieDying {
+            if !zombie.dead {
                 continue;
             }
             let reanim_type = rd::zombie_reanim(zombie.zombie_type);
-            let Some(path) = rd::reanim_file(reanim_type) else {
-                continue;
-            };
-            if !advanced.insert(path.to_string()) {
-                continue;
+            if let Some(path) = rd::reanim_file(reanim_type) {
+                let key = format!("{}#zombie:{}", path, index);
+                self.reanim_instances.remove(&key);
             }
-            // ref: 476 / 678 -- a walking zombie plays `anim_walk`, an idle
-            // one `anim_idle`; the rate is 5.5 for the walk.
-            let (anim, rate) = if zombie.is_eating {
-                ("anim_eat", 8.0)
-            } else if zombie.zombie_not_walking() {
-                ("anim_idle", 8.0)
-            } else {
-                ("anim_walk", 5.5)
-            };
-            self.advance_reanim(path, anim, rate);
-        }
-
-        // the coins -- ref: Coin::Update (Coin.cpp:475)
-        for index in 0..board.coins.max_used_count() {
-            let Some(coin) = board.coins.get_at(index) else {
-                continue;
-            };
-            if coin.dead {
-                continue;
-            }
-            let reanim_type = rd::coin_reanim(coin.coin_type);
-            let Some(path) = rd::reanim_file(reanim_type) else {
-                continue;
-            };
-            if !advanced.insert(path.to_string()) {
-                continue;
-            }
-            self.advance_reanim(path, "anim_idle", 12.0);
-        }
-
-        // the lawn mowers -- ref: LawnMower::Update (LawnMower.cpp:120)
-        for index in 0..board.lawn_mowers.max_used_count() {
-            let Some(mower) = board.lawn_mowers.get_at(index) else {
-                continue;
-            };
-            if mower.dead {
-                continue;
-            }
-            let reanim_type = rd::mower_reanim(mower.mower_type);
-            let Some(path) = rd::reanim_file(reanim_type) else {
-                continue;
-            };
-            if !advanced.insert(path.to_string()) {
-                continue;
-            }
-            self.advance_reanim(path, "anim_idle", 12.0);
         }
 
         // ref: UpdateDeath (Zombie.cpp:9280-9283) -- when the death animation
@@ -839,23 +749,6 @@ impl AssetStore {
                     slot.zombie_fade = fade;
                 }
             }
-        }
-    }
-
-    /// Make sure the reanimation at `path` plays `anim`, then advance it.
-    ///
-    /// The animation is only switched when it is not already playing, so a
-    /// running animation is never restarted (the same rule the draw path
-    /// uses for the selector backdrop).
-    fn advance_reanim(&mut self, path: &str, anim: &str, rate: f32) {
-        // load it if it is not there yet; the first load picks the animation
-        if !self.reanims.contains_key(path) {
-            let _ = self.reanim_mut_with(path, anim, pvz_reanim::ReanimLoopType::Loop, rate);
-        } else if let Some(reanim) = self.reanims.get_mut(path) {
-            if reanim.current_layer() != Some(anim) {
-                reanim.play_reanim(anim, pvz_reanim::ReanimLoopType::Loop, 0, rate);
-            }
-            reanim.update();
         }
     }
 }
