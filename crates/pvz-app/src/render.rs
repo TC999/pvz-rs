@@ -436,6 +436,14 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     for sprite in store.sprites() {
         list.add_sprite(sprite.clone());
     }
+    // the GPU pass must target the 4:3 viewport the canvas projects into, so
+    // sprites never paint into the letterbox border
+    list.viewport = Some([
+        canvas.viewport_x,
+        canvas.viewport_y,
+        canvas.viewport_width,
+        canvas.viewport_height,
+    ]);
 
     // 3. draw the scene
     match session.scene {
@@ -490,8 +498,8 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             // the widget manager instead of replacing the screen, so whatever
             // opened it keeps painting underneath: the selector for the options
             // door, the board for the in-game menu. Only the dialog is modal.
-            // Drawing the panel straight onto the clear colour left a flat grey
-            // rectangle where the selector should be.
+            // Drawing the panel straight onto the letterbox colour left a
+            // flat rectangle where the selector should be.
             let from_selector = session.board.is_none();
             if from_selector {
                 draw_selector(session, store, &mut list, canvas);

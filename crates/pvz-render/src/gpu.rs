@@ -392,6 +392,16 @@ impl Renderer {
         pass: &mut wgpu::RenderPass<'_>,
         list: &RenderList,
     ) {
+        // the frame targets the list's 4:3 viewport: clamp viewport and
+        // scissor to it so nothing paints into the letterbox border
+        if let Some([vx, vy, vw, vh]) = list.viewport {
+            let x = vx.max(0.0).round() as u32;
+            let y = vy.max(0.0).round() as u32;
+            let w = vw.max(1.0).round() as u32;
+            let h = vh.max(1.0).round() as u32;
+            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, w, h);
+        }
         let total_quads = list.quad_count();
         if total_quads == 0 {
             return;

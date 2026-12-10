@@ -22,6 +22,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
 /// Canvas size the reanimation is centered in (C++ board units).
+// the game canvas; the window presents it through an inset 4:3 viewport
 const CANVAS_W: f32 = 800.0;
 const CANVAS_H: f32 = 600.0;
 
@@ -1546,16 +1547,17 @@ impl App {
     }
 
     /// The last cursor position mapped into the 800x600 game canvas.
+    ///
+    /// The picture lives in the inset 4:3 viewport, so the surface position is
+    /// mapped through [Canvas::surface_to_canvas]: points in the letterbox
+    /// bars clamp to the picture edge instead of scaling back into it.
     fn canvas_mouse(&self) -> (i32, i32) {
         let Some(state) = self.window_state.as_ref() else {
             return (0, 0);
         };
-        let scale_x = state.config.width as f64 / pvz_render::Canvas::GAME_WIDTH as f64;
-        let scale_y = state.config.height as f64 / pvz_render::Canvas::GAME_HEIGHT as f64;
-        (
-            (self.last_mouse.0 / scale_x.max(1.0)) as i32,
-            (self.last_mouse.1 / scale_y.max(1.0)) as i32,
-        )
+        let canvas = pvz_render::Canvas::fit_4_3(state.config.width, state.config.height);
+        let (cx, cy) = canvas.surface_to_canvas(self.last_mouse.0 as f32, self.last_mouse.1 as f32);
+        (cx as i32, cy as i32)
     }
 
     /// The click the title/selector/chooser routing understands.
@@ -1588,8 +1590,12 @@ impl ApplicationHandler for App {
         }
         // ref: SexyAppBase::mPreferredX/mPreferredY + mWidth/mHeight — the saved
         // window position wins over the default 800x600 canvas
+        // The picture keeps 4:3 through the inset viewport at any window
+        // size, so the window itself is freely resizable; 800x600 stays the
+        // default so a fresh window opens with the picture filling it.
         let mut attrs = Window::default_attributes()
             .with_title("PvZ Portable (Rust) - M6")
+            .with_resizable(true)
             .with_inner_size(winit::dpi::LogicalSize::new(
                 CANVAS_W as f64,
                 CANVAS_H as f64,
@@ -1889,6 +1895,12 @@ impl ApplicationHandler for App {
                 state.config.width = size.width.max(1);
                 state.config.height = size.height.max(1);
                 state.surface.configure(&state.device, &state.config);
+                // re-letterbox immediately: a resize while the loop idles
+                // would otherwise keep showing the old projection until the
+                // next redraw
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
             WindowEvent::Moved(position) => {
                 // ref: mPreferredX/mPreferredY are written back on exit
@@ -1933,7 +1945,9 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .map(|state| (state.config.width, state.config.height))
                     .unwrap_or((CANVAS_W as u32, CANVAS_H as u32));
-                let canvas = pvz_render::Canvas::new(surface_w, surface_h);
+                // the picture always keeps 4:3: the canvas insets it into a
+                // centred viewport and the GPU pass letterboxes the rest
+                let canvas = pvz_render::Canvas::fit_4_3(surface_w, surface_h);
                 let list = pvz_app::render::build_frame(&mut self.scene, &mut self.assets, canvas);
                 let clear = clear_color_for(self.scene.scene);
                 if std::env::var_os("PVZ_TRACE_FRAMES").is_some() && self.frame_counter % 30 == 1 {
@@ -2089,52 +2103,14 @@ fn key_code(event: &winit::event::KeyEvent) -> u32 {
     }
 }
 
-/// The scene's backdrop tint so the running loop shows the flow
-/// (real UI texture drawing lands with the render batch).
-fn clear_color_for(scene: pvz_app::scene::Scene) -> wgpu::Color {
-    match scene {
-        pvz_app::scene::Scene::Title => wgpu::Color {
-            r: 0.05,
-            g: 0.05,
-            b: 0.10,
-            a: 1.0,
-        },
-        pvz_app::scene::Scene::Selector => wgpu::Color {
-            r: 0.15,
-            g: 0.10,
-            b: 0.05,
-            a: 1.0,
-        },
-        pvz_app::scene::Scene::LevelIntro | pvz_app::scene::Scene::SeedChoosing => wgpu::Color {
-            r: 0.55,
-            g: 0.75,
-            b: 0.35,
-            a: 1.0,
-        },
-        pvz_app::scene::Scene::Playing => wgpu::Color {
-            r: 0.45,
-            g: 0.70,
-            b: 0.30,
-            a: 1.0,
-        },
-        pvz_app::scene::Scene::ZombiesWon => wgpu::Color {
-            r: 0.30,
-            g: 0.35,
-            b: 0.20,
-            a: 1.0,
-        },
-        pvz_app::scene::Scene::Award => wgpu::Color {
-            r: 0.85,
-            g: 0.85,
-            b: 0.80,
-            a: 1.0,
-        },
-        pvz_app::scene::Scene::Overlay(_) => wgpu::Color {
-            r: 0.10,
-            g: 0.10,
-            b: 0.12,
-            a: 1.0,
-        },
+/// The clear colour behind the 4:3 picture: pure black, so the letterbox
+/// bars read as bars at every window size.
+fn clear_color_for(_scene: pvz_app::scene::Scene) -> wgpu::Color {
+    wgpu::Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
     }
 }
 

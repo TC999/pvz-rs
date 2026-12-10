@@ -267,6 +267,12 @@ pub fn quad_from_rects(dest: [(f32, f32); 2], src: [(f32, f32); 2], texture: (u3
 pub struct RenderList {
     pub sprites: Vec<Sprite>,
     pub batches: Vec<Batch>,
+    /// The inset 4:3 viewport the frame targets, in surface pixels
+    /// (x, y, w, h).
+    ///
+    /// The GPU pass clamps viewport and scissor to it, so nothing paints into
+    /// the letterbox border. None spans the whole surface (offline tests).
+    pub viewport: Option<[f32; 4]>,
 }
 
 /// One texture's worth of quads. Draw order is preserved inside the batch and
@@ -394,41 +400,95 @@ impl RenderList {
 /// Canvas projection: board pixels to normalised device coordinates.
 ///
 /// ref: the C++ draws through the board's 800x600 virtual canvas and the
-/// Graphics transform stack; the port keeps the same canvas and lets the
-/// surface scale it to the window.
+/// Graphics transform stack; the port keeps the same canvas and presents it
+/// through an inset 4:3 viewport. The picture keeps the 4:3 ratio at every
+/// window size: a wide surface grows left/right bars, a taller one grows
+/// top/bottom bars, and the projection never stretches (the stretch the old
+/// surface mapping produced distorted the lawn).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Canvas {
     /// The canvas size the game draws in (800x600, unaffected by the window).
     pub width: f32,
     pub height: f32,
-    /// The surface size the canvas is stretched onto.
+    /// The surface size the canvas is presented onto.
     pub surface_width: f32,
     pub surface_height: f32,
+    /// The inset 4:3 viewport on the surface, in surface pixels. The GPU pass
+    /// targets it and everything outside it is the letterbox border.
+    pub viewport_x: f32,
+    pub viewport_y: f32,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
 }
 
 impl Canvas {
     pub const GAME_WIDTH: f32 = 800.0;
     pub const GAME_HEIGHT: f32 = 600.0;
+    /// The picture aspect ratio the game must always keep.
+    pub const GAME_ASPECT: f32 = 4.0 / 3.0;
 
+    /// A canvas spanning the whole surface: the viewport is the surface
+    /// itself. Offline tooling (the PNG snapshot) uses this; the window
+    /// presents through [Canvas::fit_4_3].
     pub fn new(surface_width: u32, surface_height: u32) -> Self {
+        let surface_width = surface_width.max(1) as f32;
+        let surface_height = surface_height.max(1) as f32;
         Self {
             width: Self::GAME_WIDTH,
             height: Self::GAME_HEIGHT,
-            surface_width: surface_width.max(1) as f32,
-            surface_height: surface_height.max(1) as f32,
+            surface_width,
+            surface_height,
+            viewport_x: 0.0,
+            viewport_y: 0.0,
+            viewport_width: surface_width,
+            viewport_height: surface_height,
         }
     }
 
-    /// Canvas pixels -> NDC.
+    /// A canvas letterboxed into an inset 4:3 viewport centred on the
+    /// surface. The viewport is integral (the GPU scissor works in whole
+    /// pixels) and always inside the surface.
+    pub fn fit_4_3(surface_width: u32, surface_height: u32) -> Self {
+        let surface_width = surface_width.max(1) as f32;
+        let surface_height = surface_height.max(1) as f32;
+        let (vx, vy, vw, vh) = if surface_width / surface_height > Self::GAME_ASPECT {
+            let vw = surface_height * Self::GAME_ASPECT;
+            ((surface_width - vw) * 0.5, 0.0, vw, surface_height)
+        } else {
+            let vh = surface_width / Self::GAME_ASPECT;
+            (0.0, (surface_height - vh) * 0.5, surface_width, vh)
+        };
+        let vx = vx.floor();
+        let vy = vy.floor();
+        let vw = vw.round().min(surface_width - vx).max(1.0);
+        let vh = vh.round().min(surface_height - vy).max(1.0);
+        Self {
+            width: Self::GAME_WIDTH,
+            height: Self::GAME_HEIGHT,
+            surface_width,
+            surface_height,
+            viewport_x: vx,
+            viewport_y: vy,
+            viewport_width: vw,
+            viewport_height: vh,
+        }
+    }
+
+    /// Canvas pixels -> NDC. NDC spans exactly the 4:3 viewport: the GPU pass
+    /// maps it onto the viewport rectangle, so this stays a pure canvas
+    /// mapping independent of the surface.
     pub fn to_ndc(&self, x: f32, y: f32) -> [f32; 2] {
-        let scale_x = self.surface_width / self.width;
-        let scale_y = self.surface_height / self.height;
-        let px = x * scale_x;
-        let py = y * scale_y;
-        [
-            px / self.surface_width * 2.0 - 1.0,
-            1.0 - py / self.surface_height * 2.0,
-        ]
+        [x / self.width * 2.0 - 1.0, 1.0 - y / self.height * 2.0]
+    }
+
+    /// Surface pixels (a mouse position) -> canvas pixels, clamped to the
+    /// canvas rect: points in the letterbox bars clamp to the picture edge.
+    pub fn surface_to_canvas(&self, x: f32, y: f32) -> (f32, f32) {
+        let scale_x = self.viewport_width / self.width;
+        let scale_y = self.viewport_height / self.height;
+        let cx = (x - self.viewport_x) / scale_x;
+        let cy = (y - self.viewport_y) / scale_y;
+        (cx.clamp(0.0, self.width), cy.clamp(0.0, self.height))
     }
 }
 
@@ -752,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn the_canvas_maps_the_game_rect_to_the_full_surface() {
+    fn the_canvas_maps_the_game_rect_to_the_full_ndc_range() {
         let canvas = Canvas::new(1600, 1200);
         // top-left canvas pixel -> NDC top-left
         assert_eq!(canvas.to_ndc(0.0, 0.0), [-1.0, 1.0]);
@@ -761,14 +821,80 @@ mod tests {
         // the centre is the origin
         let centre = canvas.to_ndc(400.0, 300.0);
         assert!(centre[0].abs() < 1e-6 && centre[1].abs() < 1e-6);
+        // a whole-surface canvas spans the surface itself
+        assert_eq!(canvas.viewport_x, 0.0);
+        assert_eq!(canvas.viewport_y, 0.0);
+        assert_eq!(canvas.viewport_width, 1600.0);
+        assert_eq!(canvas.viewport_height, 1200.0);
     }
 
     #[test]
-    fn the_canvas_handles_a_non_16_10_surface() {
-        let canvas = Canvas::new(1000, 500);
-        // the projection stretches, it does not letterbox (the C++ does the same)
-        assert_eq!(canvas.to_ndc(0.0, 0.0), [-1.0, 1.0]);
-        assert_eq!(canvas.to_ndc(800.0, 600.0), [1.0, -1.0]);
+    fn a_wide_surface_letterboxes_with_side_bars() {
+        let canvas = Canvas::fit_4_3(1000, 600);
+        // 1000x600 is wider than 4:3: the picture is 800x600 centred
+        assert_eq!(canvas.viewport_x, 100.0);
+        assert_eq!(canvas.viewport_y, 0.0);
+        assert_eq!(canvas.viewport_width, 800.0);
+        assert_eq!(canvas.viewport_height, 600.0);
+        // the picture keeps the 4:3 ratio
+        let ratio = canvas.viewport_width / canvas.viewport_height;
+        assert!((ratio - 4.0 / 3.0).abs() < 1e-4, "ratio {ratio}");
+    }
+
+    #[test]
+    fn a_tall_surface_letterboxes_with_top_and_bottom_bars() {
+        let canvas = Canvas::fit_4_3(600, 800);
+        // 600x800 is taller than 4:3: the picture is 600x800*4/3... i.e.
+        // 600 wide, 450 tall, vertically centred
+        assert_eq!(canvas.viewport_x, 0.0);
+        assert_eq!(canvas.viewport_y, 175.0);
+        assert_eq!(canvas.viewport_width, 600.0);
+        assert_eq!(canvas.viewport_height, 450.0);
+        let ratio = canvas.viewport_width / canvas.viewport_height;
+        assert!((ratio - 4.0 / 3.0).abs() < 1e-4, "ratio {ratio}");
+    }
+
+    #[test]
+    fn fit_4_3_matches_the_window_size_exactly() {
+        let canvas = Canvas::fit_4_3(800, 600);
+        assert_eq!(canvas.viewport_x, 0.0);
+        assert_eq!(canvas.viewport_y, 0.0);
+        assert_eq!(canvas.viewport_width, 800.0);
+        assert_eq!(canvas.viewport_height, 600.0);
+    }
+
+    #[test]
+    fn the_mouse_maps_back_through_the_viewport_and_clamps() {
+        let canvas = Canvas::fit_4_3(1000, 600);
+        // the viewport origin maps to the canvas origin
+        assert_eq!(canvas.surface_to_canvas(100.0, 0.0), (0.0, 0.0));
+        // the viewport centre maps to the canvas centre
+        assert_eq!(canvas.surface_to_canvas(500.0, 300.0), (400.0, 300.0));
+        // points in the bars clamp to the picture edge
+        assert_eq!(canvas.surface_to_canvas(50.0, 300.0), (0.0, 300.0));
+        assert_eq!(canvas.surface_to_canvas(950.0, 300.0), (800.0, 300.0));
+    }
+
+    #[test]
+    fn fit_4_3_keeps_the_viewport_inside_the_surface() {
+        for (w, h) in [
+            (1600u32, 900u32),
+            (1366, 768),
+            (1920, 1080),
+            (1024, 768),
+            (640, 480),
+        ] {
+            let canvas = Canvas::fit_4_3(w, h);
+            assert!(canvas.viewport_x >= 0.0 && canvas.viewport_y >= 0.0);
+            assert!(
+                canvas.viewport_x + canvas.viewport_width <= w as f32,
+                "{w}x{h} x-range"
+            );
+            assert!(
+                canvas.viewport_y + canvas.viewport_height <= h as f32,
+                "{w}x{h} y-range"
+            );
+        }
     }
 
     fn command(

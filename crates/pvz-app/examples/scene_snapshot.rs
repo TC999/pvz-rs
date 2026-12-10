@@ -58,10 +58,10 @@ fn main() {
     let list = pvz_app::render::build_frame(&mut session, &mut store, canvas);
 
     let mut pixels = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
-    // the same backdrop the window clears to
+    // the same letterbox colour the window clears to
     let (chunks, _) = pixels.as_chunks_mut::<4>();
     for chunk in chunks.iter_mut() {
-        chunk.copy_from_slice(&[13, 13, 26, 255]);
+        chunk.copy_from_slice(&[0, 0, 0, 255]);
     }
     let drawn = rasterise(&list, &store, &mut pixels);
     write_png(Path::new(&out), &pixels);
