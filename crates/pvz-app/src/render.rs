@@ -1964,6 +1964,58 @@ fn ground_track_rate(reanim: &pvz_reanim::Reanimation, layer: &str, speed: f32) 
     Some(speed * count as f32 / distance.abs() * 47.0)
 }
 
+/// The end-of-level veil. // ref: Board::DrawFadeOut (7094-7109)
+///
+/// The board's fade counter runs down from 600 (500 on a flag level); the last
+/// 200 ticks ramp the veil from transparent to opaque. A flag level fades to
+/// black, every other level to white -- that is the flash the player sees
+/// before the award note opens.
+fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {
+    let counter = board.base.board_fade_out_counter;
+    if counter < 0 {
+        return;
+    }
+    // ref: 7099 -- PvzpAnimateCurve(200, 0, counter, 0, 255, CURVE_LINEAR)
+    let alpha = pvz_core::curve::animate_curve(
+        200,
+        0,
+        counter,
+        0,
+        255,
+        pvz_core::enums::PvzpCurves::CurveLinear,
+    );
+    if alpha <= 0 {
+        return;
+    }
+    // ref: 7100-7107 -- the flag levels go to black, the rest to white
+    let tint = if matches!(board.base.level, 9 | 19 | 29 | 39 | 49) {
+        [0.0, 0.0, 0.0]
+    } else {
+        [1.0, 1.0, 1.0]
+    };
+    let (bl, br, tr, tl) = (
+        canvas.to_ndc(0.0, canvas.height),
+        canvas.to_ndc(canvas.width, canvas.height),
+        canvas.to_ndc(canvas.width, 0.0),
+        canvas.to_ndc(0.0, 0.0),
+    );
+    let quad = pvz_render::Quad {
+        corners: [
+            (bl[0], bl[1]),
+            (br[0], br[1]),
+            (tr[0], tr[1]),
+            (tl[0], tl[1]),
+        ],
+        uv: pvz_render::CelUv {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 1.0,
+            v1: 1.0,
+        },
+    };
+    list.push_solid(quad, alpha as f32 / 255.0, tint);
+}
+
 fn draw_board_entities(
     session: &AppSession,
     store: &mut AssetStore,
@@ -1993,6 +2045,12 @@ fn draw_board_entities(
     }
 
     for item in &items {
+        // ref: Board::DrawFadeOut (7094-7109) -- the end-of-level veil is a flat
+        // fill, not a sprite, so it is handled before the placement lookup
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::ScreenFade {
+            draw_screen_fade(board, list, canvas);
+            continue;
+        }
         let Some(place) =
             pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
         else {

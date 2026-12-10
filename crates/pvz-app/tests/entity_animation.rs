@@ -202,6 +202,61 @@ fn a_shooting_peashooter_opens_its_head() {
 }
 
 #[test]
+fn the_end_of_level_veil_fades_the_screen() {
+    // ref: Board::DrawFadeOut (7094-7109) -- the last 200 fade ticks paint a
+    // flat white (or black on a flag level) veil over everything
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    if let Some(board) = session.board.as_mut() {
+        board.base.board_fade_out_counter = 100;
+    }
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let solid = list
+        .batches
+        .iter()
+        .filter(|batch| batch.sprite.is_none())
+        .flat_map(|batch| batch.quads.iter())
+        .next()
+        .expect("the veil draws");
+    assert!(
+        (solid.alpha - 0.5).abs() < 0.1,
+        "the veil is half opaque at 100 ticks (got {})",
+        solid.alpha
+    );
+    assert!(
+        solid.tint[0] > 0.9 && solid.tint[1] > 0.9 && solid.tint[2] > 0.9,
+        "an ordinary level fades to white (got {:?})",
+        solid.tint
+    );
+}
+
+#[test]
+fn a_flag_level_fades_to_black() {
+    // ref: 7100-7103 -- levels 9/19/29/39/49 fade to black
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    if let Some(board) = session.board.as_mut() {
+        board.base.level = 9;
+        board.base.board_fade_out_counter = 100;
+    }
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let solid = list
+        .batches
+        .iter()
+        .filter(|batch| batch.sprite.is_none())
+        .flat_map(|batch| batch.quads.iter())
+        .next()
+        .expect("the veil draws");
+    assert!(
+        solid.tint[0] < 0.1 && solid.tint[1] < 0.1 && solid.tint[2] < 0.1,
+        "a flag level fades to black (got {:?})",
+        solid.tint
+    );
+}
+
+#[test]
 fn the_walk_animation_advances_over_ticks() {
     let Some((mut session, mut store)) = board_session() else {
         return;

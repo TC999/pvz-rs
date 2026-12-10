@@ -392,6 +392,12 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 let mut eater = snapshot_zombie(500.0, 1, 180.0);
                 eater.is_eating = true;
                 let _ = board.zombies.alloc(eater);
+                // SNAPSHOT_FADE=<ticks> shows the end-of-level veil part-way
+                if let Ok(fade) = std::env::var("SNAPSHOT_FADE") {
+                    if let Ok(ticks) = fade.parse::<i32>() {
+                        board.base.board_fade_out_counter = ticks;
+                    }
+                }
                 // wind the peashooter's shot up so its head plays the shooting
                 // layer when the snapshot is taken
                 if let Some(plant) = board.plants.get_at_mut(0) {
