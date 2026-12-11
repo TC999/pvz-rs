@@ -8,7 +8,7 @@
 //! those calls.
 
 use crate::board::{Board, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
-use crate::coin::{Coin, CoinBoard};
+use crate::coin::CoinBoard;
 use crate::enums::{
     CoinMotion, CoinType, DamageFlags, GameMode, PlantRowType, SeedType, ZombieHeight,
 };
@@ -114,12 +114,11 @@ impl PlantBoard for Board {
         true
     }
 
-    fn add_coin(&mut self, x: i32, y: i32, coin_type: CoinType) {
-        // ref: Board::AddCoin (Board.cpp) -- the coin starts at the given
-        // spot and falls from the sky.
-        let mut coin = Coin::default();
-        coin.initialize(x as f32, y as f32, coin_type, CoinMotion::CoinMotionFromSky);
-        let _ = self.coins.alloc(coin);
+    fn add_coin(&mut self, x: i32, y: i32, coin_type: CoinType, motion: CoinMotion) {
+        // ref: Board::AddCoin (Board.cpp:1956-1965) -- allocate, run
+        // CoinInitialize (which sets up the motion's velocity, landing row and
+        // scale), and drop the coin into the array.
+        self.add_coin_at(x, y, coin_type, motion);
     }
 
     fn add_projectile(&mut self, projectile: crate::projectile::Projectile) {

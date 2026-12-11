@@ -9,7 +9,8 @@
 
 use pvz_core::board::Board;
 use pvz_core::enums::{
-    BackgroundType, GameMode, HelmType, SeedType, ShieldType, ZombieHeight, ZombiePhase, ZombieType,
+    BackgroundType, CoinMotion, GameMode, HelmType, SeedType, ShieldType, ZombieHeight, ZombiePhase,
+    ZombieType,
 };
 use pvz_core::plant::PlantState;
 
@@ -67,6 +68,13 @@ fn zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
 /// A ready peashooter on the given row.
 fn peashooter(row: i32, col: i32) -> pvz_core::plant::Plant {
     let mut plant = pvz_core::plant::Plant::new(SeedType::SeedPeashooter, row, col, 100, 80);
+    plant.state = PlantState::Ready;
+    plant
+}
+
+/// A ready sunflower on the given square.
+fn sunflower(row: i32, col: i32) -> pvz_core::plant::Plant {
+    let mut plant = pvz_core::plant::Plant::new(SeedType::SeedSunflower, row, col, 100, 80);
     plant.state = PlantState::Ready;
     plant
 }
@@ -231,4 +239,48 @@ fn a_dying_zombie_fades_out_and_is_reaped() {
         board.zombies.get_at(0).map(|z| z.dead).unwrap_or(false),
         "the fading zombie is reaped when the fade reaches zero"
     );
+}
+#[test]
+fn a_sunflower_sun_pops_out_of_the_plant() {
+    // ref: Plant::UpdateProductionPlant (Plant.cpp:1048-1051) -- the sun is
+    // added with COIN_MOTION_FROM_PLANT, so CoinInitialize (327-332) gives it
+    // an upward launch velocity, a landing row just under the plant and the
+    // 0.4 grow-in scale. The port spawned it with the sky motion and no
+    // velocity at all, so the sun dropped on the spot the moment it appeared.
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let _ = board.plants.alloc(sunflower(0, 0));
+
+    let mut spawned = None;
+    for _ in 0..4000 {
+        board.update(true);
+        spawned = (0..board.coins.max_used_count()).find(|&i| {
+            board
+                .coins
+                .get_at(i)
+                .map(|c| c.coin_motion == CoinMotion::CoinMotionFromPlant)
+                .unwrap_or(false)
+        });
+        if spawned.is_some() {
+            break;
+        }
+    }
+    let index = spawned.expect("the sunflower drops a sun");
+    let start = board.coins.get_at(index).cloned().expect("the sun is there");
+    assert!(start.vel_y < 0.0, "the sun leaves the plant upwards");
+    assert!(start.scale < 1.0, "the sun grows in from 0.4");
+
+    let mut highest = start.pos_y;
+    for _ in 0..120 {
+        board.update(true);
+        if let Some(coin) = board.coins.get_at(index) {
+            highest = highest.min(coin.pos_y);
+        }
+    }
+    assert!(
+        highest < start.pos_y - 5.0,
+        "the sun rises well above its spawn point before falling"
+    );
+    let landed = board.coins.get_at(index).cloned().expect("the sun is there");
+    assert!(landed.hit_ground, "the sun falls back onto the lawn");
+    assert!(landed.pos_y > highest, "and lands below where it spawned");
 }

@@ -9,7 +9,7 @@
 //! are view hooks.
 
 use crate::curve::animate_curve;
-use crate::enums::{CoinType, GameMode, PvzpCurves, SeedType, ZombiePhase, ZombieType};
+use crate::enums::{CoinMotion, CoinType, GameMode, PvzpCurves, SeedType, ZombiePhase, ZombieType};
 use crate::plant_table::{plant_def, PlantSubClass, PlantWeapon};
 use crate::rect::Rect;
 
@@ -107,8 +107,15 @@ pub trait PlantBoard {
     fn is_final_wave(&self) -> bool;
     /// ref: mChallenge->mChallengeState != LAST_STAND_ONSLAUGHT
     fn last_stand_onslaught(&self) -> bool;
-    /// ref: mBoard->AddCoin(...) — sun/coin spawn (RNG via the board MTRand)
-    fn add_coin(&mut self, x: i32, y: i32, coin_type: CoinType);
+    /// ref: mBoard->AddCoin(...) — sun/coin spawn (RNG via the board MTRand).
+    ///
+    /// `motion` is the `CoinMotion` the C++ `UpdateProductionPlant`
+    /// (Plant.cpp:1037-1060) passes per seed: a sunflower's sun pops out of
+    /// the plant (`COIN_MOTION_FROM_PLANT`), a marigold's coin hops
+    /// (`COIN_MOTION_COIN`). The motion decides the launch velocity, the
+    /// landing row and the grow-in scale, so a plant coin spawned with the
+    /// sky motion simply drops on the spot.
+    fn add_coin(&mut self, x: i32, y: i32, coin_type: CoinType, motion: CoinMotion);
     /// ref: mBoard->AddProjectile(...) — the projectile spawn
     ///
     /// The C++ `Plant::Fire` (Plant.cpp:4476-4766) creates the projectile
@@ -714,19 +721,29 @@ impl Plant {
             self.launch_counter = board.rand_range_i32(launch_rate - 150, launch_rate);
 
             // spawn sun/coin per seed // ref: 1037-1060
+            //
+            // The motion matters: a sun leaves the plant with
+            // COIN_MOTION_FROM_PLANT (it hops up, grows in and lands just
+            // below the plant), a marigold's coin with COIN_MOTION_COIN.
+            // Spawning either with the sky motion leaves the coin without a
+            // launch velocity, so it lands on the spot instead of dripping out
+            // of the plant.
             let (x, y) = (self.x, self.y);
             match self.seed_type {
                 SeedType::SeedSunshroom => {
-                    if self.state == PlantState::SunshroomSmall {
-                        board.add_coin(x, y, CoinType::CoinSmallsun);
+                    let sun = if self.state == PlantState::SunshroomSmall {
+                        CoinType::CoinSmallsun
                     } else {
-                        board.add_coin(x, y, CoinType::CoinSun);
-                    }
+                        CoinType::CoinSun
+                    };
+                    board.add_coin(x, y, sun, CoinMotion::CoinMotionFromPlant);
                 }
-                SeedType::SeedSunflower => board.add_coin(x, y, CoinType::CoinSun),
+                SeedType::SeedSunflower => {
+                    board.add_coin(x, y, CoinType::CoinSun, CoinMotion::CoinMotionFromPlant)
+                }
                 SeedType::SeedTwinsunflower => {
-                    board.add_coin(x, y, CoinType::CoinSun);
-                    board.add_coin(x, y, CoinType::CoinSun);
+                    board.add_coin(x, y, CoinType::CoinSun, CoinMotion::CoinMotionFromPlant);
+                    board.add_coin(x, y, CoinType::CoinSun, CoinMotion::CoinMotionFromPlant);
                 }
                 SeedType::SeedMarigold => {
                     // ref: Sexy::Rand(100) < 10 → gold
@@ -735,7 +752,7 @@ impl Plant {
                     } else {
                         CoinType::CoinSilver
                     };
-                    board.add_coin(x, y, coin);
+                    board.add_coin(x, y, coin, CoinMotion::CoinMotionCoin);
                 }
                 _ => {}
             }
@@ -743,9 +760,9 @@ impl Plant {
             // BIG TIME challenge double spawn // ref: 1062-1072
             if board.game_mode() == GameMode::GamemodeChallengeBigTime {
                 if self.seed_type == SeedType::SeedSunflower {
-                    board.add_coin(x, y, CoinType::CoinSun);
+                    board.add_coin(x, y, CoinType::CoinSun, CoinMotion::CoinMotionFromPlant);
                 } else if self.seed_type == SeedType::SeedMarigold {
-                    board.add_coin(x, y, CoinType::CoinSilver);
+                    board.add_coin(x, y, CoinType::CoinSilver, CoinMotion::CoinMotionCoin);
                 }
             }
         }
@@ -854,6 +871,7 @@ mod tests {
         portal: bool,
         flower_pot: bool,
         coins: Vec<CoinType>,
+        coin_motions: Vec<CoinMotion>,
         projectiles: Vec<crate::projectile::Projectile>,
         rng_seq: Vec<i32>,
     }
@@ -871,6 +889,7 @@ mod tests {
                 portal: false,
                 flower_pot: false,
                 coins: Vec::new(),
+                coin_motions: Vec::new(),
                 projectiles: Vec::new(),
                 rng_seq: Vec::new(),
             }
@@ -914,8 +933,9 @@ mod tests {
         fn last_stand_onslaught(&self) -> bool {
             self.onslaught
         }
-        fn add_coin(&mut self, _x: i32, _y: i32, coin_type: CoinType) {
+        fn add_coin(&mut self, _x: i32, _y: i32, coin_type: CoinType, motion: CoinMotion) {
             self.coins.push(coin_type);
+            self.coin_motions.push(motion);
         }
         fn add_projectile(&mut self, projectile: crate::projectile::Projectile) {
             self.projectiles.push(projectile);

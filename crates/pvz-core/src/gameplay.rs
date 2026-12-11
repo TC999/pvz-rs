@@ -204,12 +204,12 @@ fn initialize_coin_motion(board: &mut Board, coin: &mut Coin) {
             coin.ground_y = coin.pos_y as i32 + 40;
         }
     }
-    // ref: Coin.cpp:387-420 -- the scale table and the render order
-    coin.scale = if coin.coin_type == CoinType::CoinSmallsun {
-        sun_scale(coin.coin_type)
-    } else {
-        1.0
-    };
+    // ref: Coin.cpp:387-400 -- the type scale MULTIPLIES whatever the motion
+    // set up (`mScale *= aScale`): a sun leaving a plant keeps the 0.4 the
+    // FROM_PLANT branch gave it and grows in over the next 30 ticks. Writing
+    // the table value directly would wipe that 0.4, so the sun would pop out
+    // at full size.
+    coin.scale *= sun_scale(coin.coin_type);
     coin.render_order = Board::coin_render_order(coin.coin_type);
 }
 /// ref: UpdateZombieSpawning (5235-5379).
