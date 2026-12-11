@@ -332,12 +332,15 @@ impl AudioSystem {
         match name {
             "STOP_MUSIC" => self.foley.backend.stop_music(),
             "WIN_MUSIC" => {
-                // ref: Board.cpp:1839 -- PlayFoley(FOLEY_WINMUSIC)
-                self.foley.backend.play_music("SOUND_WINMUSIC");
+                // ref: Board.cpp:1839 -- PlayFoley(FOLEY_WINMUSIC), whose foley
+                // flags are 8 (ONE_AT_A_TIME) -- a *one-shot* victory jingle, not
+                // a looping music stream. Playing it through `play_music` (looping)
+                // made the fanfare repeat forever after clearing a level.
+                self.foley.backend.play("SOUND_WINMUSIC", false, 0.0);
             }
             "LOSE_MUSIC" => {
-                // ref: Board.cpp:5117 -- PlaySample(SOUND_LOSEMUSIC)
-                self.foley.backend.play_music("SOUND_LOSEMUSIC");
+                // ref: Board.cpp:5117 -- PlaySample(SOUND_LOSEMUSIC): also one-shot.
+                self.foley.backend.play("SOUND_LOSEMUSIC", false, 0.0);
             }
             other => {
                 // a direct sound id (already SOUND_*/FOLEY_* prefixed) or a bare
