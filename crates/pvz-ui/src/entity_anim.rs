@@ -17,10 +17,15 @@
 //! * `Zombie::StartWalkAnim` (Zombie.cpp:6747-6791), `StartEating`
 //!   (6715-6745), `UpdateAnimSpeed` (6642-6695), `PlayDeathAnim` (9000-9027).
 //!
-//! What is deliberately not modelled yet: the swap animations of the
-//! pitcher plants, the magnet-shroom charge, the cob cannon, the umbrella, the
-//! scaredy-shroom crouch and the boss parts. Their states fall back to
-//! `anim_idle`, which is what the port drew before this module existed.
+//! The ability states that swap the body animation are covered too: the
+//! scaredy-shroom crouch, the magnet-shroom attract/recharge, the cob cannon
+//! charge, the umbrella leaf block and the kernel-pult butter swap (the last
+//! one is a render-group swap, driven by `apply_plant_layers` in the app).
+//!
+//! What is deliberately not modelled yet: the boss parts and the
+//! animation-completion-driven state transitions (the port has no loop-count
+//! gate, so a state that waits for its one-shot to finish is driven by the
+//! core's own counters).
 
 use pvz_core::enums::{SeedType, ZombieHeight, ZombiePhase, ZombieType};
 use pvz_core::plant::{Plant, PlantState};
@@ -172,6 +177,20 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
         S::ChomperSwallowing => Some(("anim_swallow", PlayOnceAndHold, 12.0)),
         // ref: 3406 -- the fired cob cannon waits unarmed
         S::CobcannonArming => Some(("anim_unarmed_idle", Loop, 12.0)),
+        // ref: 1675 -- STATE_COBCANNON_LOADING plays the charge once, then idles
+        S::CobcannonLoading => Some(("anim_charge", PlayOnceAndHold, 12.0)),
+        // ref: 1339 -- a nearby zombie scares the scaredy-shroom into its crouch
+        S::ScaredyshroomLowering => Some(("anim_scared", PlayOnceAndHold, 10.0)),
+        // ref: 1347 -- the crouched pose holds on a zero-rate idle
+        S::ScaredyshroomScared => Some(("anim_scaredidle", Loop, 0.0)),
+        // ref: 1350-1357 -- with the lawn clear it grows back upright
+        S::ScaredyshroomRaising => Some(("anim_grow", PlayOnceAndHold, 10.0)),
+        // ref: 2304 -- the magnet-shroom yanks an item down (played once)
+        S::MagnetshroomSucking => Some(("anim_attract", PlayOnceAndHold, 12.0)),
+        // ref: 2045 -- the recharging magnet sits on its flat idle
+        S::MagnetshroomCharging => Some(("anim_nonactive_idle2", Loop, 2.0)),
+        // ref: 4357 -- the umbrella leaf throws its leaf up to block a bungee
+        S::UmbrellaTriggered => Some(("anim_block", PlayOnceAndHold, 22.0)),
         _ => None,
     };
     if let Some((layer, loop_type, rate)) = state_anim {
@@ -271,6 +290,22 @@ pub fn plant_head_animation(plant: &Plant, idle_layer: &'static str) -> BodyAnim
             rate
         };
         BodyAnimation::new(shooting, PlayOnceAndHold, rate)
+    }
+}
+
+/// The render-group swap a plant's state asks for, as `(hide_prefix, show_prefix)`.
+///
+/// // ref: Plant.cpp:454 (hide the butter on init), 802-804 (a butter shot
+/// shows it) and 3290-3294 (the next fire restores the kernel) -- the
+/// kernel-pult is the only plant that swaps a body part by state.
+pub fn plant_group_swap(plant: &Plant) -> Option<(&'static str, &'static str)> {
+    if plant.seed_type != SeedType::SeedKernelpult {
+        return None;
+    }
+    if plant.state == PlantState::KernelpultButter {
+        Some(("Cornpult_kernal", "Cornpult_butter"))
+    } else {
+        Some(("Cornpult_butter", "Cornpult_kernal"))
     }
 }
 
@@ -670,6 +705,67 @@ mod tests {
         assert_eq!(plant_body_animation(&p).layer, "anim_chew");
         p.state = PlantState::ChomperSwallowing;
         assert_eq!(plant_body_animation(&p).layer, "anim_swallow");
+    }
+
+
+    #[test]
+    fn the_ability_plants_play_their_own_state_animations() {
+        // ref: 1675 (cob cannon charge), 1339-1357 (scaredy crouch),
+        // 2304/2045 (magnet attract + recharge), 4357 (umbrella block)
+        let mut p = plant(SeedType::SeedCobcannon);
+        p.state = PlantState::CobcannonLoading;
+        assert_eq!(plant_body_animation(&p).layer, "anim_charge");
+
+        let mut p = plant(SeedType::SeedScaredyshroom);
+        p.state = PlantState::ScaredyshroomLowering;
+        assert_eq!(plant_body_animation(&p).layer, "anim_scared");
+        p.state = PlantState::ScaredyshroomScared;
+        let scared = plant_body_animation(&p);
+        assert_eq!(scared.layer, "anim_scaredidle");
+        assert_eq!(scared.rate, Some(0.0));
+        p.state = PlantState::ScaredyshroomRaising;
+        assert_eq!(plant_body_animation(&p).layer, "anim_grow");
+
+        let mut p = plant(SeedType::SeedMagnetshroom);
+        p.state = PlantState::MagnetshroomSucking;
+        assert_eq!(plant_body_animation(&p).layer, "anim_attract");
+        p.state = PlantState::MagnetshroomCharging;
+        assert_eq!(plant_body_animation(&p).layer, "anim_nonactive_idle2");
+
+        let mut p = plant(SeedType::SeedUmbrella);
+        p.state = PlantState::UmbrellaTriggered;
+        assert_eq!(plant_body_animation(&p).layer, "anim_block");
+    }
+
+    #[test]
+    fn a_pult_animates_its_body_while_shooting() {
+        // ref: FindTargetAndFire 785-795 -- the pitcher plants animate the
+        // body (they are not head-animated like the pea family)
+        let mut p = plant(SeedType::SeedCabbagepult);
+        p.shooting_counter = 32;
+        assert_eq!(plant_body_animation(&p).layer, "anim_shooting");
+        let mut p = plant(SeedType::SeedMelonpult);
+        p.shooting_counter = 36;
+        assert_eq!(plant_body_animation(&p).layer, "anim_shooting");
+    }
+
+    #[test]
+    fn a_kernelpult_swaps_butter_only_while_buttered() {
+        // ref: Plant.cpp:454 / 802-804 / 3290-3294
+        let mut p = plant(SeedType::SeedKernelpult);
+        p.state = PlantState::Ready;
+        assert_eq!(
+            plant_group_swap(&p),
+            Some(("Cornpult_butter", "Cornpult_kernal"))
+        );
+        p.state = PlantState::KernelpultButter;
+        assert_eq!(
+            plant_group_swap(&p),
+            Some(("Cornpult_kernal", "Cornpult_butter"))
+        );
+        // other plants have no swap
+        let p = plant(SeedType::SeedPeashooter);
+        assert_eq!(plant_group_swap(&p), None);
     }
 
     #[test]

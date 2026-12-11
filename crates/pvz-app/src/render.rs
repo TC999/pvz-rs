@@ -1846,6 +1846,22 @@ fn draw_zombatar_over(
 /// group, so the C++ starts by hiding all of them and turns on exactly what
 /// the type wears. Without this a plain zombie draws the cone, the bucket,
 /// the screen door and the flag hand all at once.
+/// ref: Plant.cpp:454 (the initial hide), 802-804 (a butter shot) and
+/// 3290-3294 (the next fire restores the kernel) -- the kernel-pult's
+/// butter/kernel render-group swap follows its `STATE_KERNELPULT_BUTTER`.
+///
+/// Re-applied every frame like the zombie accessory groups: a per-entity
+/// reanimation instance survives across frames and states, so the groups have
+/// to be written from the current state rather than only on the transition.
+pub fn apply_plant_layers(reanim: &mut pvz_reanim::Reanimation, plant: &pvz_core::plant::Plant) {
+    use pvz_reanim::{RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL};
+    let Some((hide, show)) = pvz_ui::entity_anim::plant_group_swap(plant) else {
+        return;
+    };
+    reanim.assign_render_group_to_prefix(hide, RENDER_GROUP_HIDDEN);
+    reanim.assign_render_group_to_prefix(show, RENDER_GROUP_NORMAL);
+}
+
 pub fn apply_zombie_layers(
     reanim: &mut pvz_reanim::Reanimation,
     zombie_type: pvz_core::enums::ZombieType,
@@ -2427,6 +2443,12 @@ fn draw_board_entities(
                     {
                         setup_door_arms(reanim, false);
                     }
+                }
+            } else if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Plant) {
+                // ref: Plant.cpp:454 / 802-804 / 3290-3294 -- the kernel-pult's
+                // butter/kernel render-group swap follows its state
+                if let Some(plant) = board.plants.get_at(item.index) {
+                    apply_plant_layers(reanim, plant);
                 }
             }
             // ref: the C++ sets the position through the overlay matrix
