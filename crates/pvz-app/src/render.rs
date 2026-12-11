@@ -1351,16 +1351,19 @@ fn draw_board_hud(
             pvz_core::enums::GameMode::GamemodeChallengeZenGarden
                 | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
         );
-        let label = if main_menu {
+        // ref: GameButton::SetLabel (GameButton.cpp:286-296) -- the C++
+        // translates the `[KEY]` marker when the label is set, so the plate
+        // draws the localised text, not the raw key.
+        let label = store.strings().translate(if main_menu {
             "[MAIN_MENU_BUTTON]"
         } else {
             "[MENU_BUTTON]"
-        };
+        });
         let is_over = session.menu_button_over && !session.menu_button_disabled;
         let is_down = session.menu_button_down && is_over;
         pvz_ui::board_hud::draw_menu_button(
             &mut rc,
-            label,
+            &label,
             is_over,
             is_down,
             main_menu,
