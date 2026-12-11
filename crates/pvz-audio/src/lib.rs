@@ -130,6 +130,31 @@ mod tests {
     }
 
     #[test]
+    fn foley_cpp_names_resolve() {
+        // every param-table type round-trips through its C++ spelling
+        for p in lawn_foley_params() {
+            assert_eq!(
+                FoleyType::from_cpp_name(p.foley_type.cpp_name()),
+                Some(p.foley_type),
+                "{} did not round-trip",
+                p.foley_type.cpp_name()
+            );
+        }
+        assert_eq!(
+            FoleyType::from_cpp_name("FOLEY_FINAL_FANFARE"),
+            Some(FoleyType::FinalFanfare)
+        );
+        assert_eq!(FoleyType::from_cpp_name("FOLEY_PLANT"), Some(FoleyType::Plant));
+        assert_eq!(
+            FoleyType::from_cpp_name("FOLEY_JACKINTHEBOX"),
+            Some(FoleyType::JackInTheBox)
+        );
+        assert_eq!(FoleyType::from_cpp_name("FOLEY_NOPE"), None);
+        assert_eq!(FoleyType::FinalFanfare.cpp_name(), "FOLEY_FINAL_FANFARE");
+        assert_eq!(FoleyType::Sun.cpp_name(), "FOLEY_SUN");
+    }
+
+    #[test]
     fn lawn_table_aligns_with_enum_order() {
         let params = lawn_foley_params();
         assert_eq!(params.len(), NUM_FOLEY);

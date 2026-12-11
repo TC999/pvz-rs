@@ -152,6 +152,157 @@ pub enum FoleyType {
 
 pub use FoleyType::*;
 
+/// Every `FoleyType` variant in enum order, carrying its C++ spelling.
+///
+/// // ref: enum FoleyType (PvzpFoley.h:44-151) -- the names here are the exact
+/// `FOLEY_*` identifiers the gameplay code passes to `mApp->PlayFoley(...)`,
+/// so `SceneEvent::Sound("FOLEY_FINAL_FANFARE")` can resolve to a type again
+/// once the shell only carries strings. The array order matches the enum
+/// discriminants (`FoleyType::Sun == 0`), which a unit test pins down.
+const CPP_NAMES: [&str; 104] = [
+    "FOLEY_SUN",
+    "FOLEY_SPLAT",
+    "FOLEY_LAWNMOWER",
+    "FOLEY_THROW",
+    "FOLEY_SPAWN_SUN",
+    "FOLEY_CHOMP",
+    "FOLEY_CHOMP_SOFT",
+    "FOLEY_PLANT",
+    "FOLEY_USE_SHOVEL",
+    "FOLEY_DROP",
+    "FOLEY_BLEEP",
+    "FOLEY_GROAN",
+    "FOLEY_BRAINS",
+    "FOLEY_SUKHBIR",
+    "FOLEY_JACKINTHEBOX",
+    "FOLEY_ART_CHALLENGE",
+    "FOLEY_ZAMBONI",
+    "FOLEY_THUNDER",
+    "FOLEY_FROZEN",
+    "FOLEY_ZOMBIESPLASH",
+    "FOLEY_BOWLINGIMPACT",
+    "FOLEY_SQUISH",
+    "FOLEY_TIRE_POP",
+    "FOLEY_EXPLOSION",
+    "FOLEY_SLURP",
+    "FOLEY_LIMBS_POP",
+    "FOLEY_POGO_ZOMBIE",
+    "FOLEY_SNOW_PEA_SPARKLES",
+    "FOLEY_ZOMBIE_FALLING",
+    "FOLEY_PUFF",
+    "FOLEY_FUME",
+    "FOLEY_COIN",
+    "FOLEY_KERNEL_SPLAT",
+    "FOLEY_DIGGER",
+    "FOLEY_JACK_SURPRISE",
+    "FOLEY_VASE_BREAKING",
+    "FOLEY_POOL_CLEANER",
+    "FOLEY_BASKETBALL",
+    "FOLEY_IGNITE",
+    "FOLEY_FIREPEA",
+    "FOLEY_THUMP",
+    "FOLEY_SQUASH_HMM",
+    "FOLEY_MAGNETSHROOM",
+    "FOLEY_BUTTER",
+    "FOLEY_BUNGEE_SCREAM",
+    "FOLEY_BOSS_EXPLOSION_SMALL",
+    "FOLEY_SHIELD_HIT",
+    "FOLEY_SWING",
+    "FOLEY_BONK",
+    "FOLEY_RAIN",
+    "FOLEY_DOLPHIN_BEFORE_JUMPING",
+    "FOLEY_DOLPHIN_APPEARS",
+    "FOLEY_PLANT_WATER",
+    "FOLEY_ZOMBIE_ENTERING_WATER",
+    "FOLEY_GRAVEBUSTERCHOMP",
+    "FOLEY_CHERRYBOMB",
+    "FOLEY_JALAPENO_IGNITE",
+    "FOLEY_REVERSE_EXPLOSION",
+    "FOLEY_PLASTIC_HIT",
+    "FOLEY_WINMUSIC",
+    "FOLEY_BALLOONINFLATE",
+    "FOLEY_BIGCHOMP",
+    "FOLEY_MELONIMPACT",
+    "FOLEY_PLANTGROW",
+    "FOLEY_SHOOP",
+    "FOLEY_JUICY",
+    "FOLEY_NEWSPAPER_RARRGH",
+    "FOLEY_NEWSPAPER_RIP",
+    "FOLEY_FLOOP",
+    "FOLEY_COFFEE",
+    "FOLEY_LOW_GROAN",
+    "FOLEY_PRIZE",
+    "FOLEY_YUCK",
+    "FOLEY_UMBRELLA",
+    "FOLEY_GRASSSTEP",
+    "FOLEY_SHOVEL",
+    "FOLEY_COB_LAUNCH",
+    "FOLEY_WATERING",
+    "FOLEY_POLEVAULT",
+    "FOLEY_GRAVESTONE_RUMBLE",
+    "FOLEY_DIRT_RISE",
+    "FOLEY_FERTILIZER",
+    "FOLEY_PORTAL",
+    "FOLEY_WAKEUP",
+    "FOLEY_BUGSPRAY",
+    "FOLEY_SCREAM",
+    "FOLEY_PAPER",
+    "FOLEY_MONEYFALLS",
+    "FOLEY_IMP",
+    "FOLEY_HYDRAULIC_SHORT",
+    "FOLEY_HYDRAULIC",
+    "FOLEY_GARGANTUDEATH",
+    "FOLEY_CERAMIC",
+    "FOLEY_BOSS_BOULDER_ATTACK",
+    "FOLEY_CHIME",
+    "FOLEY_CRAZY_DAVE_SHORT",
+    "FOLEY_CRAZY_DAVE_LONG",
+    "FOLEY_CRAZY_DAVE_EXTRA_LONG",
+    "FOLEY_CRAZY_DAVE_CRAZY",
+    "FOLEY_PHONOGRAPH",
+    "FOLEY_DANCER",
+    "FOLEY_FINAL_FANFARE",
+    "FOLEY_CRAZY_DAVE_SCREAM",
+    "FOLEY_CRAZY_DAVE_SCREAM_2",
+];
+
+/// Every `FoleyType` variant in enum order (index == discriminant).
+const FOLEY_ALL: [FoleyType; 104] = [
+    FoleyType::Sun, FoleyType::Splat, FoleyType::Lawnmower, FoleyType::Throw, FoleyType::SpawnSun, FoleyType::Chomp,
+    FoleyType::ChompSoft, FoleyType::Plant, FoleyType::UseShovel, FoleyType::Drop, FoleyType::Bleep, FoleyType::Groan,
+    FoleyType::Brains, FoleyType::Sukhbir, FoleyType::JackInTheBox, FoleyType::ArtChallenge, FoleyType::Zamboni, FoleyType::Thunder,
+    FoleyType::Frozen, FoleyType::ZombieSplash, FoleyType::BowlingImpact, FoleyType::Squish, FoleyType::TirePop, FoleyType::Explosion,
+    FoleyType::Slurp, FoleyType::LimbsPop, FoleyType::PogoZombie, FoleyType::SnowPeaSparkles, FoleyType::ZombieFalling, FoleyType::Puff,
+    FoleyType::Fume, FoleyType::Coin, FoleyType::KernelSplat, FoleyType::Digger, FoleyType::JackSurprise, FoleyType::VaseBreaking,
+    FoleyType::PoolCleaner, FoleyType::Basketball, FoleyType::Ignite, FoleyType::Firepea, FoleyType::Thump, FoleyType::SquashHmm,
+    FoleyType::Magnetshroom, FoleyType::Butter, FoleyType::BungeeScream, FoleyType::BossExplosionSmall, FoleyType::ShieldHit, FoleyType::Swing,
+    FoleyType::Bonk, FoleyType::Rain, FoleyType::DolphinBeforeJumping, FoleyType::DolphinAppears, FoleyType::PlantWater, FoleyType::ZombieEnteringWater,
+    FoleyType::GravebusterChomp, FoleyType::Cherrybomb, FoleyType::JalapenoIgnite, FoleyType::ReverseExplosion, FoleyType::PlasticHit, FoleyType::Winmusic,
+    FoleyType::BalloonInflate, FoleyType::BigChomp, FoleyType::MelonImpact, FoleyType::PlantGrow, FoleyType::Shoop, FoleyType::Juicy,
+    FoleyType::NewspaperRarrgh, FoleyType::NewspaperRip, FoleyType::Floop, FoleyType::Coffee, FoleyType::LowGroan, FoleyType::Prize,
+    FoleyType::Yuck, FoleyType::Umbrella, FoleyType::Grassstep, FoleyType::Shovel, FoleyType::CobLaunch, FoleyType::Watering,
+    FoleyType::Polevault, FoleyType::GravestoneRumble, FoleyType::DirtRise, FoleyType::Fertilizer, FoleyType::Portal, FoleyType::Wakeup,
+    FoleyType::Bugspray, FoleyType::Scream, FoleyType::Paper, FoleyType::Moneyfalls, FoleyType::Imp, FoleyType::HydraulicShort,
+    FoleyType::Hydraulic, FoleyType::GargantuDeath, FoleyType::Ceramic, FoleyType::BossBoulderAttack, FoleyType::Chime, FoleyType::CrazyDaveShort,
+    FoleyType::CrazyDaveLong, FoleyType::CrazyDaveExtraLong, FoleyType::CrazyDaveCrazy, FoleyType::Phonograph, FoleyType::Dancer, FoleyType::FinalFanfare,
+    FoleyType::CrazyDaveScream, FoleyType::CrazyDaveScream2,
+];
+
+impl FoleyType {
+    /// The C++ `FOLEY_*` name of a type.
+    pub fn cpp_name(self) -> &'static str {
+        CPP_NAMES[self as usize]
+    }
+
+    /// Resolve a C++ `FOLEY_*` name (the string the shell events carry).
+    pub fn from_cpp_name(name: &str) -> Option<FoleyType> {
+        CPP_NAMES
+            .iter()
+            .position(|&n| n == name)
+            .map(|i| FOLEY_ALL[i])
+    }
+}
+
 /// static per-type parameters. // ref: class FoleyParams
 #[derive(Debug, Clone)]
 pub struct FoleyParams {

@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 pvz-asset.workspace = true
+pvz-audio.workspace = true
 pvz-core = { path = "../pvz-core" }
 pvz-ui = { path = "../pvz-ui" }
 pvz-reanim.workspace = true
@@ -27,3 +28,4 @@ winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 image.workspace = true
+kira.workspace = true

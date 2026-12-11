@@ -1215,6 +1215,16 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 pvz_core::gameplay::update_progress_meter(board);
             }
 
+            // ref: the `mApp->PlaySample`/`PlayFoley` calls the gameplay code makes
+            // (Board.cpp:5227/5231/5245, Zombie.cpp:7111, Board.cpp:2055) -- the
+            // core reports the semantic events, the shell turns them into the
+            // sample ids the audio backend plays.
+            for gameplay_event in gameplay_events.drain(..) {
+                if let Some(sound) = game_event_sound(gameplay_event) {
+                    events.push(SceneEvent::Sound(sound));
+                }
+            }
+
             // ref: Board::Update (5783-5788) -- the entity and timer step, then
             // the level-end sequence that latches mLevelComplete
             let finished = session.has_finished_adventure();
@@ -1394,6 +1404,23 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
         }
     }
     let _ = events;
+}
+
+/// Map a core `GameEvent` to the sample id the shell plays.
+///
+/// // ref: the PlaySample/PlayFoley calls in Board.cpp:5227 (SOUND_AWOOGA),
+/// 5231 (SOUND_SIREN), 5245 (SOUND_FINALWAVE), 8479/8483 (SOUND_BUZZER),
+/// Zombie.cpp:7111 (SOUND_GULP) and Board.cpp:2055 (FOLEY_PLANT).
+pub fn game_event_sound(event: pvz_core::gameplay::GameEvent) -> Option<&'static str> {
+    use pvz_core::gameplay::GameEvent;
+    match event {
+        GameEvent::WaveStart => Some("SOUND_AWOOGA"),
+        GameEvent::FlagWave => Some("SOUND_SIREN"),
+        GameEvent::FinalWave => Some("SOUND_FINALWAVE"),
+        GameEvent::OutOfMoney => Some("SOUND_BUZZER"),
+        GameEvent::PlantEaten => Some("SOUND_GULP"),
+        GameEvent::Planted => Some("FOLEY_PLANT"),
+    }
 }
 
 /// What the shell must apply.

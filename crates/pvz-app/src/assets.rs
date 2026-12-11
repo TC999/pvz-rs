@@ -22,6 +22,11 @@ use pvz_asset::font::{load_font_from_bytes, ImageFontDef};
 use pvz_asset::{ImageSource, PakInterface, ResourceManifest};
 use pvz_render::Sprite;
 
+/// Audio extensions probed for an extension-less manifest sound path, in order.
+/// // ref: LawnApp's sound loader -- the shipped PvZ sounds are OGG; the rest
+/// are listed so a modded pak with WAV/MP3 still plays.
+const SOUND_EXTENSIONS: [&str; 6] = [".ogg", ".wav", ".mp3", ".flac", ".au", ".mo3"];
+
 /// One decoded texture: RGBA8 plus its pixel size.
 #[derive(Debug, Clone)]
 pub struct Texture {
@@ -67,6 +72,8 @@ pub struct AssetStore {
     /// the `[KEY]` -> text table every screen draws through
     /// // ref: LawnApp.cpp:1640 `PvzpStringListLoad("Properties/LawnStrings.txt")`
     strings: pvz_asset::StringTable,
+    /// sound resource id (`SOUND_*`) -> the pak path with a real extension
+    sound_paths: HashMap<String, String>,
 }
 
 impl AssetStore {
@@ -89,6 +96,7 @@ impl AssetStore {
             reanim_defs: HashMap::new(),
             reanim_instances: HashMap::new(),
             strings: pvz_asset::StringTable::new(),
+            sound_paths: HashMap::new(),
         }
     }
 
@@ -133,6 +141,7 @@ impl AssetStore {
         };
         store.register_manifest(&manifest);
         store.register_fonts(&manifest);
+        store.register_sounds(&manifest);
         store.load_strings();
         store
     }
@@ -168,6 +177,57 @@ impl AssetStore {
             pak: self.pak.as_ref(),
             dir: self.res_dir.as_deref(),
         }
+    }
+
+    /// Register every declared `<Sound>` and resolve it to a real file.
+    ///
+    /// // ref: ResourceManager::ParseSoundResource -- the manifest gives an
+    /// extension-less path (`sounds/awooga`); the pak stores the OGG with its
+    /// extension (`SOUNDS/AWOOGA.OGG`), so the extension is probed like the
+    /// image loader does.
+    fn register_sounds(&mut self, manifest: &ResourceManifest) {
+        let mut resolved = 0usize;
+        for def in &manifest.defs {
+            if def.kind != pvz_asset::ResourceKind::Sound || def.path.is_empty() {
+                continue;
+            }
+            if let Some(path) = self.resolve_sound_path(&def.path) {
+                self.sound_paths.insert(def.id.clone(), path);
+                resolved += 1;
+            }
+        }
+        tracing::info!(
+            sound_paths = self.sound_paths.len(),
+            resolved,
+            "sound catalog registered"
+        );
+    }
+
+    /// First existing extension for an extension-less sound path.
+    fn resolve_sound_path(&self, base: &str) -> Option<String> {
+        let source = self.source();
+        for ext in SOUND_EXTENSIONS {
+            let candidate = format!("{base}{ext}");
+            if source.image_exists(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// The encoded sound bank (`SOUND_*` id -> file bytes) the audio backend
+    /// loads from. Sounds the pak does not carry are simply absent.
+    pub fn sound_bank(&self) -> HashMap<String, Vec<u8>> {
+        let source = self.source();
+        let mut out = HashMap::with_capacity(self.sound_paths.len());
+        for (id, path) in &self.sound_paths {
+            if let Some(bytes) = source.image_bytes(path) {
+                // the gameplay ids are upper-case; normalise so variation
+                // ids declared from a lower-case filename still resolve
+                out.insert(id.to_ascii_uppercase(), bytes);
+            }
+        }
+        out
     }
 
     /// Register every declared image, keeping its `rows`/`cols`.

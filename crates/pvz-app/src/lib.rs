@@ -4,6 +4,7 @@
 //! shell stays in main.rs.
 
 pub mod assets;
+pub mod audio;
 pub mod cli;
 pub mod clock;
 pub mod demo;

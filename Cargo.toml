@@ -35,10 +35,13 @@ winit = "0.30"
 wgpu = "30"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
+# audio (M2): kira 实时输出；pvz-audio 是 headless 决策层，kira 后端在 app 侧
+kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "mp3", "flac", "pcm"] }
 # internal
 # pvz-core 在 M3 被 app/asset 引用时再登记
 # pvz-core = { path = "crates/pvz-core" }
 pvz-asset = { path = "crates/pvz-asset" }
+pvz-audio = { path = "crates/pvz-audio" }
 # reanim / render 在 M1 起被引用时再登记 workspace 依赖
 pvz-reanim = { path = "crates/pvz-reanim" }
 # pvz-render = { path = "crates/pvz-render" }

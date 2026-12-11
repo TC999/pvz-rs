@@ -41,6 +41,8 @@ struct App {
     window_state: Option<AppWindow>,
     /// every image resources.xml declares, plus the decoded textures
     assets: AssetStore,
+    /// the kira-backed audio endpoint (sound + music); silent with no device
+    audio: pvz_app::audio::AudioSystem,
     frame_counter: u64,
     /// Turns elapsed wall time into logic ticks.
     ///
@@ -133,6 +135,15 @@ impl App {
         // disk (properties/partner_logo.jpg is not a pak entry).
         let assets = AssetStore::open_with_dir(pak_path.as_deref(), Some(res_dir.as_path()));
         tracing::info!(sprites = assets.sprites().len(), "sprite table registered");
+        // ref: LawnApp::Init -- the foley/music system comes up before the
+        // title screen, so the selector's sounds are already playable. The
+        // backend opens the real device here; a headless machine stays silent.
+        let audio = pvz_app::audio::AudioSystem::new(assets.sound_bank());
+        tracing::info!(
+            sounds = audio.bank_len(),
+            live = audio.is_live(),
+            "audio ready"
+        );
         // ref: LawnApp::Init (1191-1201) -- the profile list loads before the
         // title screen exists, so the selector already knows who is playing
         let store = pvz_app::profile_store::ProfileStore::new(&data_dir);
@@ -148,6 +159,7 @@ impl App {
             window: None,
             window_state: None,
             assets,
+            audio,
             frame_counter: 0,
             clock: LogicClock::new(),
             last_tick_time: Instant::now(),
@@ -242,7 +254,44 @@ impl App {
     /// ref: SexyAppBase::ProcessDemo (2047-2218) -- the demo cursor advances on
     /// the update count, and a recorded session writes a timing block for every
     /// input it captures.
+    /// Route the scene's audio events to the kira endpoint.
+    ///
+    /// // ref: LawnApp::PlaySample / PlayFoley (LawnApp.cpp) + Music::PlayMusic
+    /// (Music.cpp) -- the C++ calls these straight from the update code; the
+    /// port collects them as `SceneEvent`s and applies them here, so the scene
+    /// machine stays headless.
+    fn apply_scene_events(&mut self, events: &[pvz_app::scene::SceneEvent]) {
+        use pvz_app::scene::SceneEvent;
+        for event in events {
+            match event {
+                SceneEvent::Sound(name) => self.audio.play(name),
+                SceneEvent::MusicChange(name) => self.audio.music(name),
+                // ref: CutScene.cpp:1202-1224 -- FOLEY_DIGGER while the sod rolls
+                SceneEvent::SodRollStarted => self.audio.play("FOLEY_DIGGER"),
+                SceneEvent::SodRollEnded => self.audio.stop_foley(pvz_app::audio::FoleyType::Digger),
+                // ref: CutScene.cpp:1306-1314 -- SOUND_READYSETPLANT
+                SceneEvent::ReadySetPlant => self.audio.play("SOUND_READYSETPLANT"),
+                // ref: CutScene.cpp:1315-1321 -- no-banner levels fade the music
+                SceneEvent::MusicFadeOutEarly => {
+                    self.audio.music("STOP_MUSIC");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Advance the audio scheduler and keep its volumes on the live settings.
+    fn audio_tick(&mut self) {
+        let music = self.scene.settings.music_volume as f32;
+        let sfx = self.scene.settings.sfx_volume as f32;
+        self.audio.set_volumes(music, sfx);
+        self.audio.tick();
+    }
+
     fn logic_tick(&mut self) {
+        // ref: LawnApp::Update -- the foley scheduler releases finished
+        // instances and ages its too-recent window every logic tick
+        self.audio_tick();
         if let Some(recorder) = &mut self.demo_recorder {
             recorder.update_count = recorder.update_count.wrapping_add(1);
         }
@@ -289,6 +338,9 @@ impl App {
                 .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
+        // ref: the PlaySample/PlayFoley/Music calls the scene collected --
+        // route every sound/music event to the kira endpoint now
+        self.apply_scene_events(&events);
         // ref: EditWidget's blink counter -- the caret toggles on the logic
         // tick, not on the frame rate
         if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
@@ -1213,12 +1265,21 @@ impl App {
                 return;
             }
         }
-        let Some(board) = self.scene.board.as_mut() else {
-            return;
+        let outcome = {
+            let Some(board) = self.scene.board.as_mut() else {
+                return;
+            };
+            pvz_core::gameplay::board_mouse_down(board, mx, my)
         };
-        let outcome = pvz_core::gameplay::board_mouse_down(board, mx, my);
         if outcome != pvz_core::gameplay::ClickOutcome::Nothing {
             tracing::debug!(?outcome, "board click");
+        }
+        // ref: Board.cpp:2055 PlayFoley(FOLEY_PLANT) after a plant lands;
+        // Board.cpp:8479 SOUND_BUZZER when TakeSunMoney fails.
+        match outcome {
+            pvz_core::gameplay::ClickOutcome::Planted { .. } => self.audio.play("FOLEY_PLANT"),
+            pvz_core::gameplay::ClickOutcome::NotEnoughSun => self.audio.play("SOUND_BUZZER"),
+            _ => {}
         }
     }
 
@@ -1730,6 +1791,7 @@ impl ApplicationHandler for App {
                                     events
                                         .push(pvz_app::scene::SceneEvent::Sound("SOUND_DIRT_RISE"));
                                 }
+                                self.apply_scene_events(&events);
                             } else {
                                 let mut events: Vec<pvz_app::scene::SceneEvent> = Vec::new();
                                 let _ = pvz_app::scene::selector_button_clicked(
@@ -1737,6 +1799,7 @@ impl ApplicationHandler for App {
                                     door,
                                     &mut events,
                                 );
+                                self.apply_scene_events(&events);
                             }
                         }
                     }
