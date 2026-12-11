@@ -525,11 +525,45 @@ impl Zombie {
             return;
         }
 
+        // ref: UpdateDamageStates (3904-3930) -- a zombie that can lose body
+        // parts drops its head once its body health falls below a third of its
+        // maximum, and a headless zombie is effectively dead: the C++ walks it
+        // through a short self-damage fade (Update, 4657-4685) and it stops
+        // fighting. The port collapses that fade into an immediate `Died`, so a
+        // plain 270-health zombie -- which drops its head below 90 health -- dies
+        // on the tenth 20-damage pea (270 -> 70 crosses the 270/3 head line),
+        // exactly like the original instead of having to be ground down to 0.
+        if self.body_health > 0
+            && self.can_lose_body_parts()
+            && self.has_head
+            && self.body_health < self.body_max_health / 3
+        {
+            self.has_head = false;
+            events.push(ZombieDamageEvent::Died);
+            return;
+        }
+
         if self.body_health <= 0 {
             self.body_health = 0;
             // ref: PlayDeathAnim + DropLoot — view/board side effects
             events.push(ZombieDamageEvent::Died);
         }
+    }
+
+    /// ref: CanLoseBodyParts (Zombie.cpp:3884-3895) -- whether this zombie
+    /// sheds limbs and drops its head on the damage thresholds.
+    fn can_lose_body_parts(&self) -> bool {
+        !matches!(
+            self.zombie_type,
+            ZombieType::ZombieZamboni
+                | ZombieType::ZombieBungee
+                | ZombieType::ZombieCatapult
+                | ZombieType::ZombieGargantuar
+                | ZombieType::ZombieRedeyeGargantuar
+                | ZombieType::ZombieBoss
+        ) && self.zombie_height != ZombieHeight::HeightZombiquarium
+            && !self.is_flying()
+            && !self.is_bobsled_team_with_sled()
     }
 
     /// ref: ApplyChill — chilled counter set (exact durations live in Update)

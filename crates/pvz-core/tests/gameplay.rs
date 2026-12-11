@@ -721,3 +721,39 @@ fn no_wave_spawns_after_the_last_one() {
     }
     assert_eq!(board.zombies.size(), before);
 }
+
+// =====================================================================
+// Zombie damage / head loss
+// =====================================================================
+
+#[test]
+fn a_plain_zombie_dies_after_ten_peas_by_losing_its_head() {
+    // ref: Zombie.cpp:238 (270 body health) + UpdateDamageStates (3904-3930) --
+    // a plain zombie drops its head below 270/3 = 90 health, and a headless
+    // zombie is dead. Ten 20-damage peas take it 270 -> 70, crossing the line
+    // on the tenth, so the original kills a plain zombie with ten peas instead
+    // of grinding its 270 health to zero (which the port used to do, needing
+    // fourteen).
+    let mut board = lawn(1);
+    let mut zombie = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        0,
+        0,
+        false,
+    );
+    assert_eq!(zombie.body_health, 270);
+    assert!(zombie.has_head);
+
+    let mut died_at = None;
+    for pea in 1..=14 {
+        let events = zombie.take_damage(20, pvz_core::zombie::ZombieDamageFlags::default());
+        if events.contains(&pvz_core::zombie::ZombieDamageEvent::Died) {
+            died_at = Some(pea);
+            break;
+        }
+    }
+    let peas = died_at.expect("the zombie dies eventually");
+    assert_eq!(peas, 10, "head loss kills on the tenth pea");
+    assert!(!zombie.has_head, "the head came off");
+}
