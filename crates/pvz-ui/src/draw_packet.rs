@@ -218,7 +218,12 @@ pub fn draw_seed_packet(
             // ref: 583-585 -- FONT_PICO129, right edge at 32, baseline at 54
             canvas.set_font(Some(FONT_PICO129));
             let text_x = x as i32 + 32 - canvas.text_width(&text);
-            let text_y = y as i32 + 54;
+            // ref: 584-585 -- `aTextOffsetY = GetAscent() + 54`, and
+            // `PvzpDrawString` treats that y as the baseline. The port's
+            // `draw_text` also treats y as the baseline (it subtracts the ascent
+            // internally), so it must add the ascent itself -- without it the cost
+            // sat `ascent` pixels too high on the card.
+            let text_y = y as i32 + canvas.font_ascent() + 54;
             canvas.draw_text(&text, text_x, text_y, 0xFF_00_00_00);
             canvas.set_font(None);
         }
