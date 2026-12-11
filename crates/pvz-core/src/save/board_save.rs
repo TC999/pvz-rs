@@ -16,7 +16,19 @@
 //! data that a later milestone will own.
 
 use crate::board::Board;
+use crate::coin::Coin;
+use crate::data_array::DataArray;
+use crate::enums::{
+    CoinMotion, CoinType, CursorType, GridItemState, GridItemType, LawnMowerState, LawnMowerType,
+    MowerHeight, ProjectileMotion, ProjectileType, SeedType, ZombieType,
+};
+use crate::grid_item::GridItem;
+use crate::lawn_mower::LawnMower;
+use crate::plant::Plant;
+use crate::plant_table::plant_def;
+use crate::projectile::Projectile;
 use crate::save::board_base::BoardBase;
+use crate::zombie::Zombie;
 use crate::save::datasync::{DataError, DataSync};
 use crate::save::entity::{self, GameObject};
 use crate::save::tails::{
@@ -697,16 +709,155 @@ impl BoardSave {
         out
     }
 
-    /// ref: LawnLoadGameV4 — after a successful parse the board takes over the
-    /// persisted base state.
+    /// ref: LawnLoadGameV4 (SaveGame.cpp:2244-2293) -- after a successful
+    /// parse the board takes over the persisted state: the base fields, the six
+    /// entity arrays (their bookkeeping words included, so the next allocation
+    /// continues the same generation sequence), the seed bank and the cursor.
     pub fn apply_to(&self, board: &mut Board) {
         board.base = self.base.clone();
         board.stage = crate::board::StageFlags::from_background(self.base.background);
+
+        apply_entity_chunk(&self.zombies, &mut board.zombies, zombie_from_tail);
+        apply_entity_chunk(&self.plants, &mut board.plants, plant_from_tail);
+        apply_entity_chunk(&self.projectiles, &mut board.projectiles, projectile_from_tail);
+        apply_entity_chunk(&self.coins, &mut board.coins, coin_from_tail);
+        apply_entity_chunk(&self.mowers, &mut board.lawn_mowers, |tail, _| {
+            mower_from_tail(tail)
+        });
+        apply_entity_chunk(&self.grid_items, &mut board.grid_items, |tail, _| {
+            grid_item_from_tail(tail)
+        });
+
+        if let Some((_, bank)) = &self.seed_bank {
+            board.seed_bank.num_packets = bank.num_packets;
+            board.seed_bank.cut_scene_darken = bank.cut_scene_darken;
+            board.seed_bank.conveyor_belt_counter = bank.conveyor_belt_counter;
+        }
+        for (index, slot) in self.seed_packets.iter().enumerate().take(SEEDBANK_MAX) {
+            let Some(tail) = &slot.tail else { continue };
+            let packet = &mut board.seed_packets[index];
+            packet.refresh_counter = tail.refresh_counter;
+            packet.refresh_time = tail.refresh_time;
+            packet.offset_x = tail.offset_x;
+            packet.packet_type =
+                SeedType::try_from(tail.packet_type).unwrap_or(SeedType::SeedNone);
+            packet.imitater_type =
+                SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
+            packet.active = tail.active;
+            packet.refreshing = tail.refreshing;
+            packet.times_used = tail.times_used;
+            if let Some(object) = slot.game_object {
+                packet.x = object.x;
+                packet.y = object.y;
+            }
+        }
+
+        board.cursor_plant = self.cursor.as_ref().and_then(|(_, tail)| {
+            let seed = SeedType::try_from(tail.cursor_type_holder).ok()?;
+            if seed == SeedType::SeedNone {
+                return None;
+            }
+            Some(crate::board::CursorPlant {
+                seed_type: seed,
+                imitater_type: SeedType::try_from(tail.imitater_type)
+                    .unwrap_or(SeedType::SeedNone),
+                seed_bank_index: tail.seed_bank_index,
+            })
+        });
     }
 
-    /// ref: the inverse of `apply_to`
+    /// ref: the write half of LawnSaveGame (2793-2815): every chunk the port
+    /// models is captured from the live board, not just the base.
+    ///
+    /// The C++ writes all twenty chunks; the port fills the ones whose state
+    /// lives on `Board` today:
+    ///
+    /// * chunk 1 -- the board-base fields,
+    /// * chunks 2-7 -- the six entity DataArrays (zombies, plants,
+    ///   projectiles, coins, mowers, grid items) with their bookkeeping words,
+    /// * chunk 14 -- the cursor object (the seed in hand),
+    /// * chunks 17/18 -- the seed bank and its ten packets.
+    ///
+    /// The rest (particles, reanimations, trails, attachments, the cursor
+    /// preview, the advice widget, the challenge record, the music state) belongs
+    /// to layers the board does not own yet, so they stay empty instead of being
+    /// written as zeros that would look like state.
     pub fn capture_from(board: &Board) -> Self {
-        Self::new(board.base.clone())
+        let mut save = Self::new(board.base.clone());
+
+        save.zombies = capture_entity_chunk(&board.zombies, zombie_game_object, zombie_tail);
+        save.plants = capture_entity_chunk(&board.plants, plant_game_object, plant_tail);
+        save.projectiles =
+            capture_entity_chunk(&board.projectiles, projectile_game_object, projectile_tail);
+        save.coins = capture_entity_chunk(&board.coins, coin_game_object, coin_tail);
+        // ref: LawnMower / GridItem do not derive from GameObject, so their
+        // chunks carry the tail only
+        save.mowers = capture_tail_only_chunk(&board.lawn_mowers, mower_tail);
+        save.grid_items = capture_tail_only_chunk(&board.grid_items, grid_item_tail);
+
+        // ref: SyncCursorObjectTailPortable (SaveGame.cpp:658-670) -- `mType` is
+        // the seed in hand (the port calls that field `cursor_type_holder`) and
+        // `mCursorType` the mode; a seed taken off the bank strip is
+        // CURSOR_TYPE_PLANT_FROM_BANK.
+        save.cursor = board.cursor_plant.map(|cursor| {
+            let mut tail = CursorObjectTail::default();
+            tail.seed_bank_index = cursor.seed_bank_index;
+            tail.cursor_type_holder = cursor.seed_type as i32;
+            tail.cursor_type = CursorType::CursorTypePlantFromBank as i32;
+            tail.imitater_type = cursor.imitater_type as i32;
+            (
+                GameObject {
+                    visible: true,
+                    ..GameObject::default()
+                },
+                tail,
+            )
+        });
+
+        // ref: chunks 17/18 -- the bank strip and its packets
+        let mut bank_tail = SeedBankTail::default();
+        bank_tail.num_packets = board.seed_bank.num_packets;
+        bank_tail.cut_scene_darken = board.seed_bank.cut_scene_darken;
+        bank_tail.conveyor_belt_counter = board.seed_bank.conveyor_belt_counter;
+        save.seed_bank = Some((
+            GameObject {
+                x: board.seed_bank.x,
+                y: board.seed_bank.y,
+                width: board.seed_bank.width,
+                height: board.seed_bank.height,
+                visible: true,
+                row: 0,
+                render_order: 0,
+            },
+            bank_tail,
+        ));
+        save.seed_packets = (0..SEEDBANK_MAX)
+            .map(|index| {
+                let packet = &board.seed_packets[index];
+                let mut tail = SeedPacketTail::default();
+                tail.refresh_counter = packet.refresh_counter;
+                tail.refresh_time = packet.refresh_time;
+                tail.index = index as i32;
+                tail.offset_x = packet.offset_x;
+                tail.packet_type = packet.packet_type as i32;
+                tail.imitater_type = packet.imitater_type as i32;
+                tail.active = packet.active;
+                tail.refreshing = packet.refreshing;
+                tail.times_used = packet.times_used;
+                EntitySlot {
+                    raw_id: 0,
+                    game_object: Some(GameObject {
+                        x: packet.x,
+                        y: packet.y,
+                        visible: true,
+                        ..GameObject::default()
+                    }),
+                    tail: Some(tail),
+                }
+            })
+            .collect();
+
+        save
     }
 }
 
@@ -723,6 +874,521 @@ pub enum SaveError {
     Data(#[from] DataError),
     #[error("save file has no board-base chunk")]
     MissingBoardBase,
+}
+
+
+// =====================================================================
+// live board <-> save records
+// =====================================================================
+//
+// `LawnSaveGame` writes each chunk straight out of the live object graph. The
+// port's wire types (`*Tail`) are separate from the logic structs on purpose
+// (see `tails.rs`), so both directions live here: `*_tail` for the write side
+// and `*_from_tail` for the read side. Fields the logic structs do not model
+// yet (reanimation ids, animation counters, magnet items, the cached attack
+// rect) stay at their zero default -- they are view state or are recomputed,
+// and inventing values for them would be worse than a zero.
+
+/// Build one entity chunk from a live `DataArray`.
+/// // ref: SyncDataArrayPortableTLV write half (SaveGame.cpp:1407-1456)
+fn capture_entity_chunk<T, U, O, F>(
+    array: &DataArray<T>,
+    to_object: O,
+    to_tail: F,
+) -> EntityChunk<U>
+where
+    O: Fn(&T) -> GameObject,
+    F: Fn(&T) -> U,
+{
+    let header = ArrayHeader {
+        free_list_head: array.free_list_head(),
+        max_used_count: array.max_used_count(),
+        size: array.size(),
+        next_key: array.next_key(),
+        max_size: array.max_size(),
+    };
+    let mut slots = Vec::with_capacity(header.max_used_count as usize);
+    for index in 0..header.max_used_count {
+        let raw_id = array.raw_id_at(index).unwrap_or(0);
+        match array.get_at(index) {
+            Some(value) => slots.push(EntitySlot {
+                raw_id,
+                game_object: Some(to_object(value)),
+                tail: Some(to_tail(value)),
+            }),
+            // ref: 1453-1455 -- a dead slot keeps its raw id (the free-list
+            // link) and carries no payload
+            None => slots.push(EntitySlot {
+                raw_id,
+                game_object: None,
+                tail: None,
+            }),
+        }
+    }
+    EntityChunk { header, slots }
+}
+
+/// The same, for the two arrays whose entity does not derive from `GameObject`
+/// (LawnMower, GridItem): no field 1 is written at all.
+fn capture_tail_only_chunk<T, U, F>(array: &DataArray<T>, to_tail: F) -> EntityChunk<U>
+where
+    F: Fn(&T) -> U,
+{
+    capture_entity_chunk(array, |_| GameObject::default(), to_tail)
+}
+
+/// Rebuild a live `DataArray` from one entity chunk.
+/// // ref: SyncDataArrayPortableTLV read half (1418-1441)
+fn apply_entity_chunk<U, T, F>(
+    chunk: &EntityChunk<U>,
+    array: &mut DataArray<T>,
+    to_value: F,
+) where
+    F: Fn(&U, &GameObject) -> T,
+{
+    array.clear_slots();
+    for (index, slot) in chunk.slots.iter().enumerate() {
+        if let Some(tail) = &slot.tail {
+            let object = slot.game_object.unwrap_or_default();
+            array.set_slot(index as u32, slot.raw_id, to_value(tail, &object));
+        } else {
+            // a dead slot only restores its raw id (the free-list link)
+            array.set_raw_id_at(index as u32, slot.raw_id);
+        }
+    }
+    array.restore_raw_state(
+        chunk.header.free_list_head,
+        chunk.header.max_used_count,
+        chunk.header.size,
+        chunk.header.next_key,
+    );
+}
+
+/// ref: FloatRoundToInt (PvzpCommon.h:178) -- C-style round half away from zero,
+/// which is what the C++ `mX = (int)mPosX` sites actually want.
+fn round_to_i32(value: f32) -> i32 {
+    if value >= 0.0 {
+        (value + 0.5) as i32
+    } else {
+        (value - 0.5) as i32
+    }
+}
+
+fn zombie_game_object(z: &Zombie) -> GameObject {
+    GameObject {
+        x: round_to_i32(z.pos_x),
+        y: round_to_i32(z.pos_y),
+        width: z.width,
+        height: z.height,
+        visible: true,
+        row: z.row,
+        render_order: z.render_order,
+    }
+}
+
+fn zombie_tail(z: &Zombie) -> ZombieTail {
+    let mut tail = ZombieTail::default();
+    tail.zombie_type = z.zombie_type;
+    tail.zombie_phase = z.zombie_phase;
+    tail.pos_x = z.pos_x;
+    tail.pos_y = z.pos_y;
+    tail.vel_x = z.vel_x;
+    tail.anim_ticks_per_frame = z.anim_ticks_per_frame;
+    tail.is_eating = z.is_eating;
+    tail.just_got_shot_counter = z.just_got_shot_counter;
+    tail.shield_just_got_shot_counter = z.shield_just_got_shot_counter;
+    tail.shield_recoil_counter = z.shield_recoil_counter;
+    tail.zombie_age = z.zombie_age;
+    tail.zombie_height = z.zombie_height;
+    tail.from_wave = z.from_wave;
+    tail.dropped_loot = z.dropped_loot;
+    tail.zombie_fade = z.zombie_fade;
+    tail.target_col = z.target_col;
+    tail.altitude = z.altitude;
+    tail.zombie_rect = z.zombie_rect;
+    tail.zombie_attack_rect = z.zombie_attack_rect;
+    tail.chilled_counter = z.chilled_counter;
+    tail.buttered_counter = z.buttered_counter;
+    tail.ice_trap_counter = z.ice_trap_counter;
+    tail.mind_controlled = z.mind_controlled;
+    tail.blowing_away = z.blowing_away;
+    tail.has_head = z.has_head;
+    tail.has_arm = z.has_arm;
+    tail.has_object = z.has_object;
+    tail.in_pool = z.in_pool;
+    tail.on_high_ground = z.on_high_ground;
+    tail.helm_type = z.helm_type;
+    tail.body_health = z.body_health;
+    tail.body_max_health = z.body_max_health;
+    tail.helm_health = z.helm_health;
+    tail.helm_max_health = z.helm_max_health;
+    tail.shield_type = z.shield_type;
+    tail.shield_health = z.shield_health;
+    tail.shield_max_health = z.shield_max_health;
+    tail.flying_health = z.flying_health;
+    tail.flying_max_health = z.flying_max_health;
+    tail.dead = z.dead;
+    tail.vel_z = z.vel_z;
+    tail
+}
+
+fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
+    Zombie {
+        zombie_type: tail.zombie_type,
+        zombie_phase: tail.zombie_phase,
+        zombie_height: tail.zombie_height,
+        pos_x: tail.pos_x,
+        pos_y: tail.pos_y,
+        vel_x: tail.vel_x,
+        vel_z: tail.vel_z,
+        row: object.row,
+        altitude: tail.altitude,
+        dead: tail.dead,
+        has_head: tail.has_head,
+        has_arm: tail.has_arm,
+        has_object: tail.has_object,
+        in_pool: tail.in_pool,
+        on_high_ground: tail.on_high_ground,
+        is_eating: tail.is_eating,
+        mind_controlled: tail.mind_controlled,
+        body_health: tail.body_health,
+        body_max_health: tail.body_max_health,
+        helm_type: tail.helm_type,
+        helm_health: tail.helm_health,
+        helm_max_health: tail.helm_max_health,
+        shield_type: tail.shield_type,
+        shield_health: tail.shield_health,
+        shield_max_health: tail.shield_max_health,
+        flying_health: tail.flying_health,
+        flying_max_health: tail.flying_max_health,
+        just_got_shot_counter: tail.just_got_shot_counter,
+        shield_just_got_shot_counter: tail.shield_just_got_shot_counter,
+        shield_recoil_counter: tail.shield_recoil_counter,
+        chilled_counter: tail.chilled_counter,
+        buttered_counter: tail.buttered_counter,
+        ice_trap_counter: tail.ice_trap_counter,
+        blowing_away: tail.blowing_away,
+        target_col: tail.target_col,
+        width: object.width,
+        height: object.height,
+        render_order: object.render_order,
+        zombie_rect: tail.zombie_rect,
+        zombie_attack_rect: tail.zombie_attack_rect,
+        from_wave: tail.from_wave,
+        zombie_age: tail.zombie_age,
+        dropped_loot: tail.dropped_loot,
+        anim_ticks_per_frame: tail.anim_ticks_per_frame,
+        zombie_fade: tail.zombie_fade,
+    }
+}
+
+fn plant_game_object(p: &Plant) -> GameObject {
+    GameObject {
+        x: p.x,
+        y: p.y,
+        width: p.width,
+        height: p.height,
+        visible: p.visible,
+        row: p.row,
+        render_order: p.render_order,
+    }
+}
+
+fn plant_tail(p: &Plant) -> PlantTail {
+    let def = plant_def(p.seed_type);
+    let mut tail = PlantTail::default();
+    tail.seed_type = p.seed_type as i32;
+    tail.plant_col = p.plant_col;
+    tail.state = p.state as i32;
+    tail.plant_health = p.plant_health;
+    tail.plant_max_health = p.plant_max_health;
+    tail.subclass = def.map(|d| d.sub_class as i32).unwrap_or(0);
+    tail.state_countdown = p.state_countdown;
+    tail.launch_counter = p.launch_counter;
+    tail.launch_rate = def.map(|d| d.launch_rate).unwrap_or(0);
+    tail.plant_rect = p.plant_rect();
+    // the attack rect is a board query in the port (wall-nut bowling shifts
+    // it), so the cached copy the C++ stores stays empty here
+    tail.shooting_counter = p.shooting_counter;
+    tail.recently_eaten_countdown = p.recently_eaten_countdown;
+    tail.eaten_flash_countdown = p.eaten_flash_countdown;
+    tail.imitater_type = p.imitater_type as i32;
+    tail.dead = p.dead;
+    tail.is_on_board = p.plant_col >= 0;
+    tail
+}
+
+fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
+    let seed_type = SeedType::try_from(tail.seed_type).unwrap_or(SeedType::SeedNone);
+    let mut plant = Plant::new(
+        seed_type,
+        object.row,
+        tail.plant_col,
+        object.x,
+        object.y,
+    );
+    plant.width = object.width.max(1);
+    plant.height = object.height.max(1);
+    plant.state = crate::plant::plant_state_from_i32(tail.state);
+    plant.state_countdown = tail.state_countdown;
+    plant.launch_counter = tail.launch_counter;
+    plant.shooting_counter = tail.shooting_counter;
+    plant.eaten_flash_countdown = tail.eaten_flash_countdown;
+    plant.dead = tail.dead;
+    plant.visible = object.visible;
+    plant.render_order = object.render_order;
+    plant.plant_health = tail.plant_health;
+    plant.plant_max_health = tail.plant_max_health;
+    plant.recently_eaten_countdown = tail.recently_eaten_countdown;
+    plant.imitater_type = SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
+    plant
+}
+
+fn projectile_game_object(p: &Projectile) -> GameObject {
+    GameObject {
+        x: p.x,
+        y: p.y,
+        width: p.width,
+        height: p.height,
+        visible: true,
+        row: p.row,
+        render_order: p.render_order,
+    }
+}
+
+fn projectile_tail(p: &Projectile) -> ProjectileTail {
+    let mut tail = ProjectileTail::default();
+    tail.pos_x = p.pos_x;
+    tail.pos_y = p.pos_y;
+    tail.pos_z = p.pos_z;
+    tail.vel_x = p.vel_x;
+    tail.vel_y = p.vel_y;
+    tail.vel_z = p.vel_z;
+    tail.acc_z = p.acc_z;
+    tail.shadow_y = p.shadow_y;
+    tail.dead = p.dead;
+    tail.motion_type = p.motion_type as i32;
+    tail.projectile_type = p.projectile_type as i32;
+    tail.projectile_age = p.projectile_age;
+    tail.rotation = p.rotation;
+    tail.rotation_speed = p.rotation_speed;
+    tail.on_high_ground = p.on_high_ground;
+    tail.damage_range_flags = p.damage_range_flags;
+    tail.cob_target_x = p.cob_target_x;
+    tail.cob_target_row = p.cob_target_row;
+    // ref: SyncEnumU32(mTargetZombieID) -- a live handle, 0 for "no target"
+    tail.target_zombie_id = p
+        .target_zombie_index
+        .map(|index| (index as u32).wrapping_add(1))
+        .unwrap_or(0);
+    tail
+}
+
+fn projectile_from_tail(tail: &ProjectileTail, object: &GameObject) -> Projectile {
+    let mut projectile = Projectile::new(
+        ProjectileType::try_from(tail.projectile_type)
+            .unwrap_or(crate::enums::ProjectileType::ProjectilePea),
+        ProjectileMotion::try_from(tail.motion_type)
+            .unwrap_or(crate::enums::ProjectileMotion::MotionStraight),
+        object.row,
+        tail.pos_x,
+        tail.pos_y,
+    );
+    projectile.pos_z = tail.pos_z;
+    projectile.vel_x = tail.vel_x;
+    projectile.vel_y = tail.vel_y;
+    projectile.vel_z = tail.vel_z;
+    projectile.acc_z = tail.acc_z;
+    projectile.shadow_y = tail.shadow_y;
+    projectile.dead = tail.dead;
+    projectile.projectile_age = tail.projectile_age;
+    projectile.rotation = tail.rotation;
+    projectile.rotation_speed = tail.rotation_speed;
+    projectile.on_high_ground = tail.on_high_ground;
+    projectile.damage_range_flags = tail.damage_range_flags;
+    projectile.cob_target_x = tail.cob_target_x;
+    projectile.cob_target_row = tail.cob_target_row;
+    projectile.target_zombie_index = if tail.target_zombie_id == 0 {
+        None
+    } else {
+        Some(tail.target_zombie_id as usize - 1)
+    };
+    projectile.width = object.width.max(1);
+    projectile.height = object.height.max(1);
+    projectile.x = object.x;
+    projectile.y = object.y;
+    projectile.render_order = object.render_order;
+    projectile
+}
+
+fn coin_game_object(c: &Coin) -> GameObject {
+    GameObject {
+        x: c.pos_x as i32,
+        y: c.pos_y as i32,
+        width: c.width,
+        height: c.height,
+        visible: true,
+        row: 0,
+        render_order: c.render_order,
+    }
+}
+
+fn coin_tail(c: &Coin) -> CoinTail {
+    let mut tail = CoinTail::default();
+    tail.pos_x = c.pos_x;
+    tail.pos_y = c.pos_y;
+    tail.vel_x = c.vel_x;
+    tail.vel_y = c.vel_y;
+    tail.scale = c.scale;
+    tail.dead = c.dead;
+    tail.fade_count = c.fade_count;
+    tail.collect_x = c.collect_x;
+    tail.collect_y = c.collect_y;
+    tail.ground_y = c.ground_y;
+    tail.coin_age = c.coin_age;
+    tail.is_being_collected = c.is_being_collected;
+    tail.disappear_counter = c.disappear_counter;
+    tail.coin_type = c.coin_type as i32;
+    tail.coin_motion = c.coin_motion as i32;
+    tail.collection_distance = c.collection_distance;
+    tail.needs_bouncy_arrow = c.needs_bouncy_arrow;
+    tail.has_bouncy_arrow = c.has_bouncy_arrow;
+    tail.hit_ground = c.hit_ground;
+    tail.times_dropped = c.times_dropped;
+    tail
+}
+
+fn coin_from_tail(tail: &CoinTail, object: &GameObject) -> Coin {
+    let mut coin = Coin::default();
+    coin.pos_x = tail.pos_x;
+    coin.pos_y = tail.pos_y;
+    coin.vel_x = tail.vel_x;
+    coin.vel_y = tail.vel_y;
+    coin.scale = tail.scale;
+    coin.dead = tail.dead;
+    coin.fade_count = tail.fade_count;
+    coin.collect_x = tail.collect_x;
+    coin.collect_y = tail.collect_y;
+    coin.ground_y = tail.ground_y;
+    coin.coin_age = tail.coin_age;
+    coin.is_being_collected = tail.is_being_collected;
+    coin.disappear_counter = tail.disappear_counter;
+    coin.coin_type = CoinType::try_from(tail.coin_type).unwrap_or(CoinType::CoinSilver);
+    coin.coin_motion =
+        CoinMotion::try_from(tail.coin_motion).unwrap_or(CoinMotion::CoinMotionCoin);
+    coin.collection_distance = tail.collection_distance;
+    coin.needs_bouncy_arrow = tail.needs_bouncy_arrow;
+    coin.has_bouncy_arrow = tail.has_bouncy_arrow;
+    coin.hit_ground = tail.hit_ground;
+    coin.times_dropped = tail.times_dropped;
+    coin.width = object.width.max(1);
+    coin.height = object.height.max(1);
+    coin.render_order = object.render_order;
+    coin
+}
+
+fn mower_tail(m: &LawnMower) -> LawnMowerTail {
+    let mut tail = LawnMowerTail::default();
+    tail.pos_x = m.pos_x;
+    tail.pos_y = m.pos_y;
+    tail.render_order = m.render_order;
+    tail.row = m.row;
+    tail.anim_ticks_per_frame = m.anim_ticks_per_frame;
+    tail.chomp_counter = m.chomp_counter;
+    tail.rolling_in_counter = m.rolling_in_counter;
+    tail.squished_counter = m.squished_counter;
+    tail.mower_state = m.mower_state as i32;
+    tail.dead = m.dead;
+    tail.visible = m.visible;
+    tail.mower_type = m.mower_type as i32;
+    tail.altitude = m.altitude;
+    tail.mower_height = m.mower_height as i32;
+    tail.last_portal_x = m.last_portal_x;
+    tail
+}
+
+fn mower_from_tail(tail: &LawnMowerTail) -> LawnMower {
+    let mut mower = LawnMower::default();
+    mower.pos_x = tail.pos_x;
+    mower.pos_y = tail.pos_y;
+    mower.render_order = tail.render_order;
+    mower.row = tail.row;
+    mower.anim_ticks_per_frame = tail.anim_ticks_per_frame;
+    mower.chomp_counter = tail.chomp_counter;
+    mower.rolling_in_counter = tail.rolling_in_counter;
+    mower.squished_counter = tail.squished_counter;
+    mower.mower_state =
+        LawnMowerState::try_from(tail.mower_state).unwrap_or(LawnMowerState::MowerReady);
+    mower.dead = tail.dead;
+    mower.visible = tail.visible;
+    mower.mower_type =
+        LawnMowerType::try_from(tail.mower_type).unwrap_or(LawnMowerType::LawnmowerLawn);
+    mower.altitude = tail.altitude;
+    mower.mower_height =
+        MowerHeight::try_from(tail.mower_height).unwrap_or(MowerHeight::MowerHeightLand);
+    mower.last_portal_x = tail.last_portal_x;
+    mower
+}
+
+fn grid_item_tail(g: &GridItem) -> GridItemTail {
+    let mut tail = GridItemTail::default();
+    tail.grid_item_type = g.grid_item_type as i32;
+    tail.grid_item_state = g.grid_item_state as i32;
+    tail.grid_x = g.grid_x;
+    tail.grid_y = g.grid_y;
+    tail.grid_item_counter = g.grid_item_counter;
+    tail.render_order = g.render_order;
+    tail.dead = g.dead;
+    tail.pos_x = g.pos_x;
+    tail.pos_y = g.pos_y;
+    tail.goal_x = g.goal_x;
+    tail.goal_y = g.goal_y;
+    tail.zombie_type = g.zombie_type.map(|t| t as i32).unwrap_or(0);
+    tail.seed_type = g.seed_type.map(|t| t as i32).unwrap_or(0);
+    tail.highlighted = g.highlighted;
+    tail.transparent_counter = g.transparent_counter;
+    tail.sun_count = g.sun_count;
+    for (slot, frame) in tail.motion_trail_frames.iter_mut().zip(g.motion_trail_frames) {
+        slot.pos_x = frame.pos_x;
+        slot.pos_y = frame.pos_y;
+        slot.anim_time = frame.anim_time;
+    }
+    tail.motion_trail_count = g.motion_trail_count;
+    tail
+}
+
+fn grid_item_from_tail(tail: &GridItemTail) -> GridItem {
+    let mut item = GridItem::default();
+    item.grid_item_type =
+        GridItemType::try_from(tail.grid_item_type).unwrap_or(GridItemType::GriditemNone);
+    item.grid_item_state =
+        GridItemState::try_from(tail.grid_item_state).unwrap_or(GridItemState::GriditemStateNormal);
+    item.grid_x = tail.grid_x;
+    item.grid_y = tail.grid_y;
+    item.grid_item_counter = tail.grid_item_counter;
+    item.render_order = tail.render_order;
+    item.dead = tail.dead;
+    item.pos_x = tail.pos_x;
+    item.pos_y = tail.pos_y;
+    item.goal_x = tail.goal_x;
+    item.goal_y = tail.goal_y;
+    // ref: ZOMBIE_INVALID / SEED_NONE are the zero discriminants
+    item.zombie_type = ZombieType::try_from(tail.zombie_type)
+        .ok()
+        .filter(|t| *t != ZombieType::ZombieInvalid);
+    item.seed_type = SeedType::try_from(tail.seed_type)
+        .ok()
+        .filter(|t| *t != SeedType::SeedNone);
+    item.highlighted = tail.highlighted;
+    item.transparent_counter = tail.transparent_counter;
+    item.sun_count = tail.sun_count;
+    for (slot, frame) in item.motion_trail_frames.iter_mut().zip(tail.motion_trail_frames) {
+        slot.pos_x = frame.pos_x;
+        slot.pos_y = frame.pos_y;
+        slot.anim_time = frame.anim_time;
+    }
+    item.motion_trail_count = tail.motion_trail_count;
+    item
 }
 
 #[cfg(test)]

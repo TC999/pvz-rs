@@ -68,6 +68,76 @@ pub enum PlantState {
     LilypadInvulnerable,
 }
 
+impl PlantState {
+    /// Every `PlantState` in discriminant order (`ref: enum PlantState,
+    /// Plant.h:49-100`). The save format stores the state as an `i32`, so the
+    /// loader needs the table to map a wire value back to a variant.
+    pub const ALL: [PlantState; 49] = [
+        PlantState::Notready,
+        PlantState::Ready,
+        PlantState::DoingSpecial,
+        PlantState::SquashLook,
+        PlantState::SquashPreLaunch,
+        PlantState::SquashRising,
+        PlantState::SquashFalling,
+        PlantState::SquashDoneFalling,
+        PlantState::GravebusterLanding,
+        PlantState::GravebusterEating,
+        PlantState::ChomperBiting,
+        PlantState::ChomperBitingGotOne,
+        PlantState::ChomperBitingMissed,
+        PlantState::ChomperDigesting,
+        PlantState::ChomperSwallowing,
+        PlantState::PotatoRising,
+        PlantState::PotatoArmed,
+        PlantState::PotatoMashed,
+        PlantState::SpikeweedAttacking,
+        PlantState::SpikeweedAttacking2,
+        PlantState::ScaredyshroomLowering,
+        PlantState::ScaredyshroomScared,
+        PlantState::ScaredyshroomRaising,
+        PlantState::SunshroomSmall,
+        PlantState::SunshroomGrowing,
+        PlantState::SunshroomBig,
+        PlantState::MagnetshroomSucking,
+        PlantState::MagnetshroomCharging,
+        PlantState::BowlingUp,
+        PlantState::BowlingDown,
+        PlantState::CactusLow,
+        PlantState::CactusRising,
+        PlantState::CactusHigh,
+        PlantState::CactusLowering,
+        PlantState::TanglekelpGrabbing,
+        PlantState::CobcannonArming,
+        PlantState::CobcannonLoading,
+        PlantState::CobcannonReady,
+        PlantState::CobcannonFiring,
+        PlantState::KernelpultButter,
+        PlantState::UmbrellaTriggered,
+        PlantState::UmbrellaReflecting,
+        PlantState::ImitaterMorphing,
+        PlantState::ZenGardenWatered,
+        PlantState::ZenGardenNeedy,
+        PlantState::ZenGardenHappy,
+        PlantState::MarigoldEnding,
+        PlantState::FlowerpotInvulnerable,
+        PlantState::LilypadInvulnerable,
+    ];
+
+    /// ref: the `SyncEnum32(mState)` read half -- an unknown value (a save from
+    /// a newer build) falls back to NOTREADY, which draws the idle pose.
+    pub fn from_i32(value: i32) -> PlantState {
+        usize::try_from(value)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+            .unwrap_or(PlantState::Notready)
+    }
+}
+
+/// ref: the `SyncEnum32(mState)` read half -- see [`PlantState::from_i32`].
+pub fn plant_state_from_i32(value: i32) -> PlantState {
+    PlantState::from_i32(value)
+}
 /// Zombie probe for plant targeting.
 /// ref: the field reads in FindTargetZombie / DistanceToClosestZombie
 #[derive(Debug, Clone, Copy)]

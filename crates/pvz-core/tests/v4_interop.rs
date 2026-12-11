@@ -8,7 +8,11 @@
 //! comparing the payload byte for byte.
 
 use pvz_core::board::Board;
-use pvz_core::enums::{BackgroundType, GameMode, GridSquareType, PlantRowType};
+use pvz_core::enums::{
+    BackgroundType, CoinMotion, CoinType, GameMode, GridSquareType, PlantRowType, SeedType,
+};
+use pvz_core::lawn_mower::LawnMower;
+use pvz_core::plant::{Plant, PlantState};
 use pvz_core::save::board_base::{BoardBase, BoardFieldId};
 use pvz_core::save::board_save::BoardSave;
 use pvz_core::save::v4::{self, ChunkType};
@@ -165,6 +169,75 @@ fn rust_written_file_reloads_into_an_equivalent_board() {
     // the derived stage flags come from the persisted background
     assert!(loaded.stage.is_night);
     assert!(loaded.stage.has_pool);
+}
+
+#[test]
+fn a_live_board_saves_its_entities_and_the_seed_bank() {
+    // ref: LawnSaveGame (SaveGame.cpp:2793-2815) -- the C++ writes the live
+    // object graph, not just the board-base fields. Writing only the base (what
+    // the port used to do) produced a save whose fourteen entity/widget chunks
+    // were empty, so resuming a level lost every plant, zombie, coin, mower and
+    // the whole seed bank.
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    board.base.level = 9;
+
+    let mut pea = Plant::new(SeedType::SeedPeashooter, 2, 3, 400, 280);
+    pea.state = PlantState::Ready;
+    pea.plant_health = 300;
+    pea.plant_max_health = 300;
+    pea.launch_counter = 77;
+    pea.shooting_counter = 5;
+    let plant_id = board.plants.alloc(pea).expect("room for a plant");
+
+    board
+        .add_coin_at(200, 300, CoinType::CoinSun, CoinMotion::CoinMotionFromPlant)
+        .expect("the sun exists");
+
+    let mut mower = LawnMower::default();
+    mower.row = 1;
+    mower.pos_x = 10.0;
+    let _ = board.lawn_mowers.alloc(mower);
+
+    board.seed_bank.num_packets = 2;
+    board.seed_packets[0].packet_type = SeedType::SeedSunflower;
+    board.seed_packets[0].refresh_counter = 42;
+    board.seed_packets[0].active = true;
+
+    let bytes = BoardSave::capture_from(&board).to_bytes();
+    let save = BoardSave::from_bytes(&bytes).expect("our own file loads");
+    assert_eq!(save.plants.header.size, 1, "one live plant slot");
+    assert_eq!(save.coins.header.size, 1, "one live coin slot");
+    assert_eq!(save.mowers.header.size, 1, "one live mower slot");
+
+    let mut loaded = Board::new(BackgroundType::Background2Night, GameMode::GamemodeAdventure);
+    save.apply_to(&mut loaded);
+
+    let plant = loaded.plants.get_at(0).expect("the peashooter came back");
+    assert_eq!(plant.seed_type, SeedType::SeedPeashooter);
+    assert_eq!(plant.row, 2);
+    assert_eq!(plant.plant_col, 3);
+    assert_eq!((plant.x, plant.y), (400, 280));
+    assert_eq!(plant.state, PlantState::Ready);
+    assert_eq!(plant.plant_health, 300);
+    assert_eq!(plant.launch_counter, 77);
+    assert_eq!(plant.shooting_counter, 5);
+    // the slot ids survive too, so a handle held by another entity still works
+    assert!(loaded.plants.try_get(plant_id).is_some());
+    assert_eq!(loaded.plants.next_key(), board.plants.next_key());
+
+    let coin = loaded.coins.get_at(0).expect("the sun came back");
+    assert_eq!(coin.coin_type, CoinType::CoinSun);
+    assert_eq!(coin.coin_motion, CoinMotion::CoinMotionFromPlant);
+    assert_eq!(coin.pos_x, 200.0);
+
+    let mower = loaded.lawn_mowers.get_at(0).expect("the mower came back");
+    assert_eq!(mower.row, 1);
+    assert_eq!(mower.pos_x, 10.0);
+
+    assert_eq!(loaded.seed_bank.num_packets, 2);
+    assert_eq!(loaded.seed_packets[0].packet_type, SeedType::SeedSunflower);
+    assert_eq!(loaded.seed_packets[0].refresh_counter, 42);
+    assert!(loaded.seed_packets[0].active);
 }
 
 #[test]
