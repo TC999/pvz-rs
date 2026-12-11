@@ -455,3 +455,46 @@ fn spawn_zombie_hand_creates_a_single_play_once_and_hold_instance() {
     let keys = store.reanim_instance_keys("reanim/Zombie_hand.reanim");
     assert_eq!(keys.len(), 1, "exactly one zombie-hand instance");
 }
+#[test]
+fn the_sod_roll_plays_its_whole_definition_and_the_cap_travels() {
+    // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- the intro adds
+    // `reanim/SodRoll.reanim` with a bare AddReanimation, so nothing calls
+    // `SetFramesForLayer`: the frame span is the definition's own, and the
+    // cap's rightward travel *is* that frame animation. Playing the roll
+    // through the layer name `anim_idle` (which this definition does not have)
+    // collapsed the span to one frame, so the cap stood still while the sod
+    // scrolled out from under it.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let path = "reanim/SodRoll.reanim";
+
+    {
+        let reanim = store.reanim_whole(path).expect("the sod roll loads");
+        assert!(
+            reanim.frame_count > 10,
+            "the whole definition is the frame span (got {})",
+            reanim.frame_count
+        );
+        assert_eq!(reanim.current_layer(), None, "no layer was selected");
+    }
+
+    let cap_x = |store: &mut AssetStore| -> f32 {
+        let reanim = store.reanim_whole(path).expect("the sod roll loads");
+        let index = reanim.find_track_index("SodRollCap").expect("cap track");
+        let frame_time = reanim.frame_time();
+        reanim.current_transform(index, &frame_time).trans_x
+    };
+    let start = cap_x(&mut store);
+    for _ in 0..60 {
+        if let Some(reanim) = store.reanim_whole(path) {
+            reanim.update();
+        }
+    }
+    let after = cap_x(&mut store);
+    assert!(
+        after > start + 100.0,
+        "the cap rolls right with the animation: {start} -> {after}"
+    );
+}

@@ -2809,12 +2809,11 @@ fn preload_seed_portraits(session: &AppSession, store: &mut AssetStore) {
 fn preload_cutscene_reanims(session: &AppSession, store: &mut AssetStore) {
     for entry in &session.cutscene_reanims {
         if store.reanim_get_mut(entry.path).is_none() {
-            let _ = store.reanim_mut_with(
-                entry.path,
-                "anim_idle",
-                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-                12.0,
-            );
+            // // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- the cut
+            // scene adds these with a bare `AddReanimation`, so they play their
+            // whole definition (the sod roll has no named animation layer: its
+            // travel is the frame animation).
+            let _ = store.reanim_whole(entry.path);
         }
     }
 }
@@ -2833,12 +2832,10 @@ fn draw_cutscene_reanims(
     for entry in &session.cutscene_reanims {
         // the borrow of the reanimation ends before the sprite table is read
         let commands = {
-            let Some(reanim) = store.reanim_mut_with(
-                entry.path,
-                "anim_idle",
-                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-                12.0,
-            ) else {
+            // // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- the sod
+            // roll plays its whole definition; the cap's travel across the lawn
+            // is the animation, not a moving overlay.
+            let Some(reanim) = store.reanim_whole(entry.path) else {
                 continue;
             };
             reanim.overlay_matrix = pvz_reanim::Matrix3::translation(entry.x, entry.y);

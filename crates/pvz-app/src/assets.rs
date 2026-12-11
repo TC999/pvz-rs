@@ -715,6 +715,40 @@ impl AssetStore {
         self.reanims.get_mut(path)
     }
 
+
+    /// Load (or fetch) a reanimation that plays its **whole definition**.
+    ///
+    /// // ref: `ReanimationInitialize` (Reanimator.cpp:397-420) -- a bare
+    /// `AddReanimation` sets `mFrameCount` from the first track's transform
+    /// count and never calls `SetFramesForLayer`, so every track runs over the
+    /// definition's full frame span (the loop type stays `REANIM_LOOP`).
+    ///
+    /// The intro's sod roll needs exactly that: `reanim/SodRoll.reanim` has no
+    /// named animation layers at all -- only the `SodRoll` and `SodRollCap`
+    /// tracks -- and the cap's rightward travel *is* the frame animation. Asking
+    /// for a layer that does not exist (`anim_idle`) collapses the frame span to
+    /// one frame, so the roll stands still while the sod scrolls out from under
+    /// it.
+    pub fn reanim_whole(&mut self, path: &str) -> Option<&mut pvz_reanim::Reanimation> {
+        if self.reanims.contains_key(path) {
+            return self.reanims.get_mut(path);
+        }
+        let bytes = self.pak.as_ref()?.read(path)?;
+        let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes).ok()?;
+        let reanim = pvz_reanim::Reanimation::new(def);
+        let ids: Vec<String> = reanim
+            .definition
+            .tracks
+            .iter()
+            .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+            .collect();
+        for id in ids {
+            self.ensure_resolved(&id);
+        }
+        self.reanims.insert(path.to_string(), reanim);
+        self.reanims.get_mut(path)
+    }
+
     /// Decode a batch of ids up front (the loader bar's tick advances over this
     /// list in the C++). Missing ids are skipped.
     pub fn preload(&mut self, ids: &[&str]) -> usize {
