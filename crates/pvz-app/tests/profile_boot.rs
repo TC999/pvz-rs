@@ -522,3 +522,103 @@ fn a_paused_adventure_resumes_its_mid_level_save() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_restarted_game_resumes_the_saved_level_not_1_1() {
+    // Repro: play to level 6, pause (save), quit the app, relaunch and click
+    // Adventure. The board must resume level 6, not fall back to 1-1.
+    let dir = temp_dir("relaunch-level");
+    let mut store = ProfileStore::new(&dir);
+    let mut info = store.add_profile("Dave").unwrap();
+    info.level = 6;
+    store.save_details(&info).unwrap();
+
+    // --- session A: at level 6, pause writes the save
+    let mut a = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    a.player = Some(info.clone());
+    a.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    a.level = 6;
+    let mut board = pvz_core::board::Board::new(
+        pvz_core::enums::BackgroundType::Background1Day,
+        a.game_mode,
+    );
+    board.base.level = 6;
+    a.board = Some(board);
+    a.scene = Scene::Playing;
+    a.try_to_save_game();
+    drop(a);
+
+    // --- session B: fresh boot (as if after an app restart), click Adventure
+    let mut b = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    assert!(b.player.is_some(), "the profile loads on boot");
+    assert_eq!(b.level, 1, "a fresh session starts at the default level");
+    b.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::route_starting_game(&mut b, &mut events);
+    let level = b.board.as_ref().map(|board| board.base.level).unwrap_or(-1);
+    assert_eq!(level, 6, "the relaunched adventure resumes level 6, not 1-1");
+    assert_eq!(b.scene, Scene::Playing);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_profiless_save_skips_the_intro_and_resumes() {
+    // ref: GameSelector.cpp:771 -- the intro only plays when NO save file exists
+    // for the first-time adventure. The port used to gate on `player.is_none()`,
+    // so a restart without a profile dropped straight into the 1-1 intro even
+    // though a mid-level save was waiting.
+    let dir = temp_dir("profiless-save");
+    // session A: no profile, level 6 board, pause writes the save (profile id 0)
+    let mut a = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    assert!(a.player.is_none());
+    a.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    a.level = 6;
+    let mut board = pvz_core::board::Board::new(
+        pvz_core::enums::BackgroundType::Background1Day,
+        a.game_mode,
+    );
+    board.base.level = 6;
+    a.board = Some(board);
+    a.scene = Scene::Playing;
+    a.try_to_save_game();
+    drop(a);
+
+    // session B: restart with no profile; clicking adventure must resume level 6
+    let mut b = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    assert!(b.player.is_none());
+    b.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::route_starting_game(&mut b, &mut events);
+    assert_eq!(b.scene, Scene::Playing, "the save skips the intro");
+    assert_eq!(
+        b.board.as_ref().map(|board| board.base.level),
+        Some(6),
+        "it resumes level 6, not the 1-1 intro"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_fresh_adventure_after_restart_starts_at_the_profile_level() {
+    // ref: Board::InitLevel (1336) -- an adventure board's level comes from the
+    // player profile, never from the session's boot-time default. Without this a
+    // restart with a level-6 profile but no save dropped the player back to 1-1.
+    let dir = temp_dir("profile-level");
+    let mut store = ProfileStore::new(&dir);
+    let mut info = store.add_profile("Dave").unwrap();
+    info.level = 6;
+    store.save_details(&info).unwrap();
+
+    let mut session = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    assert_eq!(session.level, 1, "the boot default is level 1");
+    session.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::route_starting_game(&mut session, &mut events);
+    let level = session.board.as_ref().map(|board| board.base.level).unwrap_or(-1);
+    assert_eq!(level, 6, "the new board starts at the profile's level, not 1-1");
+    assert_eq!(session.level, 6, "the session level follows the profile");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

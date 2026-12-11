@@ -441,6 +441,21 @@ impl AppSession {
         self.player.as_ref().map(|p| p.id as i32).unwrap_or(0)
     }
 
+    /// ref: LawnApp::SaveFileExists (373-380) -- whether a mid-level save for
+    /// this profile's adventure exists. The intro gate reads it (GameSelector
+    /// .cpp:771), so a resumed game is never mistaken for a first playthrough.
+    pub fn has_saved_game(&self) -> bool {
+        self.profile_store
+            .as_ref()
+            .map(|store| {
+                store.board_save_exists(
+                    pvz_core::enums::GameMode::GamemodeAdventure,
+                    self.profile_id(),
+                )
+            })
+            .unwrap_or(false)
+    }
+
     /// ref: Board::NeedSaveGame (Board.cpp:336-345) -- a mid-level save only
     /// happens while actually playing an adventure-like mode.
     pub fn need_save_game(&self) -> bool {
@@ -503,6 +518,9 @@ impl AppSession {
         // a continued game keeps the level's own RNG seed, so a replay of the
         // same save produces the same sequence.
         board.rand = pvz_core::rng::MTRand::with_seed(board.base.board_rand_seed as u32);
+        // keep the session's pending level in step with the loaded board, so
+        // finishing the level advances from *this* level rather than 1.
+        self.level = board.base.level;
         self.board = Some(board);
         self.cutscene = None;
         self.scene = Scene::Playing;
@@ -2505,13 +2523,24 @@ pub fn selector_adventure_clicked(session: &mut AppSession, events: &mut Vec<Sce
 pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
     // ref: 763 -- KillGameSelector (the selector is gone; the scene changes)
     // ref: 764-767 -- IsIceDemo -> GAMEMODE_CHALLENGE_ICE (unreachable in port)
-    // ref: 768-772 -- first-time adventure + level 1 + no save file -> INTRO
+    // ref: Board::InitLevel (1336) -- an adventure board's level is the player
+    // profile's level (`mLevel = mPlayerInfo->mLevel`), and the selector's own
+    // `mLevel` is that same value. Syncing it here *before* the intro gate keeps
+    // a level-6 profile from looking like a level-1 first playthrough after a
+    // restart (the boot default is 1).
+    if let Some(level) = session.player.as_ref().map(|p| p.level) {
+        session.level = level;
+    }
+    // ref: 768-772 -- first-time adventure + level 1 + **no save file** -> INTRO.
+    // C++ (GameSelector.cpp:771) gates on `!mApp->SaveFileExists()`, not on the
+    // profile being absent: with a mid-level save the intro is skipped and
+    // PreNewGame(ADVENTURE, true) below resumes it.
     let first_time = session
         .player
         .as_ref()
         .map(|p| p.finished_adventure == 0)
         .unwrap_or(true);
-    if first_time && session.level == 1 && session.player.is_none() {
+    if first_time && session.level == 1 && !session.has_saved_game() {
         session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
         session.pre_new_game();
         return;
@@ -2534,6 +2563,7 @@ pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent
     }
     // ref: 788-793 -- otherwise a normal adventure
     session.game_mode = pvz_ui::selector::SelectorState::adventure_mode();
+
     // ref: PreNewGame(GAMEMODE_ADVENTURE, true) + TryLoadGame (337-354,
     // 382-419) -- a paused-then-quit adventure resumes its mid-level save
     // instead of starting fresh. The C++ shows a ContinueDialog the player
