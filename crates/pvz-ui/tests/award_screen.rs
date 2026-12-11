@@ -164,3 +164,47 @@ fn the_level_milestones_pick_their_own_labels() {
         assert_eq!(screen.start_button.label, label, "level {level}");
     }
 }
+#[test]
+fn the_earned_reel_takes_over_and_its_continue_lands() {
+    // ref: 57-85 (the items) + 235-242 (the buttons hide) + 427-442 (the slide)
+    let mut earned = [false; 20];
+    let mut shown = [false; 20];
+    earned[0] = true;
+    let items = pvz_ui::achievements::build_reel(&earned, &mut shown);
+    assert_eq!(items.len(), 1);
+    assert!(shown[0], "the reel marks the achievement shown");
+
+    let mut screen =
+        AwardScreen::new(AwardType::AwardForlevel, 20, true).with_achievements(items);
+    assert!(screen.showing_achievements);
+    // the note's own buttons hide while the reel plays
+    assert!(screen.start_button.no_draw && screen.start_button.disabled);
+    assert!(screen.menu_button.no_draw && screen.menu_button.disabled);
+    assert!(screen.continue_button.no_draw && screen.continue_button.disabled);
+
+    // the reel slides in; the continue button appears once the last card lands
+    let mut ticks = 0;
+    while screen.continue_button.disabled && ticks < 600 {
+        screen.update((0, 0), false, false);
+        ticks += 1;
+    }
+    assert!(!screen.continue_button.disabled, "continue after {ticks} ticks");
+    assert_eq!(
+        screen.achievement_items[0].y,
+        screen.achievement_items[0].dest_y
+    );
+
+    // continuing dismisses the reel and brings the note's buttons back
+    screen.dismiss_reel();
+    assert!(!screen.showing_achievements);
+    assert!(!screen.start_button.no_draw);
+    assert!(screen.continue_button.no_draw && screen.continue_button.disabled);
+}
+
+#[test]
+fn an_empty_reel_leaves_the_note_alone() {
+    // ref: 80-82 -- no unshown achievements means no reel at all
+    let screen = AwardScreen::new(AwardType::AwardForlevel, 20, true).with_achievements(Vec::new());
+    assert!(!screen.showing_achievements);
+    assert!(!screen.start_button.no_draw);
+}

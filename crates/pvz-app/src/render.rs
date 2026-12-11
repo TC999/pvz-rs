@@ -200,6 +200,17 @@ fn award_screen_images(session: &AppSession) -> Vec<&'static str> {
     // ref: SeedPacket.cpp:315-318 -- the award's packet is drawn at 2x, and a
     // scaled packet paints `IMAGE_SEEDPACKET_LARGER` instead of `IMAGE_SEEDS`
     ids.push(pvz_ui::draw_packet::IMAGE_SEEDPACKET_LARGER);
+    // ref: AwardScreen.cpp:52-53 -- the earned reel loads the challenge-screen
+    // batch (its backdrop and the icon sheet)
+    if session
+        .award
+        .as_ref()
+        .map(|screen| screen.showing_achievements)
+        .unwrap_or(false)
+    {
+        ids.push(pvz_ui::achievements::IMAGE_CHALLENGE_BACKGROUND);
+        ids.push(pvz_ui::achievements::IMAGE_ACHEESEMENTS_ICONS);
+    }
     ids
 }
 

@@ -507,3 +507,60 @@ fn a_fresh_profile_routes_to_the_intro_mode() {
     );
     assert_eq!(s.scene, Scene::LevelIntro);
 }
+// =====================================================================
+// The award-screen story interludes (AwardScreen::StartButtonPressed)
+// =====================================================================
+
+fn player_at_level(level: i32) -> AppSession {
+    let mut s = session();
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.level = level;
+    s.player = Some(player);
+    s
+}
+
+#[test]
+fn the_level_15_award_opens_the_almanac_and_resumes_after_it() {
+    // ref: AwardScreen.cpp:523-526 -- DoAlmanacDialog, then the next level
+    let mut s = player_at_level(15);
+    s.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+    s.leave_award_screen(&mut Vec::new());
+    assert!(matches!(
+        s.scene,
+        Scene::Overlay(pvz_app::scene::OverlayKind::Almanac { .. })
+    ));
+    assert!(s.award_interlude);
+    // closing the almanac builds the next level instead of the selector
+    s.close_overlay();
+    assert_eq!(s.scene, Scene::LevelIntro);
+    assert!(!s.award_interlude);
+    assert_eq!(s.level, 15);
+}
+
+#[test]
+fn the_level_25_award_opens_the_store_intro_and_resumes_after_it() {
+    // ref: AwardScreen.cpp:529-546 -- SetupForIntro(301), then the next level
+    let mut s = player_at_level(25);
+    s.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+    s.leave_award_screen(&mut Vec::new());
+    assert!(matches!(
+        s.scene,
+        Scene::Overlay(pvz_app::scene::OverlayKind::Store)
+    ));
+    assert!(s.award_interlude);
+    assert!(s.store.is_some(), "the store intro screen was built");
+    s.close_overlay();
+    assert_eq!(s.scene, Scene::LevelIntro);
+    assert!(!s.award_interlude);
+}
+
+#[test]
+fn a_plain_level_award_goes_straight_to_the_next_level() {
+    // ref: AwardScreen.cpp:569-570 -- PreNewGame(GAMEMODE_ADVENTURE)
+    let mut s = player_at_level(12);
+    s.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+    s.leave_award_screen(&mut Vec::new());
+    assert_eq!(s.scene, Scene::LevelIntro);
+    assert!(!s.award_interlude);
+    assert_eq!(s.level, 12);
+}

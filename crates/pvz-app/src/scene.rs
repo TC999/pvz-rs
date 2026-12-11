@@ -207,6 +207,11 @@ pub struct AppSession {
     /// plate. // ref: `NewOptionsDialog::ButtonDepress` (311-316) -- the
     /// almanac stacks over the options box, so closing it returns there.
     pub almanac_returns_to_options: bool,
+    /// The award screen opened a level interlude (the almanac at level 15, the
+    /// store at 25/35/42). When that overlay closes the adventure continues to
+    /// the next level instead of returning to the selector.
+    /// // ref: `AwardScreen::StartButtonPressed` (521-566)
+    pub award_interlude: bool,
     /// ref: the sod-roll and Ready-Set-Plant reanimations the intro spawns.
     /// They are one-shot screen-space animations the board does not own, so the
     /// session keeps them the way `LawnApp::AddReanimation` keeps its list.
@@ -352,6 +357,7 @@ impl AppSession {
             menu_button_disabled: false,
             options_from_board: false,
             almanac_returns_to_options: false,
+            award_interlude: false,
             cutscene_reanims: Vec::new(),
             message: pvz_core::message::Message::none(),
             // ref: GameSelector.cpp:285 -- mStartingGame = false
@@ -792,13 +798,17 @@ impl AppSession {
         let finished = self.has_finished_adventure();
         // ref: 58-69 -- the reel marks every earned achievement as shown, so it
         // only plays once
+        let mut reel = Vec::new();
         if let Some(player) = self.player.as_mut() {
-            let _ = pvz_ui::achievements::build_reel(
+            reel = pvz_ui::achievements::build_reel(
                 &player.earned_achievements,
                 &mut player.shown_achievements,
             );
         }
-        self.award = Some(pvz_ui::award::AwardScreen::new(award, level, finished));
+        // ref: 235-242 -- a reel takes the note over until its continue lands
+        self.award = Some(
+            pvz_ui::award::AwardScreen::new(award, level, finished).with_achievements(reel),
+        );
         self.last_level_award = Some(award);
         self.scene = Scene::Award;
         self.scene_age = 0;
@@ -807,8 +817,8 @@ impl AppSession {
     }
 
     /// ref: AwardScreen::StartButtonPressed (474-573) -- the note's start
-    /// button. The store/almanac interludes the C++ runs at levels 15/25/35/42
-    /// are M6; the port goes straight to the next level.
+    /// button and the story interludes the adventure runs between areas: the
+    /// almanac at level 15, the store at 25 / 35 / 42, the zen garden at 45.
     pub fn leave_award_screen(&mut self, events: &mut Vec<SceneEvent>) {
         self.award = None;
         self.mouse_down = false;
@@ -819,11 +829,64 @@ impl AppSession {
             self.close_overlay();
             return;
         }
+        // ref: 521-566 -- the story interludes before the next level
+        match level {
+            // ref: 523-526 -- level 15 opens the almanac first
+            15 => {
+                self.award_interlude = true;
+                self.scene = Scene::Overlay(OverlayKind::Almanac {
+                    seed: pvz_core::enums::SeedType::SeedNone,
+                    zombie: -1,
+                });
+                self.scene_age = 0;
+                return;
+            }
+            // ref: 529-546 -- level 25 sells the full version
+            25 => {
+                self.open_award_store(301);
+                return;
+            }
+            // ref: 549-553
+            35 => {
+                self.open_award_store(601);
+                return;
+            }
+            // ref: 555-559 -- the roof's mid-area store
+            42 => {
+                self.open_award_store(3100);
+                return;
+            }
+            // ref: 561-566 -- the finished adventure hands over to the zen
+            // garden; the selector gate uses the same mode
+            45 => {
+                self.game_mode = GameMode::GamemodeChallengeZenGarden;
+                self.level = level;
+                self.pre_new_game();
+                return;
+            }
+            _ => {}
+        }
         // ref: 569-570 -- KillAwardScreen + PreNewGame(GAMEMODE_ADVENTURE)
         self.game_mode = GameMode::GamemodeAdventure;
         self.level = level;
         self.pre_new_game();
         let _ = events;
+    }
+
+    /// Open the store's intro dialog over the award screen.
+    ///
+    /// // ref: `ShowStoreScreen` + `SetupForIntro` + `WaitForResult`
+    /// (AwardScreen.cpp:529-559) -- the adventure resumes once the store
+    /// closes, so `award_interlude` tells `close_overlay` to build the next
+    /// level instead of returning to the selector.
+    fn open_award_store(&mut self, intro: i32) {
+        self.award_interlude = true;
+        self.store = Some(pvz_ui::store::StoreScreen::new(
+            self,
+            pvz_ui::store::StoreIntro::Dialog(intro),
+        ));
+        self.scene = Scene::Overlay(OverlayKind::Store);
+        self.scene_age = 0;
     }
 
     /// ref: Board::ZombiesWon (5049-5115) + GameOverDialog -- the plain
@@ -1673,6 +1736,16 @@ impl AppSession {
     /// the challenge screen's back arrow (ChallengeScreen.cpp:644-665). All of
     /// them end at the selector, which is what the port does here.
     pub fn close_overlay(&mut self) {
+        // ref: AwardScreen.cpp:529-559 -- the award's store/almanac interlude
+        // resumes the adventure instead of returning to the selector
+        if self.award_interlude {
+            self.award_interlude = false;
+            let level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
+            self.game_mode = GameMode::GamemodeAdventure;
+            self.level = level;
+            self.pre_new_game();
+            return;
+        }
         // ref: `LawnApp::DoNewOptions` (610-618) -- the options box is a modal
         // *over* whatever opened it: the selector's options door returns to the
         // selector, but the in-level menu button returns to the board. Always

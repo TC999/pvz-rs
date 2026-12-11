@@ -20,6 +20,8 @@ use crate::widget::Canvas;
 use pvz_core::enums::{AwardType, BackgroundType, SeedType};
 use pvz_core::rect::Rect;
 
+use crate::achievements::{draw_reel, update_reel, ReelItem};
+
 /// ref: the note backdrop. // ref: AwardScreen.cpp:311-312
 pub const IMAGE_ZOMBIE_NOTE: &str = "IMAGE_ZOMBIE_NOTE";
 /// ref: 312 — the help note's text page
@@ -400,6 +402,16 @@ pub struct AwardScreen {
     pub continue_button: AwardButton,
     /// ref: `mApp->HasFinishedAdventure()`, which gates the menu plate
     pub has_finished_adventure: bool,
+    /// ref: mShowingAchievements -- the earned reel takes over the screen
+    pub showing_achievements: bool,
+    /// ref: mAchievementAnimTime -- ticks since the reel started
+    pub achievement_anim_time: i32,
+    /// ref: mAchievementItems
+    pub achievement_items: Vec<ReelItem>,
+    /// ref: mShowStartButtonAfterAchievements
+    pub show_start_after: bool,
+    /// ref: mShowMenuButtonAfterAchievements
+    pub show_menu_after: bool,
 }
 
 impl AwardScreen {
@@ -529,6 +541,14 @@ impl AwardScreen {
             menu_button: menu,
             continue_button,
             has_finished_adventure,
+            // ref: 47-52 -- the reel only plays for an achievement award
+            showing_achievements: false,
+            // ref: 45
+            achievement_anim_time: 0,
+            achievement_items: Vec::new(),
+            // ref: 236-237 -- recorded from the buttons' visibility
+            show_start_after: true,
+            show_menu_after: true,
         }
     }
 
@@ -537,8 +557,63 @@ impl AwardScreen {
         is_paper_note(self.award_type, self.level)
     }
 
+    /// Attach the earned reel and let it take over the note.
+    ///
+    /// // ref: AwardScreen.cpp:57-85 (the items) + 235-242 (the buttons hide
+    /// until the reel lands). The shell builds the items with
+    /// `achievements::build_reel`, which also marks them shown.
+    pub fn with_achievements(mut self, items: Vec<ReelItem>) -> Self {
+        if items.is_empty() {
+            return self;
+        }
+        // ref: 236-237 -- remember what the note would have drawn
+        self.show_start_after = !self.start_button.no_draw;
+        self.show_menu_after = !self.menu_button.no_draw;
+        // ref: 238-241 -- hide the note's buttons while the reel plays
+        self.start_button.no_draw = true;
+        self.start_button.disabled = true;
+        self.menu_button.no_draw = true;
+        self.menu_button.disabled = true;
+        self.continue_button.label = "[CONTINUE_BUTTON]";
+        self.continue_button.no_draw = true;
+        self.continue_button.disabled = true;
+        self.achievement_items = items;
+        self.achievement_anim_time = 0;
+        self.showing_achievements = true;
+        self
+    }
+
+    /// End the reel and bring the note's buttons back.
+    ///
+    /// // ref: `AwardScreen::AchievementsContinuePressed` (637-651)
+    pub fn dismiss_reel(&mut self) {
+        // ref: 643-648 -- restore the buttons the reel hid, hide the continue
+        self.start_button.no_draw = !self.show_start_after;
+        self.start_button.disabled = !self.show_start_after;
+        self.menu_button.no_draw = !self.show_menu_after;
+        self.menu_button.disabled = !self.show_menu_after;
+        self.continue_button.no_draw = true;
+        self.continue_button.disabled = true;
+        self.showing_achievements = false;
+    }
+
+    /// The reel's current animation clock (diagnostic/test accessor).
+    pub fn achievement_anim_time(&self) -> i32 {
+        self.achievement_anim_time
+    }
+
     /// One logic tick. // ref: `AwardScreen::Update` (425-450)
     pub fn update(&mut self, pointer: (i32, i32), mouse_down: bool, dialog_open: bool) {
+        // ref: 427-442 -- the reel slides in one step per tick; the continue
+        // button only appears once the last card has landed
+        if self.showing_achievements {
+            self.achievement_anim_time += 1;
+            let landed = update_reel(&mut self.achievement_items, self.achievement_anim_time);
+            if landed {
+                self.continue_button.no_draw = false;
+                self.continue_button.disabled = false;
+            }
+        }
         self.start_button.is_over =
             self.start_button
                 .is_mouse_over(pointer.0, pointer.1, dialog_open);
@@ -647,7 +722,11 @@ pub fn draw_screen(
     let level = screen.level;
     let paper_note = screen.is_paper();
 
-    match award {
+    if screen.showing_achievements {
+        // ref: 295-296 -- the earned reel replaces the whole note
+        draw_reel(canvas, &screen.achievement_items, strings);
+    } else {
+        match award {
         // ref: 308-313 -- the help note the selector opens
         AwardType::AwardHelpZombienote => {
             // ref: 310 -- DrawImage(image, x, y, w, h) stretches the backdrop
@@ -673,7 +752,8 @@ pub fn draw_screen(
             );
             canvas.draw_image(IMAGE_ZOMBIE_NOTE, 75, 60);
         }
-        _ => draw_level_award(canvas, level, strings),
+            _ => draw_level_award(canvas, level, strings),
+        }
     }
 
     // ref: 416-418 -- the three buttons paint over the note

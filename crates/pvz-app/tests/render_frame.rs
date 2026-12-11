@@ -803,3 +803,44 @@ fn the_zombie_hand_draws_on_top_of_the_selector() {
         "the hand must be the topmost sprite (got {last_sprite_id:?}, hand {hand_images:?})"
     );
 }
+/// The earned reel must reach the render list: the award's `Draw` swaps the
+/// whole note for `DrawAchievements` while `mShowingAchievements` is up.
+/// // ref: AwardScreen.cpp:295-296 + 599-624
+#[test]
+fn the_earned_reel_draws_over_the_award_note() {
+    use pvz_core::save::player::PlayerInfo;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut player = PlayerInfo::new();
+    player.level = 20;
+    player.finished_adventure = 1;
+    player.earned_achievements[0] = true;
+    let mut session = AppSession::new(Some(player), false, false);
+    session.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut Vec::new());
+    assert!(
+        session
+            .award
+            .as_ref()
+            .map(|a| a.showing_achievements)
+            .unwrap_or(false),
+        "an unshown achievement raises the reel"
+    );
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<String> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_CHALLENGE_BACKGROUND"),
+        "the reel backdrop draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_ACHEESEMENTS_ICONS"),
+        "the achievement icon draws (got {ids:?})"
+    );
+}

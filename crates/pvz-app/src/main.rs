@@ -1064,6 +1064,21 @@ impl App {
         use pvz_ui::award::AwardAction;
         match action {
             AwardAction::None => {}
+            // ref: AwardScreen::AchievementsContinuePressed (625-651) -- while
+            // the earned reel is up the continue button ends the reel and the
+            // note's own buttons come back; it does not leave the screen
+            AwardAction::Continue
+                if self
+                    .scene
+                    .award
+                    .as_ref()
+                    .map(|award| award.showing_achievements)
+                    .unwrap_or(false) =>
+            {
+                if let Some(award) = self.scene.award.as_mut() {
+                    award.dismiss_reel();
+                }
+            }
             // ref: 504-570 -- the start button: the next level
             AwardAction::Start | AwardAction::Continue => {
                 pvz_app::scene::apply_exit(
