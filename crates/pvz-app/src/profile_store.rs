@@ -17,6 +17,8 @@
 
 use std::path::{Path, PathBuf};
 
+use pvz_core::board::Board;
+use pvz_core::enums::GameMode;
 use pvz_core::save::player::PlayerInfo;
 use pvz_core::save::profile::ProfileMgr;
 
@@ -189,7 +191,59 @@ impl ProfileStore {
     fn path_for(&self, relative: &str) -> PathBuf {
         crate::paths::app_data_path(&self.dir, relative)
     }
+
+    /// ref: Board::TryToSaveGame (Board.cpp:316-345) -- write the mid-level
+    /// `.v4` save for this profile/mode. The C++ calls this on pause and on
+    /// quit; `pvz-core` owns the byte layout (`BoardSave`), this half owns the
+    /// filesystem.
+    pub fn save_board(&self, mode: GameMode, profile_id: i32, board: &Board) -> std::io::Result<usize> {
+        let path = self.board_save_path(mode, profile_id);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let bytes = pvz_core::save::board_save::BoardSave::capture_from(board).to_bytes();
+        std::fs::write(&path, &bytes)?;
+        Ok(bytes.len())
+    }
+
+    /// Read the mid-level save for a profile/mode, if it exists.
+    /// // ref: LawnApp::TryLoadGame (382-419) -- the new `.v4` spelling first.
+    pub fn load_board(&self, mode: GameMode, profile_id: i32) -> std::io::Result<Option<pvz_core::save::board_save::BoardSave>> {
+        let path = self.board_save_path(mode, profile_id);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        match pvz_core::save::board_save::BoardSave::from_bytes(&bytes) {
+            Ok(save) => Ok(Some(save)),
+            // ref: LawnLoadGame returning false -- a corrupt file counts as no
+            // save, and the caller falls through to a fresh game.
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// ref: Board::TryToSaveGame / KillBoard -- whether a save file exists.
+    pub fn board_save_exists(&self, mode: GameMode, profile_id: i32) -> bool {
+        self.board_save_path(mode, profile_id).is_file()
+    }
+
+    /// Erase the mid-level save for a profile/mode, new and legacy spellings.
+    /// // ref: KillBoard (LawnApp.cpp:258-268) / PreNewGame (349-352)
+    pub fn delete_board_save(&self, mode: GameMode, profile_id: i32) {
+        let new = self.board_save_path(mode, profile_id);
+        let _ = std::fs::remove_file(new);
+        let legacy = self.path_for(&pvz_core::save::legacy_saved_game_name(mode, profile_id));
+        let _ = std::fs::remove_file(legacy);
+    }
+
+    /// The absolute `.v4` save path for a profile/mode.
+    pub fn board_save_path(&self, mode: GameMode, profile_id: i32) -> PathBuf {
+        self.path_for(&pvz_core::save::saved_game_name(mode, profile_id))
+    }
 }
+
+
 
 #[cfg(test)]
 mod tests {
@@ -333,6 +387,60 @@ mod tests {
         reopened.load().unwrap();
         let second = reopened.add_profile("Penny").unwrap();
         assert_eq!(second.id, 2, "ids do not restart after a reload");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_board_save_round_trips_through_the_v4_file() {
+        // ref: Board::TryToSaveGame / LawnApp::TryLoadGame -- the mid-level save
+        // captures the whole board graph and reloads it, so pausing and resuming
+        // keeps the plants, zombies and the seed bank.
+        let dir = temp_dir("board-save");
+        let store = ProfileStore::new(&dir);
+        let mode = pvz_core::enums::GameMode::GamemodeAdventure;
+        let profile_id = 3;
+
+        let mut board = pvz_core::board::Board::new(
+            pvz_core::enums::BackgroundType::Background1Day,
+            mode,
+        );
+        board.base.level = 7;
+        board.base.sun_money = 250;
+        board.seed_bank.num_packets = 4;
+        let mut pea = pvz_core::plant::Plant::new(
+            pvz_core::enums::SeedType::SeedPeashooter,
+            1,
+            2,
+            400,
+            180,
+        );
+        pea.state = pvz_core::plant::PlantState::Ready;
+        let _ = board.plants.alloc(pea);
+
+        store.save_board(mode, profile_id, &board).expect("writes");
+        let path = store.board_save_path(mode, profile_id);
+        assert!(path.is_file(), "the .v4 file exists");
+        let save = store
+            .load_board(mode, profile_id)
+            .unwrap_or(None)
+            .expect("the save loads");
+        assert_eq!(save.base.level, 7);
+        assert_eq!(save.base.sun_money, 250);
+        assert_eq!(save.plants.header.size, 1);
+
+        // applying the save to a fresh board restores the entity graph
+        let mut loaded = pvz_core::board::Board::new(
+            pvz_core::enums::BackgroundType::Background2Night,
+            mode,
+        );
+        save.apply_to(&mut loaded);
+        let plant = loaded.plants.get_at(0).expect("the plant came back");
+        assert_eq!(plant.seed_type, pvz_core::enums::SeedType::SeedPeashooter);
+        assert_eq!((plant.row, plant.plant_col), (1, 2));
+        assert_eq!(loaded.base.level, 7);
+
+        store.delete_board_save(mode, profile_id);
+        assert!(!path.exists(), "a won/restarted level erases the save");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

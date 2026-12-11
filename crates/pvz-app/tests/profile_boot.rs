@@ -462,3 +462,63 @@ fn saving_a_record_matches_the_core_layout() {
     assert_eq!(on_disk, info.save_details());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_paused_adventure_resumes_its_mid_level_save() {
+    // ref: Board::TryToSaveGame (316-345) + LawnApp::TryLoadGame (382-419) --
+    // pausing writes the mid-level .v4 save; clicking Adventure again loads it
+    // and jumps straight into play instead of starting the level fresh.
+    let dir = temp_dir("pause-resume");
+    let mut store = ProfileStore::new(&dir);
+    let mut info = store.add_profile("Dave").unwrap();
+    info.level = 6;
+    store.save_details(&info).unwrap();
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.player = Some(info);
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    session.level = 6;
+    // a live board with one plant and some bank packets
+    let mut board = pvz_core::board::Board::new(
+        pvz_core::enums::BackgroundType::Background1Day,
+        session.game_mode,
+    );
+    board.base.level = 6;
+    board.seed_bank.num_packets = 3;
+    let mut pea = pvz_core::plant::Plant::new(
+        pvz_core::enums::SeedType::SeedPeashooter,
+        0,
+        0,
+        100,
+        80,
+    );
+    pea.state = pvz_core::plant::PlantState::Ready;
+    let _ = board.plants.alloc(pea);
+    session.board = Some(board);
+    session.scene = Scene::Playing;
+
+    // pause writes the save
+    session.try_to_save_game();
+    assert!(
+        session
+            .profile_store
+            .as_ref()
+            .unwrap()
+            .board_save_exists(session.game_mode, session.player.as_ref().unwrap().id as i32),
+        "the pause wrote a .v4 file"
+    );
+
+    // a quit keeps the save; a fresh session resumes it
+    let mut fresh = AppSession::new(None, false, false).boot_with_store(
+        ProfileStore::new(&dir),
+    );
+    fresh.player = session.player.clone();
+    fresh.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    fresh.level = 6;
+    assert!(fresh.load_saved_game(), "the adventure resumes its save");
+    assert_eq!(fresh.scene, Scene::Playing);
+    let plant = fresh.board.as_ref().unwrap().plants.get_at(0).expect("the pea is back");
+    assert_eq!(plant.seed_type, pvz_core::enums::SeedType::SeedPeashooter);
+    assert_eq!(fresh.board.as_ref().unwrap().base.level, 6);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -434,6 +434,93 @@ impl AppSession {
         }
     }
 
+
+    /// The current profile's id for save-file naming.
+    /// // ref: `mPlayerInfo->mId` -- `GetSavedGameName(mGameMode, mId)`.
+    fn profile_id(&self) -> i32 {
+        self.player.as_ref().map(|p| p.id as i32).unwrap_or(0)
+    }
+
+    /// ref: Board::NeedSaveGame (Board.cpp:336-345) -- a mid-level save only
+    /// happens while actually playing an adventure-like mode.
+    pub fn need_save_game(&self) -> bool {
+        use pvz_core::enums::GameMode;
+        !matches!(
+            self.game_mode,
+            GameMode::GamemodeChallengeIce
+                | GameMode::GamemodeUpsell
+                | GameMode::GamemodeIntro
+                | GameMode::GamemodeChallengeZenGarden
+                | GameMode::GamemodeTreeOfWisdom
+        ) && self.scene == Scene::Playing
+            && self.board.is_some()
+    }
+
+    /// ref: Board::TryToSaveGame (Board.cpp:316-345) -- capture the live board
+    /// into the profile's `.v4` file. Called on pause and on quit; the C++
+    /// writes the whole object graph, which `BoardSave::capture_from` now does.
+    pub fn try_to_save_game(&mut self) {
+        if !self.need_save_game() {
+            return;
+        }
+        let Some(store) = self.profile_store.as_ref() else {
+            return;
+        };
+        let Some(board) = self.board.as_ref() else {
+            return;
+        };
+        let mode = self.game_mode;
+        let profile_id = self.profile_id();
+        match store.save_board(mode, profile_id, board) {
+            Ok(bytes) => tracing::debug!(bytes, ?mode, profile = profile_id, "mid-level save"),
+            Err(err) => tracing::warn!(%err, "could not save the mid-level game"),
+        }
+    }
+
+    /// ref: LawnApp::TryLoadGame (382-419) + PreNewGame (337-354) -- build a
+    /// fresh board, apply a saved `.v4` if one exists, and jump straight into
+    /// play (the C++ shows a ContinueDialog the player clicks to resume).
+    /// Returns `true` when a save was loaded.
+    pub fn load_saved_game(&mut self) -> bool {
+        let Some(store) = self.profile_store.as_ref() else {
+            return false;
+        };
+        let mode = self.game_mode;
+        let profile_id = self.profile_id();
+        let Some(save) = store
+            .load_board(mode, profile_id)
+            .unwrap_or_default()
+        else {
+            return false;
+        };
+
+        // ref: MakeNewBoard + Board::LoadGame (LawnApp.cpp:356-364, Board.cpp:361-363)
+        let mut board = Board::new(
+            background_for_level(save.base.level),
+            mode,
+        );
+        save.apply_to(&mut board);
+        // a continued game keeps the level's own RNG seed, so a replay of the
+        // same save produces the same sequence.
+        board.rand = pvz_core::rng::MTRand::with_seed(board.base.board_rand_seed as u32);
+        self.board = Some(board);
+        self.cutscene = None;
+        self.scene = Scene::Playing;
+        self.scene_age = 0;
+        self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
+        tracing::debug!(?mode, profile = profile_id, "loaded mid-level save");
+        true
+    }
+
+    /// ref: KillBoard (LawnApp.cpp:258-268) / PreNewGame (349-352) -- a won, lost,
+    /// restarted or fresh level erases the mid-level save.
+    pub fn delete_saved_game(&mut self) {
+        let Some(store) = self.profile_store.as_ref() else {
+            return;
+        };
+        store.delete_board_save(self.game_mode, self.profile_id());
+    }
+
     /// Open the selector's HELP note.
     ///
     /// // ref: `GameSelector::ButtonDepress` GameSelector_Help (1217-1220) --
@@ -681,7 +768,8 @@ impl AppSession {
 
         // ref: 1403-1435 -- the adventure arm
         if self.game_mode == GameMode::GamemodeAdventure {
-            // ref: 1406 -- KillBoard
+            // ref: 1406 -- KillBoard, which erases the mid-level save on a win
+            self.delete_saved_game();
             self.board = None;
             self.cutscene = None;
             let first_time = !self.has_finished_adventure();
@@ -1771,6 +1859,9 @@ impl AppSession {
     /// false)` with `mBoardResult = BOARDRESULT_RESTART`.
     pub fn restart_level_confirmed(&mut self) {
         self.close_overlay();
+        // ref: KillBoard (LawnApp.cpp:258-268) -- BOARDRESULT_RESTART erases the
+        // mid-level save, so a restarted level starts fresh instead of resuming.
+        self.delete_saved_game();
         self.board = None;
         self.cutscene = None;
         self.pre_new_game();
@@ -2443,6 +2534,13 @@ pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent
     }
     // ref: 788-793 -- otherwise a normal adventure
     session.game_mode = pvz_ui::selector::SelectorState::adventure_mode();
+    // ref: PreNewGame(GAMEMODE_ADVENTURE, true) + TryLoadGame (337-354,
+    // 382-419) -- a paused-then-quit adventure resumes its mid-level save
+    // instead of starting fresh. The C++ shows a ContinueDialog the player
+    // clicks; the port jumps straight into Playing.
+    if session.load_saved_game() {
+        return;
+    }
     session.pre_new_game();
     let _ = events;
 }

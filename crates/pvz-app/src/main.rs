@@ -1320,6 +1320,10 @@ impl App {
             // The box is modal *over* the board, so Back To Game has to return
             // here rather than to the selector.
             self.scene.options_from_board = true;
+            // ref: Board::Pause (4665-4667) -- pausing writes the mid-level
+            // save, so a quit here (or a crash) resumes exactly where the player
+            // paused.
+            self.scene.try_to_save_game();
             self.scene.scene = pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Options);
             self.scene.scene_age = 0;
         }
@@ -1743,6 +1747,9 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 // ref: SexyAppBase::PreTerminate — settings then the recording,
                 // in that order, before the loop exits for good.
+                // ref: LawnApp::ShutdownHook (242-249) -- save the mid-level game
+                // while the music is still alive, so a quit mid-level resumes here.
+                self.scene.try_to_save_game();
                 self.persist_settings();
                 let dir = self.data_dir.clone();
                 if let Err(err) = self.persist_demo(&dir) {
