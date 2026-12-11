@@ -908,6 +908,13 @@ impl Plant {
         if plant_def(self.seed_type).map(|d| d.sub_class) == Some(PlantSubClass::Shooter) {
             self.update_shooter(board);
         }
+
+        // ref: Animate (3431-3433) -- the spawn/bite flash countdown ticks down
+        // every frame so the plant returns to its normal colour. Without it the
+        // sunflower stayed in its bright spawn colour forever.
+        if self.eaten_flash_countdown > 0 {
+            self.eaten_flash_countdown -= 1;
+        }
     }
 
     /// ref: UpdateShooting (Plant.cpp:3204-3240) -- the aim countdown.
@@ -1317,5 +1324,33 @@ mod tests {
         // so the spawn on this very tick is a full sun
         assert_eq!(board.coins, vec![CoinType::CoinSun]);
         assert_eq!(shroom.state, PlantState::SunshroomGrowing);
+    }
+
+    #[test]
+    fn sunflower_flash_countdown_decays_back_to_zero() {
+        // ref: Plant::UpdateProductionPlant (1030) sets mEatenFlashCountdown as
+        // the sun is about to spawn, and Plant::Animate (3431-3433) decrements it
+        // every tick so the flash fades and the plant returns to its normal
+        // colour. The port's `update` used to leave the countdown stuck, so the
+        // sunflower stayed in its bright spawn colour forever.
+        let mut board = TestBoard::new();
+        let mut sunflower = Plant::new(SeedType::SeedSunflower, 0, 0, 100, 80);
+        sunflower.state = PlantState::Ready;
+        sunflower.launch_counter = 100;
+        // the pre-spawn flash is set when the counter is <= 100
+        sunflower.update_production_plant(&mut board);
+        assert!(sunflower.eaten_flash_countdown > 0, "the flash is on");
+
+        // drive the full `update` so the decrement runs. The launch counter
+        // still has to count down from 100 to 0 (spawning and re-setting the
+        // flash each tick) before it resets to a large value and the flash
+        // finally decays, so a generous number of ticks covers both phases.
+        for _ in 0..300 {
+            sunflower.update(&mut board);
+        }
+        assert_eq!(
+            sunflower.eaten_flash_countdown, 0,
+            "the flash decays and the plant returns to its normal colour"
+        );
     }
 }
