@@ -159,6 +159,8 @@ fn snapshot_zombie(pos_x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie
         zombie_age: 0,
         dropped_loot: false,
         anim_ticks_per_frame: 12,
+        anim_counter: 0,
+        frame: 0,
         zombie_fade: -1,
     }
 }
@@ -346,6 +348,8 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                     from_wave: 1,
                     zombie_age: 0,
                     anim_ticks_per_frame: 12,
+                    anim_counter: 0,
+                    frame: 0,
                     dropped_loot: false,
                     // mid-fade so the alpha dims the corpse a little
                     zombie_fade: 5,
