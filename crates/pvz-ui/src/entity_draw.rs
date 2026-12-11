@@ -560,8 +560,10 @@ pub struct EntityPlacement {
 
 /// Resolve one render item into a draw placement.
 ///
-/// Returns `None` for the items the port does not draw yet (particles,
-/// cursor preview, UI pseudo-items) so the caller can skip them cleanly.
+/// Returns `None` for the items the port does not draw as a reanimation
+/// (particles, cursor preview, UI pseudo-items). The two ground shadows are
+/// static images, not reanimations, so they go through
+/// [`zombie_shadow_placement`] / [`projectile_shadow_placement`] instead.
 /// // ref: the `switch (aRenderItem.mRenderObjectType)` at Board.cpp:6290-6520
 pub fn placement_for(
     board: &Board,
@@ -650,6 +652,361 @@ pub fn placement_for(
         _ => None,
     }
 }
+// =====================================================================
+// The ground shadows (Zombie::DrawShadow / Projectile::DrawShadow)
+// =====================================================================
+
+pub const IMAGE_PLANTSHADOW: &str = "IMAGE_PLANTSHADOW";
+pub const IMAGE_PLANTSHADOW2: &str = "IMAGE_PLANTSHADOW2";
+pub const IMAGE_WHITEWATER_SHADOW: &str = "IMAGE_WHITEWATER_SHADOW";
+pub const IMAGE_PEA_SHADOWS: &str = "IMAGE_PEA_SHADOWS";
+
+/// ref: the shadow half of Zombie::GetDrawPos (Zombie.cpp:5895-6155).
+///
+/// The C++ ZombieDrawPosition also carries the head/arm offsets (used by the
+/// hat/dancer drawing, not modelled yet); only the image offset and the body
+/// offset matter here.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ZombieDrawPos {
+    /// ref: mImageOffsetX -- mPosX - mX plus the per-type nudge
+    pub image_offset_x: f32,
+    /// ref: mImageOffsetY -- mPosY - mY plus the per-type nudge
+    pub image_offset_y: f32,
+    /// ref: mBodyY -- -mAltitude (see the special rising/pool cases)
+    pub body_y: f32,
+}
+
+/// ref: Zombie::GetDrawPos (Zombie.cpp:5895-6155).
+///
+/// mX/mY are static_cast<int>(mPosX/mPosY) (Zombie.cpp:4389), so the image
+/// offset is the sub-pixel remainder plus the per-type nudge. The port has no
+/// separate integer position field, so it reproduces the same value from pos_x
+/// and pos_y directly.
+pub fn zombie_draw_pos(zombie: &pvz_core::zombie::Zombie) -> ZombieDrawPos {
+    use pvz_core::enums::ZombieType::*;
+    // mPosX - mX == the fractional part (mX is (int)mPosX)
+    let mut offset_x = zombie.pos_x - (zombie.pos_x as i32) as f32;
+    let mut offset_y = zombie.pos_y - (zombie.pos_y as i32) as f32;
+
+    // ref: 5962-6000 -- the per-type image nudge
+    match zombie.zombie_type {
+        ZombieFootball => offset_y -= 16.0,
+        ZombieYeti => offset_y -= 20.0,
+        ZombieCatapult => {
+            offset_x -= 25.0;
+            offset_y -= 18.0;
+        }
+        ZombiePogo => offset_y += 16.0,
+        ZombieBalloon => offset_y += 17.0,
+        ZombiePolevaulter => {
+            offset_x -= 6.0;
+            offset_y -= 11.0;
+        }
+        ZombieZamboni => {
+            offset_x += 68.0;
+            offset_y -= 23.0;
+        }
+        ZombieGargantuar | ZombieRedeyeGargantuar => offset_y -= 8.0,
+        ZombieBobsled => offset_y -= 12.0,
+        _ => {}
+    }
+
+    // ref: 6010-6155 -- mBodyY, the altitude the body is lifted by
+    let high = pvz_core::constants::HIGH_GROUND_HEIGHT as f32;
+    let mut body_y = -zombie.altitude;
+    let rises_from_ground = zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseRisingFromGrave
+        || zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseDancerRising
+        || zombie.zombie_type == ZombieBungee;
+    if rises_from_ground && zombie.on_high_ground {
+        body_y -= high;
+    }
+    if zombie.zombie_type == ZombieBungee {
+        // ref: 6141-6142 -- the bungee image shifts left
+        offset_x -= 18.0;
+    }
+
+    ZombieDrawPos {
+        image_offset_x: offset_x,
+        image_offset_y: offset_y,
+        body_y,
+    }
+}
+
+/// ref: Zombie::IsWalkingBackwards (Zombie.cpp:5074-5107).
+pub fn is_walking_backwards(zombie: &pvz_core::zombie::Zombie) -> bool {
+    use pvz_core::enums::{ZombieHeight, ZombiePhase, ZombieType::*};
+    if zombie.mind_controlled {
+        return true;
+    }
+    if zombie.zombie_height == ZombieHeight::HeightZombiquarium {
+        return zombie.vel_z < 1.570_796_4 || zombie.vel_z > 4.712_389;
+    }
+    if zombie.zombie_type == ZombieDigger {
+        if matches!(
+            zombie.zombie_phase,
+            ZombiePhase::PhaseDiggerRising
+                | ZombiePhase::PhaseDiggerStunned
+                | ZombiePhase::PhaseDiggerWalking
+        ) {
+            return true;
+        }
+        if matches!(
+            zombie.zombie_phase,
+            ZombiePhase::PhaseZombieDying
+                | ZombiePhase::PhaseZombieBurned
+                | ZombiePhase::PhaseZombieMowered
+        ) {
+            return zombie.has_object;
+        }
+        return false;
+    }
+    zombie.zombie_type == ZombieYeti && !zombie.has_object
+}
+
+/// One ground shadow: a static image cel at a board-space position.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowPlacement {
+    pub image: &'static str,
+    /// board-space anchor (the C++ thePosX/thePosY); the app adds the board
+    /// offset when it draws
+    pub x: f32,
+    pub y: f32,
+    pub cel: i32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// true = grow around the unscaled centre (PvzpDrawImageCenterScaledF);
+    /// false = grow right/down from the top-left (PvzpDrawImageCelScaledF)
+    pub center: bool,
+    pub alpha: f32,
+}
+
+/// ref: Zombie::DrawShadow (Zombie.cpp:9365-9563).
+///
+/// Returns the ground-shadow image the zombie draws, or None when it has none
+/// (the zombiquarium, and the phases HasShadow already filtered out at
+/// collection time).
+pub fn zombie_shadow_placement(
+    board: &Board,
+    zombie: &pvz_core::zombie::Zombie,
+) -> Option<ShadowPlacement> {
+    use pvz_core::enums::{GameMode, ZombieHeight, ZombiePhase, ZombieType::*};
+    // ref: 9372-9373 -- shadows look really dumb in Zombiquarium
+    if board.game_mode == GameMode::GamemodeChallengeZombiquarium {
+        return None;
+    }
+    let draw = zombie_draw_pos(zombie);
+    // mScaleZombie is 1.0 in adventure (0.8/0.5 only in the mini-games/boss)
+    let zombie_scale = 1.0f32;
+    let mut x = draw.image_offset_x + zombie_scale * 20.0 - 20.0;
+    let mut y = draw.image_offset_y + draw.body_y;
+    let mut scale = zombie_scale;
+    // ref: 9380-9383 -- night stages swap to the darker shadow
+    let night = board.stage.is_night;
+    let backwards = is_walking_backwards(zombie);
+
+    // ref: 9385-9520 -- the per-type shadow anchor nudge
+    match zombie.zombie_type {
+        ZombieFootball => {
+            if backwards {
+                x -= 11.0 * zombie_scale;
+            } else {
+                x += 20.0 + 21.0 * zombie_scale;
+            }
+            y += 16.0;
+        }
+        ZombieNewspaper => {
+            x += if backwards { 5.0 } else { 29.0 };
+        }
+        ZombiePolevaulter => {
+            x += if backwards { -5.0 } else { 36.0 };
+            y += 11.0;
+        }
+        ZombieBobsled => {
+            x += if backwards { 13.0 } else { 20.0 };
+            y += 13.0;
+        }
+        ZombieImp => {
+            scale *= 0.6;
+            y += 7.0;
+            x += if backwards { 13.0 } else { 25.0 };
+        }
+        ZombieDigger => {
+            y += 5.0;
+            x += if backwards { 14.0 } else { 17.0 };
+        }
+        ZombieSnorkel => {
+            y += 5.0;
+            x += if backwards { -2.0 } else { 35.0 };
+        }
+        ZombieDolphinRider => {
+            y += 11.0;
+            x += if backwards { 15.0 } else { 19.0 };
+        }
+        ZombieYeti => {
+            y += 20.0;
+            x += if backwards { 20.0 } else { 3.0 };
+        }
+        ZombieGargantuar | ZombieRedeyeGargantuar => {
+            scale *= 1.5;
+            x += 27.0;
+            y += 7.0;
+        }
+        // ref: 9499-9508 -- a zombie with a body reanimation (all of them here)
+        _ => {
+            x += if backwards { 11.0 } else { 23.0 };
+        }
+    }
+
+    // ref: 9522-9534 -- the secondary vertical nudge
+    match zombie.zombie_type {
+        ZombieNewspaper => y += 4.0,
+        ZombieBalloon => y += 13.0,
+        ZombieBungee => {
+            x -= 12.0;
+            // ref: 9533 -- the bungee shadow grows as it descends
+            scale = animate_curve_float(
+                (pvz_core::gameplay::BUNGEE_ZOMBIE_HEIGHT - 1000) as f32,
+                100.0,
+                zombie.altitude,
+                0.1,
+                1.5,
+            );
+        }
+        _ => {}
+    }
+
+    // ref: 9536-9546 -- a lifted/flying zombie's shadow stays on the ground
+    let bouncing_pogo = zombie.zombie_type == ZombiePogo
+        && zombie.zombie_phase as i32 >= ZombiePhase::PhasePogoBouncing as i32
+        && zombie.zombie_phase as i32 <= ZombiePhase::PhasePogoForwardBounce7 as i32;
+    let flying = matches!(
+        zombie.zombie_phase,
+        ZombiePhase::PhaseBalloonFlying | ZombiePhase::PhaseBalloonPopping
+    );
+    if zombie.zombie_height == ZombieHeight::HeightUpLadder
+        || zombie.zombie_height == ZombieHeight::HeightFalling
+        || zombie.zombie_phase == ZombiePhase::PhaseImpGettingThrown
+        || zombie.zombie_type == ZombieBungee
+        || bouncing_pogo
+        || flying
+    {
+        y += zombie.altitude;
+        if zombie.on_high_ground {
+            y -= pvz_core::constants::HIGH_GROUND_HEIGHT as f32;
+        }
+    }
+
+    // ref: Zombie::BeginDraw -- the offsets are relative to (mX, mY)
+    let m_x = (zombie.pos_x as i32) as f32;
+    let m_y = (zombie.pos_y as i32) as f32;
+    let mut abs_y = m_y + y;
+    let image = if zombie.in_pool {
+        // ref: 9558-9560 -- a zombie in the pool casts the white-water ring
+        abs_y += 67.0;
+        IMAGE_WHITEWATER_SHADOW
+    } else {
+        abs_y += 92.0;
+        if night {
+            IMAGE_PLANTSHADOW2
+        } else {
+            IMAGE_PLANTSHADOW
+        }
+    };
+    Some(ShadowPlacement {
+        image,
+        x: m_x + x,
+        y: abs_y,
+        cel: 0,
+        scale_x: scale,
+        scale_y: scale,
+        center: true,
+        alpha: 1.0,
+    })
+}
+
+/// ref: Projectile::DrawShadow (Projectile.cpp:1073-1152).
+pub fn projectile_shadow_placement(
+    board: &Board,
+    projectile: &pvz_core::projectile::Projectile,
+) -> Option<ShadowPlacement> {
+    use pvz_core::enums::{GridSquareType, ProjectileMotion, ProjectileType::*};
+    // ref: 1117 -- a puff has no shadow
+    if projectile.projectile_type == ProjectilePuff {
+        return None;
+    }
+    let mut x = projectile.pos_x;
+    let mut y = projectile.shadow_y;
+    let mut scale = 1.0f32;
+    let mut stretch = 1.0f32;
+
+    // ref: 1084-1095 -- keep the shadow on the ground over high ground
+    let grid_x = board.pixel_to_grid_x(projectile.pos_x as i32);
+    let row = projectile.row;
+    let is_high_ground = grid_x >= 0
+        && row >= 0
+        && (grid_x as usize) < board.grid_square_types().len()
+        && (row as usize) < pvz_core::board::MAX_GRID_SIZE_Y
+        && board.grid_square_types()[grid_x as usize][row as usize]
+            == GridSquareType::GridsquareHighGround;
+    if projectile.on_high_ground && !is_high_ground {
+        y += pvz_core::constants::HIGH_GROUND_HEIGHT as f32;
+    } else if !projectile.on_high_ground && is_high_ground {
+        y -= pvz_core::constants::HIGH_GROUND_HEIGHT as f32;
+    }
+
+    // ref: 1097-1099 -- night uses the darker cel (column 1 of the strip)
+    let cel = if board.stage.is_night { 1 } else { 0 };
+
+    // ref: 1101-1144 -- the per-type cel stretch / nudge
+    match projectile.projectile_type {
+        ProjectilePea | ProjectileZombiePea => x += 3.0,
+        ProjectileSnowpea => {
+            x -= 1.0;
+            scale = 1.3;
+        }
+        ProjectileStar => x += 7.0,
+        ProjectileCabbage | ProjectileKernel | ProjectileButter | ProjectileMelon
+        | ProjectileWintermelon => {
+            x += 3.0;
+            y += 10.0;
+            scale = 1.6;
+        }
+        ProjectileCobbig => {
+            scale = 1.0;
+            stretch = 3.0;
+            x += 57.0;
+        }
+        ProjectileFireball => scale = 1.4,
+        _ => {}
+    }
+
+    // ref: 1146-1150 -- a lobbed projectile shrinks its shadow as it rises
+    if projectile.motion_type == ProjectileMotion::MotionLobbed {
+        let height = (-projectile.pos_z).clamp(0.0, 200.0);
+        scale *= 200.0 / (height + 200.0);
+    }
+
+    Some(ShadowPlacement {
+        image: IMAGE_PEA_SHADOWS,
+        x,
+        y,
+        cel,
+        scale_x: scale * stretch,
+        scale_y: scale,
+        center: false,
+        alpha: 1.0,
+    })
+}
+
+/// ref: PvzpAnimateCurveFloat -- linear interpolation of one segment.
+fn animate_curve_float(start: f32, end: f32, time: f32, from: f32, to: f32) -> f32 {
+    if end == start {
+        return to;
+    }
+    let t = ((time - start) / (end - start)).clamp(0.0, 1.0);
+    from + (to - from) * t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,5 +1337,128 @@ mod tests {
         assert_eq!(place.reanim, Some("reanim/RoofCleaner.reanim"));
         // ref: LawnMower.cpp:63 -- the body reanim sits 18 px down
         assert_eq!(place.y, 121.0);
+    }
+
+    // ------------------------------------------------------------------
+    // The ground shadows
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn a_walking_zombie_casts_its_shadow_right_and_down() {
+        // ref: Zombie.cpp:9499-9508 (the body-reanim branch adds +23) and
+        // 9561 (the +92 puts it near the feet)
+        let board = lawn_board();
+        let z = zombie(0, 700.0);
+        let shadow = zombie_shadow_placement(&board, &z).expect("shadow");
+        assert_eq!(shadow.image, IMAGE_PLANTSHADOW);
+        assert!((shadow.x - 723.0).abs() < 0.01, "x {}", shadow.x);
+        assert!((shadow.y - 172.0).abs() < 0.01, "y {}", shadow.y);
+        assert_eq!(shadow.scale_x, 1.0);
+        assert_eq!(shadow.scale_y, 1.0);
+        assert_eq!(shadow.cel, 0);
+        assert!(shadow.center);
+    }
+
+    #[test]
+    fn night_uses_the_darker_shadow() {
+        // ref: Zombie.cpp:9380-9383 -- StageIsNight swaps the image
+        let board = Board::new(
+            pvz_core::enums::BackgroundType::Background2Night,
+            GameMode::GamemodeAdventure,
+        );
+        let z = zombie(0, 700.0);
+        let shadow = zombie_shadow_placement(&board, &z).expect("shadow");
+        assert_eq!(shadow.image, IMAGE_PLANTSHADOW2);
+    }
+
+    #[test]
+    fn a_pool_zombie_casts_the_water_shadow() {
+        // ref: Zombie.cpp:9558-9560
+        let board = Board::new(
+            pvz_core::enums::BackgroundType::Background3Pool,
+            GameMode::GamemodeAdventure,
+        );
+        let mut z = zombie(2, 700.0);
+        z.in_pool = true;
+        let shadow = zombie_shadow_placement(&board, &z).expect("shadow");
+        assert_eq!(shadow.image, IMAGE_WHITEWATER_SHADOW);
+        // the pool shadow sits at +67, not +92
+        assert!((shadow.y - (80.0 + 67.0)).abs() < 0.01, "y {}", shadow.y);
+    }
+
+    #[test]
+    fn the_zombiquarium_hides_the_shadow() {
+        // ref: Zombie.cpp:9372-9373
+        let board = Board::new(
+            pvz_core::enums::BackgroundType::Background1Day,
+            GameMode::GamemodeChallengeZombiquarium,
+        );
+        let z = zombie(0, 700.0);
+        assert!(zombie_shadow_placement(&board, &z).is_none());
+    }
+
+    #[test]
+    fn zombie_draw_pos_applies_the_type_nudge() {
+        // ref: Zombie.cpp:5965 -- the football zombie's image sits 16 px up
+        let mut z = zombie(0, 700.0);
+        z.zombie_type = ZombieType::ZombieFootball;
+        let pos = zombie_draw_pos(&z);
+        assert!((pos.image_offset_y + 16.0).abs() < 0.01, "{:?}", pos);
+        // a floating zombie lifts its body by the altitude
+        let mut z = zombie(0, 700.0);
+        z.altitude = 30.0;
+        assert!((zombie_draw_pos(&z).body_y + 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_pea_shadow_sits_on_its_shadow_y() {
+        // ref: Projectile.cpp:1103-1105 -- the pea nudges x by +3 and the
+        // shadow's own y is mShadowY
+        let board = lawn_board();
+        let p = pvz_core::projectile::Projectile::new(
+            pvz_core::enums::ProjectileType::ProjectilePea,
+            pvz_core::enums::ProjectileMotion::MotionStraight,
+            2,
+            200.0,
+            280.0,
+        );
+        let shadow = projectile_shadow_placement(&board, &p).expect("shadow");
+        assert_eq!(shadow.image, IMAGE_PEA_SHADOWS);
+        assert!((shadow.x - 203.0).abs() < 0.01, "x {}", shadow.x);
+        assert!((shadow.y - 280.0).abs() < 0.01, "y {}", shadow.y);
+        assert_eq!(shadow.cel, 0);
+        assert!(!shadow.center);
+    }
+
+    #[test]
+    fn a_lobbing_projectile_shrinks_its_shadow() {
+        // ref: Projectile.cpp:1146-1150 -- scale *= 200/(height+200)
+        let board = lawn_board();
+        let mut p = pvz_core::projectile::Projectile::new(
+            pvz_core::enums::ProjectileType::ProjectileMelon,
+            pvz_core::enums::ProjectileMotion::MotionLobbed,
+            2,
+            200.0,
+            280.0,
+        );
+        p.pos_z = -100.0;
+        let shadow = projectile_shadow_placement(&board, &p).expect("shadow");
+        // melon base scale 1.6 * 200/300; the melon is not stretched
+        assert!((shadow.scale_y - 1.6 * 200.0 / 300.0).abs() < 0.01);
+        assert!((shadow.scale_x - shadow.scale_y).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_puff_has_no_shadow() {
+        // ref: Projectile.cpp:1117
+        let board = lawn_board();
+        let p = pvz_core::projectile::Projectile::new(
+            pvz_core::enums::ProjectileType::ProjectilePuff,
+            pvz_core::enums::ProjectileMotion::MotionStraight,
+            2,
+            200.0,
+            280.0,
+        );
+        assert!(projectile_shadow_placement(&board, &p).is_none());
     }
 }

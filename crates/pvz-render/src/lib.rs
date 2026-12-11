@@ -640,6 +640,80 @@ pub fn push_image_cel(
     push_canvas_quad(list, sprite, quad, canvas, tint, alpha);
 }
 
+
+/// Append one cel of a sprite sheet scaled, anchored at its **top-left**.
+///
+/// ref: PvzpDrawImageCelScaledF (PvzpCommon.cpp:736-766) -- the internal
+/// `translate(celW/2*scale)` cancels the cel's `-celW/2` local origin, so the
+/// cel's top-left stays at `(x, y)` and only the size grows.
+#[allow(clippy::too_many_arguments)]
+pub fn push_image_cel_scaled(
+    list: &mut RenderList,
+    sprite: u32,
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    cel: i32,
+    scale_x: f32,
+    scale_y: f32,
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    let quad = {
+        let s = &list.sprites[sprite as usize];
+        let Some(uv) = s.cel_uv(cel) else {
+            return;
+        };
+        let (cel_w, cel_h) = s.cel_size();
+        let w = cel_w * scale_x;
+        let h = cel_h * scale_y;
+        let dest = [(x, y), (x + w, y + h)];
+        let src = [
+            (uv.u0 * s.width as f32, uv.v0 * s.height as f32),
+            (uv.u1 * s.width as f32, uv.v1 * s.height as f32),
+        ];
+        quad_from_rects(dest, src, (s.width, s.height))
+    };
+    push_canvas_quad(list, sprite, quad, canvas, tint, alpha);
+}
+
+/// Append one cel scaled, anchored at the **unscaled centre**.
+///
+/// ref: PvzpDrawImageCenterScaledF (PvzpCommon.cpp:795-825) -- the cel grows
+/// symmetrically around the point that was its centre before scaling.
+#[allow(clippy::too_many_arguments)]
+pub fn push_image_cel_center_scaled(
+    list: &mut RenderList,
+    sprite: u32,
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    cel: i32,
+    scale_x: f32,
+    scale_y: f32,
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    let quad = {
+        let s = &list.sprites[sprite as usize];
+        let Some(uv) = s.cel_uv(cel) else {
+            return;
+        };
+        let (cel_w, cel_h) = s.cel_size();
+        let w = cel_w * scale_x;
+        let h = cel_h * scale_y;
+        let left = x + cel_w * 0.5 - w * 0.5;
+        let top = y + cel_h * 0.5 - h * 0.5;
+        let dest = [(left, top), (left + w, top + h)];
+        let src = [
+            (uv.u0 * s.width as f32, uv.v0 * s.height as f32),
+            (uv.u1 * s.width as f32, uv.v1 * s.height as f32),
+        ];
+        quad_from_rects(dest, src, (s.width, s.height))
+    };
+    push_canvas_quad(list, sprite, quad, canvas, tint, alpha);
+}
+
 /// Append a sub-rectangle of a texture at a canvas position.
 ///
 /// ref: Graphics::DrawImage(image, x, y, srcRect) -- used for bitmap-font

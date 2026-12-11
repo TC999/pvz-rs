@@ -356,3 +356,65 @@ fn the_walk_animation_advances_over_ticks() {
         "the walk clock advances ({time_before} -> {time_after})"
     );
 }
+
+// =====================================================================
+// The ground shadows (Zombie::DrawShadow / Projectile::DrawShadow)
+// =====================================================================
+
+/// The zombie's ground shadow must reach the render list. Before this the
+/// shadow item was collected but `placement_for` returned None for it, so the
+/// lawn had no shadows at all.
+/// // ref: Zombie.cpp:9365-9563
+#[test]
+fn a_zombie_casts_its_ground_shadow() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    board.add_zombie(zombie(700.0, 2)).expect("slot");
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<String> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_PLANTSHADOW"),
+        "the zombie shadow draws (got {ids:?})"
+    );
+}
+
+/// A pea's shadow is the strip's first cel; the projectile must draw it.
+/// // ref: Projectile.cpp:1073-1152
+#[test]
+fn a_pea_casts_its_shadow() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    let mut p = pvz_core::projectile::Projectile::new(
+        pvz_core::enums::ProjectileType::ProjectilePea,
+        pvz_core::enums::ProjectileMotion::MotionStraight,
+        2,
+        200.0,
+        280.0,
+    );
+    p.render_order = pvz_core::board::Board::projectile_render_order(2);
+    board.add_projectile(p).expect("slot");
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<String> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_PEA_SHADOWS"),
+        "the pea shadow draws (got {ids:?})"
+    );
+}

@@ -2265,6 +2265,61 @@ fn draw_board_entities(
                 }
             }
         }
+        // ref: Zombie::DrawShadow / Projectile::DrawShadow -- the ground
+        // shadows are static images, not reanimations, so they are painted
+        // here before the reanimation placement lookup.
+        if matches!(
+            item.kind,
+            pvz_ui::entity_draw::RenderItemKind::ZombieShadow
+                | pvz_ui::entity_draw::RenderItemKind::ProjectileShadow
+        ) {
+            use pvz_ui::entity_draw::RenderItemKind;
+            let shadow = if item.kind == RenderItemKind::ZombieShadow {
+                board
+                    .zombies
+                    .get_at(item.index)
+                    .and_then(|z| pvz_ui::entity_draw::zombie_shadow_placement(board, z))
+            } else {
+                board
+                    .projectiles
+                    .get_at(item.index)
+                    .and_then(|p| pvz_ui::entity_draw::projectile_shadow_placement(board, p))
+            };
+            if let Some(shadow) = shadow {
+                if let Some(sprite) = store.sprite_of(shadow.image) {
+                    let x = shadow.x + board.offset_x as f32;
+                    let tint = [1.0, 1.0, 1.0];
+                    if shadow.center {
+                        pvz_render::push_image_cel_center_scaled(
+                            list,
+                            sprite,
+                            &canvas,
+                            x,
+                            shadow.y,
+                            shadow.cel,
+                            shadow.scale_x,
+                            shadow.scale_y,
+                            tint,
+                            shadow.alpha,
+                        );
+                    } else {
+                        pvz_render::push_image_cel_scaled(
+                            list,
+                            sprite,
+                            &canvas,
+                            x,
+                            shadow.y,
+                            shadow.cel,
+                            shadow.scale_x,
+                            shadow.scale_y,
+                            tint,
+                            shadow.alpha,
+                        );
+                    }
+                }
+            }
+            continue;
+        }
         let Some(place) =
             pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
         else {
@@ -2893,6 +2948,22 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
         // ref: Plant.cpp:165-167 / Zombie.cpp:905
         if store.reanim_get_mut(path).is_none() {
             store.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0);
+        }
+    }
+    // ref: Zombie::DrawShadow / Projectile::DrawShadow -- the ground shadows
+    // are static images; decode their art before the sprite table is copied or
+    // the draw emits a zero-sized quad.
+    for item in &items {
+        match item.kind {
+            pvz_ui::entity_draw::RenderItemKind::ZombieShadow => {
+                let _ = store.ensure_resolved(pvz_ui::entity_draw::IMAGE_PLANTSHADOW);
+                let _ = store.ensure_resolved(pvz_ui::entity_draw::IMAGE_PLANTSHADOW2);
+                let _ = store.ensure_resolved(pvz_ui::entity_draw::IMAGE_WHITEWATER_SHADOW);
+            }
+            pvz_ui::entity_draw::RenderItemKind::ProjectileShadow => {
+                let _ = store.ensure_resolved(pvz_ui::entity_draw::IMAGE_PEA_SHADOWS);
+            }
+            _ => {}
         }
     }
     // ref: Projectile::Draw -- a projectile drawn as a static sprite (the pea
