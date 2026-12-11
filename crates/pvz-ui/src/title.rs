@@ -530,6 +530,7 @@ impl TitleScreen {
                 origin.1 + grass_y,
                 0,
                 clip,
+                [1.0, 1.0, 1.0],
             );
             // ref: TitleScreen.cpp:197-203 -- the sod roll rides the bar's right
             // edge, rolling as the bar grows and shrinking from 1.0 to 0.5

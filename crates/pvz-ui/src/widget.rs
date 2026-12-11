@@ -51,8 +51,18 @@ pub trait Canvas {
     fn draw_image_cel(&mut self, _image: &str, _x: i32, _y: i32, _cel: i32) {}
 
     /// Draw one cel of a sprite sheet, clipped to `clip` (absolute pixels).
+    /// `tint` multiplies the cel's colour (the recharge shade passes a darker
+    /// tint than the base, so its progress is visible).
     /// // ref: Graphics::ClipRect + DrawImageCel
-    fn draw_image_cel_clipped(&mut self, _image: &str, _x: i32, _y: i32, _cel: i32, _clip: Rect) {}
+    fn draw_image_cel_clipped(
+        &mut self,
+        _image: &str,
+        _x: i32,
+        _y: i32,
+        _cel: i32,
+        _clip: Rect,
+        _tint: [f32; 3],
+    ) {}
 
     /// Draw a sub-rectangle of an image.
     /// // ref: Graphics::DrawImage(image, x, y, srcRect)

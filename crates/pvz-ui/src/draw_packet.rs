@@ -197,9 +197,12 @@ pub fn draw_seed_packet(
     if percent_dark > 0.0 {
         let darkness_height = (68.0 * percent_dark).round() as i32 + 2;
         let clip = Rect::new(x as i32, y as i32, SEED_PACKET_WIDTH, darkness_height);
-        canvas.draw_image_cel_clipped(IMAGE_SEEDS, x as i32, y as i32, background, clip);
+        // ref: SeedPacket.cpp:554 -- the recharge shade redraws at Color(64,64,64),
+        // darker than the 128 base so its progress is visible.
+        let shade_tint = [0.25, 0.25, 0.25];
+        canvas.draw_image_cel_clipped(IMAGE_SEEDS, x as i32, y as i32, background, clip, shade_tint);
         if let Some(cel) = packet_plants_cel(resolved) {
-            canvas.draw_image_cel_clipped(IMAGE_PACKET_PLANTS, x as i32, y as i32, cel, clip);
+            canvas.draw_image_cel_clipped(IMAGE_PACKET_PLANTS, x as i32, y as i32, cel, clip, shade_tint);
         } else if draws_portrait {
             canvas.draw_seed_portrait(
                 resolved,

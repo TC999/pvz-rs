@@ -313,7 +313,15 @@ impl Canvas for RenderCanvas<'_> {
         );
     }
 
-    fn draw_image_cel_clipped(&mut self, image: &str, x: i32, y: i32, cel: i32, clip: Rect) {
+    fn draw_image_cel_clipped(
+        &mut self,
+        image: &str,
+        x: i32,
+        y: i32,
+        cel: i32,
+        clip: Rect,
+        tint: [f32; 3],
+    ) {
         let Some(sprite) = (self.sprite_of)(image) else {
             return;
         };
@@ -342,7 +350,7 @@ impl Canvas for RenderCanvas<'_> {
             x as f32,
             y as f32,
             [src_x as i32, src_y as i32, visible_w as i32, cel_h as i32],
-            [1.0, 1.0, 1.0],
+            tint,
             1.0,
         );
     }
