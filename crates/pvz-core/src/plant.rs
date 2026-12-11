@@ -127,6 +127,10 @@ pub trait PlantBoard {
     fn portal_combat(&self) -> bool;
     /// ref: mBoard->mChallenge->CanTargetZombieWithPortals
     fn portal_can_target(&self, plant_col: i32, zombie_index: usize) -> bool;
+    /// ref: mBoard->GetFlowerPotAt(mPlantCol, mRow) (Board.cpp:2125-2137) --
+    /// a plant growing in a flower pot sits 5 px higher, so `Plant::Fire`
+    /// (Plant.cpp:4657-4660) lifts the muzzle with it.
+    fn flower_pot_at(&self, plant_col: i32, row: i32) -> bool;
 }
 
 /// ref: class Plant logic fields
@@ -181,6 +185,24 @@ impl Plant {
             plant_max_health: 300,
             recently_eaten_countdown: 0,
         }
+    }
+
+    /// ref: Plant::NotOnGround (Plant.cpp:2879-2888) -- a plant that left its
+    /// square (dead, or a squash mid-leap) is not a thing the board returns
+    /// from its square lookups.
+    ///
+    /// The port does not model `mSquished` or the bungee state yet, so those
+    /// two terms of the C++ expression are missing here.
+    pub fn not_on_ground(&self) -> bool {
+        if self.seed_type == SeedType::SeedSquash
+            && matches!(
+                self.state,
+                PlantState::SquashRising | PlantState::SquashFalling | PlantState::SquashDoneFalling
+            )
+        {
+            return true;
+        }
+        self.dead
     }
 
     /// ref: GetPlantRect (Plant.cpp:5137-5158)
@@ -470,7 +492,12 @@ impl Plant {
         };
 
         // ref: 4553-4653 -- the muzzle position per plant
-        let (origin_x, origin_y) = self.fire_origin(weapon);
+        let (origin_x, mut origin_y) = self.fire_origin(weapon);
+        // ref: 4657-4660 -- a flower-pot plant's muzzle rides 5 px up with
+        // the pot.
+        if board.flower_pot_at(self.plant_col, self.row) {
+            origin_y -= 5;
+        }
 
         let mut projectile = crate::projectile::Projectile::new(
             projectile_type,
@@ -540,17 +567,30 @@ impl Plant {
             SeedType::SeedKernelpult if weapon == PlantWeapon::Secondary => {
                 (self.x + 12, self.y - 56)
             }
-            // ref: 4580-4585 -- the pea family uses the head offset, which the
-            // port approximates with the fixed pea-head offsets
+            // ref: 4588-4623 -- the pea family hangs its muzzle off the body
+            // reanimation's `anim_stem` (or `anim_idle`) track: the transform's
+            // translation is added to the +24 / -33 head offsets, and the
+            // leftpeater mirrors the x term.
             SeedType::SeedPeashooter | SeedType::SeedSnowpea | SeedType::SeedRepeater => {
-                (self.x + 24, self.y - 33)
+                let (head_x, head_y) = self.pea_head_offset();
+                (self.x + head_x + 24, self.y + head_y - 33)
             }
-            SeedType::SeedLeftpeater => (self.x + 27, self.y - 33),
-            SeedType::SeedGatlingpea => (self.x + 34, self.y - 33),
+            SeedType::SeedLeftpeater => {
+                let (head_x, head_y) = self.pea_head_offset();
+                (self.x - head_x + 27, self.y + head_y - 33)
+            }
+            SeedType::SeedGatlingpea => {
+                let (head_x, head_y) = self.pea_head_offset();
+                (self.x + head_x + 34, self.y + head_y - 33)
+            }
             SeedType::SeedSplitpea if weapon == PlantWeapon::Secondary => {
-                (self.x - 64, self.y - 33)
+                let (head_x, head_y) = self.pea_head_offset();
+                (self.x + head_x - 64, self.y + head_y - 33)
             }
-            SeedType::SeedSplitpea => (self.x + 24, self.y - 33),
+            SeedType::SeedSplitpea => {
+                let (head_x, head_y) = self.pea_head_offset();
+                (self.x + head_x + 24, self.y + head_y - 33)
+            }
             SeedType::SeedThreepeater => (self.x + 45, self.y + 10),
             SeedType::SeedScaredyshroom => (self.x + 29, self.y + 21),
             SeedType::SeedCactus if weapon == PlantWeapon::Primary => (self.x + 93, self.y - 50),
@@ -561,6 +601,29 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::GetPeaHeadOffset (Plant.cpp:3672-3690) -- the pea family
+    /// aims from its body reanimation's `anim_stem` track (falling back to
+    /// `anim_idle` when the reanimation has no stem), so the muzzle rides the
+    /// head instead of sitting at a fixed spot.
+    ///
+    /// The C++ reads the track's live transform. `pvz-core` owns no
+    /// reanimation instance (and may not depend on `pvz-reanim`), so the port
+    /// latches the track's frame-0 translation instead, truncated to `int` the
+    /// way the C++ reference-argument assignment truncates:
+    ///
+    /// ```text
+    /// reanim/PeaShooterSingle.reanim   anim_stem frame 0  (37.6, 48.7)
+    /// reanim/PeaShooter.reanim         anim_stem frame 0  (37.6, 48.7)
+    /// reanim/SnowPea.reanim            anim_stem frame 0  (37.6, 48.7)
+    /// reanim/SplitPea.reanim           anim_idle frame 0  (37.6, 48.7)
+    /// reanim/GatlingPea.reanim         anim_idle frame 0  (37.6, 48.7)
+    /// ```
+    ///
+    /// The idle stem sways over x 37.6..47.4 / y 42.8..48.7; the frame-0 value
+    /// keeps the muzzle deterministic across replays.
+    pub fn pea_head_offset(&self) -> (i32, i32) {
+        (37, 48)
+    }
     /// ref: UpdateShooter (Plant.cpp:945-997)
     pub fn update_shooter(&mut self, board: &mut dyn PlantBoard) {
         self.launch_counter -= 1;
@@ -789,7 +852,9 @@ mod tests {
         izombie: bool,
         bowling: bool,
         portal: bool,
+        flower_pot: bool,
         coins: Vec<CoinType>,
+        projectiles: Vec<crate::projectile::Projectile>,
         rng_seq: Vec<i32>,
     }
 
@@ -804,7 +869,9 @@ mod tests {
                 izombie: false,
                 bowling: false,
                 portal: false,
+                flower_pot: false,
                 coins: Vec::new(),
+                projectiles: Vec::new(),
                 rng_seq: Vec::new(),
             }
         }
@@ -850,8 +917,8 @@ mod tests {
         fn add_coin(&mut self, _x: i32, _y: i32, coin_type: CoinType) {
             self.coins.push(coin_type);
         }
-        fn add_projectile(&mut self, _projectile: crate::projectile::Projectile) {
-            // the mock board does not own a projectile array
+        fn add_projectile(&mut self, projectile: crate::projectile::Projectile) {
+            self.projectiles.push(projectile);
         }
         fn rand(&mut self, range: i32) -> i32 {
             if self.rng_seq.is_empty() {
@@ -875,6 +942,35 @@ mod tests {
         fn portal_can_target(&self, _c: i32, _z: usize) -> bool {
             true
         }
+        fn flower_pot_at(&self, _plant_col: i32, _row: i32) -> bool {
+            self.flower_pot
+        }
+    }
+
+    #[test]
+    fn peashooter_muzzle_rides_the_anim_stem() {
+        // ref: Plant::GetPeaHeadOffset (Plant.cpp:3672-3690) + the pea-family
+        // branch of Plant::Fire (4588-4608). The stem's frame-0 translation in
+        // reanim/PeaShooterSingle.reanim is (37.6, 48.7), so a plant at
+        // (100, 80) fires from (100 + 37 + 24, 80 + 48 - 33) = (161, 95).
+        let pea = Plant::new(SeedType::SeedPeashooter, 0, 0, 100, 80);
+        assert_eq!(pea.fire_origin(PlantWeapon::Primary), (161, 95));
+        // the leftpeater mirrors the x term // ref: 4595-4601
+        let lefty = Plant::new(SeedType::SeedLeftpeater, 0, 0, 100, 80);
+        assert_eq!(lefty.fire_origin(PlantWeapon::Primary), (100 - 37 + 27, 95));
+    }
+
+    #[test]
+    fn flower_pot_lifts_the_muzzle_by_five() {
+        // ref: Plant::Fire (Plant.cpp:4657-4660) -- a flower-pot plant's
+        // muzzle rides 5 px up with the pot.
+        let mut board = TestBoard::new();
+        board.zombies = vec![TestBoard::zombie(0, 300, 0)];
+        board.flower_pot = true;
+        let mut pea = Plant::new(SeedType::SeedPeashooter, 0, 0, 100, 80);
+        pea.fire(&mut board, 0, PlantWeapon::Primary, Some(0));
+        assert_eq!(board.projectiles.len(), 1);
+        assert_eq!(board.projectiles[0].pos_y, 90.0, "95 - 5");
     }
 
     #[test]

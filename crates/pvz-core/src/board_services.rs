@@ -155,6 +155,19 @@ impl PlantBoard for Board {
         // is not ported, so every zombie is targetable.
         true
     }
+
+    fn flower_pot_at(&self, plant_col: i32, row: i32) -> bool {
+        // ref: Board::GetFlowerPotAt (Board.cpp:2125-2137) -- the live flower
+        // pot on the square. A pot still fading in
+        // (STATE_FLOWERPOT_INVULNERABLE) is not on the ground yet, so it does
+        // not lift the muzzle.
+        self.plants.iter().any(|(_, p)| {
+            p.plant_col == plant_col
+                && p.row == row
+                && p.seed_type == SeedType::SeedFlowerpot
+                && !p.not_on_ground()
+        })
+    }
 }
 
 // =====================================================================
