@@ -622,3 +622,94 @@ fn a_fresh_adventure_after_restart_starts_at_the_profile_level() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_intro_street_zombies_re_appear_every_level() {
+    // ref: CutScene::PlaceStreetZombies (501-601) -- the preview zombies line up
+    // on the street during *every* level intro, not just the first. The port's
+    // `cutscene_placed_zombies` latch was set after level 1 and never cleared, so
+    // from level 2 on the street stayed empty.
+    let dir = temp_dir("street-every-level");
+    let mut store = ProfileStore::new(&dir);
+    let mut info = store.add_profile("Dave").unwrap();
+    info.level = 1;
+    store.save_details(&info).unwrap();
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.player = Some(info);
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+
+    // level 1 intro: the placement latch clears
+    session.level = 1;
+    session.pre_new_game();
+    session.cutscene_placed_zombies = true; // simulate level-1 intro placing them
+    assert!(session.cutscene_placed_zombies);
+
+    // move on to level 2: a fresh intro must be able to place street zombies again
+    session.level = 2;
+    session.pre_new_game();
+    assert!(
+        !session.cutscene_placed_zombies,
+        "level 2's intro has its own empty placement latch"
+    );
+    assert_eq!(session.scene, Scene::LevelIntro);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_resumed_save_keeps_both_the_level_and_the_plants() {
+    // ref: Board::LoadGame / TryLoadGame -- a mid-level save carries the whole
+    // board graph, so resuming after a restart keeps the level *and* every plant.
+    let dir = temp_dir("resume-level-plants");
+    let mut store = ProfileStore::new(&dir);
+    let mut info = store.add_profile("Dave").unwrap();
+    info.level = 6;
+    info.finished_adventure = 1;
+    info.purchases[0] = 1; // a bought seed, so the player keeps an unlocked card
+    store.save_details(&info).unwrap();
+
+    // session A: level-6 board with a plant, pause writes the save
+    let mut a = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    a.player = Some(info.clone());
+    a.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    a.level = 6;
+    let mut board = pvz_core::board::Board::new(
+        pvz_core::enums::BackgroundType::Background1Day,
+        a.game_mode,
+    );
+    board.base.level = 6;
+    let mut pea = pvz_core::plant::Plant::new(
+        pvz_core::enums::SeedType::SeedPeashooter,
+        0,
+        0,
+        100,
+        80,
+    );
+    pea.state = pvz_core::plant::PlantState::Ready;
+    let _ = board.plants.alloc(pea);
+    a.board = Some(board);
+    a.scene = Scene::Playing;
+    a.try_to_save_game();
+    drop(a);
+
+    // session B: restart, click adventure, route it
+    let mut b = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    b.scene = Scene::Selector;
+    let mut events = Vec::new();
+    pvz_app::scene::route_starting_game(&mut b, &mut events);
+
+    let board = b.board.as_ref().expect("the resumed board is up");
+    assert_eq!(board.base.level, 6, "the level survives the restart");
+    assert_eq!(b.level, 6, "the session level follows the save");
+    assert_eq!(b.scene, Scene::Playing);
+    assert!(
+        board.plants.get_at(0).is_some(),
+        "the plant survived the restart"
+    );
+    assert!(
+        b.player.as_ref().map(|p| p.purchases[0]).unwrap_or(0) == 1,
+        "the bought card is still unlocked"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

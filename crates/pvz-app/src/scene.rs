@@ -685,6 +685,12 @@ impl AppSession {
         board.offset_y = 0;
         self.board = Some(board);
         self.cutscene = Some(Cutscene::new(durations));
+        // ref: the per-level intro -- `cutscene_placed_*` are per-cutscene
+        // one-shots (PlaceStreetZombies / PlaceLawnItems), so a new level has
+        // to place its street zombies and lawn items afresh. They were never
+        // reset here, so from the second level on the street stayed empty.
+        self.cutscene_placed_zombies = false;
+        self.cutscene_placed_lawn_items = false;
         self.scene = Scene::LevelIntro;
         self.scene_age = 0;
         // ref: LawnApp::NewGame (430) / EndLevel (577) -- the result is cleared
