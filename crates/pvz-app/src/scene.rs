@@ -1343,6 +1343,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             if let Some(board) = session.board.as_mut() {
                 board.update(true);
 
+                // ref: mApp->PlayFoley / PlaySample -- the entity logic (the
+                // cherry bomb's blast, ...) queues its one-shots on the board;
+                // the shell turns them into scene sound events here.
+                for sound in board.pending_sounds.drain(..) {
+                    events.push(SceneEvent::Sound(sound));
+                }
+
                 // ref: Coin.cpp:1224 -- a collected award coin queued the
                 // end-of-level fanfare on the board; play it here.
                 if !board.pending_level_end_events.is_empty() {

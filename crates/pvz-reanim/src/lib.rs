@@ -576,6 +576,29 @@ impl Reanimation {
         }
     }
 
+    /// Replace one track's image, or clear the replacement with `None`.
+    ///
+    /// // ref: Reanimation::SetImageOverride (Reanimator.cpp:1264-1272) -- the
+    /// callers are the damage paths (`TakeHelmDamage` 7744, `AnimateNuts` 3125,
+    /// the selector's pressed sign) and `nullptr` restores the art the track
+    /// itself names.
+    pub fn set_image_override(&mut self, name: &str, image: Option<&str>) {
+        if let Some(index) = self.find_track_index(name) {
+            if let Some(instance) = self.track_instances.get_mut(index) {
+                instance.image_override = image.map(str::to_string);
+            }
+        }
+    }
+
+    /// Read back a track's image override. // ref: GetImageOverride
+    pub fn image_override(&self, name: &str) -> Option<&str> {
+        let index = self.find_track_index(name)?;
+        self.track_instances
+            .get(index)?
+            .image_override
+            .as_deref()
+    }
+
     /// Put every track whose name starts with `prefix` in a render group.
     /// // ref: AssignRenderGroupToPrefix (1278-1286)
     pub fn assign_render_group_to_prefix(&mut self, prefix: &str, group: i32) {

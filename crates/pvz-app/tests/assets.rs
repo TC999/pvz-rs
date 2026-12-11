@@ -269,7 +269,9 @@ fn a_plain_zombie_hides_every_optional_layer() {
     let Some(reanim) = store.reanim_mut(path) else {
         return;
     };
-    pvz_app::render::apply_zombie_layers(reanim, ZombieType::ZombieNormal);
+    let zombie = pvz_core::zombie::Zombie::default();
+    // no damage art is passed here: this test only pins the accessory groups
+    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[]);
 
     // every optional part is in the hidden group now
     for prefix in [
@@ -319,7 +321,12 @@ fn a_cone_zombie_shows_its_cone() {
     let Some(reanim) = store.reanim_mut(path) else {
         return;
     };
-    pvz_app::render::apply_zombie_layers(reanim, ZombieType::ZombieTrafficCone);
+    let mut zombie = pvz_core::zombie::Zombie::default();
+    zombie.zombie_type = ZombieType::ZombieTrafficCone;
+    zombie.helm_type = pvz_core::enums::HelmType::HelmtypeTrafficCone;
+    zombie.helm_health = 370;
+    zombie.helm_max_health = 370;
+    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[]);
 
     let mut any_visible = false;
     for (idx, track) in reanim.definition.tracks.iter().enumerate() {

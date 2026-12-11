@@ -1029,6 +1029,15 @@ pub fn add_plant(
         _ => plant.state = PlantState::Ready,
     }
 
+    // ref: 288-492 -- the per-seed health and the instant-effect fuses. The
+    // wall-nut is the loud one: without this override every plant kept the
+    // generic 300 health, so a wall-nut was chewed through in 75 bites
+    // (300 / DAMAGE_PER_EAT = 4) instead of the original's thousand.
+    apply_plant_type_setup(board, &mut plant);
+    // ref: 492 -- mPlantMaxHealth latches the *final* health, so the damage
+    // stages (the wall-nut cracks, the damage indexes) divide by it.
+    plant.plant_max_health = plant.plant_health;
+
     // ref: 2077-2106 -- the profile counters AddPlant maintains
     if matches!(
         seed_type,
@@ -1058,6 +1067,42 @@ pub fn add_plant(
         board.base.max_sun_plants = sun_plants;
     }
     Some(id.index() as usize)
+}
+
+/// ref: the `switch (theSeedType)` of PlantInitialize (Plant.cpp:288-492) --
+/// the fields the port's logic and draw layers read.
+fn apply_plant_type_setup(board: &Board, plant: &mut Plant) {
+    use SeedType::*;
+    // ref: 288-310, 400-408, 460-461 -- the wall family's health. Tall-nut
+    // takes twice the wall-nut's; garlic and spikerock are the odd ones.
+    match plant.seed_type {
+        SeedWallnut | SeedExplodeONut | SeedGiantWallnut => plant.plant_health = 4000,
+        SeedTallnut => plant.plant_health = 8000,
+        SeedGarlic => plant.plant_health = 400,
+        SeedPumpkinshell => {
+            plant.plant_health = 4000;
+            // ref: 403 -- the pumpkin wraps a whole square
+            plant.width = 120;
+        }
+        SeedSpikerock => plant.plant_health = 450,
+        _ => {}
+    }
+
+    // ref: 203, 320-337, 437 -- the instant effects light their fuse when they
+    // are planted: the cherry bomb and the jalapeno blow up after 100 ticks,
+    // the blover after 50 and the instant coffee after 100.
+    match plant.seed_type {
+        SeedCherrybomb | SeedJalapeno | SeedInstantCoffee => plant.do_special_countdown = 100,
+        SeedBlover => plant.do_special_countdown = 50,
+        _ => {}
+    }
+
+    // ref: 487-491 -- BIG TIME doubles the wall-nut / sunflower / marigold
+    if board.game_mode == GameMode::GamemodeChallengeBigTime
+        && matches!(plant.seed_type, SeedWallnut | SeedSunflower | SeedMarigold)
+    {
+        plant.plant_health *= 2;
+    }
 }
 
 // =====================================================================

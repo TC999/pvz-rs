@@ -410,6 +410,55 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 }
             }
         }
+        // the damage visuals: the three traffic-cone stages, a dropped cone, a
+        // zombie that lost its arm and the wall-nut's two crack stages.
+        // ref: TakeHelmDamage (Zombie.cpp:7738-7799), DropHelm (7666-7715),
+        // SetupReanimForLostArm (3695-3818), Plant::AnimateNuts (3090-3145)
+        "board_damage" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 1;
+                use pvz_core::enums::{HelmType, SeedType, ZombieType};
+                let cone = |x: f32, row: i32, helm: i32| {
+                    let mut z = snapshot_zombie(x, row, row as f32 * 100.0 + 80.0);
+                    z.zombie_type = ZombieType::ZombieTrafficCone;
+                    z.helm_type = if helm > 0 {
+                        HelmType::HelmtypeTrafficCone
+                    } else {
+                        HelmType::HelmtypeNone
+                    };
+                    z.helm_health = helm;
+                    z.helm_max_health = 370;
+                    z
+                };
+                // the board draws 220 px right of the origin (BOARD_OFFSET), so
+                // 520 is the rightmost column that still lands on the canvas
+                let _ = board.zombies.alloc(cone(440.0, 0, 370));
+                let _ = board.zombies.alloc(cone(440.0, 1, 200));
+                let _ = board.zombies.alloc(cone(440.0, 2, 100));
+                let _ = board.zombies.alloc(cone(440.0, 3, 0));
+                // a zombie that lost its lower arm // ref: UpdateDamageStates
+                let mut armless = snapshot_zombie(520.0, 4, 480.0);
+                armless.has_arm = false;
+                let _ = board.zombies.alloc(armless);
+                // the wall-nut at full, cracked and badly cracked health
+                for (col, health) in [(0, 4000), (1, 2665), (2, 1332)] {
+                    let index = pvz_core::gameplay::add_plant(
+                        board,
+                        col,
+                        4,
+                        SeedType::SeedWallnut,
+                        SeedType::SeedNone,
+                    );
+                    if let Some(plant) = index.and_then(|i| board.plants.get_at_mut(i as u32)) {
+                        plant.plant_health = health;
+                    }
+                }
+            }
+        }
         // the level's reward packet lying on the lawn, waiting for the click
         // that ends the level (ref: Coin.cpp:799-1004)
         "board_award_coin" => {

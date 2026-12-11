@@ -167,6 +167,112 @@ impl PlantBoard for Board {
                 && !p.not_on_ground()
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn kill_all_zombies_in_radius(
+        &mut self,
+        row: i32,
+        x: i32,
+        y: i32,
+        radius: i32,
+        row_range: i32,
+        burn: bool,
+        seed_type: SeedType,
+    ) -> i32 {
+        // ref: Board::KillAllZombiesInRadius (9292-9340) -- walk the array in
+        // slot order, keep every zombie the plant's own damage mask reaches,
+        // and catch the ones inside the row band and the blast circle.
+        let flags = plant_damage_range_flags(seed_type);
+        let mut killed = 0;
+        for index in 0..self.zombies.max_used_count() {
+            let Some(zombie) = self.zombies.get_at(index) else {
+                continue;
+            };
+            if zombie.dead || !zombie.effected_by_damage(flags) {
+                continue;
+            }
+            // ref: 9303-9306 -- the boss ignores the row band
+            let row_dist = if zombie.zombie_type == crate::enums::ZombieType::ZombieBoss {
+                0
+            } else {
+                zombie.row - row
+            };
+            if row_dist > row_range || row_dist < -row_range {
+                continue;
+            }
+            // ref: GetCircleRectOverlap (Board.cpp:8945-8952)
+            if !Rect::circle_overlaps(x, y, radius, &zombie.rect()) {
+                continue;
+            }
+            if burn {
+                // ref: 9310-9313 -- the burn kills outright (and the charred
+                // body carries the death animation)
+                self.apply_burn_to_zombie(index as usize);
+            } else {
+                // ref: 9316 -- the plain blast
+                self.damage_zombie(index as usize, 1800, 18);
+            }
+            killed += 1;
+        }
+
+        // ref: 9324-9337 -- any ladder standing in the blast is destroyed
+        let grid_x = self.pixel_to_grid_x_keep_on_board(x, y);
+        let grid_y = self.pixel_to_grid_y_keep_on_board(x, y);
+        for items in 0..self.grid_items.max_used_count() {
+            let Some(item) = self.grid_items.get_at(items) else {
+                continue;
+            };
+            if item.dead
+                || item.grid_item_type != crate::enums::GridItemType::GriditemLadder
+            {
+                continue;
+            }
+            if (item.grid_x - grid_x).abs() <= row_range && (item.grid_y - grid_y).abs() <= row_range
+            {
+                if let Some(slot) = self.grid_items.get_at_mut(items) {
+                    slot.dead = true;
+                }
+            }
+        }
+        killed
+    }
+
+    fn queue_sound(&mut self, sound: &'static str) {
+        self.pending_sounds.push(sound);
+    }
+
+    fn burn_row(&mut self, row: i32, seed_type: SeedType) {
+        // ref: Plant::BurnRow (4226-4256) -- the boss burns wherever it stands,
+        // everyone else only in its own row.
+        let flags = plant_damage_range_flags(seed_type);
+        for index in 0..self.zombies.max_used_count() {
+            let Some(zombie) = self.zombies.get_at(index) else {
+                continue;
+            };
+            if zombie.dead || !zombie.effected_by_damage(flags) {
+                continue;
+            }
+            if zombie.zombie_type != crate::enums::ZombieType::ZombieBoss && zombie.row != row {
+                continue;
+            }
+            self.apply_burn_to_zombie(index as usize);
+        }
+        // ref: 4241-4249 -- the ladders in the row burn up too
+        for index in 0..self.grid_items.max_used_count() {
+            let Some(item) = self.grid_items.get_at(index) else {
+                continue;
+            };
+            if item.dead
+                || item.grid_item_type != crate::enums::GridItemType::GriditemLadder
+                || item.grid_y != row
+            {
+                continue;
+            }
+            if let Some(slot) = self.grid_items.get_at_mut(index) {
+                slot.dead = true;
+            }
+        }
+    }
 }
 
 // =====================================================================
@@ -489,6 +595,39 @@ impl Board {
             self.packet_upgrades,
         );
     }
+
+    /// One zombie takes a hit from a board-level damage source (the cherry
+    /// bomb's blast), and the death pipeline runs on the same tick.
+    ///
+    /// ref: `theZombie->TakeDamage(damage, flags)` (Board.cpp:9316)
+    pub fn damage_zombie(&mut self, zombie_index: usize, damage: i32, flags: u32) {
+        let died = match self.zombies.get_at_mut(zombie_index as u32) {
+            Some(zombie) => zombie
+                .take_damage(damage, ZombieDamageFlags(flags))
+                .contains(&crate::zombie::ZombieDamageEvent::Died),
+            None => return,
+        };
+        if died {
+            self.on_zombie_died(zombie_index);
+        }
+    }
+
+    /// ref: `theZombie->ApplyBurn()` (Board.cpp:9312) -- the area fire sorts
+    /// the kill itself out (a 1800+ health zombie only takes a big hit), so
+    /// the death pipeline is driven by the event it returns.
+    pub fn apply_burn_to_zombie(&mut self, zombie_index: usize) {
+        let died = match self.zombies.get_at_mut(zombie_index as u32) {
+            Some(zombie) => {
+                let mut events = Vec::new();
+                zombie.apply_burn(&mut events);
+                events.contains(&crate::zombie::ZombieDamageEvent::Died)
+            }
+            None => return,
+        };
+        if died {
+            self.on_zombie_died(zombie_index);
+        }
+    }
 }
 
 /// ref: Plant::GetDamageRangeFlags (Plant.cpp:604-638) -- the damage mask a
@@ -506,13 +645,19 @@ pub fn plant_damage_range_flags(seed_type: SeedType) -> crate::zombie::DamageRan
         // ref: 609 -- the cactus shoots at the flying and the ground targets
         // with its two weapons
         SeedType::SeedCactus => bits = bits.with(F::DamagesFlying),
-        // ref: 610-614 -- the area plants hit everything
+        // ref: 610-614 -- the area plants answer 127, i.e. every damage range
+        // bit except DAMAGES_ONLY_MINDCONTROLLED. That last bit is not "hit
+        // everything": it means the *opposite* (Zombie::EffectedByDamage
+        // 8088-8098 rejects an ordinary zombie when it is set), so setting it
+        // here would make the cherry bomb hit nothing at all.
         SeedType::SeedCherrybomb
         | SeedType::SeedJalapeno
         | SeedType::SeedCobcannon
         | SeedType::SeedDoomshroom => {
             for flag in F::ALL {
-                bits = bits.with(flag);
+                if flag != F::DamagesOnlyMindcontrolled {
+                    bits = bits.with(flag);
+                }
             }
         }
         // ref: 615-619 -- the lobbed plants also hit the dying and the

@@ -533,6 +533,21 @@ impl Zombie {
             return;
         }
 
+        // ref: UpdateDamageStates (3904-3930) -- the arm comes off below two
+        // thirds of the body health and the head below one third. The port
+        // keeps the flags on the zombie (`has_arm` / `has_head`) and the draw
+        // path turns them into the render-group swap (SetupReanimForLostArm
+        // 3695-3760, SetupReanimForLostHead 3502-3507).
+        if self.body_health > 0
+            && self.can_lose_body_parts()
+            && self.has_arm
+            && self.body_health < self.body_max_health * 2 / 3
+            && self.can_drop_arm()
+        {
+            // ref: DropArm (3878-3902) -- mHasArm = false
+            self.has_arm = false;
+        }
+
         // ref: UpdateDamageStates (3904-3930) -- a zombie that can lose body
         // parts drops its head once its body health falls below a third of its
         // maximum, and a headless zombie is effectively dead: the C++ walks it
@@ -558,6 +573,27 @@ impl Zombie {
         }
     }
 
+    /// ref: DropArm (3878-3902) -- the extra gates on top of
+    /// `CanLoseBodyParts`: a zombie holding a screen door or a newspaper keeps
+    /// both arms, and the swimming poses never lose one.
+    fn can_drop_arm(&self) -> bool {
+        if matches!(
+            self.shield_type,
+            ShieldType::ShieldtypeDoor | ShieldType::ShieldtypeNewspaper
+        ) {
+            return false;
+        }
+        !matches!(
+            self.zombie_phase,
+            ZombiePhase::PhaseSnorkelIntoPool
+                | ZombiePhase::PhaseDolphinWalking
+                | ZombiePhase::PhaseDolphinIntoPool
+                | ZombiePhase::PhaseDolphinRiding
+                | ZombiePhase::PhaseDolphinInJump
+                | ZombiePhase::PhaseNewspaperReading
+        )
+    }
+
     /// ref: CanLoseBodyParts (Zombie.cpp:3884-3895) -- whether this zombie
     /// sheds limbs and drops its head on the damage thresholds.
     fn can_lose_body_parts(&self) -> bool {
@@ -574,6 +610,36 @@ impl Zombie {
             && !self.is_bobsled_team_with_sled()
     }
 
+    /// ref: Zombie::ApplyBurn (Zombie.cpp:8661-8730) -- the area fire the
+    /// cherry bomb and the jalapeno use.
+    ///
+    /// A zombie tough enough to survive the blast (1800+ body health, or the
+    /// boss, which never dies to a body hit) just takes a big damage hit.
+    /// Every other zombie burns away on the spot: the cold/butter state is
+    /// cleared, the body health drops to zero and the death pipeline runs.
+    /// The C++ parks the body in `PHASE_ZOMBIE_BURNED` for its charred death
+    /// animation; the port routes it through the ordinary `Died` event, which
+    /// is what actually reaps the entity (the burned phase has no update in
+    /// `zombie_move::update`, so a burned flag would leave the body on the
+    /// board forever).
+    pub fn apply_burn(&mut self, events: &mut Vec<ZombieDamageEvent>) {
+        if self.dead || self.zombie_phase == ZombiePhase::PhaseZombieBurned {
+            return;
+        }
+        if self.body_health >= BURN_DAMAGE || self.zombie_type == ZombieType::ZombieBoss {
+            // ref: 8666-8669 -- TakeDamage(1800, 18U)
+            events.extend(self.take_damage(BURN_DAMAGE, ZombieDamageFlags(18)));
+            return;
+        }
+        // ref: 8678-8685 -- the ice trap, the butter and the chill are gone
+        self.ice_trap_counter = 0;
+        self.buttered_counter = self.buttered_counter.min(0);
+        self.chilled_counter = 0;
+        // ref: 8705-8723 -- the body is ash
+        self.body_health = 0;
+        events.push(ZombieDamageEvent::Died);
+    }
+
     /// ref: ApplyChill — chilled counter set (exact durations live in Update)
     fn apply_chill(&mut self, from_ice: bool) {
         if self.can_be_chilled() {
@@ -582,8 +648,70 @@ impl Zombie {
     }
 }
 
+/// The neutral zombie: a plain, undamaged, unmoving body. // ref: the
+/// `Zombie::ZombieInitialize` defaults (Zombie.cpp:159-210) before the type
+/// switch moves anything. Tests and the render checks use it as the starting
+/// point for one hand-built zombie.
+impl Default for Zombie {
+    fn default() -> Self {
+        Self {
+            zombie_type: ZombieType::ZombieNormal,
+            zombie_phase: ZombiePhase::PhaseZombieNormal,
+            zombie_height: ZombieHeight::HeightZombieNormal,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            vel_x: 0.0,
+            vel_z: 0.0,
+            row: 0,
+            altitude: 0.0,
+            dead: false,
+            has_head: true,
+            has_arm: true,
+            has_object: false,
+            in_pool: false,
+            on_high_ground: false,
+            is_eating: false,
+            mind_controlled: false,
+            body_health: 270,
+            body_max_health: 270,
+            helm_type: HelmType::HelmtypeNone,
+            helm_health: 0,
+            helm_max_health: 0,
+            shield_type: ShieldType::ShieldtypeNone,
+            shield_health: 0,
+            shield_max_health: 0,
+            flying_health: 0,
+            flying_max_health: 0,
+            just_got_shot_counter: 0,
+            shield_just_got_shot_counter: 0,
+            shield_recoil_counter: 0,
+            chilled_counter: 0,
+            buttered_counter: 0,
+            ice_trap_counter: 0,
+            blowing_away: false,
+            target_col: -1,
+            width: 120,
+            height: 120,
+            render_order: 0,
+            zombie_rect: Rect::new(36, 0, 42, 115),
+            zombie_attack_rect: Rect::new(50, 0, 20, 115),
+            from_wave: 0,
+            zombie_age: 0,
+            dropped_loot: false,
+            anim_ticks_per_frame: 12,
+            anim_counter: 0,
+            frame: 0,
+            zombie_fade: -1,
+        }
+    }
+}
+
 /// ref: BOSS_FLASH_HEALTH_FRACTION — the explosion threshold divisor
 const BOSS_FLASH_HEALTH_FRACTION: i32 = 2;
+
+/// ref: 8666 -- the body health a zombie needs to survive a burn hit
+/// (ApplyBurn takes 1800 damage instead of killing outright).
+const BURN_DAMAGE: i32 = 1800;
 
 #[cfg(test)]
 mod tests {

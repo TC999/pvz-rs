@@ -757,3 +757,157 @@ fn a_plain_zombie_dies_after_ten_peas_by_losing_its_head() {
     assert_eq!(peas, 10, "head loss kills on the tenth pea");
     assert!(!zombie.has_head, "the head came off");
 }
+
+// =====================================================================
+// Plant initial health + the instant-effect fuses
+// =====================================================================
+
+#[test]
+fn a_wall_nut_gets_the_wall_family_health() {
+    // ref: PlantInitialize (Plant.cpp:288-310, 460-461, 400-408) -- the
+    // per-seed overrides. Without them every plant kept the generic 300 health
+    // and a wall-nut was chewed through in fifteen bites instead of two
+    // hundred.
+    let mut board = lawn(1);
+    let cases = [
+        (SeedType::SeedWallnut, 4000),
+        (SeedType::SeedTallnut, 8000),
+        (SeedType::SeedGarlic, 400),
+        (SeedType::SeedPumpkinshell, 4000),
+        (SeedType::SeedSpikerock, 450),
+        (SeedType::SeedPeashooter, 300),
+    ];
+    for (col, (seed, health)) in cases.into_iter().enumerate() {
+        let index = add_plant(&mut board, col as i32, 0, seed, SeedType::SeedNone)
+            .unwrap_or_else(|| panic!("{seed:?} planted"));
+        let plant = board.plants.get_at(index as u32).expect("planted");
+        assert_eq!(plant.plant_health, health, "{seed:?} health");
+        assert_eq!(plant.plant_max_health, health, "{seed:?} max health");
+    }
+}
+
+#[test]
+fn a_wall_nut_survives_two_hundred_bites() {
+    // ref: TICKS_BETWEEN_EATS = 4 and DAMAGE_PER_EAT = 4 (Zombie.cpp:67-68),
+    // so a 4000-health wall-nut takes a thousand chews -- the reason it lasts
+    // "a while" in the original and vanished in fifteen bites here.
+    let mut board = lawn(1);
+    let index = add_plant(&mut board, 3, 0, SeedType::SeedWallnut, SeedType::SeedNone)
+        .expect("planted");
+    let zombie = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieNormal, 0, -1)
+        .expect("zombie");
+    {
+        let plant = board.plants.get_at(index as u32).expect("planted");
+        let slot = board.zombies.get_at_mut(zombie as u32).expect("zombie");
+        slot.pos_x = plant.x as f32;
+        slot.pos_y = plant.y as f32;
+        slot.zombie_age = 4;
+    }
+    let mut events = Vec::new();
+    zombie_eating(&mut board, zombie, &mut events);
+    let plant = board.plants.get_at(index as u32).expect("planted");
+    assert_eq!(plant.plant_health, 3996, "one bite is 4");
+    assert!(!plant.dead);
+}
+
+#[test]
+fn a_cherry_bomb_explodes_after_a_hundred_ticks() {
+    // ref: PlantInitialize 320-336 (mDoSpecialCountdown = 100) +
+    // UpdateAbilities 2582-2589 + DoSpecial 4308-4321 (KillAllZombiesInRadius
+    // with a 115 px radius over one row each way, then Die).
+    let mut board = lawn(1);
+    let cherry = add_plant(&mut board, 2, 2, SeedType::SeedCherrybomb, SeedType::SeedNone)
+        .expect("the bomb planted");
+    let (plant_x, plant_y) = {
+        let plant = board.plants.get_at(cherry as u32).expect("planted");
+        assert_eq!(plant.do_special_countdown, 100, "the fuse is lit");
+        (plant.x, plant.y)
+    };
+
+    // one zombie inside the blast, one three rows away
+    let near = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombiePail, 2, -1)
+        .expect("near zombie");
+    let far = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieNormal, 5, -1)
+        .expect("far zombie");
+    for (index, row) in [(near, 2), (far, 5)] {
+        let zombie = board.zombies.get_at_mut(index as u32).expect("zombie");
+        zombie.pos_x = plant_x as f32;
+        zombie.pos_y = plant_y as f32;
+        zombie.row = row;
+    }
+
+    for _ in 0..100 {
+        board.update(true);
+    }
+
+    assert!(
+        board
+            .plants
+            .get_at(cherry as u32)
+            .map(|p| p.dead)
+            .unwrap_or(true),
+        "the bomb removed itself"
+    );
+    assert!(
+        board
+            .zombies
+            .get_at(near as u32)
+            .map(|z| z.is_dead_or_dying())
+            .unwrap_or(true),
+        "the burned zombie died"
+    );
+    assert!(
+        board
+            .zombies
+            .get_at(far as u32)
+            .map(|z| !z.is_dead_or_dying())
+            .unwrap_or(false),
+        "the zombie outside the blast lives"
+    );
+}
+
+#[test]
+fn an_ordinary_zombie_loses_its_arm_before_its_head() {
+    // ref: UpdateDamageStates (3904-3930) -- the arm comes off below
+    // 2 * 270 / 3 = 180 and the head below 270 / 3 = 90.
+    let mut zombie = pvz_core::zombie::Zombie::default();
+    let flags = pvz_core::zombie::ZombieDamageFlags::default();
+    zombie.take_damage(80, flags);
+    assert_eq!(zombie.body_health, 190);
+    assert!(zombie.has_arm, "190 health keeps the arm");
+    let events = zombie.take_damage(20, flags);
+    assert_eq!(zombie.body_health, 170);
+    assert!(!zombie.has_arm, "170 health drops the arm");
+    assert!(zombie.has_head, "the head is still on");
+    assert!(!events.contains(&pvz_core::zombie::ZombieDamageEvent::Died));
+    zombie.take_damage(90, flags);
+    assert!(!zombie.has_head, "80 health drops the head");
+}
+
+#[test]
+fn a_burn_kills_through_the_armour() {
+    // ref: Zombie::ApplyBurn (8661-8730) -- a 1800+ body survives the hit;
+    // everything else burns away without the cone/pail absorbing anything.
+    let mut zombie = pvz_core::zombie::Zombie {
+        zombie_type: ZombieType::ZombiePail,
+        helm_type: pvz_core::enums::HelmType::HelmtypePail,
+        helm_health: 1100,
+        helm_max_health: 1100,
+        ..pvz_core::zombie::Zombie::default()
+    };
+    let mut events = Vec::new();
+    zombie.apply_burn(&mut events);
+    assert!(events.contains(&pvz_core::zombie::ZombieDamageEvent::Died));
+    assert_eq!(zombie.body_health, 0);
+    assert_eq!(zombie.helm_health, 1100, "the pail never took the fire");
+
+    let mut tough = pvz_core::zombie::Zombie {
+        body_health: 3000,
+        body_max_health: 3000,
+        ..pvz_core::zombie::Zombie::default()
+    };
+    let mut events = Vec::new();
+    tough.apply_burn(&mut events);
+    assert_eq!(tough.body_health, 1200, "a big body only takes 1800");
+    assert!(!events.contains(&pvz_core::zombie::ZombieDamageEvent::Died));
+}

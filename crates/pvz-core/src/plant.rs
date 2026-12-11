@@ -208,6 +208,32 @@ pub trait PlantBoard {
     /// a plant growing in a flower pot sits 5 px higher, so `Plant::Fire`
     /// (Plant.cpp:4657-4660) lifts the muzzle with it.
     fn flower_pot_at(&self, plant_col: i32, row: i32) -> bool;
+
+    /// ref: mBoard->KillAllZombiesInRadius (Board.cpp:9292-9340) -- an area
+    /// plant hands its blast to the board, which owns the zombie array and
+    /// the damage-range test. Returns how many zombies the blast caught (the
+    /// cherry bomb's Explodonator achievement counts on it).
+    // the C++ call site passes all six values positionally; keeping the same
+    // shape here is clearer than packing them into a struct for one caller
+    #[allow(clippy::too_many_arguments)]
+    fn kill_all_zombies_in_radius(
+        &mut self,
+        row: i32,
+        x: i32,
+        y: i32,
+        radius: i32,
+        row_range: i32,
+        burn: bool,
+        seed_type: SeedType,
+    ) -> i32;
+
+    /// ref: mBoard->BurnRow via `Plant::BurnRow` (4226-4256) -- the jalapeno
+    /// burns everything standing in its row.
+    fn burn_row(&mut self, row: i32, seed_type: SeedType);
+
+    /// ref: mApp->PlayFoley(...) -- the board cannot play a sound itself, so
+    /// the entity queues the id and the shell plays it after the tick.
+    fn queue_sound(&mut self, sound: &'static str);
 }
 
 /// ref: class Plant logic fields
@@ -237,6 +263,11 @@ pub struct Plant {
     pub plant_max_health: i32,
     /// ref: mRecentlyEatenCountdown -- the red flash a bitten plant shows
     pub recently_eaten_countdown: i32,
+    /// ref: mDoSpecialCountdown -- the fuse an instant-effect plant lights
+    /// when it is planted (cherry bomb 100, jalapeno 100, blover 50, instant
+    /// coffee 100). The counter ticks down in `UpdateAbilities` and fires
+    /// `DoSpecial` on zero (Plant.cpp:2582-2589).
+    pub do_special_countdown: i32,
 }
 
 impl Plant {
@@ -261,6 +292,7 @@ impl Plant {
             plant_health: 300,
             plant_max_health: 300,
             recently_eaten_countdown: 0,
+            do_special_countdown: 0,
         }
     }
 
@@ -856,6 +888,54 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::DoSpecial (4291-4404) -- the instant-effect plants.
+    ///
+    /// Only the two area blasts the port can resolve are here: the cherry bomb
+    /// catches everything in a 115 px circle around itself (one row up and one
+    /// down), the jalapeno burns its whole row. Both remove the plant
+    /// afterwards.
+    ///
+    /// Not ported yet (the branches of the same switch): blover, doom-shroom,
+    /// umbrella leaf, ice-shroom, potato mine, instant coffee.
+    pub fn do_special(&mut self, board: &mut dyn PlantBoard) {
+        // ref: 4293-4295 -- the blast is centred on the plant's own rect
+        let pos_x = self.x + self.width / 2;
+        let pos_y = self.y + self.height / 2;
+        match self.seed_type {
+            SeedType::SeedCherrybomb => {
+                // ref: 4310-4320 -- FOLEY_CHERRYBOMB + FOLEY_JUICY, a 115 px
+                // circle over the row above and below, then the plant is gone
+                board.queue_sound("FOLEY_CHERRYBOMB");
+                board.queue_sound("FOLEY_JUICY");
+                board.kill_all_zombies_in_radius(
+                    self.row,
+                    pos_x,
+                    pos_y,
+                    115,
+                    1,
+                    true,
+                    self.seed_type,
+                );
+                self.die();
+            }
+            SeedType::SeedJalapeno => {
+                // ref: 4336-4348 -- DoFwoosh + BurnRow, then the plant is gone
+                board.queue_sound("FOLEY_JALAPENO_IGNITE");
+                board.queue_sound("FOLEY_JUICY");
+                board.burn_row(self.row, self.seed_type);
+                self.die();
+            }
+            _ => {}
+        }
+    }
+
+    /// ref: Plant::Die (4931-4964) -- the logic half. The view half (removing
+    /// the reanimation, the ladder it holds up) rides on `dead`: the board
+    /// skips a dead plant and the draw path drops it.
+    pub fn die(&mut self) {
+        self.dead = true;
+    }
+
     /// The plant's per-tick logic -- the dispatcher the board calls.
     ///
     /// ref: Plant::Update (Plant.cpp:2855-2877) -> Plant::UpdateAbilities
@@ -909,6 +989,17 @@ impl Plant {
             self.update_shooter(board);
         }
 
+        // ref: 2582-2589 -- the instant-effect fuse. A cherry bomb lights it
+        // when it is planted, the counter ticks down here and `DoSpecial` runs
+        // on the tick it reaches zero. Without this the planted bomb sat there
+        // forever: the zombies walked past the plant that never went off.
+        if self.do_special_countdown > 0 {
+            self.do_special_countdown -= 1;
+            if self.do_special_countdown == 0 {
+                self.do_special(board);
+            }
+        }
+
         // ref: Animate (3431-3433) -- the spawn/bite flash countdown ticks down
         // every frame so the plant returns to its normal colour. Without it the
         // sunflower stayed in its bright spawn colour forever.
@@ -951,6 +1042,9 @@ mod tests {
         coin_motions: Vec<CoinMotion>,
         projectiles: Vec<crate::projectile::Projectile>,
         rng_seq: Vec<i32>,
+        blasts: Vec<(i32, i32, i32, i32, i32, bool)>,
+        burned_rows: Vec<i32>,
+        sounds: Vec<&'static str>,
     }
 
     impl TestBoard {
@@ -969,6 +1063,9 @@ mod tests {
                 coin_motions: Vec::new(),
                 projectiles: Vec::new(),
                 rng_seq: Vec::new(),
+                blasts: Vec::new(),
+                burned_rows: Vec::new(),
+                sounds: Vec::new(),
             }
         }
 
@@ -1041,6 +1138,25 @@ mod tests {
         }
         fn flower_pot_at(&self, _plant_col: i32, _row: i32) -> bool {
             self.flower_pot
+        }
+        fn kill_all_zombies_in_radius(
+            &mut self,
+            row: i32,
+            x: i32,
+            y: i32,
+            radius: i32,
+            row_range: i32,
+            burn: bool,
+            _seed_type: SeedType,
+        ) -> i32 {
+            self.blasts.push((row, x, y, radius, row_range, burn));
+            0
+        }
+        fn burn_row(&mut self, row: i32, _seed_type: SeedType) {
+            self.burned_rows.push(row);
+        }
+        fn queue_sound(&mut self, sound: &'static str) {
+            self.sounds.push(sound);
         }
     }
 

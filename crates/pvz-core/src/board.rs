@@ -161,6 +161,11 @@ pub struct Board {
     /// buffered here (a runtime-only field, never serialized) so the app layer
     /// can play the fanfare without the board owning the music player.
     pub pending_level_end_events: Vec<crate::level_end::LevelEndEvent>,
+    /// The one-shot sounds the entity logic queues for the shell
+    /// (`mApp->PlayFoley` / `PlaySample`). A runtime-only field like
+    /// `pending_level_end_events`: the core has no audio device, so the app
+    /// drains this list after each tick and plays the ids.
+    pub pending_sounds: Vec<&'static str>,
 }
 
 /// ref: `mCursorObject` while a seed packet is in hand.
@@ -217,6 +222,7 @@ impl Board {
             offset_x: 0,
             offset_y: 0,
             pending_level_end_events: Vec::new(),
+            pending_sounds: Vec::new(),
         }
     }
 
@@ -263,6 +269,11 @@ impl Board {
         } else {
             ((y - LAWN_YMIN) / 100).clamp(0, MAX_GRID_SIZE_Y as i32 - 2)
         }
+    }
+
+    /// ref: PixelToGridXKeepOnBoard (Board.cpp:8800-8804)
+    pub fn pixel_to_grid_x_keep_on_board(&self, x: i32, _y: i32) -> i32 {
+        self.pixel_to_grid_x(x).max(0)
     }
 
     /// ref: PixelToGridYKeepOnBoard (8840-8844)

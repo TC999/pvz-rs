@@ -420,3 +420,85 @@ fn a_pea_casts_its_shadow() {
         "the pea shadow draws (got {ids:?})"
     );
 }
+
+/// A dented traffic cone has to show its cracked art -- the player must be able
+/// to see the armour wearing down before it drops.
+///
+/// // ref: TakeHelmDamage (Zombie.cpp:7742-7749) -- below 2/3 of the cone's 370
+/// health the reanimation swaps `anim_cone` for IMAGE_REANIM_ZOMBIE_CONE2 and
+/// below 1/3 for IMAGE_REANIM_ZOMBIE_CONE3. The port only ever drew the intact
+/// cone, so a cone zombie went from a whole cone straight to a headless body.
+#[test]
+fn a_dented_cone_swaps_in_the_cracked_art() {
+    use pvz_core::enums::HelmType;
+
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    let mut conehead = zombie(500.0, 0);
+    conehead.zombie_type = ZombieType::ZombieTrafficCone;
+    conehead.helm_type = HelmType::HelmtypeTrafficCone;
+    conehead.helm_health = 240; // below 2 * 370 / 3 = 246
+    conehead.helm_max_health = 370;
+    let _ = board.zombies.alloc(conehead);
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    // the override only goes in when the pak really carries the cracked art
+    if store.size_of("IMAGE_REANIM_ZOMBIE_CONE2").is_none() {
+        return;
+    }
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieTrafficCone,
+    ))
+    .expect("zombie reanim");
+    let key = format!("{path}#zombie:0");
+    let reanim = store.reanim_instance_by_key(&key).expect("the zombie instance");
+    assert_eq!(
+        reanim.image_override("anim_cone"),
+        Some("IMAGE_REANIM_ZOMBIE_CONE2")
+    );
+}
+
+/// A zombie whose cone is gone must not draw the cone any more.
+///
+/// // ref: DropHelm (Zombie.cpp:7676-7682) -- the cone group goes hidden and
+/// // the hair underneath comes back.
+#[test]
+fn a_dropped_cone_leaves_the_head_bare() {
+    use pvz_core::enums::HelmType;
+    use pvz_reanim::RENDER_GROUP_NORMAL;
+
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    let mut conehead = zombie(500.0, 0);
+    conehead.zombie_type = ZombieType::ZombieTrafficCone;
+    conehead.helm_type = HelmType::HelmtypeNone; // the cone already dropped
+    conehead.helm_health = 0;
+    conehead.helm_max_health = 370;
+    let _ = board.zombies.alloc(conehead);
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieTrafficCone,
+    ))
+    .expect("zombie reanim");
+    let key = format!("{path}#zombie:0");
+    let reanim = store.reanim_instance_by_key(&key).expect("the zombie instance");
+    for (idx, track) in reanim.definition.tracks.iter().enumerate() {
+        if track.name.to_ascii_lowercase().starts_with("anim_cone") {
+            assert_ne!(
+                reanim.track_render_group(idx),
+                RENDER_GROUP_NORMAL,
+                "{} still draws after the cone dropped",
+                track.name
+            );
+        }
+    }
+}

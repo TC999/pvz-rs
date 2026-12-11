@@ -548,6 +548,12 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // path names has to exist before the sprite table is copied
     preload_overlay(session, store);
 
+    // the damage art (the cracked cone/bucket/helmet, the wall-nut cracks).
+    // The render list's sprite table below is a *snapshot*, and a sprite that
+    // is only registered during the draw has a zero size there -- an override
+    // onto it would collapse to a one-pixel quad instead of denting the armour.
+    preload_damage_art(store);
+
     // 2. mirror the store's sprite table into the list, so an id resolves to the
     //    same index the texture cache uses
     let mut list = RenderList::new();
@@ -1867,19 +1873,55 @@ fn draw_zombatar_over(
 /// Re-applied every frame like the zombie accessory groups: a per-entity
 /// reanimation instance survives across frames and states, so the groups have
 /// to be written from the current state rather than only on the transition.
-pub fn apply_plant_layers(reanim: &mut pvz_reanim::Reanimation, plant: &pvz_core::plant::Plant) {
+pub fn apply_plant_layers(
+    reanim: &mut pvz_reanim::Reanimation,
+    plant: &pvz_core::plant::Plant,
+    available_art: &[&'static str],
+) {
     use pvz_reanim::{RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL};
-    let Some((hide, show)) = pvz_ui::entity_anim::plant_group_swap(plant) else {
-        return;
-    };
-    reanim.assign_render_group_to_prefix(hide, RENDER_GROUP_HIDDEN);
-    reanim.assign_render_group_to_prefix(show, RENDER_GROUP_NORMAL);
+    if let Some((hide, show)) = pvz_ui::entity_anim::plant_group_swap(plant) {
+        reanim.assign_render_group_to_prefix(hide, RENDER_GROUP_HIDDEN);
+        reanim.assign_render_group_to_prefix(show, RENDER_GROUP_NORMAL);
+    }
+    // ref: Plant::AnimateNuts (3090-3145) -- the nut walls swap in their
+    // cracked art below 2/3 and 1/3 of their health. The C++ sets the override
+    // once, on the frame the threshold is crossed; the port writes the current
+    // stage every frame so a per-entity instance that already carries a
+    // previous game's crack cannot stay cracked.
+    //
+    // An override whose art the pak does not carry would replace the track's
+    // own image with a missing sprite and make the wall invisible, so it is
+    // only written when the asset store really decoded it.
+    if let Some(track) = pvz_ui::entity_anim::plant_damage_track(plant.seed_type) {
+        let cracked = pvz_ui::entity_anim::plant_damage_visuals(plant)
+            .filter(|(_, image)| available_art.iter().any(|art| art == image))
+            .map(|(_, image)| image);
+        reanim.set_image_override(track, cracked);
+    }
 }
 
+/// Hide every optional zombie part, then re-enable the ones this zombie uses.
+///
+/// // ref: `Zombie::SetupReanimLayers` (Zombie.cpp:927-966) + `SetupDoorArms`
+/// (908-925). The zombie reanimation ships every accessory as its own track
+/// group, so the C++ starts by hiding all of them and turns on exactly what
+/// the type wears. Without this a plain zombie draws the cone, the bucket,
+/// the screen door and the flag hand all at once.
+///
+/// The damage state rides on the same call: a dropped cone, a dented bucket, a
+/// lost head and a lost arm are all render-group / image-override edits in the
+/// C++ (DropHelm 7666-7715, TakeHelmDamage 7738-7799, SetupReanimForLostArm
+/// 3695-3818, SetupReanimForLostHead 3502-3507), so they are recomputed here
+/// from the logic fields every frame.
+///
+/// `available_art` lists the damage-art ids the asset store really decoded: an
+/// override onto a missing sprite would blank the part instead of denting it.
 pub fn apply_zombie_layers(
     reanim: &mut pvz_reanim::Reanimation,
-    zombie_type: pvz_core::enums::ZombieType,
+    zombie: &pvz_core::zombie::Zombie,
+    available_art: &[&'static str],
 ) {
+    use pvz_core::enums::ShieldType;
     use pvz_core::enums::ZombieType as Z;
     use pvz_reanim::{RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL};
 
@@ -1897,8 +1939,10 @@ pub fn apply_zombie_layers(
     }
     setup_door_arms(reanim, false);
 
-    // ref: 938-965 -- the per-type exception
-    match zombie_type {
+    // ref: 938-947 -- the cone and the pail cover the hair. A dropped cone is
+    // handled by the damage visuals below (DropHelm hides the accessory and
+    // shows the hair again).
+    match zombie.zombie_type {
         Z::ZombieTrafficCone => {
             reanim.assign_render_group_to_prefix("anim_cone", RENDER_GROUP_NORMAL);
             reanim.assign_render_group_to_prefix("anim_hair", RENDER_GROUP_HIDDEN);
@@ -1907,7 +1951,14 @@ pub fn apply_zombie_layers(
             reanim.assign_render_group_to_prefix("anim_bucket", RENDER_GROUP_NORMAL);
             reanim.assign_render_group_to_prefix("anim_hair", RENDER_GROUP_HIDDEN);
         }
-        Z::ZombieDoor => setup_door_arms(reanim, true),
+        Z::ZombieDoor => {
+            // ref: DropShield + DetachShield (8844-8847) -- the door zombie
+            // drops back to its ordinary arms once the door is gone
+            setup_door_arms(
+                reanim,
+                zombie.shield_type == ShieldType::ShieldtypeDoor,
+            );
+        }
         Z::ZombieNewspaper => {
             reanim.assign_render_group_to_prefix("Zombie_paper_paper", RENDER_GROUP_HIDDEN);
         }
@@ -1920,6 +1971,26 @@ pub fn apply_zombie_layers(
             reanim.assign_render_group_to_prefix("Zombie_duckytube", RENDER_GROUP_NORMAL);
         }
         _ => {}
+    }
+
+    // the damage art: the cracked accessory, the lost head and the lost arm
+    let visuals = pvz_ui::entity_anim::zombie_damage_visuals(zombie);
+    // the "show" list first: a headless zombie both shows its hair again (the
+    // cone dropped) and hides it (there is no head to wear it), and the hide
+    // has to win.
+    for prefix in &visuals.shown {
+        reanim.assign_render_group_to_prefix(prefix, RENDER_GROUP_NORMAL);
+    }
+    for prefix in &visuals.hidden {
+        reanim.assign_render_group_to_prefix(prefix, RENDER_GROUP_HIDDEN);
+    }
+    for (track, image) in &visuals.overrides {
+        let art = if available_art.iter().any(|a| a == image) {
+            Some(*image)
+        } else {
+            None
+        };
+        reanim.set_image_override(track, art);
     }
 }
 
@@ -2248,6 +2319,17 @@ fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canva
     list.push_solid(quad, alpha as f32 / 255.0, tint);
 }
 
+/// Register every image the damage path can name, before the render list takes
+/// its sprite-table snapshot.
+fn preload_damage_art(store: &mut AssetStore) {
+    for id in pvz_ui::entity_anim::ZOMBIE_DAMAGE_IMAGES
+        .iter()
+        .chain(pvz_ui::entity_anim::PLANT_DAMAGE_IMAGES.iter())
+    {
+        store.ensure_resolved(id);
+    }
+}
+
 fn draw_board_entities(
     session: &AppSession,
     store: &mut AssetStore,
@@ -2275,6 +2357,18 @@ fn draw_board_entities(
     if items.is_empty() {
         return;
     }
+
+    // The damage art the pak actually carries; only an id that decoded gets
+    // written as an override, because an override onto a missing sprite draws
+    // nothing at all (the part would vanish instead of denting).
+    let decoded = |ids: &[&'static str], store: &AssetStore| -> Vec<&'static str> {
+        ids.iter()
+            .copied()
+            .filter(|id| store.size_of(id).is_some_and(|(w, h)| w > 0 && h > 0))
+            .collect()
+    };
+    let zombie_art = decoded(&pvz_ui::entity_anim::ZOMBIE_DAMAGE_IMAGES, store);
+    let plant_art = decoded(&pvz_ui::entity_anim::PLANT_DAMAGE_IMAGES, store);
 
     for item in &items {
         // ref: Board::DrawFadeOut (7094-7109) -- the end-of-level veil is a flat
@@ -2449,7 +2543,7 @@ fn draw_board_entities(
                 // accessory groups are re-applied every frame because the layer
                 // switches (walk/eat/death) rebuild the render groups
                 if let Some(zombie) = board.zombies.get_at(item.index) {
-                    apply_zombie_layers(reanim, zombie.zombie_type);
+                    apply_zombie_layers(reanim, zombie, &zombie_art);
                     // ref: StartEating (6740-6743) -- an eating screen-door
                     // zombie lets go of the door arm so the mouth is free
                     if zombie.zombie_type == pvz_core::enums::ZombieType::ZombieDoor
@@ -2462,7 +2556,7 @@ fn draw_board_entities(
                 // ref: Plant.cpp:454 / 802-804 / 3290-3294 -- the kernel-pult's
                 // butter/kernel render-group swap follows its state
                 if let Some(plant) = board.plants.get_at(item.index) {
-                    apply_plant_layers(reanim, plant);
+                    apply_plant_layers(reanim, plant, &plant_art);
                 }
             }
             // ref: the C++ sets the position through the overlay matrix

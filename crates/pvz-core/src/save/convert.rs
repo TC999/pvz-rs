@@ -182,6 +182,10 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         plant_health: tail.plant_health,
         plant_max_health: tail.plant_max_health,
         recently_eaten_countdown: tail.recently_eaten_countdown,
+        // ref: SaveGame.cpp:854-903 -- SyncPlantTailPortable carries
+        // mDoSpecialCountdown, so a mid-fuse cherry bomb reloads with the fuse
+        // it had
+        do_special_countdown: tail.do_special_countdown,
     }
 }
 
@@ -198,6 +202,7 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
     tail.launch_counter = plant.launch_counter;
     tail.shooting_counter = plant.shooting_counter;
     tail.eaten_flash_countdown = plant.eaten_flash_countdown;
+    tail.do_special_countdown = plant.do_special_countdown;
     tail.dead = plant.dead;
     let _ = object;
     // mPlantRect / mPlantAttackRect are cached copies of GetPlantRect and

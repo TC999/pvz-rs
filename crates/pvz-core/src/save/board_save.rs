@@ -1116,6 +1116,7 @@ fn plant_tail(p: &Plant) -> PlantTail {
     tail.shooting_counter = p.shooting_counter;
     tail.recently_eaten_countdown = p.recently_eaten_countdown;
     tail.eaten_flash_countdown = p.eaten_flash_countdown;
+    tail.do_special_countdown = p.do_special_countdown;
     tail.imitater_type = p.imitater_type as i32;
     tail.dead = p.dead;
     tail.is_on_board = p.plant_col >= 0;
@@ -1144,6 +1145,7 @@ fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
     plant.plant_health = tail.plant_health;
     plant.plant_max_health = tail.plant_max_health;
     plant.recently_eaten_countdown = tail.recently_eaten_countdown;
+    plant.do_special_countdown = tail.do_special_countdown;
     plant.imitater_type = SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
     plant
 }

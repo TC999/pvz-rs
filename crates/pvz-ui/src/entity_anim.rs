@@ -27,7 +27,7 @@
 //! gate, so a state that waits for its one-shot to finish is driven by the
 //! core's own counters).
 
-use pvz_core::enums::{SeedType, ZombieHeight, ZombiePhase, ZombieType};
+use pvz_core::enums::{HelmType, SeedType, ShieldType, ZombieHeight, ZombiePhase, ZombieType};
 use pvz_core::plant::{Plant, PlantState};
 use pvz_core::zombie::Zombie;
 
@@ -197,6 +197,18 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
         return BodyAnimation::new(layer, loop_type, rate);
     }
 
+    // ref: 320-336 -- the cherry bomb and the jalapeno play their explosion
+    // track from the moment they are planted; the fuse in the logic
+    // (`do_special_countdown`) decides when the blast lands.
+    if plant.do_special_countdown > 0
+        && matches!(
+            plant.seed_type,
+            SeedType::SeedCherrybomb | SeedType::SeedJalapeno
+        )
+    {
+        return BodyAnimation::new("anim_explode", PlayOnceAndHold, 12.0);
+    }
+
     // ref: 732-818 -- the shooting animation. The pea family animates its head
     // reanimation instead (see `plant_head_animation`), so the body keeps
     // idling for those types.
@@ -306,6 +318,246 @@ pub fn plant_group_swap(plant: &Plant) -> Option<(&'static str, &'static str)> {
         Some(("Cornpult_kernal", "Cornpult_butter"))
     } else {
         Some(("Cornpult_butter", "Cornpult_kernal"))
+    }
+}
+
+// =====================================================================
+// Damage visuals (the cracked armour, the lost limbs)
+// =====================================================================
+
+/// The render-group edits and image overrides a zombie needs this tick.
+///
+/// // ref: the C++ writes these the moment a hit lands -- `TakeHelmDamage`
+/// (Zombie.cpp:7738-7799), `TakeShieldDamage` (7627-7661), `DropHelm`
+/// (7666-7715), `SetupReanimForLostArm` (3695-3818) and
+/// `SetupReanimForLostHead` (3502-3507). The port has no per-entity view state
+/// to keep, and a `zombie:{slot}` reanimation instance is reused across levels,
+/// so the current look is recomputed from the logic fields every frame: the
+/// same end state, and a fresh zombie can never inherit a dead one's damage.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZombieDamageVisuals {
+    /// Track prefixes to hide this frame.
+    pub hidden: Vec<&'static str>,
+    /// Track prefixes to show again this frame.
+    pub shown: Vec<&'static str>,
+    /// `(track name, image id)` overrides, applied after the group edits.
+    pub overrides: Vec<(&'static str, &'static str)>,
+}
+
+/// Every image id `zombie_damage_visuals` can ask for, so the asset layer can
+/// resolve them before the frame is built. An override whose image is missing
+/// would draw nothing at all (the track's own art is replaced, not added), so
+/// the app only writes an override it actually resolved.
+pub const ZOMBIE_DAMAGE_IMAGES: [&str; 21] = [
+    // the traffic cone, the pail, the hard hat, the football helmet
+    "IMAGE_REANIM_ZOMBIE_CONE2",
+    "IMAGE_REANIM_ZOMBIE_CONE3",
+    "IMAGE_REANIM_ZOMBIE_BUCKET2",
+    "IMAGE_REANIM_ZOMBIE_BUCKET3",
+    "IMAGE_REANIM_ZOMBIE_DIGGER_HARDHAT2",
+    "IMAGE_REANIM_ZOMBIE_DIGGER_HARDHAT3",
+    "IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET2",
+    "IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET3",
+    // the screen door, the newspaper, the ladder
+    "IMAGE_REANIM_ZOMBIE_SCREENDOOR2",
+    "IMAGE_REANIM_ZOMBIE_SCREENDOOR3",
+    "IMAGE_REANIM_ZOMBIE_PAPER_PAPER2",
+    "IMAGE_REANIM_ZOMBIE_PAPER_PAPER3",
+    "IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE1",
+    "IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE2",
+    // the lost-arm stumps
+    "IMAGE_REANIM_ZOMBIE_OUTERARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_FOOTBALL_LEFTARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_PAPER_LEFTARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_POLEVAULTER_OUTERARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_DISCO_OUTERARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_BACKUP_OUTERARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_IMP_ARM1_BONE",
+];
+
+/// The damaged-armour / lost-limb look of one zombie.
+pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
+    let mut out = ZombieDamageVisuals::default();
+
+    // ref: TakeHelmDamage (7738-7799) -- the accessory's cracked stages. The
+    // map is keyed by the helm the zombie *still* wears: once it drops, the
+    // group is hidden (DropHelm) and there is nothing left to dent.
+    let helm = match zombie.helm_type {
+        HelmType::HelmtypeTrafficCone => Some((
+            "anim_cone",
+            "IMAGE_REANIM_ZOMBIE_CONE2",
+            "IMAGE_REANIM_ZOMBIE_CONE3",
+        )),
+        HelmType::HelmtypePail => Some((
+            "anim_bucket",
+            "IMAGE_REANIM_ZOMBIE_BUCKET2",
+            "IMAGE_REANIM_ZOMBIE_BUCKET3",
+        )),
+        HelmType::HelmtypeDigger => Some((
+            "Zombie_digger_hardhat",
+            "IMAGE_REANIM_ZOMBIE_DIGGER_HARDHAT2",
+            "IMAGE_REANIM_ZOMBIE_DIGGER_HARDHAT3",
+        )),
+        HelmType::HelmtypeFootball => Some((
+            "zombie_football_helmet",
+            "IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET2",
+            "IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET3",
+        )),
+        // the wall-nut / tall-nut helmets live on a second "special head"
+        // reanimation the port does not model
+        _ => None,
+    };
+    if let Some((track, stage1, stage2)) = helm {
+        match zombie.helm_damage_index() {
+            1 => out.overrides.push((track, stage1)),
+            2 => out.overrides.push((track, stage2)),
+            _ => {}
+        }
+    }
+
+    // ref: TakeShieldDamage (7627-7661) -- the same for the held shield
+    let shield = match zombie.shield_type {
+        ShieldType::ShieldtypeDoor => Some((
+            "anim_screendoor",
+            "IMAGE_REANIM_ZOMBIE_SCREENDOOR2",
+            "IMAGE_REANIM_ZOMBIE_SCREENDOOR3",
+        )),
+        ShieldType::ShieldtypeNewspaper => Some((
+            "Zombie_paper_paper",
+            "IMAGE_REANIM_ZOMBIE_PAPER_PAPER2",
+            "IMAGE_REANIM_ZOMBIE_PAPER_PAPER3",
+        )),
+        ShieldType::ShieldtypeLadder => Some((
+            "Zombie_ladder_1",
+            "IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE1",
+            "IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE2",
+        )),
+        _ => None,
+    };
+    if let Some((track, stage1, stage2)) = shield {
+        match zombie.shield_damage_index() {
+            1 => out.overrides.push((track, stage1)),
+            2 => out.overrides.push((track, stage2)),
+            _ => {}
+        }
+    }
+
+    // ref: DropHelm (7666-7715) -- once the accessory drops, its group is
+    // hidden and the hair underneath comes back
+    let dropped_accessory = match zombie.zombie_type {
+        ZombieType::ZombieTrafficCone => Some("anim_cone"),
+        ZombieType::ZombiePail => Some("anim_bucket"),
+        ZombieType::ZombieFootball => Some("zombie_football_helmet"),
+        ZombieType::ZombieDigger => Some("Zombie_digger_hardhat"),
+        _ => None,
+    };
+    if let Some(accessory) = dropped_accessory {
+        if zombie.helm_type == HelmType::HelmtypeNone {
+            out.hidden.push(accessory);
+            // a headless zombie has no hair to show // ref: 3505
+            if zombie.has_head {
+                out.shown.push("anim_hair");
+            }
+        }
+    }
+
+    // ref: SetupReanimForLostHead (3502-3507) -- a headless zombie draws no
+    // head, hair or tongue
+    if !zombie.has_head {
+        out.hidden.extend(["anim_head", "anim_hair", "anim_tongue"]);
+    }
+
+    // ref: SetupReanimForLostArm (3695-3818) -- the lower arm is hidden and the
+    // upper arm switches to its stump art
+    if !zombie.has_arm {
+        use ZombieType as Z;
+        let (lower, upper, image): (&[&'static str], &'static str, &'static str) =
+            match zombie.zombie_type {
+                Z::ZombieFootball => (
+                    &["Zombie_football_leftarm_lower", "Zombie_football_leftarm_hand"],
+                    "Zombie_football_leftarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_FOOTBALL_LEFTARM_UPPER2",
+                ),
+                Z::ZombieNewspaper => (
+                    &["Zombie_paper_hands", "Zombie_paper_leftarm_lower"],
+                    "Zombie_paper_leftarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_PAPER_LEFTARM_UPPER2",
+                ),
+                Z::ZombiePolevaulter => (
+                    &["Zombie_polevaulter_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_polevaulter_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_POLEVAULTER_OUTERARM_UPPER2",
+                ),
+                Z::ZombieDancer => (
+                    &["Zombie_disco_outerarm_lower", "Zombie_disco_outerhand_point"],
+                    "Zombie_disco_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_DISCO_OUTERARM_UPPER2",
+                ),
+                Z::ZombieBackupDancer => (
+                    &["Zombie_disco_outerarm_lower", "Zombie_disco_outerhand"],
+                    "Zombie_disco_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_BACKUP_OUTERARM_UPPER2",
+                ),
+                Z::ZombieImp => (
+                    &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_imp_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_IMP_ARM1_BONE",
+                ),
+                _ => (
+                    &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_OUTERARM_UPPER2",
+                ),
+            };
+        out.hidden.extend(lower);
+        out.overrides.push((upper, image));
+    }
+
+    out
+}
+
+/// Every image id `plant_damage_visuals` can ask for.
+pub const PLANT_DAMAGE_IMAGES: [&str; 4] = [
+    "IMAGE_REANIM_WALLNUT_CRACKED1",
+    "IMAGE_REANIM_WALLNUT_CRACKED2",
+    "IMAGE_REANIM_TALLNUT_CRACKED1",
+    "IMAGE_REANIM_TALLNUT_CRACKED2",
+];
+
+/// The track a nut wall's damage art replaces, or `None` for every other
+/// plant. // ref: Plant::AnimateNuts (3098-3110) -- the wall-nut cracks on its
+/// face track, the tall-nut on its idle track.
+pub fn plant_damage_track(seed_type: SeedType) -> Option<&'static str> {
+    match seed_type {
+        SeedType::SeedWallnut => Some("anim_face"),
+        SeedType::SeedTallnut => Some("anim_idle"),
+        _ => None,
+    }
+}
+
+/// The cracked look of a nut wall. // ref: Plant::AnimateNuts (3090-3145)
+pub fn plant_damage_visuals(plant: &Plant) -> Option<(&'static str, &'static str)> {
+    let track = plant_damage_track(plant.seed_type)?;
+    let (cracked1, cracked2) = match plant.seed_type {
+        SeedType::SeedWallnut => (
+            "IMAGE_REANIM_WALLNUT_CRACKED1",
+            "IMAGE_REANIM_WALLNUT_CRACKED2",
+        ),
+        SeedType::SeedTallnut => (
+            "IMAGE_REANIM_TALLNUT_CRACKED1",
+            "IMAGE_REANIM_TALLNUT_CRACKED2",
+        ),
+        _ => return None,
+    };
+    if plant.plant_max_health <= 0 {
+        return None;
+    }
+    if plant.plant_health < plant.plant_max_health / 3 {
+        Some((track, cracked2))
+    } else if plant.plant_health < plant.plant_max_health * 2 / 3 {
+        Some((track, cracked1))
+    } else {
+        None
     }
 }
 
@@ -777,5 +1029,118 @@ mod tests {
         p.state = PlantState::Ready;
         assert_eq!(p.seed_type, SeedType::SeedPeashooter);
         let _ = GameMode::GamemodeAdventure;
+    }
+
+    // ==================================================================
+    // Damage visuals
+    // ==================================================================
+
+    #[test]
+    fn a_cone_dents_in_two_stages() {
+        // ref: TakeHelmDamage 7742-7749 + GetHelmDamageIndex 5797-5810 --
+        // 370 health changes art below 246 and below 123.
+        use pvz_core::enums::HelmType;
+        let mut z = zombie(ZombieType::ZombieTrafficCone);
+        z.helm_type = HelmType::HelmtypeTrafficCone;
+        z.helm_health = 370;
+        z.helm_max_health = 370;
+        assert!(zombie_damage_visuals(&z).overrides.is_empty());
+
+        z.helm_health = 245;
+        assert_eq!(
+            zombie_damage_visuals(&z).overrides,
+            vec![("anim_cone", "IMAGE_REANIM_ZOMBIE_CONE2")]
+        );
+        z.helm_health = 122;
+        assert_eq!(
+            zombie_damage_visuals(&z).overrides,
+            vec![("anim_cone", "IMAGE_REANIM_ZOMBIE_CONE3")]
+        );
+
+        // a pail dents the same way
+        let mut pail = zombie(ZombieType::ZombiePail);
+        pail.helm_type = HelmType::HelmtypePail;
+        pail.helm_health = 1100;
+        pail.helm_max_health = 1100;
+        pail.helm_health = 500;
+        assert_eq!(
+            zombie_damage_visuals(&pail).overrides,
+            vec![("anim_bucket", "IMAGE_REANIM_ZOMBIE_BUCKET2")]
+        );
+    }
+
+    #[test]
+    fn a_dropped_helm_dents_nothing() {
+        // ref: DropHelm 7714 -- mHelmType goes to NONE, so the accessory is
+        // gone and the damage art has nothing to replace
+        use pvz_core::enums::HelmType;
+        let mut z = zombie(ZombieType::ZombieTrafficCone);
+        z.helm_type = HelmType::HelmtypeNone;
+        z.helm_health = 0;
+        z.helm_max_health = 370;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.overrides.is_empty());
+        // the accessory is hidden and the hair comes back // ref: 7679-7680
+        assert!(visuals.hidden.contains(&"anim_cone"));
+        assert!(visuals.shown.contains(&"anim_hair"));
+    }
+
+    #[test]
+    fn a_lost_head_hides_the_head_tracks_and_a_lost_arm_the_lower_arm() {
+        // ref: SetupReanimForLostHead 3502-3507 + SetupReanimForLostArm
+        // 3719-3723 (the default arm)
+        let mut z = zombie(ZombieType::ZombieNormal);
+        z.has_head = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.hidden.contains(&"anim_head"));
+        assert!(visuals.hidden.contains(&"anim_hair"));
+        assert!(visuals.hidden.contains(&"anim_tongue"));
+
+        let mut z = zombie(ZombieType::ZombieNormal);
+        z.has_arm = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.hidden.contains(&"Zombie_outerarm_lower"));
+        assert!(visuals.hidden.contains(&"Zombie_outerarm_hand"));
+        assert_eq!(
+            visuals.overrides,
+            vec![("Zombie_outerarm_upper", "IMAGE_REANIM_ZOMBIE_OUTERARM_UPPER2")]
+        );
+    }
+
+    #[test]
+    fn a_wall_nut_cracks_at_two_thirds_and_one_third() {
+        // ref: Plant::AnimateNuts 3120-3140
+        let mut nut = plant(SeedType::SeedWallnut);
+        nut.plant_health = 4000;
+        nut.plant_max_health = 4000;
+        assert_eq!(plant_damage_visuals(&nut), None);
+        nut.plant_health = 2665; // 4000 * 2 / 3 truncates to 2666
+        assert_eq!(
+            plant_damage_visuals(&nut),
+            Some(("anim_face", "IMAGE_REANIM_WALLNUT_CRACKED1"))
+        );
+        nut.plant_health = 1332; // 4000 / 3 truncates to 1333
+        assert_eq!(
+            plant_damage_visuals(&nut),
+            Some(("anim_face", "IMAGE_REANIM_WALLNUT_CRACKED2"))
+        );
+        // the tall-nut cracks on its idle track instead
+        let mut tall = plant(SeedType::SeedTallnut);
+        tall.plant_health = 1000;
+        tall.plant_max_health = 8000;
+        assert_eq!(
+            plant_damage_visuals(&tall),
+            Some(("anim_idle", "IMAGE_REANIM_TALLNUT_CRACKED2"))
+        );
+    }
+
+    #[test]
+    fn a_cherry_bomb_plays_its_fuse_animation() {
+        // ref: PlantInitialize 320-333 -- SetFramesForLayer("anim_explode")
+        let mut bomb = plant(SeedType::SeedCherrybomb);
+        bomb.do_special_countdown = 100;
+        assert_eq!(plant_body_animation(&bomb).layer, "anim_explode");
+        bomb.do_special_countdown = 0;
+        assert_eq!(plant_body_animation(&bomb).layer, "anim_idle");
     }
 }
