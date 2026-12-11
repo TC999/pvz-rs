@@ -710,6 +710,10 @@ fn a_resumed_save_keeps_both_the_level_and_the_plants() {
         b.player.as_ref().map(|p| p.purchases[0]).unwrap_or(0) == 1,
         "the bought card is still unlocked"
     );
+    // ref: SceneExit::IntroFinished -- StartPlaying un-hides the in-level menu
+    // button; a resumed game skips that transition, so `load_saved_game` has to
+    // do the same or the pause button is missing after a restart.
+    assert!(b.menu_button_visible, "the pause button is up after resuming");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

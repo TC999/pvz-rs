@@ -523,6 +523,11 @@ impl AppSession {
         self.level = board.base.level;
         self.board = Some(board);
         self.cutscene = None;
+        // ref: SceneExit::IntroFinished (1549-1552) -- StartPlaying un-hides the
+        // in-level menu button. A resumed game skips the intro transition, so it
+        // has to do the same un-hide here or the pause button is missing.
+        self.menu_button_visible = true;
+        self.menu_button_disabled = false;
         self.scene = Scene::Playing;
         self.scene_age = 0;
         self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
