@@ -458,6 +458,20 @@ pub enum CoinVisual {
 }
 
 /// Which art a coin draws with. // ref: Coin::Draw (799-1004)
+/// The reanimation's centre offset from the coin's logical position, per type.
+/// // ref: Coin::CoinInitialize (Coin.cpp:76-125) -- the C++ positions a coin's
+/// reanimation at `mPosX + aPosX, mPosY + aPosY` (the sun 30 px in, the
+/// diamond 18 px left / 11 px up after its own position shift). The port used
+/// to draw every reanimation at the logical corner, so a sun's art hung 30 px
+/// up-left of its 60x60 click box and clicks on the visible sun missed.
+pub fn coin_reanim_offset(coin_type: pvz_core::enums::CoinType) -> (f32, f32) {
+    use pvz_core::enums::CoinType as C;
+    match coin_type {
+        C::CoinSun | C::CoinSmallsun | C::CoinLargesun => (30.0, 30.0),
+        C::CoinDiamond => (-18.0, -11.0),
+        _ => (0.0, 0.0),
+    }
+}
 pub fn coin_visual(coin: &pvz_core::coin::Coin) -> CoinVisual {
     use pvz_core::enums::CoinType as C;
     let sprite = |image, scale, dx, dy| CoinVisual::Sprite {
@@ -607,10 +621,16 @@ pub fn placement_for(
         RenderItemKind::Coin => {
             let coin = board.coins.get_at(item.index)?;
             let reanim = rd::coin_reanim(coin.coin_type);
+            let (dx, dy) = coin_reanim_offset(coin.coin_type);
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                x: coin.pos_x,
-                y: coin.pos_y,
+                // ref: Coin::CoinInitialize -- the C++ positions a coin's
+                // reanimation at `mPosX + aPosX` (the sun sits 30 px in from the
+                // logical corner, the diamond 18/11 out). Without this the sun
+                // visual hung 30 px up-left of its 60x60 click box, so clicks on
+                // the visible sun often missed.
+                x: coin.pos_x + dx,
+                y: coin.pos_y + dy,
                 reanim_z_offset: 0,
                 extra_layers: &[],
             })
@@ -1073,6 +1093,8 @@ mod tests {
             from_wave: 0,
             zombie_age: 0,
             anim_ticks_per_frame: 12,
+            anim_counter: 0,
+            frame: 0,
             dropped_loot: false,
             zombie_fade: -1,
         }
@@ -1460,5 +1482,18 @@ mod tests {
             280.0,
         );
         assert!(projectile_shadow_placement(&board, &p).is_none());
+    }
+
+    #[test]
+    fn sun_and_diamond_reanimations_are_centred_on_their_click_box() {
+        // ref: Coin::CoinInitialize (Coin.cpp:76-125) -- the sun reanimation is
+        // positioned 30 px in from the coin's logical corner, so the visible sun
+        // lines up with the 60x60 click box instead of hanging 30 px up-left.
+        use pvz_core::enums::CoinType::*;
+        assert_eq!(coin_reanim_offset(CoinSun), (30.0, 30.0));
+        assert_eq!(coin_reanim_offset(CoinSmallsun), (30.0, 30.0));
+        assert_eq!(coin_reanim_offset(CoinLargesun), (30.0, 30.0));
+        assert_eq!(coin_reanim_offset(CoinDiamond), (-18.0, -11.0));
+        assert_eq!(coin_reanim_offset(CoinSilver), (0.0, 0.0));
     }
 }

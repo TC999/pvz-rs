@@ -453,6 +453,8 @@ mod tests {
             zombie_age: 0,
             dropped_loot: false,
             anim_ticks_per_frame: 12,
+            anim_counter: 0,
+            frame: 0,
             zombie_fade: -1,
         }
     }
