@@ -120,6 +120,22 @@ impl Zombie {
             return self.pos_x;
         }
 
+        // ref: Animate (5013-5018) + UpdateZombieWalking (4190-4197) -- the
+        // C++ advances an animation counter every tick and only moves the zombie
+        // on the walk frames of its cycle (mFrame 0-2 and 6-8 of the 12-frame
+        // normal-zombie cycle). The port used to move every tick, so a zombie
+        // covered twice the ground per second -- that is the "too fast" the
+        // player reported.
+        self.anim_counter += 1;
+        let cycle = 12 * self.anim_ticks_per_frame.max(1);
+        if self.anim_counter >= cycle {
+            self.anim_counter -= cycle;
+        }
+        self.frame = self.anim_counter / self.anim_ticks_per_frame.max(1);
+        if !(matches!(self.frame, 0..=2 | 6..=8)) {
+            return self.pos_x;
+        }
+
         // ref: 4113-4138 — phases exempt from the chill factor vs. those
         // that apply it
         let speed = if matches!(
@@ -370,6 +386,8 @@ mod tests {
             from_wave: 0,
             zombie_age: 0,
             anim_ticks_per_frame: 12,
+            anim_counter: 0,
+            frame: 0,
             dropped_loot: false,
             zombie_fade: -1,
         }

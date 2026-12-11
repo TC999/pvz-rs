@@ -994,6 +994,8 @@ fn zombie_tail(z: &Zombie) -> ZombieTail {
     tail.pos_y = z.pos_y;
     tail.vel_x = z.vel_x;
     tail.anim_ticks_per_frame = z.anim_ticks_per_frame;
+    tail.anim_counter = z.anim_counter;
+    tail.frame = z.frame;
     tail.is_eating = z.is_eating;
     tail.just_got_shot_counter = z.just_got_shot_counter;
     tail.shield_just_got_shot_counter = z.shield_just_got_shot_counter;
@@ -1078,6 +1080,8 @@ fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         zombie_age: tail.zombie_age,
         dropped_loot: tail.dropped_loot,
         anim_ticks_per_frame: tail.anim_ticks_per_frame,
+        anim_counter: tail.anim_counter,
+        frame: tail.frame,
         zombie_fade: tail.zombie_fade,
     }
 }

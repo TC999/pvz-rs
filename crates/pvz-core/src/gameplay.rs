@@ -457,6 +457,8 @@ pub fn initialize_zombie(
         from_wave,
         zombie_age: 0,
         anim_ticks_per_frame: 12,
+        anim_counter: 0,
+        frame: 0,
         dropped_loot: false,
         zombie_fade: -1,
     };

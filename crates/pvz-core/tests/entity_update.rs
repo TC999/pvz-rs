@@ -60,6 +60,8 @@ fn zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
         from_wave: 0,
         zombie_age: 0,
         anim_ticks_per_frame: 12,
+        anim_counter: 0,
+        frame: 0,
         dropped_loot: false,
         zombie_fade: -1,
     }
@@ -90,12 +92,15 @@ fn the_board_walks_its_zombies() {
     }
     let end = board.zombies.get_at(0).expect("the zombie is there").pos_x;
 
-    // ref: UpdateZombieWalking (Zombie.cpp:4104-4217) -- the zombie walks
-    // left at its velocity, 0.25 px per tick.
+    // ref: UpdateZombieWalking (Zombie.cpp:4104-4217) -- the zombie only moves
+    // on the walk frames of its 12-frame cycle (mFrame 0-2 and 6-8, i.e. the
+    // anim counter in [1,35] and [72,107] here). Over 100 ticks that is 64 walk
+    // ticks at 0.25 px each, so it covers ~16 px -- not the naive 25 px a
+    // move-every-tick port produced (that was the "too fast" bug).
     assert_eq!(
         (start - end).round() as i32,
-        25,
-        "100 ticks at 0.25 px/tick is 25 px"
+        16,
+        "100 ticks at 0.25 px/tick on 64 walk frames is 16 px"
     );
 }
 
