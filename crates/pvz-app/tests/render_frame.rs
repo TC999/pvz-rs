@@ -899,3 +899,67 @@ fn a_fresh_profiles_1_1_draws_the_unsodded_day_lawn_and_its_packet() {
         "the unsodded lawn fields a single mower"
     );
 }
+
+/// The opening cinematic draws its own pool lawn and the full-screen film.
+///
+/// ref: `CutScene::UpdateIntro`/`DrawIntro` (CutScene.cpp:2232-2310) -- the
+/// intro board is the pool backdrop carrying a full garden and a horde, and the
+/// film paints a black screen, the `[INTRO_PRESENTS]` line, the PVZ logo and the
+/// fade on top of it. The port used to draw a bare "1-1" for this mode.
+#[test]
+fn the_intro_cinematic_draws_the_pool_lawn_and_the_film() {
+    use pvz_core::save::player::PlayerInfo;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut player = PlayerInfo::new();
+    player.name = "Penny".to_string();
+    player.level = 1;
+    let mut session = AppSession::new(Some(player), false, false);
+    session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
+    session.pre_new_game();
+    assert_eq!(session.scene, Scene::LevelIntro);
+
+    // ref: 2267-2271 -- the first frame is black
+    let frames = [
+        (0, "black screen"),
+        (3000, "presents line"),
+        (5900, "logo"),
+        (11000, "fade out"),
+    ];
+    for (time, what) in frames {
+        session.cutscene.as_mut().unwrap().cutscene_time = time;
+        let list = render::build_frame(&mut session, &mut store, canvas());
+        let ids: Vec<String> = list
+            .batches
+            .iter()
+            .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+            .collect();
+        match time {
+            0 => assert!(
+                !ids.iter().any(|id| id == "IMAGE_BACKGROUND3"),
+                "{what}: the screen starts black, nothing of the lawn (got {ids:?})"
+            ),
+            3000 => assert!(
+                ids.iter().any(|id| id == "IMAGE_PLANTSHADOW")
+                    || ids.iter().any(|id| id.starts_with("IMAGE_REANIM_")),
+                "{what}: the garden is on the lawn (got {ids:?})"
+            ),
+            5900 => assert!(
+                ids.iter().any(|id| id == "IMAGE_PVZ_LOGO"),
+                "{what}: the PVZ logo draws (got {ids:?})"
+            ),
+            _ => assert!(
+                ids.iter().any(|id| id == "IMAGE_PLANTSHADOW"),
+                "{what}: the lawn is still under the fade (got {ids:?})"
+            ),
+        }
+    }
+
+    // the cinematic's board really carries the garden and the horde
+    let board = session.board.as_ref().unwrap();
+    assert!(board.plants.max_used_count() > 20);
+    assert_eq!(board.zombies.max_used_count(), 16);
+}

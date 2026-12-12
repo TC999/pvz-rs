@@ -489,18 +489,16 @@ fn the_evil_laugh_plays_at_tick_125() {
     assert_eq!(count, 1, "played exactly once");
 }
 
-/// A first-time level-1 adventure with no save file starts at the intro's own
-/// exit state.
+/// A first-time level-1 adventure with no save file opens the intro cinematic,
+/// and the cinematic hands over to the level-1 adventure when it ends.
 ///
-/// ref: GameSelector.cpp:768-772 routes it to `GAMEMODE_INTRO`, which is the
-/// opening *cinematic* (`CutScene::UpdateIntro`, CutScene.cpp:2232-2263) and
-/// not a level: its board is the pool backdrop and `IsAdventureMode()` answers
-/// false for it. The port has no cinematic, so it starts where the cinematic
-/// ends (`PreNewGame(GAMEMODE_ADVENTURE, false)`, CutScene.cpp:2259-2262) --
-/// a real level-1 adventure board. Building the INTRO board itself gave a pool
-/// lawn with six mowers and an empty bank.
+/// ref: GameSelector.cpp:768-772 routes it to `GAMEMODE_INTRO`; the film runs
+/// from `CutScene::UpdateIntro` (CutScene.cpp:2232-2263) and ends with
+/// `PreNewGame(GAMEMODE_ADVENTURE, false)` (2259-2262). Building the INTRO
+/// board and never running the film -- what the port used to do -- left a pool
+/// lawn with six mowers and an empty bank on screen.
 #[test]
-fn a_fresh_profile_starts_the_level_one_adventure() {
+fn a_fresh_profile_plays_the_intro_then_starts_level_one() {
     let mut s = session(); // player is None, level 1
     apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
     let mut events = Vec::new();
@@ -510,11 +508,24 @@ fn a_fresh_profile_starts_the_level_one_adventure() {
     }
     assert_eq!(
         s.game_mode,
-        pvz_core::enums::GameMode::GamemodeAdventure,
-        "the intro cinematic's exit state is the adventure level"
+        pvz_core::enums::GameMode::GamemodeIntro,
+        "a brand-new profile opens the intro cinematic"
     );
     assert_eq!(s.scene, Scene::LevelIntro);
-    // ref: InitLevel 996-1004 + 1339-1359 -- the tutorial lawn and its sun
+
+    // the film lasts TimeIntro_End ticks (1389) at ten per tick
+    let mut ticks = 0;
+    while s.game_mode == pvz_core::enums::GameMode::GamemodeIntro && ticks < 2000 {
+        tick(&mut s, 1.0, &mut events);
+        ticks += 1;
+    }
+    assert_eq!(ticks, 1389, "the film ends at TimeIntro_End");
+    assert_eq!(
+        s.game_mode,
+        pvz_core::enums::GameMode::GamemodeAdventure,
+        "and starts the adventure"
+    );
+    // ref: InitLevel 996-1004 + 1348-1355 -- the tutorial lawn and its sun
     let board = s.board.as_ref().expect("the level board is up");
     assert_eq!(
         board.base.background,

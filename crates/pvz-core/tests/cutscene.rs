@@ -1328,3 +1328,81 @@ fn the_lost_cutscene_is_over_only_at_the_end() {
     assert!(!zombie_won_click(LOST_TIME_END - 1, false));
     assert!(zombie_won_click(LOST_TIME_END - 1, true));
 }
+
+// =====================================================================
+// The opening cinematic (CutScene.cpp:88-95, 2232-2310)
+// =====================================================================
+
+#[test]
+fn the_intro_film_fires_its_cues_in_cpp_order_and_ends_at_time_intro_end() {
+    use pvz_core::cutscene::{
+        update_intro, IntroEvent, TIME_INTRO_END_LAST, TIME_INTRO_FADE_OUT, TIME_INTRO_LOGO_END,
+    };
+    let mut time = 0;
+    let mut seen: Vec<(i32, IntroEvent)> = Vec::new();
+    for _ in 0..(TIME_INTRO_END_LAST / 10 + 10) {
+        let mut events = Vec::new();
+        update_intro(&mut time, &mut events);
+        for event in events {
+            seen.push((time, event));
+        }
+    }
+    // ref: 2236 / 2253 / 2240 / 2244 / 2259 -- the five cues and their times
+    assert_eq!(
+        seen,
+        vec![
+            (10, IntroEvent::LoadBoard),
+            (TIME_INTRO_LOGO_END, IntroEvent::LogoEndFlash),
+            (TIME_INTRO_FADE_OUT - 200, IntroEvent::PlaySiren),
+            (TIME_INTRO_FADE_OUT, IntroEvent::FadeOutMusic),
+            (TIME_INTRO_END_LAST, IntroEvent::StartAdventure),
+        ]
+    );
+    // and nothing fires after the hand-over
+    let mut later = Vec::new();
+    update_intro(&mut time, &mut later);
+    assert!(later.is_empty(), "the film is over");
+}
+
+#[test]
+fn the_intro_draw_pans_the_board_and_fades_it_in_and_out() {
+    use pvz_core::cutscene::{
+        intro_board_x, IntroDraw, TIME_INTRO_END_LAST, TIME_INTRO_FADE_OUT,
+        TIME_INTRO_FADE_OUT_END, TIME_INTRO_LOGO_END, TIME_INTRO_LOGO_START,
+        TIME_INTRO_PAN_RIGHT_END, TIME_INTRO_PAN_RIGHT_START, TIME_INTRO_PRESENTS_FADE_IN,
+    };
+
+    // ref: 2267-2271 -- a black screen before the pan and after the fade
+    assert!(IntroDraw::at(0).black_screen);
+    assert!(IntroDraw::at(TIME_INTRO_PAN_RIGHT_START).black_screen);
+    assert!(!IntroDraw::at(TIME_INTRO_PAN_RIGHT_START + 10).black_screen);
+    assert!(!IntroDraw::at(TIME_INTRO_FADE_OUT_END).black_screen);
+    assert!(IntroDraw::at(TIME_INTRO_FADE_OUT_END + 10).black_screen);
+
+    // ref: 2274-2290 -- the presents line fades in, holds, then fades out
+    assert_eq!(IntroDraw::at(TIME_INTRO_PRESENTS_FADE_IN).presents_alpha, 0);
+    assert_eq!(IntroDraw::at(TIME_INTRO_PRESENTS_FADE_IN + 300).presents_alpha, 255);
+    assert_eq!(IntroDraw::at(TIME_INTRO_LOGO_START - 10).presents_alpha, 0);
+
+    // ref: 2292-2303 -- the logo zooms from 5x to 1x and then holds
+    assert!(!IntroDraw::at(TIME_INTRO_LOGO_START).show_logo);
+    assert!(IntroDraw::at(TIME_INTRO_LOGO_START + 10).show_logo);
+    let early = IntroDraw::at(TIME_INTRO_LOGO_START + 10).logo_scale[0];
+    assert!((early - 5.0).abs() < 0.3, "the logo starts near 5x, got {early}");
+    let settled = IntroDraw::at(TIME_INTRO_LOGO_END).logo_scale[0];
+    assert!((settled - 1.0).abs() < 1e-4, "and settles at 1x, got {settled}");
+
+    // ref: 2305-2309 -- the fade to black before the hand-over
+    assert_eq!(IntroDraw::at(TIME_INTRO_FADE_OUT).fade_alpha, 0);
+    assert_eq!(IntroDraw::at(TIME_INTRO_FADE_OUT_END).fade_alpha, 255);
+    assert_eq!(IntroDraw::at(TIME_INTRO_END_LAST).fade_alpha, 0);
+
+    // ref: 2234 -- the board slides from -0 to the far side and back
+    assert_eq!(intro_board_x(0), 0);
+    let mid = intro_board_x((TIME_INTRO_PAN_RIGHT_START + TIME_INTRO_PAN_RIGHT_END) / 2);
+    assert!(mid.abs() <= 2, "midway the board is back at 0, got {mid}");
+    assert!(
+        intro_board_x(TIME_INTRO_PAN_RIGHT_END) < -90,
+        "the pan ends far to the left"
+    );
+}

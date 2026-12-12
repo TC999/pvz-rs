@@ -19,6 +19,8 @@ fn facts(mode: GameMode, level: i32, first_time: bool) -> InitLevelFacts {
         mode,
         level,
         first_time_adventure: first_time,
+        // these fixtures all play a real adventure board
+        adventure_mode: mode == GameMode::GamemodeAdventure,
         is_izombie: false,
         is_scary_potter: false,
         is_whack_a_zombie: false,

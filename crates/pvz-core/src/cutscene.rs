@@ -54,6 +54,194 @@ pub const TIME_FOG_ROLL_IN: i32 = 5950;
 /// ref: TimeIntroEnd (80)
 pub const TIME_INTRO_END: i32 = 6000;
 
+// =====================================================================
+// The opening cinematic (CutScene.cpp:88-95, 2232-2310)
+// =====================================================================
+//
+// GAMEMODE_INTRO is not a level. `CutScene::Update` hands the whole of it to
+// `UpdateIntro` (1422-1427), which runs a fixed film over the intro's own pool
+// board and then starts the real adventure at `TimeIntro_End` (2259-2262).
+// The three pieces below are that film: the timeline (where each cue fires),
+// the vet, and the screen-space draw values.
+
+/// ref: TimeIntro_PresentsFadeIn (88)
+pub const TIME_INTRO_PRESENTS_FADE_IN: i32 = 1000;
+/// ref: TimeIntro_LogoStart (89)
+pub const TIME_INTRO_LOGO_START: i32 = 5500;
+/// ref: TimeIntro_LogoEnd (90)
+pub const TIME_INTRO_LOGO_END: i32 = 5900;
+/// ref: TimeIntro_PanRightStart (91)
+pub const TIME_INTRO_PAN_RIGHT_START: i32 = 5890;
+/// ref: TimeIntro_PanRightEnd (92)
+pub const TIME_INTRO_PAN_RIGHT_END: i32 = 11890;
+/// ref: TimeIntro_FadeOut (93)
+pub const TIME_INTRO_FADE_OUT: i32 = 10890;
+/// ref: TimeIntro_FadeOutEnd (94)
+pub const TIME_INTRO_FADE_OUT_END: i32 = 11890;
+/// ref: TimeIntro_End (95)
+pub const TIME_INTRO_END_LAST: i32 = 13890;
+
+/// One cue of the intro film.
+///
+/// // ref: the `if (mCutsceneTime == ...)` chain of UpdateIntro (2236-2262).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntroEvent {
+    /// ref: 2236-2239 -- `LoadIntroBoard`: the lawn fills with plants and
+    /// zombies over the first tick.
+    LoadBoard,
+    /// ref: 2253-2258 -- `PlaySample(SOUND_SIREN)` behind the mute flag
+    PlaySiren,
+    /// ref: 2240-2243 -- `mMusic->FadeOut(250)`
+    FadeOutMusic,
+    /// ref: 2244-2252 -- the screen flash particle and `SOUND_HUGE_WAVE`
+    LogoEndFlash,
+    /// ref: 2259-2262 -- `PreNewGame(GAMEMODE_ADVENTURE, false)`
+    StartAdventure,
+}
+
+/// ref: `CutScene::UpdateIntro` (2232-2263) -- advance the film by one tick
+/// and collect the cues that fire exactly now.
+///
+/// The events are found in C++ statement order, not by time, so a caller that
+/// publishes them in list order reproduces the original's audio order.
+pub fn update_intro(cutscene_time: &mut i32, events: &mut Vec<IntroEvent>) {
+    // ref: 2234 -- the board slides: mX = -AnimateCurve(5890, 11890, t, -100, 100)
+    // The port's own `Board::offset_x` is applied by the caller through
+    // `intro_board_x`.
+    *cutscene_time += 10;
+    let t = *cutscene_time;
+
+    // ref: 2236-2239
+    if t == 10 {
+        events.push(IntroEvent::LoadBoard);
+    }
+    // ref: 2240-2243
+    if t == TIME_INTRO_FADE_OUT {
+        events.push(IntroEvent::FadeOutMusic);
+    }
+    // ref: 2244-2252
+    if t == TIME_INTRO_LOGO_END {
+        events.push(IntroEvent::LogoEndFlash);
+    }
+    // ref: 2253-2258
+    if t == TIME_INTRO_FADE_OUT - 200 {
+        events.push(IntroEvent::PlaySiren);
+    }
+    // ref: 2259-2262
+    if t == TIME_INTRO_END_LAST {
+        events.push(IntroEvent::StartAdventure);
+    }
+}
+
+/// ref: 2234 -- the board's own x while the intro pans.
+///
+/// The C++ moves the board by `-AnimateCurve(...)`, i.e. from +100 to -100.
+pub fn intro_board_x(cutscene_time: i32) -> i32 {
+    if cutscene_time <= TIME_INTRO_PAN_RIGHT_START {
+        return 0;
+    }
+    let pan = animate_curve(
+        TIME_INTRO_PAN_RIGHT_START,
+        TIME_INTRO_PAN_RIGHT_END,
+        cutscene_time,
+        -100,
+        100,
+        crate::enums::PvzpCurves::CurveLinear,
+    );
+    -pan
+}
+
+/// What `DrawIntro` paints this tick.
+///
+/// // ref: `CutScene::DrawIntro` (2265-2310). The board half (the pool lawn
+/// with the plants and zombies) is the board's own draw; this struct only
+/// carries the full-screen pieces painted over it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IntroDraw {
+    /// ref: 2267-2271 -- the black screen before the pan starts and once it
+    /// has faded out
+    pub black_screen: bool,
+    /// ref: 2274-2290 -- the `[INTRO_PRESENTS]` line's alpha
+    pub presents_alpha: i32,
+    /// ref: 2292-2303 -- the PVZ logo's scale (a 5x freeze-frame zooming to 1)
+    pub logo_scale: [f32; 2],
+    /// whether the logo is on screen at all (2278: `t > LogoStart && t <= PanRightEnd`)
+    pub show_logo: bool,
+    /// ref: 2305-2309 -- the fade-to-black alpha over everything
+    pub fade_alpha: i32,
+}
+
+impl IntroDraw {
+    /// ref: `CutScene::DrawIntro` (2265-2310)
+    pub fn at(cutscene_time: i32) -> Self {
+        let t = cutscene_time;
+        // ref: 2267-2271
+        let black_screen = t <= TIME_INTRO_PAN_RIGHT_START || t > TIME_INTRO_FADE_OUT_END;
+
+        // ref: 2274-2290 -- `anAlpha` fades in over 300 ticks after the
+        // presents marker and fades out 300 ticks before the pan right starts
+        let presents_start = TIME_INTRO_PRESENTS_FADE_IN;
+        let presents_fade_out_end = TIME_INTRO_PAN_RIGHT_START - TIME_INTRO_PRESENTS_FADE_IN;
+        let presents_alpha = if t > presents_start && t <= presents_fade_out_end {
+            if t < presents_fade_out_end - 300 {
+                animate_curve(
+                    presents_start,
+                    presents_start + 300,
+                    t,
+                    0,
+                    255,
+                    crate::enums::PvzpCurves::CurveLinear,
+                )
+            } else {
+                animate_curve(
+                    presents_fade_out_end - 300,
+                    presents_fade_out_end,
+                    t,
+                    255,
+                    0,
+                    crate::enums::PvzpCurves::CurveLinear,
+                )
+            }
+        } else {
+            0
+        };
+
+        // ref: 2292-2303 -- the logo zooms from 5x to 1x and holds to the pan
+        // right end
+        let show_logo = t > TIME_INTRO_LOGO_START && t <= TIME_INTRO_PAN_RIGHT_END;
+        let scale = crate::curve::animate_curve_f32(
+            TIME_INTRO_LOGO_START,
+            TIME_INTRO_LOGO_END,
+            t.min(TIME_INTRO_LOGO_END),
+            5.0,
+            1.0,
+            crate::enums::PvzpCurves::CurveEaseOut,
+        );
+
+        // ref: 2305-2309
+        let fade_alpha = if t > TIME_INTRO_FADE_OUT && t <= TIME_INTRO_FADE_OUT_END {
+            animate_curve(
+                TIME_INTRO_FADE_OUT,
+                TIME_INTRO_FADE_OUT_END,
+                t,
+                0,
+                255,
+                crate::enums::PvzpCurves::CurveLinear,
+            )
+        } else {
+            0
+        };
+
+        IntroDraw {
+            black_screen,
+            presents_alpha,
+            logo_scale: [scale, scale],
+            show_logo,
+            fade_alpha,
+        }
+    }
+}
+
 /// The board offset the pan right runs to. // ref: BOARD_OFFSET (GameConstants.h)
 pub const BOARD_OFFSET: i32 = 220;
 

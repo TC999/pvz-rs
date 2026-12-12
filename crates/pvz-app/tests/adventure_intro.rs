@@ -68,49 +68,91 @@ fn a_second_profile_starts_a_normal_level_1_1() {
     session.starting_game_counter = 451;
     tick(&mut session, 1.0, &mut Vec::new());
 
-    // ref: CutScene.cpp:2259-2262 -- GAMEMODE_INTRO is the opening cinematic,
-    // not a level. The port has no cinematic and starts at its exit state, so
-    // the board is a real adventure level.
-    let board = session.board.as_ref().expect("the level board is up");
+    // ref: GameSelector.cpp:771-774 -- the first run opens with the cinematic,
+    // and the cinematic is a board of its own: the pool lawn (Board.cpp:941)
+    // with a full garden planted over it (LoadIntroBoard 1795-1838)
+    let board = session.board.as_ref().expect("the intro board is up");
     assert_eq!(
         board.game_mode,
-        GameMode::GamemodeAdventure,
-        "1-1 is an adventure level, not the intro cinematic's pool board"
+        GameMode::GamemodeIntro,
+        "a brand-new profile opens with the intro cinematic"
     );
     assert_eq!(
         board.base.background,
-        pvz_core::enums::BackgroundType::Background1Day,
-        "the day lawn, not the cinematic's pool"
+        pvz_core::enums::BackgroundType::Background3Pool,
+        "the cinematic's own lawn is the pool"
     );
     assert_eq!(session.scene, Scene::LevelIntro);
+    assert!(
+        board.plants.max_used_count() > 20,
+        "the cinematic lawn is fully planted (got {})",
+        board.plants.max_used_count()
+    );
+    // The horde survives the tick: the cinematic plants its own lawn, so the
+    // level's stock street preview lined up on top of it changes nothing.
+    {
+        let board = session.board.as_ref().unwrap();
+        assert_eq!(
+            board.zombies.max_used_count(),
+            16,
+            "the cinematic horde is on the lawn"
+        );
+    }
+    // the cinematic never opens a seed chooser
+    assert!(session.chooser.is_none());
 
+    // ref: CutScene::UpdateIntro (2232-2263) -- the film runs to
+    // TimeIntro_End and then starts the real adventure
+    let mut events = Vec::new();
+    let mut guard = 0;
+    while session.game_mode == GameMode::GamemodeIntro && guard < 2000 {
+        tick(&mut session, 1.0, &mut events);
+        guard += 1;
+    }
+    assert_eq!(
+        session.game_mode,
+        GameMode::GamemodeAdventure,
+        "the cinematic hands over to the adventure"
+    );
+    assert!(
+        events.contains(&pvz_app::scene::SceneEvent::Sound("SOUND_SIREN")),
+        "the siren plays during the film"
+    );
+    assert!(
+        events.contains(&pvz_app::scene::SceneEvent::Sound("SOUND_HUGE_WAVE")),
+        "the logo flash plays"
+    );
+
+    // now the real 1-1: the day lawn, one mower, and the tutorial's packet
     let (num_packets, mowers, packets, rows) = board_details(&session);
-    // ref: PickBackground (996-1004) -- rows 0/1/3/4 are still dirt
+    assert_eq!(
+        session.board.as_ref().unwrap().base.background,
+        pvz_core::enums::BackgroundType::Background1Day,
+        "1-1 is the day lawn"
+    );
+    // ref: InitLevel (996-1004) -- rows 0/1/3/4 are still dirt
     assert_eq!(rows[0], PlantRowType::PlantrowDirt as i32);
     assert_eq!(rows[1], PlantRowType::PlantrowDirt as i32);
     assert_eq!(rows[2], PlantRowType::PlantrowNormal as i32);
     assert_eq!(rows[3], PlantRowType::PlantrowDirt as i32);
     assert_eq!(rows[4], PlantRowType::PlantrowDirt as i32);
-    // ref: InitLawnMowers (1588-1609) -- only the playable row is mown, so the
-    // unsodded lawn fields one mower, never six
+    // ref: InitLawnMowers (1588-1609) -- only the sodded row is mown
     assert_eq!(mowers, 1, "one mower on the only sodded row");
-    // ref: GetSeedsAvailable(level 1) == GetAwardSeedForLevel(1) == 1, so
-    // GetNumSeedsInBank gives a one-packet bank holding the first seed type
+    // ref: GetSeedsAvailable(level 1) == GetAwardSeedForLevel(1) == 1
     assert_eq!(num_packets, 1);
     assert_eq!(
         packets,
         vec![SeedType::SeedPeashooter],
         "1-1's bank is the tutorial's single Peashooter packet"
     );
-    // ref: InitLevel 1339-1359 -- a first-time level 1 opens at 150 sun
+    // ref: InitLevel 1348-1355 -- a first-time level 1 opens at 150 sun
     assert_eq!(
         session.board.as_ref().unwrap().base.sun_money,
         150,
         "the first level's opening sun"
     );
 
-    // and the advice line the tutorial shows on the first tick of play
-    let mut events = Vec::new();
+    // and the tutorial's advice line once play starts
     let mut guard = 0;
     while session.scene != Scene::Playing && guard < 4000 {
         tick(&mut session, 1.0, &mut events);

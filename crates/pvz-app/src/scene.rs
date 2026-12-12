@@ -603,7 +603,7 @@ impl AppSession {
         // ref: KillBoard (LawnApp.cpp:258-268) -- a new board takes the
         // previous one's chooser with it
         self.chooser = None;
-        // ref: the background from the level (LawnApp.cpp:2076-2155 maps
+        // ref: the level -> background map (LawnApp.cpp:2076-2155 maps
         // level -> background; the board's own copy rides in base.background)
         let background = background_for_level(self.level);
         let mut board = Board::new(background, self.game_mode);
@@ -647,12 +647,18 @@ impl AppSession {
         let is_izombie = (GameMode::GamemodePuzzleIZombie1 as i32
             ..=GameMode::GamemodePuzzleIZombieEndless as i32)
             .contains(&(self.game_mode as i32));
+        // ref: LawnApp::IsAdventureMode (LawnApp.cpp:1975-1978) -- the opening
+        // cinematic's GAMEMODE_INTRO is *not* an adventure mode, so its board
+        // skips the first-time dirt, takes the GetNumSeedsInBank fill branch and
+        // keeps the pool row table that PickBackground gives the intro.
+        let adventure_mode = self.game_mode == GameMode::GamemodeAdventure;
         pvz_core::level_init::init_level(
             &mut board,
             &pvz_core::level_init::InitLevelFacts {
                 mode: self.game_mode,
                 level: self.level,
                 first_time_adventure: first_time,
+                adventure_mode,
                 is_izombie,
                 is_scary_potter: is_scary,
                 is_whack_a_zombie: is_whack,
@@ -707,6 +713,21 @@ impl AppSession {
         // reset here, so from the second level on the street stayed empty.
         self.cutscene_placed_zombies = false;
         self.cutscene_placed_lawn_items = false;
+        // ref: CutScene::UpdateIntro (2232-2263) -- the cinematic's own film:
+        // the board is built and planted up front (LoadIntroBoard, 1790-1846)
+        // and pre-updated 100 ticks exactly like the C++ does, so the first
+        // drawn frame already shows the full garden and the walking horde. The
+        // film's clock then runs from `tick_intro` and hands over to the
+        // adventure at `TimeIntro_End`.
+        if self.game_mode == GameMode::GamemodeIntro {
+            let tick_board = self.board.as_mut().expect("the intro board is up");
+            load_intro_board(tick_board);
+            for _ in 0..100 {
+                tick_board.update(true);
+            }
+            self.cutscene_placed_zombies = true;
+            self.cutscene_placed_lawn_items = true;
+        }
         self.scene = Scene::LevelIntro;
         self.scene_age = 0;
         // ref: LawnApp::NewGame (430) / EndLevel (577) -- the result is cleared
@@ -750,7 +771,7 @@ impl AppSession {
         }
     }
 
-    /// ref: LawnApp::StartPlaying -- the cutscene finished; play begins.
+    /// ref: LawnApp::StartPlaying (366-371) -- the cutscene finished; play begins.
     pub fn start_playing(&mut self) {
         self.scene = Scene::Playing;
         self.scene_age = 0;
@@ -1148,6 +1169,96 @@ fn place_intro_zombies(board: &mut Board, already_placed: bool, events: &mut Vec
     let _ = events;
 }
 
+/// ref: CutScene::LoadIntroBoard (CutScene.cpp:1790-1846) -- the garden the
+/// opening cinematic pans across.
+///
+/// The C++ plants a full seven-column garden and lines sixteen zombies up on
+/// it, then pre-updates the board 100 times with `mPreUpdatingBoard` set so
+/// everything is already settled when the first frame is drawn. The port keeps
+/// the plants and zombies (the visible half) and leaves the pre-update to the
+/// caller, which owns the board.
+///
+/// `ClearUpsellBoard` (1742-1778) has already run on a fresh board: it frees
+/// every entity array and the port builds the board empty.
+pub fn load_intro_board(board: &mut Board) {
+    use pvz_core::enums::{SeedType, ZombieType};
+    // ref: 1795-1822 -- the plants, in C++ order
+    let plants: [(i32, i32, SeedType); 28] = [
+        (0, 1, SeedType::SeedThreepeater),
+        (0, 2, SeedType::SeedLilypad),
+        (0, 2, SeedType::SeedPeashooter),
+        (0, 3, SeedType::SeedLilypad),
+        (0, 3, SeedType::SeedPeashooter),
+        (0, 4, SeedType::SeedSunflower),
+        (1, 0, SeedType::SeedThreepeater),
+        (1, 1, SeedType::SeedSunflower),
+        (1, 2, SeedType::SeedLilypad),
+        (1, 2, SeedType::SeedSunflower),
+        (1, 4, SeedType::SeedThreepeater),
+        (1, 5, SeedType::SeedThreepeater),
+        (2, 0, SeedType::SeedSunflower),
+        (2, 1, SeedType::SeedPeashooter),
+        (2, 3, SeedType::SeedLilypad),
+        (2, 3, SeedType::SeedPeashooter),
+        (2, 4, SeedType::SeedSunflower),
+        (2, 5, SeedType::SeedSunflower),
+        (3, 0, SeedType::SeedTorchwood),
+        (3, 4, SeedType::SeedThreepeater),
+        (4, 2, SeedType::SeedLilypad),
+        (4, 2, SeedType::SeedTorchwood),
+        (5, 1, SeedType::SeedTorchwood),
+        (5, 4, SeedType::SeedTorchwood),
+        (5, 5, SeedType::SeedTorchwood),
+        (6, 0, SeedType::SeedSpikeweed),
+        (6, 4, SeedType::SeedSpikeweed),
+        (7, 1, SeedType::SeedSpikeweed),
+    ];
+    for (grid_x, grid_y, seed) in plants {
+        let _ = pvz_core::gameplay::add_plant(board, grid_x, grid_y, seed, SeedType::SeedNone);
+    }
+    // ref: 1823-1838 -- the horde, in C++ order
+    let zombies: [(ZombieType, f32, i32); 16] = [
+        (ZombieType::ZombieNormal, 460.0, 0),
+        (ZombieType::ZombieFootball, 680.0, 0),
+        (ZombieType::ZombieTrafficCone, 730.0, 0),
+        (ZombieType::ZombieNormal, 810.0, 0),
+        (ZombieType::ZombieTrafficCone, 670.0, 1),
+        (ZombieType::ZombieNormal, 740.0, 1),
+        (ZombieType::ZombieNormal, 880.0, 1),
+        (ZombieType::ZombieNormal, 500.0, 2),
+        (ZombieType::ZombieTrafficCone, 680.0, 2),
+        (ZombieType::ZombiePail, 604.0, 3),
+        (ZombieType::ZombieSnorkel, 880.0, 3),
+        (ZombieType::ZombieNormal, 600.0, 4),
+        (ZombieType::ZombiePail, 690.0, 4),
+        (ZombieType::ZombieNormal, 780.0, 4),
+        (ZombieType::ZombieCatapult, 730.0, 5),
+        (ZombieType::ZombieNormal, 590.0, 5),
+    ];
+    for (zombie_type, pixel_x, grid_y) in zombies {
+        let _ = add_upsell_zombie(board, zombie_type, pixel_x, grid_y);
+    }
+}
+
+/// ref: `CutScene::AddUpsellZombie` (CutScene.cpp:1780-1788) -- a zombie at an
+/// exact pixel position, standing on the row's baseline.
+fn add_upsell_zombie(
+    board: &mut Board,
+    zombie_type: pvz_core::enums::ZombieType,
+    pixel_x: f32,
+    grid_y: i32,
+) -> Option<usize> {
+    let index = pvz_core::gameplay::add_zombie_in_row(board, zombie_type, grid_y, 0)?;
+    // ref: 1784-1787 -- `GetPosYBasedOnRow(theGridY)` is the row baseline, then
+    // `SetRow` and `mX/mY = (int)mPosX/mPosY`
+    let pos_y = board.pos_y_based_on_row(pixel_x, grid_y);
+    let zombie = board.zombies.get_at_mut(index as u32)?;
+    zombie.pos_x = pixel_x;
+    zombie.pos_y = pos_y;
+    zombie.row = grid_y;
+    Some(index)
+}
+
 /// ref: the level -> background map (LawnApp.cpp 2076-2155, rewritten)
 pub fn background_for_level(level: i32) -> BackgroundType {
     let area = (level - 1) / 10;
@@ -1221,6 +1332,14 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::LevelIntro | Scene::SeedChoosing => {
+            // ref: CutScene::Update (1422-1427) -- GAMEMODE_INTRO hands the
+            // whole tick to UpdateIntro and returns: no dave, no staging, no
+            // chooser. The film pans the board over its own pool lawn and
+            // starts the real adventure at TimeIntro_End.
+            if session.game_mode == GameMode::GamemodeIntro {
+                tick_intro(session, events);
+                return;
+            }
             // ref: CutScene::Update -- the shell already owns the flags
             let Some(cutscene) = session.cutscene.as_mut() else {
                 return;
@@ -1613,6 +1732,55 @@ impl AppSession {
             }
             pvz_ui::seed_chooser::ViewLawnAction::None => {}
         }
+    }
+}
+
+/// One tick of `CutScene::UpdateIntro` (CutScene.cpp:2232-2263).
+///
+/// The film is four cues over 1389 ticks: the board fills, the siren and the
+/// music fade run under the logo, the screen flashes and the pool board is
+/// panned across, and at `TimeIntro_End` the app drops the cinematic and starts
+/// the real adventure. The C++ reaches that last step through
+/// `PreNewGame(GAMEMODE_ADVENTURE, false)`, which is what `rebuild` does here.
+fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
+    use pvz_core::cutscene::IntroEvent;
+    let Some(cutscene) = session.cutscene.as_mut() else {
+        return;
+    };
+    // ref: 1392 -- the C++ defers the first board tick; the port's intro board
+    // is pre-updated when it is built, so the film can run from tick one
+    cutscene.board_update_counter += 1;
+    let mut time = cutscene.cutscene_time;
+    if cutscene.pre_updating_board {
+        return;
+    }
+    let mut cues = Vec::new();
+    pvz_core::cutscene::update_intro(&mut time, &mut cues);
+    cutscene.cutscene_time = time;
+    // ref: 2234 -- the board pans from +100 to -100 over the film
+    let board_x = pvz_core::cutscene::intro_board_x(time);
+    if let Some(board) = session.board.as_mut() {
+        board.offset_x = board_x;
+    }
+    let mut rebuild = false;
+    for cue in cues {
+        match cue {
+            // ref: 2236-2239 -- the board was placed with the cut scene
+            IntroEvent::LoadBoard => {}
+            // ref: 2253-2258 -- SOUND_SIREN with the mute flag lifted
+            IntroEvent::PlaySiren => events.push(SceneEvent::Sound("SOUND_SIREN")),
+            // ref: 2240-2243 -- `mMusic->FadeOut(250)`
+            IntroEvent::FadeOutMusic => events.push(SceneEvent::MusicFadeOutEarly),
+            // ref: 2244-2252 -- PARTICLE_SCREEN_FLASH + SOUND_HUGE_WAVE
+            IntroEvent::LogoEndFlash => events.push(SceneEvent::Sound("SOUND_HUGE_WAVE")),
+            // ref: 2259-2262 -- PreNewGame(GAMEMODE_ADVENTURE, false)
+            IntroEvent::StartAdventure => rebuild = true,
+        }
+    }
+    if rebuild {
+        session.game_mode = GameMode::GamemodeAdventure;
+        session.level = session.player.as_ref().map(|p| p.level).unwrap_or(1);
+        session.pre_new_game_with(false);
     }
 }
 
@@ -2642,25 +2810,21 @@ pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent
     // profile being absent: with a mid-level save the intro is skipped and
     // PreNewGame(ADVENTURE, true) below resumes it.
     //
-    // GAMEMODE_INTRO is *not* a level: it is the opening cinematic
-    // (`CutScene::UpdateIntro`, CutScene.cpp:2232-2263 -- "PopCap presents",
-    // the logo, a pool board overrun by zombies, then
-    // `PreNewGame(GAMEMODE_ADVENTURE, false)` at `TimeIntro_End`). Its board is
-    // `BACKGROUND_3_POOL` (Board.cpp:941), it has no chooser and no bank fill,
-    // and `IsAdventureMode()` answers false throughout -- so building one as
-    // if it were level 1-1 gives exactly the broken opening this port showed:
-    // a pool lawn, six mowers (every pool row is plantable) and an empty seed
-    // bank. The port has no cinematic, so it starts at the cinematic's *exit*
-    // state: the adventure board at the profile's level, which is what the C++
-    // reaches at TimeIntro_End. `is_first_time_adventure_mode` then answers
-    // true again and the tutorial lawn, the fixed bank and the 150 sun follow.
-    //
-    // ref: CutScene.cpp:2259-2262 -- the intro's own transition into the level.
+    // GAMEMODE_INTRO is the opening cinematic (`CutScene::UpdateIntro`,
+    // CutScene.cpp:2232-2263): its board is the pool lawn (Board.cpp:941)
+    // planted with a full garden and a horde, it pans across it, and at
+    // `TimeIntro_End` it starts the real adventure. The film is driven by
+    // `tick_intro`, which then rebuilds the level as GAMEMODE_ADVENTURE.
     let first_time = session
         .player
         .as_ref()
         .map(|p| p.finished_adventure == 0)
         .unwrap_or(true);
+    if first_time && session.level == 1 && !session.has_saved_game() {
+        session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
+        session.pre_new_game();
+        return;
+    }
     // ref: 773-780 -- mNeedsMagicTacoReward + level 35 -> store intro then
     // adventure (the store intro is M6, so fall through to the adventure below)
     // ref: 781-787 -- the zen tutorial (already gated at click time)

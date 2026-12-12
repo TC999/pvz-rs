@@ -929,6 +929,17 @@ pub struct InitLevelFacts {
     pub mode: GameMode,
     pub level: i32,
     pub first_time_adventure: bool,
+    /// `mApp->IsAdventureMode()` -- `mode == GAMEMODE_ADVENTURE` and nothing
+    /// else.
+    ///
+    /// The opening cinematic runs in `GAMEMODE_INTRO` (GameSelector.cpp:771-774),
+    /// which is *not* an adventure mode, so a first playthrough's 1-1 is not
+    /// first-time adventure while its cinematic plays. `IsFirstTimeAdventureMode`
+    /// is the `adventure_mode && !first_time_adventure` pair below, which is why
+    /// the two facts travel separately: the cinematic's pool board takes the
+    /// fixed bank and no first-time dirt, and the level that follows does the
+    /// opposite.
+    pub adventure_mode: bool,
     pub is_izombie: bool,
     pub is_scary_potter: bool,
     pub is_whack_a_zombie: bool,
@@ -964,7 +975,7 @@ pub fn init_level(board: &mut Board, facts: &InitLevelFacts) {
             | BackgroundType::BackgroundGreenhouse
             | BackgroundType::BackgroundTreeofwisdom
     ) && facts.first_time_adventure
-        && facts.mode == GameMode::GamemodeAdventure
+        && facts.adventure_mode
     {
         for row in first_time_dirt_rows(facts.level) {
             rows[*row as usize] = PlantRowType::PlantrowDirt;
@@ -1117,7 +1128,14 @@ fn fill_fixed_seed_bank(board: &mut Board, facts: &InitLevelFacts, num_packets: 
         // ref: 1506-1514 -- no chooser and no conveyor: the bank holds the
         // first N seed types in order
         _ => {
-            if board.choose_seeds_on_current_level(!facts.first_time_adventure)
+            // ref: ChooseSeedsOnCurrentLevel -- the first-time tutorial levels
+            // (1-7) are filled by the seed chooser, not here. `IsFirstTime
+            // AdventureMode()` is `IsAdventureMode() && !HasFinishedAdventure()`,
+            // so the cinematic's GAMEMODE_INTRO board is *not* first-time
+            // adventure and falls through to the fill below, exactly as the
+            // C++ does.
+            let first_time_adventure = facts.adventure_mode && !facts.first_time_adventure;
+            if board.choose_seeds_on_current_level(first_time_adventure)
                 || board.has_conveyor_belt_seed_bank()
             {
                 return;

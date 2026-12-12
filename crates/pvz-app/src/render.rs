@@ -295,6 +295,9 @@ fn board_scene_images() -> Vec<&'static str> {
         "IMAGE_MONEYBAG_HI_RES",
         "IMAGE_CHOCOLATE",
         "IMAGE_PRESENT",
+        // ref: CutScene::DrawIntro (2292-2303) -- the logo and its presents
+        // line are the only screen-space art the opening cinematic adds
+        pvz_ui::title::IMAGE_PVZ_LOGO,
     ]
 }
 
@@ -385,6 +388,10 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         }
     }
     // the screens that draw text need their glyph atlas decoded too
+    if session.board.is_some() && session.game_mode == pvz_core::enums::GameMode::GamemodeIntro {
+        // ref: CutScene::DrawIntro (2274-2290) -- the presents line
+        store.ensure_font_decoded(pvz_ui::crazy_dave::FONT_BRIANNETOD16);
+    }
     if matches!(session.scene, Scene::SeedChoosing) {
         store.ensure_font_decoded(pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW);
         store.ensure_font_decoded(pvz_ui::seed_bank_draw::FONT_CONTINUUMBOLD14);
@@ -580,9 +587,17 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         }
         Scene::Selector => draw_selector(session, store, &mut list, canvas),
         Scene::LevelIntro | Scene::Playing => {
-            draw_board(session, store, &mut list, canvas, background);
-            if session.scene == Scene::Playing {
-                draw_board_hud(session, store, &mut list, canvas);
+            // ref: `CutScene::UpdateIntro` (1422-1427) -- the cinematic runs its
+            // own board (the pool lawn with the garden and the horde) with no
+            // HUD at all
+            if session.game_mode == pvz_core::enums::GameMode::GamemodeIntro {
+                draw_board(session, store, &mut list, canvas, background);
+                draw_intro_over(session, store, &mut list, canvas);
+            } else {
+                draw_board(session, store, &mut list, canvas, background);
+                if session.scene == Scene::Playing {
+                    draw_board_hud(session, store, &mut list, canvas);
+                }
             }
         }
         Scene::SeedChoosing => {
@@ -1711,6 +1726,197 @@ fn draw_board(
     draw_crazy_dave_over(session, store, list, canvas);
 
     draw_seed_bank_ui(session, store, list, canvas);
+}
+
+/// The opening cinematic's screen-space layer.
+/// // ref: `CutScene::DrawIntro` (CutScene.cpp:2265-2310)
+///
+/// The board under it is the intro's own pool lawn; this adds the black screen
+/// the film opens and closes on, the "PopCap Games presents" line, the logo's
+/// five-times freeze frame that zooms down to size, and the fade to black
+/// before the level starts.
+fn draw_intro_over(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(cutscene) = session.cutscene.as_ref() else {
+        return;
+    };
+    let draw = pvz_core::cutscene::IntroDraw::at(cutscene.cutscene_time);
+    // ref: 2267-2271 -- `SetColor(Black); FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT)`
+    if draw.black_screen {
+        push_solid_screen(list, canvas, 0.0, 0.0, 0.0, 1.0);
+    }
+    // ref: 2274-2290 -- the presents line, centred at (400, 310) in
+    // FONT_BRIANNETOD32
+    if draw.presents_alpha > 0 {
+        let text = store.strings().translate("[INTRO_PRESENTS]");
+        let alpha = draw.presents_alpha as f32 / 255.0;
+        draw_centered_text(
+            store,
+            list,
+            &canvas,
+            pvz_ui::crazy_dave::FONT_BRIANNETOD16,
+            &text,
+            400.0,
+            310.0,
+            [1.0, 1.0, 1.0],
+            alpha,
+        );
+    }
+    // ref: 2292-2303 -- the logo: a dark half-transparent plate behind it and
+    // IMAGE_PVZ_LOGO scaled around the screen centre
+    if draw.show_logo {
+        let [scale_x, scale_y] = draw.logo_scale;
+        if let Some(sprite) = store.sprite_of(pvz_ui::title::IMAGE_PVZ_LOGO) {
+            let (w, _h) = {
+                let s = &list.sprites[sprite as usize];
+                (s.width as f32, s.height as f32)
+            };
+            let center_x = canvas.width * 0.5;
+            let center_y = canvas.height * 0.5;
+            // the plate {aOffsetX - W*aCenter, aOffsetY - 75*aScale, W*aScale, 150*aScale}
+            push_solid_quad(
+                list,
+                &canvas,
+                [
+                    (center_x - w * scale_x * 0.5, center_y - 75.0 * scale_y),
+                    (center_x + w * scale_x * 0.5, center_y - 75.0 * scale_y),
+                    (center_x + w * scale_x * 0.5, center_y + 75.0 * scale_y),
+                    (center_x - w * scale_x * 0.5, center_y + 75.0 * scale_y),
+                ],
+                0.0,
+                0.0,
+                0.0,
+                128.0 / 255.0,
+            );
+            pvz_render::push_image_cel_center_scaled(
+                list,
+                sprite,
+                &canvas,
+                center_x,
+                center_y,
+                0,
+                scale_x,
+                scale_y,
+                [1.0, 1.0, 1.0],
+                1.0,
+            );
+        }
+    }
+    // ref: 2305-2309
+    if draw.fade_alpha > 0 {
+        push_solid_screen(list, canvas, 0.0, 0.0, 0.0, draw.fade_alpha as f32 / 255.0);
+    }
+}
+
+/// A full-screen colour fill. // ref: `g->SetColor + FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT)`
+fn push_solid_screen(list: &mut RenderList, canvas: Canvas, r: f32, g: f32, b: f32, alpha: f32) {
+    let w = canvas.width;
+    let h = canvas.height;
+    push_solid_quad(
+        list,
+        &canvas,
+        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)],
+        r,
+        g,
+        b,
+        alpha,
+    );
+}
+
+/// A flat fill from four canvas-space corners (clockwise from top-left).
+fn push_solid_quad(
+    list: &mut RenderList,
+    canvas: &Canvas,
+    corners: [(f32, f32); 4],
+    r: f32,
+    g: f32,
+    b: f32,
+    alpha: f32,
+) {
+    let ndc = |(x, y): (f32, f32)| {
+        let c = canvas.to_ndc(x, y);
+        (c[0], c[1])
+    };
+    let quad = pvz_render::Quad {
+        corners: [
+            ndc(corners[0]),
+            ndc(corners[1]),
+            ndc(corners[2]),
+            ndc(corners[3]),
+        ],
+        uv: pvz_render::CelUv {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 1.0,
+            v1: 1.0,
+        },
+    };
+    list.push_solid(quad, alpha, [r, g, b]);
+}
+
+/// Text centred on a canvas point in the given font.
+///
+/// ref: `PvzpDrawString(..., DS_ALIGN_CENTER)` -- the glyph pen walks the
+/// font's own advance table and the line is shifted back by half its width.
+#[allow(clippy::too_many_arguments)]
+fn draw_centered_text(
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: &Canvas,
+    font_id: &str,
+    text: &str,
+    center_x: f32,
+    center_y: f32,
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    let Some(font) = store.font(font_id) else {
+        return;
+    };
+    let Some(layer) = font.layers.first() else {
+        return;
+    };
+    let Some(sprite) = store.sprite_of(&layer.image) else {
+        return;
+    };
+    let width: f32 = text.chars().map(|ch| data_width(font, ch)).sum();
+    let mut pen = center_x - width * 0.5;
+    let baseline = center_y + layer.ascent as f32 * 0.5;
+    for ch in text.chars() {
+        let Some(data) = layer.chars.get(&ch) else {
+            pen += data_width(font, ch);
+            continue;
+        };
+        if let Some(rect) = data.image_rect {
+            let x = pen + data.offset[0] as f32;
+            let y = baseline - layer.ascent as f32 + data.offset[1] as f32;
+            let src = [
+                (rect[0] as f32, rect[1] as f32),
+                ((rect[0] + rect[2]) as f32, (rect[1] + rect[3]) as f32),
+            ];
+            let quad = pvz_render::quad_from_rects(
+                [(x, y), (x + rect[2] as f32, y + rect[3] as f32)],
+                src,
+                {
+                    let s = &list.sprites[sprite as usize];
+                    (s.width, s.height)
+                },
+            );
+            let quad = pvz_render::Quad {
+                corners: quad.corners.map(|(cx, cy)| {
+                    let ndc = canvas.to_ndc(cx, cy);
+                    (ndc[0], ndc[1])
+                }),
+                uv: quad.uv,
+            };
+            list.push_tinted(sprite, quad, alpha, tint, pvz_render::DrawMode::Normal);
+        }
+        pen += data.width as f32;
+    }
 }
 
 /// The award/help screen drawn through the render canvas bridge.
