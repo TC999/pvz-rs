@@ -927,6 +927,7 @@ fn the_intro_cinematic_draws_the_pool_lawn_and_the_film() {
         (0, "black screen"),
         (3000, "presents line"),
         (5900, "logo"),
+        (5900 + 50, "logo flash"),
         (11000, "fade out"),
     ];
     for (time, what) in frames {
@@ -947,7 +948,7 @@ fn the_intro_cinematic_draws_the_pool_lawn_and_the_film() {
                     || ids.iter().any(|id| id.starts_with("IMAGE_REANIM_")),
                 "{what}: the garden is on the lawn (got {ids:?})"
             ),
-            5900 => assert!(
+            5900 | 5950 => assert!(
                 ids.iter().any(|id| id == "IMAGE_PVZ_LOGO"),
                 "{what}: the PVZ logo draws (got {ids:?})"
             ),

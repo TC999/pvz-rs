@@ -242,6 +242,34 @@ impl IntroDraw {
     }
 }
 
+/// The white wash `PARTICLE_SCREEN_FLASH` puts over the lawn.
+///
+/// // ref: 2244-2252 / `PvzpParticle.cpp:119` -- the particle is
+/// `particles/ScreenFlash.xml`, spawned at (400, 300) on
+/// `TimeIntro_LogoEnd`. The port's particle system does not read the pak's
+/// particle XMLs yet, so this reproduces the one effect that matters to the
+/// film: the screen flashes white and fades over the particle's first hundred
+/// ticks. Returns the alpha for `cutscene_time`, or `None` when no flash is
+/// running.
+pub fn screen_flash_alpha(cutscene_time: i32) -> Option<f32> {
+    let age = cutscene_time - TIME_INTRO_LOGO_END;
+    if !(0..=SCREEN_FLASH_TICKS).contains(&age) {
+        return None;
+    }
+    let fade = crate::curve::animate_curve(
+        0,
+        SCREEN_FLASH_TICKS,
+        age,
+        200,
+        0,
+        crate::enums::PvzpCurves::CurveLinear,
+    );
+    Some(fade as f32 / 255.0)
+}
+
+/// How long the screen flash lingers before it is gone.
+pub const SCREEN_FLASH_TICKS: i32 = 100;
+
 /// The board offset the pan right runs to. // ref: BOARD_OFFSET (GameConstants.h)
 pub const BOARD_OFFSET: i32 = 220;
 

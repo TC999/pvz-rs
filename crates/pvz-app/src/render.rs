@@ -390,7 +390,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // the screens that draw text need their glyph atlas decoded too
     if session.board.is_some() && session.game_mode == pvz_core::enums::GameMode::GamemodeIntro {
         // ref: CutScene::DrawIntro (2274-2290) -- the presents line
-        store.ensure_font_decoded(pvz_ui::crazy_dave::FONT_BRIANNETOD16);
+        store.ensure_font_decoded(INTRO_PRESENTS_FONT);
     }
     if matches!(session.scene, Scene::SeedChoosing) {
         store.ensure_font_decoded(pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW);
@@ -1728,6 +1728,13 @@ fn draw_board(
     draw_seed_bank_ui(session, store, list, canvas);
 }
 
+/// ref: CutScene.cpp:2283 -- the string the intro prints over the logo
+const INTRO_PRESENTS: &str = "[INTRO_PRESENTS]";
+/// The original's wording, used when the language pack does not carry the key.
+const INTRO_PRESENTS_DEFAULT: &str = "PopCap Games presents";
+/// ref: CutScene.cpp:2286 -- `FONT_BRIANNETOD32`
+const INTRO_PRESENTS_FONT: &str = "FONT_BRIANNETOD32";
+
 /// The opening cinematic's screen-space layer.
 /// // ref: `CutScene::DrawIntro` (CutScene.cpp:2265-2310)
 ///
@@ -1745,6 +1752,13 @@ fn draw_intro_over(
         return;
     };
     let draw = pvz_core::cutscene::IntroDraw::at(cutscene.cutscene_time);
+    // ref: 2244-2252 -- `PARTICLE_SCREEN_FLASH` at `TimeIntro_LogoEnd`. The
+    // pak's `particles/ScreenFlash.xml` is not modelled by the port's particle
+    // system yet, so the effect stands in as the same full-screen white wash
+    // for the hundred ticks the particle lives.
+    if let Some(alpha) = pvz_core::cutscene::screen_flash_alpha(cutscene.cutscene_time) {
+        push_solid_screen(list, canvas, 1.0, 1.0, 1.0, alpha);
+    }
     // ref: 2267-2271 -- `SetColor(Black); FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT)`
     if draw.black_screen {
         push_solid_screen(list, canvas, 0.0, 0.0, 0.0, 1.0);
@@ -1752,13 +1766,21 @@ fn draw_intro_over(
     // ref: 2274-2290 -- the presents line, centred at (400, 310) in
     // FONT_BRIANNETOD32
     if draw.presents_alpha > 0 {
-        let text = store.strings().translate("[INTRO_PRESENTS]");
+        // ref: `PvzpStringTranslate` -- a `[KEY]` marker is looked up and a key
+        // the language pack does not carry would otherwise print
+        // `<Missing INTRO_PRESENTS>` right across the logo, so the shipped text
+        // stands in for it
+        let text = pvz_ui::user_dialog::localized(
+            &|key: &str| store.strings().translate(key),
+            INTRO_PRESENTS,
+            INTRO_PRESENTS_DEFAULT,
+        );
         let alpha = draw.presents_alpha as f32 / 255.0;
         draw_centered_text(
             store,
             list,
             &canvas,
-            pvz_ui::crazy_dave::FONT_BRIANNETOD16,
+            INTRO_PRESENTS_FONT,
             &text,
             400.0,
             310.0,
