@@ -1406,19 +1406,3 @@ fn the_intro_draw_pans_the_board_and_fades_it_in_and_out() {
         "the pan ends far to the left"
     );
 }
-
-#[test]
-fn the_screen_flash_runs_from_the_logo_end_and_fades_out() {
-    use pvz_core::cutscene::{screen_flash_alpha, SCREEN_FLASH_TICKS, TIME_INTRO_LOGO_END};
-    // ref: 2244-2252 -- spawned exactly at TimeIntro_LogoEnd
-    assert!(screen_flash_alpha(TIME_INTRO_LOGO_END - 10).is_none());
-    let start = screen_flash_alpha(TIME_INTRO_LOGO_END).expect("the flash starts");
-    assert!(start > 0.7, "it starts near full white, got {start}");
-    let mid = screen_flash_alpha(TIME_INTRO_LOGO_END + SCREEN_FLASH_TICKS / 2).unwrap();
-    assert!(mid < start && mid > 0.0, "it fades, got {mid}");
-    assert_eq!(
-        screen_flash_alpha(TIME_INTRO_LOGO_END + SCREEN_FLASH_TICKS),
-        Some(0.0)
-    );
-    assert!(screen_flash_alpha(TIME_INTRO_LOGO_END + SCREEN_FLASH_TICKS + 10).is_none());
-}

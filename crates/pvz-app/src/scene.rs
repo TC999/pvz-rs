@@ -226,6 +226,15 @@ pub struct AppSession {
     /// ref: `mStartingGameCounter` -- ticks since the countdown began; the C++
     /// waits 450 before starting the level.
     pub starting_game_counter: i32,
+    /// ref: `mEffectSystem->mParticleHolder` -- the live particle systems.
+    ///
+    /// The holder owns the systems the scene spawns (the opening cinematic's
+    /// screen flash today, the board's dust and splats as they land). Each
+    /// definition comes from the pak's `particles/*.xml`.
+    pub particles: pvz_particle::ParticleHolder,
+    /// the parsed `particles/*.xml` definitions, keyed by lower-cased pak path
+    pub particle_defs:
+        std::collections::HashMap<String, pvz_particle::ParticleDefinition>,
 }
 
 /// One screen-space reanimation the intro added.
@@ -364,6 +373,8 @@ impl AppSession {
             starting_game: false,
             // ref: GameSelector.cpp:286 -- mStartingGameCounter = 0
             starting_game_counter: 0,
+            particles: pvz_particle::ParticleHolder::new(),
+            particle_defs: std::collections::HashMap::new(),
         }
     }
 
@@ -1771,8 +1782,11 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
             IntroEvent::PlaySiren => events.push(SceneEvent::Sound("SOUND_SIREN")),
             // ref: 2240-2243 -- `mMusic->FadeOut(250)`
             IntroEvent::FadeOutMusic => events.push(SceneEvent::MusicFadeOutEarly),
-            // ref: 2244-2252 -- PARTICLE_SCREEN_FLASH + SOUND_HUGE_WAVE
-            IntroEvent::LogoEndFlash => events.push(SceneEvent::Sound("SOUND_HUGE_WAVE")),
+            // ref: 2244-2252 -- PARTICLE_SCREEN_FLASH at TimeIntro_LogoEnd
+            IntroEvent::LogoEndFlash => {
+                session.spawn_screen_flash();
+                events.push(SceneEvent::Sound("SOUND_HUGE_WAVE"));
+            }
             // ref: 2259-2262 -- PreNewGame(GAMEMODE_ADVENTURE, false)
             IntroEvent::StartAdventure => rebuild = true,
         }
@@ -1781,6 +1795,107 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
         session.game_mode = GameMode::GamemodeAdventure;
         session.level = session.player.as_ref().map(|p| p.level).unwrap_or(1);
         session.pre_new_game_with(false);
+    }
+}
+
+impl AppSession {
+    /// ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- spawn one
+    /// system from its `ParticleEffect` file.
+    ///
+    /// Returns `false` when the definitions do not carry that effect (a pak
+    /// without the file, or a definition that failed to parse).
+    pub fn spawn_particle(
+        &mut self,
+        effect: pvz_particle::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    ) -> bool {
+        // ref: `PvzpParticleHolder::AllocParticleSystem` (1294-1298) -- the
+        // file named by `gLawnParticleArray[effect]` is the system's definition
+        let Some(path) = pvz_particle::effect_path(effect) else {
+            return false;
+        };
+        let Some(definition) = self.particle_defs.get(&path.to_ascii_lowercase()) else {
+            return false;
+        };
+        let definition = definition.clone();
+        self.particles
+            .add_system(
+                effect,
+                definition,
+                x,
+                y,
+                render_order,
+                pvz_particle::holder::DETERMINISTIC_SYSTEM_SALT,
+            )
+            .is_some()
+    }
+
+    /// ref: CutScene.cpp:2247 -- the opening cinematic's white flash, spawned at
+    /// (400, 300) on the top render layer when the logo reaches full size.
+    fn spawn_screen_flash(&mut self) {
+        let order = pvz_core::board::Board::make_render_order(
+            pvz_core::enums::RenderLayer::RenderLayerTop,
+            0,
+            0,
+        );
+        self.spawn_particle(
+            pvz_particle::ParticleEffect::ParticleScreenFlash,
+            400.0,
+            300.0,
+            order,
+        );
+    }
+
+    /// Register one parsed definition (the shell feeds the pak's contents in).
+    pub fn set_particle_definition(
+        &mut self,
+        path: &str,
+        definition: pvz_particle::ParticleDefinition,
+    ) {
+        self.particle_defs
+            .insert(path.to_ascii_lowercase(), definition);
+    }
+
+    /// Load every `particles/*.xml` the effects table names from a resource
+    /// source (the pak plus the resource folder).
+    ///
+    /// ref: `PvzpParticleLoadDefinitions` (PvzpParticle.cpp:203-222) -- the C++
+    /// loads all of them at startup; the port parses the files it finds, so a
+    /// partial pak still boots.
+    pub fn load_particle_definitions(
+        &mut self,
+        source: &pvz_asset::ResourceSource<'_>,
+    ) -> usize {
+        // the pak-plus-folder reader is the `ImageSource` trait's; the particle
+        // XMLs come through the same path the sprite lookup uses
+        use pvz_asset::ImageSource as _;
+        let mut loaded = 0;
+        for path in pvz_particle::holder::EFFECT_FILES {
+            let Some(bytes) = source.image_bytes(path) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            match pvz_particle::def::parse_definition(&text) {
+                Ok(definition) => {
+                    self.set_particle_definition(path, definition);
+                    loaded += 1;
+                }
+                Err(err) => tracing::warn!(path, %err, "could not parse a particle definition"),
+            }
+        }
+        loaded
+    }
+
+    /// One tick of every live particle system.
+    /// // ref: `PvzpParticleSystem::Update` (737-752), driven from `Board::Update`
+    pub fn update_particles(&mut self) -> bool {
+        if self.particles.is_empty() {
+            return false;
+        }
+        self.particles.update();
+        true
     }
 }
 

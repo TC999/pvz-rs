@@ -6,6 +6,7 @@ members = [
     "crates/pvz-reanim",
     "crates/pvz-render",
     "crates/pvz-audio",
+    "crates/pvz-particle",
     "crates/pvz-ui",
     "crates/pvz-app",
     "xtask",
@@ -41,6 +42,7 @@ kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", 
 # pvz-core 在 M3 被 app/asset 引用时再登记
 # pvz-core = { path = "crates/pvz-core" }
 pvz-asset = { path = "crates/pvz-asset" }
+pvz-particle = { path = "crates/pvz-particle" }
 pvz-audio = { path = "crates/pvz-audio" }
 # reanim / render 在 M1 起被引用时再登记 workspace 依赖
 pvz-reanim = { path = "crates/pvz-reanim" }

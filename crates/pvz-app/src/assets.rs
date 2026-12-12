@@ -171,6 +171,12 @@ impl AssetStore {
         &self.strings
     }
 
+    /// The pak, for callers that need to read non-image files (the particle
+    /// definitions, which are XML rather than sprites).
+    pub fn pak(&self) -> Option<&PakInterface> {
+        self.pak.as_ref()
+    }
+
     /// The pak-plus-folder image source.
     fn source(&self) -> pvz_asset::ResourceSource<'_> {
         pvz_asset::ResourceSource {

@@ -155,6 +155,14 @@ impl App {
         // registry write-back at shutdown reads `App::settings`; boot copies
         // one into the other so the two can never drift apart
         session.settings = settings.clone();
+        // ref: `PvzpParticleLoadDefinitions` (PvzpParticle.cpp:203-222) -- the
+        // particle definitions load before any scene can spawn an effect
+        let particle_source = pvz_asset::ResourceSource {
+            pak: assets.pak(),
+            dir: Some(res_dir.as_path()),
+        };
+        let particle_defs = session.load_particle_definitions(&particle_source);
+        tracing::info!(particle_defs, "particle definitions loaded");
         Ok(Self {
             window: None,
             window_state: None,
@@ -338,6 +346,11 @@ impl App {
                 .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
+        // ref: `LawnApp::UpdateReanimations`'s particle sibling -- the effect
+        // system advances every live particle system on the logic tick
+        // (PvzpParticle.cpp:737-752), which is what makes the intro's screen
+        // flash fade out and die on schedule.
+        self.scene.update_particles();
         // ref: the PlaySample/PlayFoley/Music calls the scene collected --
         // route every sound/music event to the kira endpoint now
         self.apply_scene_events(&events);

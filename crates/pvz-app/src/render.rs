@@ -555,6 +555,16 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // path names has to exist before the sprite table is copied
     preload_overlay(session, store);
 
+    // the live particle systems' images: a particle draws a plain sprite id, so
+    // the id has to be decoded before the sprite table is copied or the quad
+    // resolves to nothing
+    for snapshot in session.particles.snapshots() {
+        for command in &snapshot.commands {
+            if !command.image.is_empty() {
+                store.ensure_resolved(command.image);
+            }
+        }
+    }
     // the damage art (the cracked cone/bucket/helmet, the wall-nut cracks).
     // The render list's sprite table below is a *snapshot*, and a sprite that
     // is only registered during the draw has a zero size there -- an override
@@ -1725,6 +1735,10 @@ fn draw_board(
     // above the entities and below the seed bank
     draw_crazy_dave_over(session, store, list, canvas);
 
+    // ref: Board::DrawGameObjects (6176-6204) -- the particle systems sit in the
+    // sorted render list, above the entities
+    draw_particles(session, store, list, canvas, board_x);
+
     draw_seed_bank_ui(session, store, list, canvas);
 }
 
@@ -1752,13 +1766,10 @@ fn draw_intro_over(
         return;
     };
     let draw = pvz_core::cutscene::IntroDraw::at(cutscene.cutscene_time);
-    // ref: 2244-2252 -- `PARTICLE_SCREEN_FLASH` at `TimeIntro_LogoEnd`. The
-    // pak's `particles/ScreenFlash.xml` is not modelled by the port's particle
-    // system yet, so the effect stands in as the same full-screen white wash
-    // for the hundred ticks the particle lives.
-    if let Some(alpha) = pvz_core::cutscene::screen_flash_alpha(cutscene.cutscene_time) {
-        push_solid_screen(list, canvas, 1.0, 1.0, 1.0, alpha);
-    }
+    // ref: 2244-2252 -- the flash is `PARTICLE_SCREEN_FLASH`, so it is drawn by
+    // the particle pass (`draw_particles`) from `particles/ScreenFlash.xml`;
+    // nothing is painted here. The old stand-in full-screen wash is gone: it
+    // outlived the real system by construction.
     // ref: 2267-2271 -- `SetColor(Black); FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT)`
     if draw.black_screen {
         push_solid_screen(list, canvas, 0.0, 0.0, 0.0, 1.0);
@@ -2501,8 +2512,85 @@ fn ground_track_rate(reanim: &pvz_reanim::Reanimation, layer: &str, speed: f32) 
 /// 200 ticks ramp the veil from transparent to opaque. A flag level fades to
 /// black, every other level to white -- that is the flash the player sees
 /// before the award note opens.
-fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {
-    let counter = board.base.board_fade_out_counter;
+/// The live particle systems, painted in render order.
+///
+/// // ref: `Board::DrawGameObjects` (Board.cpp:6176-6204) -- particles ride the
+/// `RENDER_ITEM_PARTICLE` list item, sorted by their `mRenderOrder`, and
+/// `PvzpParticleSystem::Draw` (PvzpParticle.cpp:1069-1073) walks the emitters.
+/// The commands are already screen-space: the C++ adds `g->mTransX/mTransY`
+/// inside `DrawParticle` (1055-1057), and the board offset is the same value.
+fn draw_particles(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    board_offset_x: i32,
+) {
+    if session.particles.is_empty() {
+        return;
+    }
+    let snapshots = session.particles.snapshots();
+    for snapshot in snapshots {
+        for command in snapshot.commands {
+            match command.kind {
+                // ref: 1012-1021 -- the full-screen flash is a flat fill
+                pvz_particle::DrawKind::FullScreen => {
+                    let (w, h) = (canvas.width, canvas.height);
+                    push_solid_quad(
+                        list,
+                        &canvas,
+                        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)],
+                        command.tint[0],
+                        command.tint[1],
+                        command.tint[2],
+                        command.alpha,
+                    );
+                }
+                // ref: 1022-1033 -- the cel under a scale/rotate matrix
+                pvz_particle::DrawKind::ImageCel => {
+                    let Some(sprite) = store.sprite_of(command.image) else {
+                        continue;
+                    };
+                    let x = command.x + board_offset_x as f32;
+                    let y = command.y;
+                    let cel_scale = [command.scale_x, command.scale_y];
+                    if command.rotation.abs() < 1e-4 {
+                        pvz_render::push_image_cel_scaled(
+                            list,
+                            sprite,
+                            &canvas,
+                            x,
+                            y,
+                            command.cel,
+                            cel_scale[0],
+                            cel_scale[1],
+                            command.tint,
+                            command.alpha,
+                        );
+                    } else {
+                        // a rotated particle goes through the same centre-anchored
+                        // scaled path, which is what PvzpScaleRotateTransformMatrix
+                        // composes in the C++
+                        pvz_render::push_image_cel_center_scaled(
+                            list,
+                            sprite,
+                            &canvas,
+                            x,
+                            y,
+                            command.cel,
+                            cel_scale[0],
+                            cel_scale[1],
+                            command.tint,
+                            command.alpha,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {    let counter = board.base.board_fade_out_counter;
     if counter < 0 {
         return;
     }

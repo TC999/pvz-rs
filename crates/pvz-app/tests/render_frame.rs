@@ -964,3 +964,65 @@ fn the_intro_cinematic_draws_the_pool_lawn_and_the_film() {
     assert!(board.plants.max_used_count() > 20);
     assert_eq!(board.zombies.max_used_count(), 16);
 }
+
+/// The opening cinematic's screen flash is a real particle system driven by the
+/// pak's `particles/ScreenFlash.xml`.
+///
+/// ref: CutScene.cpp:2244-2252 -- `PARTICLE_SCREEN_FLASH` at `TimeIntro_LogoEnd`.
+/// It used to be a hand-rolled full-screen alpha ramp because the particle
+/// system did not exist; now it is spawned and aged by the holder.
+#[test]
+fn the_intro_screen_flash_is_a_particle_system_from_the_pak() {
+    use pvz_core::save::player::PlayerInfo;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut player = PlayerInfo::new();
+    player.name = "Penny".to_string();
+    player.level = 1;
+    let mut session = AppSession::new(Some(player), false, false);
+    {
+        let mut pak_interface = pvz_asset::PakInterface::new();
+        pak_interface.add_pak_file(&pak).expect("the pak opens");
+        let source = pvz_asset::ResourceSource {
+            pak: Some(&pak_interface),
+            dir: None,
+        };
+        let loaded = session.load_particle_definitions(&source);
+        assert!(loaded > 50, "the pak ships the whole effect table, got {loaded}");
+    }
+    session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
+    session.pre_new_game();
+
+    // run the film to the logo flash
+    let mut events = Vec::new();
+    let mut guard = 0;
+    while session.particles.is_empty() && guard < 2000 {
+        pvz_app::scene::tick(&mut session, 1.0, &mut events);
+        session.update_particles();
+        guard += 1;
+    }
+    assert!(
+        !session.particles.is_empty(),
+        "TimeIntro_LogoEnd spawns PARTICLE_SCREEN_FLASH"
+    );
+    assert_eq!(session.particles.particle_count(), 1, "one full-screen particle");
+
+    // it draws as a full-screen tinted fill
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    assert!(
+        list.batches.iter().any(|batch| batch.sprite.is_none()),
+        "the flash paints a flat fill"
+    );
+
+    // and the system ends by itself within the definition's SystemDuration
+    let mut guard = 0;
+    while !session.particles.is_empty() && guard < 200 {
+        session.update_particles();
+        guard += 1;
+    }
+    assert!(session.particles.is_empty(), "the flash system dies on schedule");
+    assert!(guard < 100, "SystemDuration 50 ends it, took {guard} ticks");
+}
