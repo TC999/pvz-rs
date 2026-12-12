@@ -1,0 +1,237 @@
+//! Starting Adventure on a *second* (or freshly created) profile.
+//!
+//! Repro: two profiles exist and the second one is brand new (level 1).
+//! Clicking Adventure on it showed a scrambled 1-1: six lawn mowers, a pool
+//! lawn, a seed bank with no packets in it and no advice line.
+//!
+//! Two separate defects produced that picture:
+//! 1. the selector routed a first-time level 1 to `GAMEMODE_INTRO`, which is
+//!    the *opening cinematic* and not a level at all; its board is
+//!    `BACKGROUND_3_POOL` (Board.cpp:941), so the "1-1" was a pool lawn whose
+//!    six plantable rows each got a mower, and `IsAdventureMode()` answered
+//!    false for it, which also skipped the fixed seed bank;
+//! 2. the seed chooser screen was never ticked, so even the levels that do
+//!    have one left the bank empty and Lets Rock could never be pressed.
+
+use pvz_app::profile_store::ProfileStore;
+use pvz_app::scene::{
+    apply_exit, route_starting_game, start_selector_countdown, tick, AppSession, Scene, SceneExit,
+};
+use pvz_core::enums::{GameMode, PlantRowType, SeedType};
+use pvz_ui::seed_chooser::SeedChooserScreen;
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pvz-rs-intro-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn board_details(session: &AppSession) -> (i32, i32, Vec<SeedType>, Vec<i32>) {
+    let board = session.board.as_ref().expect("the board is up");
+    let mowers = (0..board.lawn_mowers.max_used_count())
+        .filter(|index| board.lawn_mowers.get_at(*index).is_some())
+        .count() as i32;
+    let rows = (0..6).map(|row| board.plant_row(row) as i32).collect();
+    let packets = board
+        .seed_packets
+        .iter()
+        .take(board.seed_bank.num_packets.max(0) as usize)
+        .map(|packet| packet.packet_type)
+        .collect();
+    (board.seed_bank.num_packets, mowers, packets, rows)
+}
+
+#[test]
+fn a_second_profile_starts_a_normal_level_1_1() {
+    let dir = temp_dir("second-profile");
+    {
+        let mut store = ProfileStore::new(&dir);
+        store.load().unwrap();
+        let mut dave = store.add_profile("Dave").unwrap();
+        dave.level = 6;
+        store.save_details(&dave).unwrap();
+        store.add_profile("Penny");
+    }
+
+    // boot remembers nobody; Penny is switched to from the selector
+    let mut session = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    assert!(session.switch_user("Penny"), "Penny exists");
+    session.scene = Scene::Selector;
+    assert_eq!(
+        session.player.as_ref().unwrap().level,
+        1,
+        "she is brand new"
+    );
+
+    // GameSelector::ClickedAdventure -> the 450 tick countdown -> the route
+    start_selector_countdown(&mut session, &mut Vec::new());
+    session.starting_game_counter = 451;
+    tick(&mut session, 1.0, &mut Vec::new());
+
+    // ref: CutScene.cpp:2259-2262 -- GAMEMODE_INTRO is the opening cinematic,
+    // not a level. The port has no cinematic and starts at its exit state, so
+    // the board is a real adventure level.
+    let board = session.board.as_ref().expect("the level board is up");
+    assert_eq!(
+        board.game_mode,
+        GameMode::GamemodeAdventure,
+        "1-1 is an adventure level, not the intro cinematic's pool board"
+    );
+    assert_eq!(
+        board.base.background,
+        pvz_core::enums::BackgroundType::Background1Day,
+        "the day lawn, not the cinematic's pool"
+    );
+    assert_eq!(session.scene, Scene::LevelIntro);
+
+    let (num_packets, mowers, packets, rows) = board_details(&session);
+    // ref: PickBackground (996-1004) -- rows 0/1/3/4 are still dirt
+    assert_eq!(rows[0], PlantRowType::PlantrowDirt as i32);
+    assert_eq!(rows[1], PlantRowType::PlantrowDirt as i32);
+    assert_eq!(rows[2], PlantRowType::PlantrowNormal as i32);
+    assert_eq!(rows[3], PlantRowType::PlantrowDirt as i32);
+    assert_eq!(rows[4], PlantRowType::PlantrowDirt as i32);
+    // ref: InitLawnMowers (1588-1609) -- only the playable row is mown, so the
+    // unsodded lawn fields one mower, never six
+    assert_eq!(mowers, 1, "one mower on the only sodded row");
+    // ref: GetSeedsAvailable(level 1) == GetAwardSeedForLevel(1) == 1, so
+    // GetNumSeedsInBank gives a one-packet bank holding the first seed type
+    assert_eq!(num_packets, 1);
+    assert_eq!(
+        packets,
+        vec![SeedType::SeedPeashooter],
+        "1-1's bank is the tutorial's single Peashooter packet"
+    );
+    // ref: InitLevel 1339-1359 -- a first-time level 1 opens at 150 sun
+    assert_eq!(
+        session.board.as_ref().unwrap().base.sun_money,
+        150,
+        "the first level's opening sun"
+    );
+
+    // and the advice line the tutorial shows on the first tick of play
+    let mut events = Vec::new();
+    let mut guard = 0;
+    while session.scene != Scene::Playing && guard < 4000 {
+        tick(&mut session, 1.0, &mut events);
+        if events.contains(&pvz_app::scene::SceneEvent::StartPlaying) {
+            apply_exit(&mut session, SceneExit::IntroFinished, &mut events);
+        }
+        guard += 1;
+    }
+    assert_eq!(session.scene, Scene::Playing, "the intro finished");
+    assert_eq!(
+        session.message.label, "[ADVICE_CLICK_SEED_PACKET]",
+        "the tutorial asks the player to click the packet"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_level_with_a_chooser_fills_the_bank_and_starts() {
+    // Level 8 of a first playthrough is the first one with a seed chooser
+    // (ChooseSeedsOnCurrentLevel is false up to level 7), and the chooser is
+    // the only thing that fills the bank there.
+    let dir = temp_dir("chooser");
+    {
+        let mut store = ProfileStore::new(&dir);
+        store.load().unwrap();
+        let mut penny = store.add_profile("Penny").unwrap();
+        penny.level = 8;
+        store.save_details(&penny).unwrap();
+    }
+
+    let mut session = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    session.scene = Scene::Selector;
+    let mut events = Vec::new();
+    route_starting_game(&mut session, &mut events);
+    assert!(
+        session
+            .board
+            .as_ref()
+            .map(|b| b.choose_seeds_on_current_level(false))
+            .unwrap_or(false),
+        "level 8 asks the player to choose"
+    );
+
+    // run the intro until the chooser slides in
+    let mut guard = 0;
+    while session.scene != Scene::SeedChoosing && guard < 4000 {
+        tick(&mut session, 1.0, &mut events);
+        guard += 1;
+    }
+    assert_eq!(session.scene, Scene::SeedChoosing, "the chooser is up");
+    let num_packets = session.board.as_ref().unwrap().seed_bank.num_packets;
+    assert!(num_packets > 0);
+
+    // the player picks enough seeds to fill every slot
+    let picks = [
+        SeedType::SeedPeashooter,
+        SeedType::SeedSunflower,
+        SeedType::SeedCherrybomb,
+        SeedType::SeedWallnut,
+        SeedType::SeedPotatomine,
+        SeedType::SeedSnowpea,
+        SeedType::SeedChomper,
+        SeedType::SeedRepeater,
+    ];
+    for seed in picks.iter().take(num_packets as usize) {
+        let (x, y) = {
+            let chooser = session.chooser.as_ref().expect("the chooser exists");
+            chooser.seed_position_in_chooser(&session, *seed as i32)
+        };
+        session.chooser_mouse_down(x + 10, y + 10);
+        // clicking again lands a flying packet immediately (980-986)
+        session.chooser_mouse_down(x + 10, y + 10);
+    }
+    let chooser = session.chooser.as_ref().unwrap();
+    assert_eq!(chooser.seeds_in_bank, num_packets, "every slot was taken");
+    assert!(!chooser.start_button.disabled, "Lets Rock is armed");
+
+    let (sx, sy) = {
+        let chooser = session.chooser.as_ref().unwrap();
+        (chooser.start_button.x + 10, chooser.start_button.y + 10)
+    };
+    assert!(session.chooser_mouse_up(sx, sy), "the bank committed");
+    apply_exit(&mut session, SceneExit::SeedsChosen, &mut events);
+    assert!(session.chooser.is_none(), "KillSeedChooserScreen ran");
+
+    let board = session.board.as_ref().unwrap();
+    for (index, seed) in picks.iter().take(num_packets as usize).enumerate() {
+        assert_eq!(
+            board.seed_packets[index].packet_type, *seed,
+            "slot {index} holds the pick"
+        );
+    }
+
+    // the level plays
+    let mut guard = 0;
+    while session.scene != Scene::Playing && guard < 4000 {
+        tick(&mut session, 1.0, &mut events);
+        if events.contains(&pvz_app::scene::SceneEvent::StartPlaying) {
+            apply_exit(&mut session, SceneExit::IntroFinished, &mut events);
+        }
+        guard += 1;
+    }
+    assert_eq!(session.scene, Scene::Playing, "the level started");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restarting_a_level_never_replays_the_chooser_of_the_previous_one() {
+    // ref: LawnApp::StartPlaying (366-371) -- KillSeedChooserScreen. The chooser
+    // used to outlive the level, so the next SeedChoosing frame drew the old
+    // selection instead of a fresh grid.
+    let dir = temp_dir("stale-chooser");
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::SeedChoosing;
+    session.chooser = Some(SeedChooserScreen::new(&mut session));
+    assert!(session.chooser.is_some());
+
+    session.restart_level_confirmed();
+    assert!(session.chooser.is_none(), "the restart dropped the chooser");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

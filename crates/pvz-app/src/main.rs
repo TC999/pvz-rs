@@ -1902,6 +1902,13 @@ impl ApplicationHandler for App {
                 if let Some(modal) = self.scene.dialog.as_mut() {
                     modal.dialog.update_mouse(mx, my);
                 }
+                // ref: SeedChooserScreen::Update (517-518) -- the widget copies
+                // the widget manager's last mouse position every frame, which
+                // is what lights the hover state, the hand cursor and the seed
+                // tooltips
+                if self.scene.scene == pvz_app::scene::Scene::SeedChoosing {
+                    self.scene.chooser_mouse_move(mx, my);
+                }
                 // ref: WidgetManager::MouseMove -- the selector's doors track
                 // mIsOver so the wood signs can swap in their pressed art
                 if self.scene.scene == pvz_app::scene::Scene::Selector {

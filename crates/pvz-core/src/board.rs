@@ -350,6 +350,10 @@ impl Board {
         }
 
         for row in 0..MAX_GRID_SIZE_Y as i32 {
+            // ref: Board.cpp:1598-1602 -- one mower per non-dirt row. The
+            // first-run 1-1 lawn is mostly dirt (InitLevel 996-1004), so it
+            // fields the few mowers its sodded rows have; six mowers means the
+            // board was built for a different mode's row table.
             let has_mower = (self.game_mode == GamemodeChallengeResodded && row <= 4)
                 || (self.is_adventure_mode() && self.level() == 35)
                 || (!self.is_scary_potter_level()

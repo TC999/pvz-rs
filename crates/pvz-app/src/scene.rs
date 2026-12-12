@@ -589,9 +589,20 @@ impl AppSession {
         );
     }
 
-    /// ref: LawnApp::PreNewGame (rewritten) -- build the board + cutscene for
+    /// ref: LawnApp::PreNewGame (337-354) -- build the board + cutscene for
     /// the pending mode/level.
-    pub fn pre_new_game(&mut self) {
+    ///
+    /// `look_for_saved_game` is the C++'s `theLookForSavedGame`: only the
+    /// selector's adventure door passes `true` (GameSelector.cpp:790); a
+    /// restart, a next level after the award note and the other doors all pass
+    /// `false` and must build the level fresh.
+    pub fn pre_new_game_with(&mut self, look_for_saved_game: bool) {
+        if look_for_saved_game && self.load_saved_game() {
+            return;
+        }
+        // ref: KillBoard (LawnApp.cpp:258-268) -- a new board takes the
+        // previous one's chooser with it
+        self.chooser = None;
         // ref: the background from the level (LawnApp.cpp:2076-2155 maps
         // level -> background; the board's own copy rides in base.background)
         let background = background_for_level(self.level);
@@ -703,6 +714,11 @@ impl AppSession {
         self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
     }
 
+    /// The plain `PreNewGame(mode, false)` -- always a fresh board.
+    pub fn pre_new_game(&mut self) {
+        self.pre_new_game_with(false);
+    }
+
     /// The image override a wood-sign track should use this frame.
     /// // ref: GameSelector.cpp:932-933
     pub fn wood_sign_override(&self, sign: pvz_ui::selector::WoodSign) -> Option<&'static str> {
@@ -778,6 +794,32 @@ impl AppSession {
                 p.purchases[pvz_core::enums::StoreItem::StoreItemPacketUpgrade as usize] as i32
             })
             .unwrap_or(0)
+    }
+
+    /// ref: `LawnApp::HasSeedType` (LawnApp.cpp:2266-2299) plus the store
+    /// unlocks -- exactly what the chooser's grid shows.
+    fn seed_is_unlocked(&self, seed: pvz_core::enums::SeedType) -> bool {
+        use pvz_core::enums::SeedType;
+        if self.trial_locked && (seed as i32) >= SeedType::SeedJalapeno as i32 {
+            return false;
+        }
+        let purchases = self
+            .player
+            .as_ref()
+            .map(|p| p.purchases)
+            .unwrap_or([0; pvz_core::save::player::PURCHASE_COUNT]);
+        match seed {
+            SeedType::SeedGatlingpea => purchases[0] > 0,
+            SeedType::SeedTwinsunflower => purchases[1] > 0,
+            SeedType::SeedGloomshroom => purchases[2] > 0,
+            SeedType::SeedCattail => purchases[3] > 0,
+            SeedType::SeedWintermelon => purchases[4] > 0,
+            SeedType::SeedGoldMagnet => purchases[5] > 0,
+            SeedType::SeedSpikerock => purchases[6] > 0,
+            SeedType::SeedCobcannon => purchases[7] > 0,
+            SeedType::SeedImitater => purchases[8] > 0,
+            _ => (seed as i32) < self.seeds_available(),
+        }
     }
 
     /// ref: LawnApp::CheckForGameEnd (1396-1496) -- the board latched
@@ -1131,6 +1173,8 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
     session.scene_age += 1;
     // set inside the match: the chooser builds after the cutscene borrow ends
     let mut pending_chooser = false;
+    // set inside the SeedChoosing arm: that scene's driver runs after it
+    let mut pending_chooser_tick = false;
     // the gameplay events of this tick (sounds and counters the shell applies)
     let mut gameplay_events: Vec<pvz_core::gameplay::GameEvent> = Vec::new();
     match session.scene {
@@ -1309,6 +1353,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             } else if session.scene == Scene::SeedChoosing {
                 session.scene = Scene::LevelIntro;
             }
+            pending_chooser_tick = session.scene == Scene::SeedChoosing;
             // ref: 1437-1450 -- the intro end check
             let d = &cutscene.durations;
             let intro_end = pvz_core::cutscene::TIME_INTRO_END
@@ -1530,6 +1575,44 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
         // ref: CutScene::Update -- the chooser builds the first time
         // mSeedChoosing goes up
         session.chooser = Some(SeedChooserScreen::new(session));
+        // ref: CutScene::StartSeedChooser (1354) -- `mMouseVisible = true`, so
+        // the hand cursor and the seed tooltips appear over the grid
+        if let Some(chooser) = session.chooser.as_mut() {
+            chooser.mouse_visible = true;
+        }
+    }
+    if pending_chooser_tick && session.chooser.is_some() {
+        session.tick_chooser();
+    }
+}
+
+impl AppSession {
+    /// One frame of `SeedChooserScreen::Update` (513-553).
+    ///
+    /// The chooser used to be built and never ticked: the seed packets the
+    /// player picks never left the chooser grid, so the bank stayed empty and
+    /// Lets Rock could never be pressed. The C++ ticks the chooser from the
+    /// widget manager on every frame while it is up; the port drives it here.
+    pub fn tick_chooser(&mut self) {
+        let dialog_count = self.dialog.is_some() as i32;
+        let (chooser, rest) = self.split_chooser();
+        let mut shell = ChooserShell { open_scene: None };
+        let action = chooser.update(rest as &mut dyn ChooserContext, &mut shell, dialog_count);
+        match action {
+            // ref: 437-438 -- the lawn is fully in view; tell the player how to
+            // come back
+            pvz_ui::seed_chooser::ViewLawnAction::ShowAdvice => {
+                self.message.set(
+                    "[CLICK_TO_CONTINUE]",
+                    pvz_core::enums::MessageStyle::MessageStyleHintStay,
+                );
+            }
+            // ref: 454 -- the chooser is back on screen
+            pvz_ui::seed_chooser::ViewLawnAction::ClearAdvice => {
+                self.message.clear();
+            }
+            pvz_ui::seed_chooser::ViewLawnAction::None => {}
+        }
     }
 }
 
@@ -1569,6 +1652,11 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
             if let Some(cutscene) = session.cutscene.as_mut() {
                 cutscene.end_seed_chooser();
             }
+            // ref: LawnApp::StartPlaying (366-371) -- KillSeedChooserScreen.
+            // The chooser used to stay alive here, so the next level's
+            // SeedChoosing frame drew the *previous* selection instead of the
+            // fresh grid and the player could not pick its seeds.
+            session.chooser = None;
             session.scene = Scene::LevelIntro;
         }
         SceneExit::OverlayClosed => {
@@ -2553,16 +2641,26 @@ pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent
     // C++ (GameSelector.cpp:771) gates on `!mApp->SaveFileExists()`, not on the
     // profile being absent: with a mid-level save the intro is skipped and
     // PreNewGame(ADVENTURE, true) below resumes it.
+    //
+    // GAMEMODE_INTRO is *not* a level: it is the opening cinematic
+    // (`CutScene::UpdateIntro`, CutScene.cpp:2232-2263 -- "PopCap presents",
+    // the logo, a pool board overrun by zombies, then
+    // `PreNewGame(GAMEMODE_ADVENTURE, false)` at `TimeIntro_End`). Its board is
+    // `BACKGROUND_3_POOL` (Board.cpp:941), it has no chooser and no bank fill,
+    // and `IsAdventureMode()` answers false throughout -- so building one as
+    // if it were level 1-1 gives exactly the broken opening this port showed:
+    // a pool lawn, six mowers (every pool row is plantable) and an empty seed
+    // bank. The port has no cinematic, so it starts at the cinematic's *exit*
+    // state: the adventure board at the profile's level, which is what the C++
+    // reaches at TimeIntro_End. `is_first_time_adventure_mode` then answers
+    // true again and the tutorial lawn, the fixed bank and the 150 sun follow.
+    //
+    // ref: CutScene.cpp:2259-2262 -- the intro's own transition into the level.
     let first_time = session
         .player
         .as_ref()
         .map(|p| p.finished_adventure == 0)
         .unwrap_or(true);
-    if first_time && session.level == 1 && !session.has_saved_game() {
-        session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
-        session.pre_new_game();
-        return;
-    }
     // ref: 773-780 -- mNeedsMagicTacoReward + level 35 -> store intro then
     // adventure (the store intro is M6, so fall through to the adventure below)
     // ref: 781-787 -- the zen tutorial (already gated at click time)
@@ -2579,17 +2677,19 @@ pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent
         session.pre_new_game();
         return;
     }
-    // ref: 788-793 -- otherwise a normal adventure
+    // ref: 788-793 -- otherwise a normal adventure.
+    //
+    // The C++ passes `theLookForSavedGame = true` here, and
+    // `PreNewGame` asks `TryLoadGame`: a mid-level save of *this* profile is
+    // resumed. `pre_new_game_with(true)` does exactly that, and everything
+    // below builds the level fresh when there is nothing to resume. The port
+    // used to call `load_saved_game()` here *and* build a board
+    // unconditionally afterwards, so a stale `.v4` of a previous session was
+    // painted first and then overwritten by the fresh level -- the board
+    // visibly jumped from the old level to the new one on the very first
+    // frame of the intro.
     session.game_mode = pvz_ui::selector::SelectorState::adventure_mode();
-
-    // ref: PreNewGame(GAMEMODE_ADVENTURE, true) + TryLoadGame (337-354,
-    // 382-419) -- a paused-then-quit adventure resumes its mid-level save
-    // instead of starting fresh. The C++ shows a ContinueDialog the player
-    // clicks; the port jumps straight into Playing.
-    if session.load_saved_game() {
-        return;
-    }
-    session.pre_new_game();
+    session.pre_new_game_with(true);
     let _ = events;
 }
 
@@ -2678,6 +2778,17 @@ impl AppSession {
         result
     }
 
+    /// ref: SeedChooserScreen::Update (517-518) -- the widget copies
+    /// `mApp->mWidgetManager->mLastMouseX/Y` every frame; the port hands the
+    /// live pointer over instead. Without it the grid never shows its hover
+    /// state, its hand cursor or its seed tooltips.
+    pub fn chooser_mouse_move(&mut self, x: i32, y: i32) {
+        if let Some(chooser) = self.chooser.as_mut() {
+            chooser.last_mouse_x = x;
+            chooser.last_mouse_y = y;
+        }
+    }
+
     /// One chooser mouse-up; `true` when the bank committed (Lets Rock).
     /// // ref: SeedChooserScreen::MouseUp + ButtonDepress
     pub fn chooser_mouse_up(&mut self, x: i32, y: i32) -> bool {
@@ -2687,33 +2798,88 @@ impl AppSession {
         if let Some(scene) = shell.open_scene {
             self.scene = scene;
         }
-        matches!(result, pvz_ui::seed_chooser::ButtonDepressResult::Start)
+        // ref: SeedChooserScreen::ButtonDepress (738-748) -- the store's
+        // "go to tree" answer kills the board and starts TREE_OF_WISDOM fresh.
+        if let pvz_ui::seed_chooser::ButtonDepressResult::Store {
+            go_to_tree_now: true,
+        } = result
+        {
+            self.chooser = None;
+            self.board = None;
+            self.cutscene = None;
+            self.game_mode = GameMode::GamemodeTreeOfWisdom;
+            self.level = 1;
+            self.pre_new_game_with(false);
+            return false;
+        }
+        if !matches!(result, pvz_ui::seed_chooser::ButtonDepressResult::Start) {
+            return false;
+        }
+        self.commit_chooser_bank();
+        true
+    }
+
+    /// ref: SeedChooserScreen::CloseSeedChooser (1088-1106) -- write the
+    /// player's picks into the bank.
+    ///
+    /// `close_seed_chooser` returns the slots but the shell owns the packets,
+    /// so this is where the picks finally reach `mSeedBank->mSeedPackets`.
+    /// Without it the chooser closed, the cutscene ended and the level started
+    /// with every packet still `SEED_NONE` -- a bank full of empty card slots.
+    fn commit_chooser_bank(&mut self) {
+        let slots = {
+            let (chooser, rest) = self.split_chooser();
+            chooser.close_seed_chooser(rest as &mut dyn ChooserContext)
+        };
+        // ref: 1122-1125 -- these modes return from SetPacketType before the
+        // refresh arms, so their packets start fully charged
+        let no_start_refresh = match self.game_mode {
+            GameMode::GamemodeChallengeBeghouled
+            | GameMode::GamemodeChallengeBeghouledTwist
+            | GameMode::GamemodeChallengeZombiquarium
+            | GameMode::GamemodeChallengeLastStand
+            | GameMode::GamemodeChallengeWhackAZombie => true,
+            mode => {
+                (GameMode::GamemodePuzzleIZombie1 as i32
+                    ..=GameMode::GamemodePuzzleIZombieEndless as i32)
+                    .contains(&(mode as i32))
+                    || (GameMode::GamemodeScaryPotter1 as i32
+                        ..=GameMode::GamemodeScaryPotterEndless as i32)
+                        .contains(&(mode as i32))
+            }
+        };
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        for slot in slots {
+            if slot.index < 0 || slot.index >= pvz_core::constants::SEEDBANK_MAX {
+                continue;
+            }
+            // ref: 1096-1103 -- SetPacketType, then the chosenseed's refresh
+            // carry-over for the survival repick (a packet that was recharging
+            // stays recharging).
+            //
+            // The two SetPacketType flags are the C++'s app reads (1122-1138):
+            // the modes that never start a packet on cooldown, and survival
+            // past its first stage. Neither list has a chooser except the
+            // survival repick, and the challenge stage is not modelled yet, so
+            // the stage flag stays false.
+            let packet = &mut board.seed_packets[slot.index as usize];
+            let refresh =
+                packet.set_packet_type(slot.seed_type, slot.imitater_type, false, no_start_refresh);
+            if slot.refreshing {
+                packet.refresh_counter = slot.refresh_counter;
+                packet.refresh_time = refresh.refresh_time;
+                packet.refreshing = true;
+                packet.active = false;
+            }
+        }
     }
 }
 impl ChooserContext for AppSession {
     fn has_seed_type(&self, seed: pvz_core::enums::SeedType) -> bool {
         // ref: LawnApp::HasSeedType (LawnApp.cpp:2266-2299)
-        if self.trial_locked && (seed as i32) >= pvz_core::enums::SeedType::SeedJalapeno as i32 {
-            return false;
-        }
-        let purchases = self
-            .player
-            .as_ref()
-            .map(|p| p.purchases)
-            .unwrap_or([0; pvz_core::save::player::PURCHASE_COUNT]);
-        use pvz_core::enums::SeedType;
-        match seed {
-            SeedType::SeedGatlingpea => purchases[0] > 0,
-            SeedType::SeedTwinsunflower => purchases[1] > 0,
-            SeedType::SeedGloomshroom => purchases[2] > 0,
-            SeedType::SeedCattail => purchases[3] > 0,
-            SeedType::SeedWintermelon => purchases[4] > 0,
-            SeedType::SeedGoldMagnet => purchases[5] > 0,
-            SeedType::SeedSpikerock => purchases[6] > 0,
-            SeedType::SeedCobcannon => purchases[7] > 0,
-            SeedType::SeedImitater => purchases[8] > 0,
-            _ => (seed as i32) < self.seeds_available(),
-        }
+        self.seed_is_unlocked(seed)
     }
 
     fn seeds_available(&self) -> i32 {

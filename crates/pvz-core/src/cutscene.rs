@@ -504,6 +504,8 @@ impl Cutscene {
         if !time_stop {
             self.cutscene_time += 10;
             // ref: 1431-1434 -- the chooser opens exactly at the slide-on end
+            // (the equality, not `>=`: once the time has passed the chooser
+            // must not reopen after the player already confirmed it)
             if self.cutscene_time == TIME_SEED_CHOOSER_SLIDE_ON_END + self.durations.crazy_dave_time
                 && board.choose_seeds_on_current_level(finished_adventure)
             {

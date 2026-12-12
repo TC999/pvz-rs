@@ -489,10 +489,18 @@ fn the_evil_laugh_plays_at_tick_125() {
     assert_eq!(count, 1, "played exactly once");
 }
 
-/// ref: GameSelector.cpp:768-772 -- a first-time level-1 adventure with no
-/// save file routes to the intro cutscene (GAMEMODE_INTRO).
+/// A first-time level-1 adventure with no save file starts at the intro's own
+/// exit state.
+///
+/// ref: GameSelector.cpp:768-772 routes it to `GAMEMODE_INTRO`, which is the
+/// opening *cinematic* (`CutScene::UpdateIntro`, CutScene.cpp:2232-2263) and
+/// not a level: its board is the pool backdrop and `IsAdventureMode()` answers
+/// false for it. The port has no cinematic, so it starts where the cinematic
+/// ends (`PreNewGame(GAMEMODE_ADVENTURE, false)`, CutScene.cpp:2259-2262) --
+/// a real level-1 adventure board. Building the INTRO board itself gave a pool
+/// lawn with six mowers and an empty bank.
 #[test]
-fn a_fresh_profile_routes_to_the_intro_mode() {
+fn a_fresh_profile_starts_the_level_one_adventure() {
     let mut s = session(); // player is None, level 1
     apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
     let mut events = Vec::new();
@@ -502,10 +510,17 @@ fn a_fresh_profile_routes_to_the_intro_mode() {
     }
     assert_eq!(
         s.game_mode,
-        pvz_core::enums::GameMode::GamemodeIntro,
-        "a brand-new profile plays the intro"
+        pvz_core::enums::GameMode::GamemodeAdventure,
+        "the intro cinematic's exit state is the adventure level"
     );
     assert_eq!(s.scene, Scene::LevelIntro);
+    // ref: InitLevel 996-1004 + 1339-1359 -- the tutorial lawn and its sun
+    let board = s.board.as_ref().expect("the level board is up");
+    assert_eq!(
+        board.base.background,
+        pvz_core::enums::BackgroundType::Background1Day
+    );
+    assert_eq!(board.base.sun_money, 150);
 }
 // =====================================================================
 // The award-screen story interludes (AwardScreen::StartButtonPressed)

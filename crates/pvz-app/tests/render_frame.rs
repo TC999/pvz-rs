@@ -844,3 +844,58 @@ fn the_earned_reel_draws_over_the_award_note() {
         "the achievement icon draws (got {ids:?})"
     );
 }
+
+/// A brand-new profile's 1-1 draws the *day* lawn with its first seed packet.
+///
+/// Repro: clicking Adventure on a second profile drew a pool lawn with six
+/// mowers and an empty seed bank. The first-run route built a
+/// `GAMEMODE_INTRO` board, which is the opening cinematic's pool backdrop
+/// (Board.cpp:941), so the level never looked like 1-1. The bank was empty for
+/// the same reason: that board's `IsAdventureMode()` answer is false, which
+/// skipped the fixed-bank fill, and the chooser screen the level needed was
+/// never built.
+#[test]
+fn a_fresh_profiles_1_1_draws_the_unsodded_day_lawn_and_its_packet() {
+    use pvz_core::save::player::PlayerInfo;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut player = PlayerInfo::new();
+    player.name = "Penny".to_string();
+    player.level = 1;
+    let mut session = AppSession::new(Some(player), false, false);
+    session.pre_new_game();
+    // the intro's first frame is what the player sees, so draw that scene
+    session.scene = Scene::LevelIntro;
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<String> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_BACKGROUND1UNSODDED"),
+        "1-1's unsodded day lawn draws (got {ids:?})"
+    );
+    assert!(
+        !ids.iter().any(|id| id.contains("BACKGROUND3")),
+        "the intro cinematic's pool backdrop must not stand in for 1-1 (got {ids:?})"
+    );
+    // ref: GetNumSeedsInBank + the fixed-bank fill -- one Peashooter packet
+    let board = session.board.as_ref().unwrap();
+    assert_eq!(board.seed_bank.num_packets, 1);
+    assert_eq!(
+        board.seed_packets[0].packet_type,
+        pvz_core::enums::SeedType::SeedPeashooter
+    );
+    assert_eq!(
+        (0..board.lawn_mowers.max_used_count())
+            .filter(|index| board.lawn_mowers.get_at(*index).is_some())
+            .count(),
+        1,
+        "the unsodded lawn fields a single mower"
+    );
+}
