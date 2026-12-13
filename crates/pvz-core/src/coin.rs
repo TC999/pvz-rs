@@ -95,6 +95,22 @@ pub trait CoinBoard {
     /// music and sets the fade-out counter; fade_out_level is idempotent, so
     /// calling it on every collected tick only fires the fanfare once.
     fn on_level_award_collected(&mut self);
+    /// Queue one `AddPvzpParticle` for the shell.
+    ///
+    /// // ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- a coin's
+    /// bounce arrow is a particle the C++ attaches to the coin
+    /// (Coin.cpp:562); the port keeps the request so `pvz-core` stays free of
+    /// the effect definitions.
+    fn add_particle(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    );
+    /// ref: `CoinGetsBouncyArrow`'s tutorial arm (Coin.cpp:1484-1490) -- the
+    /// first silver/gold coin of the first-time 1-5 lesson gets an arrow.
+    fn is_first_coin_of_night_lesson(&self) -> bool;
 }
 
 /// ref: Coin::GetCoinValue (Coin.cpp:1302-1305)
@@ -190,6 +206,55 @@ impl Coin {
         )
     }
 
+    /// ref: `CoinGetsBouncyArrow` (Coin.cpp:1479-1493) -- the level awards
+    /// always show the arrow, and the first-time 1-5 lesson shows it on the
+    /// lesson's first silver/gold coin.
+    ///
+    /// ref: CoinInitialize (Coin.cpp:402-405) -- set once when the coin spawns.
+    pub fn coin_gets_bouncy_arrow(&self, first_coin_of_lesson: bool) -> bool {
+        use crate::enums::CoinType;
+        if self.is_level_award() {
+            return true;
+        }
+        matches!(self.coin_type, CoinType::CoinSilver | CoinType::CoinGold) && first_coin_of_lesson
+    }
+
+    /// ref: `UpdateFall`'s landing arrow (Coin.cpp:520-565) -- the arrow's
+    /// anchor and which effect the coin uses.
+    fn bouncy_arrow(&self) -> (f32, f32, crate::enums::ParticleEffect) {
+        use crate::enums::CoinType;
+        use crate::enums::ParticleEffect as E;
+        let mut ox = self.width as f32 / 2.0;
+        let mut oy = self.height as f32 / 2.0 - 60.0;
+        // ref: 524-546 -- the flavour-specific nudge
+        match self.coin_type {
+            CoinType::CoinTrophy => ox += 2.0,
+            CoinType::CoinAwardMoneyBag | CoinType::CoinAwardBagDiamond => {
+                ox += 2.0;
+                oy -= 2.0;
+            }
+            CoinType::CoinAwardPresent => oy -= 20.0,
+            CoinType::CoinAwardSilverSunflower | CoinType::CoinAwardGoldSunflower => {
+                ox -= 6.0;
+                oy -= 40.0;
+            }
+            _ if self.is_money() => {
+                ox += 12.0;
+                oy += 21.0;
+            }
+            _ => {}
+        }
+        // ref: 548-560 -- the final seed packet keeps its own effect
+        let effect = if self.coin_type == CoinType::CoinFinalSeedPacket {
+            E::ParticleSeedPacket
+        } else if self.is_money() {
+            E::ParticleCoinPickupArrow
+        } else {
+            E::ParticleAwardPickupArrow
+        };
+        (self.pos_x + ox, self.pos_y + oy, effect)
+    }
+
     /// ref: Coin::StartFade (Coin.cpp:464-467)
     pub fn start_fade(&mut self) {
         self.fade_count = 15;
@@ -245,7 +310,13 @@ impl Coin {
             }
         } else {
             // landing // ref: lines 518-588
-            self.has_bouncy_arrow = true; // (arrow particle is a view effect)
+            // ref: 520-565 -- an award (or the tutorial coin) shows a bouncing
+            // arrow particle where the coin landed
+            if self.needs_bouncy_arrow && !self.has_bouncy_arrow {
+                let (x, y, effect) = self.bouncy_arrow();
+                board.add_particle(effect, x, y, 0);
+            }
+            self.has_bouncy_arrow = true;
             self.hit_ground = true;
             self.pos_y = self.ground_y as f32;
             // ref: mPosX = FloatRoundToInt(mPosX)
@@ -449,6 +520,8 @@ mod tests {
         money: i32,
         diamonds: i32,
         award_collected: i32,
+        particles: Vec<(crate::enums::ParticleEffect, f32, f32, i32)>,
+        first_coin_of_lesson: bool,
     }
 
     impl TestBoard {
@@ -459,6 +532,8 @@ mod tests {
                 money: 0,
                 diamonds: 0,
                 award_collected: 0,
+                particles: Vec::new(),
+                first_coin_of_lesson: false,
             }
         }
     }
@@ -490,6 +565,18 @@ mod tests {
         }
         fn rand_range_f32(&mut self, _min: f32, _max: f32) -> f32 {
             0.2
+        }
+        fn add_particle(
+            &mut self,
+            effect: crate::enums::ParticleEffect,
+            x: f32,
+            y: f32,
+            render_order: i32,
+        ) {
+            self.particles.push((effect, x, y, render_order));
+        }
+        fn is_first_coin_of_night_lesson(&self) -> bool {
+            self.first_coin_of_lesson
         }
     }
 
@@ -687,5 +774,68 @@ mod tests {
         c.collect_y = 100.0;
         c.update(&mut board, true);
         assert_eq!(board.award_collected, 1, "the award coin fires the fade");
+    }
+
+    #[test]
+    fn a_landing_award_coin_queues_its_bounce_arrow() {
+        use crate::enums::ParticleEffect;
+        // ref: Coin.cpp:520-565 -- an award shows its arrow where it lands, and
+        // the final seed packet keeps its own effect
+        let mut board = TestBoard::new();
+        let mut coin = Coin::default();
+        coin.initialize(
+            100.0,
+            100.0,
+            CoinType::CoinFinalSeedPacket,
+            CoinMotion::CoinMotionFromSky,
+        );
+        coin.ground_y = 200;
+        coin.pos_y = 190.0;
+        coin.vel_y = 0.67;
+        coin.needs_bouncy_arrow = true;
+        for _ in 0..200 {
+            coin.update_fall(&mut board);
+            if coin.hit_ground {
+                break;
+            }
+        }
+        assert!(coin.hit_ground);
+        assert_eq!(board.particles.len(), 1, "one arrow");
+        assert_eq!(board.particles[0].0, ParticleEffect::ParticleSeedPacket);
+        // ref: 522-523 -- the anchor is the coin's centre, 60 px up. The C++
+        // spawns the arrow *before* it snaps mPosX to an integer (573-574), so
+        // the position may sit up to a pixel off the rounded coin.
+        let expected_x = 100.0 + coin.width as f32 / 2.0;
+        let expected_y = coin.ground_y as f32 + coin.height as f32 / 2.0 - 60.0;
+        assert!(
+            (board.particles[0].1 - expected_x).abs() <= 1.0,
+            "x {} vs {expected_x}",
+            board.particles[0].1
+        );
+        assert!(
+            (board.particles[0].2 - expected_y).abs() <= 1.0,
+            "y {} vs {expected_y}",
+            board.particles[0].2
+        );
+        // and it only fires once
+        coin.update_fall(&mut board);
+        assert_eq!(board.particles.len(), 1, "the arrow is a one-shot");
+    }
+
+    #[test]
+    fn only_awards_and_the_lesson_coin_get_the_bouncy_arrow() {
+        // ref: CoinGetsBouncyArrow (Coin.cpp:1479-1493)
+        let award = |kind: CoinType| {
+            let mut c = Coin::default();
+            c.initialize(0.0, 0.0, kind, CoinMotion::CoinMotionFromSky);
+            c
+        };
+        assert!(award(CoinType::CoinFinalSeedPacket).coin_gets_bouncy_arrow(false));
+        assert!(award(CoinType::CoinTrophy).coin_gets_bouncy_arrow(false));
+        // an ordinary sun or money coin does not, unless it is the lesson's first
+        assert!(!award(CoinType::CoinSun).coin_gets_bouncy_arrow(false));
+        assert!(!award(CoinType::CoinSilver).coin_gets_bouncy_arrow(false));
+        assert!(award(CoinType::CoinSilver).coin_gets_bouncy_arrow(true));
+        assert!(award(CoinType::CoinGold).coin_gets_bouncy_arrow(true));
     }
 }

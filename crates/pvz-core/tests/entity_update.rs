@@ -349,3 +349,58 @@ fn a_pea_hit_queues_the_splat_particle_at_the_hit_point() {
         splat.x
     );
 }
+
+#[test]
+fn the_mower_puffs_the_zombies_it_cannot_fling() {
+    use pvz_core::enums::ParticleEffect;
+    use pvz_core::lawn_mower::MowerBoard;
+    // ref: Zombie::MowDown (Zombie.cpp:8579-8610) -- a gargantuar cannot be
+    // mowed, so the mower puffs it: a MOWER_CLOUD plus the head and arm it
+    // leaves behind
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let mut big = zombie(300.0, 2);
+    big.zombie_type = ZombieType::ZombieGargantuar;
+    big.helm_type = HelmType::HelmtypeTrafficCone;
+    let _ = board.zombies.alloc(big);
+    board.pending_particles.clear();
+
+    MowerBoard::mow_zombie_died(&mut board, 0, false);
+
+    let effects: Vec<ParticleEffect> = board.pending_particles.iter().map(|r| r.effect).collect();
+    assert!(
+        effects.contains(&ParticleEffect::ParticleMowerCloud),
+        "the mower cloud, got {effects:?}"
+    );
+    assert!(
+        effects.contains(&ParticleEffect::ParticleMoweredZombieHead),
+        "and the head it leaves, got {effects:?}"
+    );
+    assert!(
+        effects.contains(&ParticleEffect::ParticleMoweredZombieArm),
+        "and the arm, got {effects:?}"
+    );
+    assert!(
+        effects.contains(&ParticleEffect::ParticleZombieTrafficCone),
+        "and the cone, got {effects:?}"
+    );
+    // ref: 8598 -- the cloud sits 110 px in front of the zombie
+    let cloud = board
+        .pending_particles
+        .iter()
+        .find(|r| r.effect == ParticleEffect::ParticleMowerCloud)
+        .expect("the cloud is queued");
+    assert_eq!(cloud.x, 300.0 + 110.0);
+
+    // a plain zombie is mowed normally: no cloud
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let _ = board.zombies.alloc(zombie(300.0, 2));
+    board.pending_particles.clear();
+    MowerBoard::mow_zombie_died(&mut board, 0, false);
+    assert!(
+        !board
+            .pending_particles
+            .iter()
+            .any(|r| r.effect == ParticleEffect::ParticleMowerCloud),
+        "an ordinary zombie is flung, not puffed"
+    );
+}

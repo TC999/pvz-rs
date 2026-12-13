@@ -127,6 +127,13 @@ impl Board {
         let mut coin = Coin::default();
         coin.initialize(x as f32, y as f32, coin_type, motion);
         initialize_coin_motion(self, &mut coin);
+        // ref: CoinInitialize (Coin.cpp:402-405) -- `CoinGetsBouncyArrow` decides
+        // once, when the coin spawns
+        let lesson_first_coin =
+            <Board as crate::coin::CoinBoard>::is_first_coin_of_night_lesson(self);
+        if coin.coin_gets_bouncy_arrow(lesson_first_coin) {
+            coin.needs_bouncy_arrow = true;
+        }
         self.coins.alloc(coin).ok()
     }
 }

@@ -81,8 +81,21 @@ pub enum ZombieDamageEvent {
     /// pool / mowered flavour). Carries the phase the C++ branches on so the
     /// caller picks the right effect.
     DroppedHead(HeadDropKind),
+    /// ref: `DropArm` (Zombie.cpp:3821-3832) -- the arm came off; the mowered
+    /// phase uses its own sprite.
+    DroppedArm(MoweredFlavour),
+    /// ref: `DropFlag` (Zombie.cpp:3377-3383) -- the flag zombie's flag
+    DroppedFlag,
     /// boss threshold explosion // ref: BOSS_FLASH_HEALTH_FRACTION
     BossThresholdExplosion,
+}
+
+/// Whether the flavour is the ordinary death or the mower's.
+/// // ref: the `PHASE_ZOMBIE_MOWERED` branch in DropHead / DropArm
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoweredFlavour {
+    Ordinary,
+    Mowered,
 }
 
 /// Which head-particle the zombie's death turns into.
@@ -569,6 +582,16 @@ impl Zombie {
         {
             // ref: DropArm (3878-3902) -- mHasArm = false
             self.has_arm = false;
+            // ref: 3821-3832 -- the arm becomes a particle unless the zombie is
+            // in the pool or the damage is told not to leave a body
+            if !self.in_pool {
+                let flavour = if self.zombie_phase == ZombiePhase::PhaseZombieMowered {
+                    MoweredFlavour::Mowered
+                } else {
+                    MoweredFlavour::Ordinary
+                };
+                events.push(ZombieDamageEvent::DroppedArm(flavour));
+            }
         }
 
         // ref: UpdateDamageStates (3904-3930) -- a zombie that can lose body

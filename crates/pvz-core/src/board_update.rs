@@ -93,6 +93,90 @@ fn head_particle(kind: crate::zombie::HeadDropKind) -> crate::enums::ParticleEff
     }
 }
 
+/// Map the damage pipeline's drop events to particle requests.
+///
+/// // ref: the limb/armour drops (Zombie.cpp:3534-3581, 3821-3832, 7541-7595,
+/// 7666-7715) -- every part that comes off leaves a particle one render layer
+/// above the body. The C++ measures most of them from a reanimation track
+/// (`GetTrackPosition("anim_cone")`, `"Zombie_outerarm_lower"`, ...); the core
+/// has no reanimation, so the anchors are the body/head baseline the port
+/// already draws with: the head sits at `(pos_x + 11, pos_y + 21)`
+/// (Zombie.cpp:3537-3538) and the head-mounted armour a few pixels above it
+/// (7673-7674). The flag, the door, the newspaper and the ladder use their own
+/// offsets from the same C++ blocks.
+pub fn zombie_drop_particles(
+    zombie: &crate::zombie::Zombie,
+    events: &[crate::zombie::ZombieDamageEvent],
+) -> Vec<(crate::enums::ParticleEffect, f32, f32, i32)> {
+    use crate::enums::ParticleEffect as E;
+    use crate::zombie::ZombieDamageEvent as Ev;
+    let order = zombie.render_order + 1;
+    let head_x = zombie.pos_x + 11.0;
+    let head_y = zombie.pos_y + 21.0;
+    // ref: 7673-7674 -- the helmet anchors a little above the head
+    let helm_x = zombie.pos_x + 14.0;
+    let helm_y = zombie.pos_y + 18.0;
+    let mut out = Vec::new();
+    for event in events {
+        match event {
+            Ev::DroppedHead(kind) => out.push((head_particle(*kind), head_x, head_y, order)),
+            Ev::DroppedArm(flavour) => {
+                // ref: 3823-3827
+                let effect = match flavour {
+                    crate::zombie::MoweredFlavour::Mowered => E::ParticleMoweredZombieArm,
+                    crate::zombie::MoweredFlavour::Ordinary => E::ParticleZombieArm,
+                };
+                out.push((effect, head_x, head_y, order));
+            }
+            Ev::HelmDropped(helm) => {
+                let effect = match helm {
+                    crate::enums::HelmType::HelmtypeTrafficCone => {
+                        Some(E::ParticleZombieTrafficCone)
+                    }
+                    crate::enums::HelmType::HelmtypePail => Some(E::ParticleZombiePail),
+                    crate::enums::HelmType::HelmtypeFootball => Some(E::ParticleZombieHelmet),
+                    // ref: 7697-7702 -- the digger's hard hat carries the headlight
+                    crate::enums::HelmType::HelmtypeDigger => Some(E::ParticleZombieHeadlight),
+                    _ => None,
+                };
+                if let Some(effect) = effect {
+                    out.push((effect, helm_x, helm_y, order));
+                }
+            }
+            Ev::ShieldDropped(shield) => {
+                // ref: 7541-7595 -- the door and the newspaper use their own
+                // track, and the ladder sits low on the body
+                let anchor = match shield {
+                    crate::enums::ShieldType::ShieldtypeDoor
+                    | crate::enums::ShieldType::ShieldtypeNewspaper => Some((head_x, head_y)),
+                    crate::enums::ShieldType::ShieldtypeLadder => {
+                        Some((zombie.pos_x + 31.0, zombie.pos_y + 80.0))
+                    }
+                    _ => None,
+                };
+                let effect = match shield {
+                    crate::enums::ShieldType::ShieldtypeDoor => E::ParticleZombieDoor,
+                    crate::enums::ShieldType::ShieldtypeNewspaper => E::ParticleZombieNewspaper,
+                    crate::enums::ShieldType::ShieldtypeLadder => E::ParticleZombieLadder,
+                    _ => continue,
+                };
+                if let Some((x, y)) = anchor {
+                    out.push((effect, x, y, order));
+                }
+            }
+            // ref: 3377-3383 -- the flag rides the flag hand, up and forward
+            Ev::DroppedFlag => out.push((
+                E::ParticleZombieFlag,
+                zombie.pos_x + 6.0,
+                zombie.pos_y - 45.0,
+                order,
+            )),
+            Ev::ShieldHitSound | Ev::FlyerLanded | Ev::Died | Ev::BossThresholdExplosion => {}
+        }
+    }
+    out
+}
+
 impl Board {
     /// One logic tick of the whole board.
     ///
@@ -276,20 +360,14 @@ impl Board {
         if impact.flags.contains(DamageFlags::DamageFreeze) {
             zombie.chilled_counter = zombie.chilled_counter.max(1000);
         }
-        // ref: DropHead (Zombie.cpp:3534-3581) -- the lost head leaves a
-        // particle at the zombie's head, one render layer above the body
-        let head_drop = events.iter().find_map(|event| match event {
-            crate::zombie::ZombieDamageEvent::DroppedHead(kind) => Some(*kind),
-            _ => None,
-        });
-        let head_anchor = head_drop.map(|kind| {
-            let x = zombie.pos_x + 11.0;
-            let y = zombie.pos_y + 21.0;
-            (head_particle(kind), x, y, zombie.render_order + 1)
-        });
+        // ref: the limb/armour drops (Zombie.cpp:3534-3581, 3821-3832, 7541-7595,
+        // 7666-7715) -- every part that comes off leaves a particle one render
+        // layer above the body. The borrow of the zombie slot ends before the
+        // requests are queued.
+        let drops = zombie_drop_particles(zombie, &events);
         // keep the unused import honest
         let _ = DamageFlagsSet::default();
-        if let Some((effect, x, y, order)) = head_anchor {
+        for (effect, x, y, order) in drops {
             self.add_particle(effect, x, y, order);
         }
         if died {

@@ -431,6 +431,22 @@ impl CoinBoard for Board {
         let events = crate::level_end::fade_out_level(self, self.finished_adventure);
         self.pending_level_end_events.extend(events);
     }
+
+    fn add_particle(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    ) {
+        Board::add_particle(self, effect, x, y, render_order);
+    }
+
+    fn is_first_coin_of_night_lesson(&self) -> bool {
+        // ref: CoinGetsBouncyArrow (Coin.cpp:1486-1489) -- the first-time 1-5
+        // lesson's very first silver/gold coin
+        self.first_time_adventure && self.base.level == 11 && !self.base.dropped_first_coin
+    }
 }
 
 // =====================================================================
@@ -484,7 +500,7 @@ impl MowerBoard for Board {
     }
 
     fn mow_zombie_died(&mut self, zombie_index: usize, with_loot: bool) {
-        // ref: Zombie::MowDown (Zombie.cpp:8558-8645) -- the lawn mower's
+        // ref: Zombie::MowDown (Zombie.cpp:8547-8645) -- the lawn mower's
         // branch drops the loot after the mowered animation; the pool
         // cleaner's DieWithLoot (LawnMower.cpp:169) drops it at once.
         if with_loot {
@@ -492,6 +508,63 @@ impl MowerBoard for Board {
             if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
                 slot.dead = true;
             }
+            return;
+        }
+        let Some(snapshot) = self.zombies.get_at(zombie_index as u32).cloned() else {
+            return;
+        };
+        // ref: 8579-8610 -- the zombies the mower cannot fling are puffed away:
+        // a mower cloud plus their head, arm and armour
+        if mow_puffs(&snapshot) {
+            let order = snapshot.render_order;
+            self.add_particle(
+                crate::enums::ParticleEffect::ParticleMowerCloud,
+                snapshot.pos_x + 110.0,
+                snapshot.pos_y,
+                order + 1,
+            );
+            // ref: 8600-8606 -- only a non-pool row leaves its parts behind
+            if self.base.plant_row[snapshot.row.max(0) as usize]
+                != crate::enums::PlantRowType::PlantrowPool
+            {
+                let events = vec![
+                    crate::zombie::ZombieDamageEvent::DroppedHead(
+                        crate::zombie::HeadDropKind::Mowered,
+                    ),
+                    crate::zombie::ZombieDamageEvent::DroppedArm(
+                        crate::zombie::MoweredFlavour::Mowered,
+                    ),
+                ];
+                for (effect, x, y, render_order) in
+                    crate::board_update::zombie_drop_particles(&snapshot, &events)
+                {
+                    self.add_particle(effect, x, y, render_order);
+                }
+                if snapshot.helm_type != crate::enums::HelmType::HelmtypeNone {
+                    let events = vec![crate::zombie::ZombieDamageEvent::HelmDropped(
+                        snapshot.helm_type,
+                    )];
+                    for (effect, x, y, render_order) in
+                        crate::board_update::zombie_drop_particles(&snapshot, &events)
+                    {
+                        self.add_particle(effect, x, y, render_order);
+                    }
+                }
+                if snapshot.shield_type != crate::enums::ShieldType::ShieldtypeNone {
+                    let events = vec![crate::zombie::ZombieDamageEvent::ShieldDropped(
+                        snapshot.shield_type,
+                    )];
+                    for (effect, x, y, render_order) in
+                        crate::board_update::zombie_drop_particles(&snapshot, &events)
+                    {
+                        self.add_particle(effect, x, y, render_order);
+                    }
+                }
+            }
+            if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+                slot.dead = true;
+            }
+            Board::on_zombie_died(self, zombie_index);
             return;
         }
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
@@ -508,10 +581,36 @@ impl MowerBoard for Board {
     }
 }
 
+/// ref: `Zombie::MowDown`'s puff branch (Zombie.cpp:8579-8595) -- the zombies
+/// a mower cannot fling are puffed instead.
+fn mow_puffs(zombie: &crate::zombie::Zombie) -> bool {
+    use crate::enums::ZombiePhase as P;
+    use crate::enums::ZombieType as Z;
+    matches!(
+        zombie.zombie_phase,
+        P::PhaseZombieDying
+            | P::PhasePolevaulterInVault
+            | P::PhaseRisingFromGrave
+            | P::PhaseDancerRising
+            | P::PhaseSnorkelIntoPool
+            | P::PhaseZombieBurned
+    ) || matches!(
+        zombie.zombie_type,
+        Z::ZombieGargantuar
+            | Z::ZombieRedeyeGargantuar
+            | Z::ZombieBungee
+            | Z::ZombieDigger
+            | Z::ZombieImp
+            | Z::ZombieYeti
+            | Z::ZombieDolphinRider
+    ) || zombie.is_bobsled_team_with_sled()
+        || zombie.is_flying()
+        || zombie.in_pool
+}
+
 // =====================================================================
 // GridItemBoard
 // =====================================================================
-
 impl GridItemBoard for Board {
     fn plantern_near(&self, grid_x: i32, grid_y: i32) -> bool {
         // ref: UpdateScaryPot -- a plantern in the eight neighbouring squares
