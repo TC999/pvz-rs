@@ -519,6 +519,27 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
             }
         }
         "chooser" => open_chooser(session),
+        // the panel reached the way the game reaches it: the real cutscene is
+        // ticked until the chooser slides in, so the bank strip/positions are
+        // the ones the player sees
+        "chooser_real" => {
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.level = 12;
+            session.player = Some(player);
+            session.level = 12;
+            session.scene = Scene::Selector;
+            let mut events = Vec::new();
+            pvz_app::scene::route_starting_game(session, &mut events);
+            session.scene = Scene::LevelIntro;
+            let mut guard = 0;
+            while session.scene != Scene::SeedChoosing && guard < 8000 {
+                pvz_app::scene::tick(session, 1.0, &mut events);
+                guard += 1;
+            }
+            if let Some(chooser) = session.chooser.as_mut() {
+                chooser.mouse_visible = true;
+            }
+        }
         // the same panel after the player banked their seeds: the "Let's Rock"
         // plate is armed (white label) and the pointer hovers it (glow)
         "chooser_filled" => {
@@ -533,38 +554,20 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
         }
         // the Imitater packet button and its grid add-on (61-158)
         "chooser_imitater" => {
-            session.pre_new_game();
             // the profile that owns the Imitater (LawnApp::HasSeedType)
             let mut player = pvz_core::save::player::PlayerInfo::new();
             player.level = 12;
             player.purchases[pvz_core::enums::StoreItem::StoreItemPlantImitater as usize] = 1;
             session.player = Some(player);
-            if let Some(board) = session.board.as_mut() {
-                board.base.level = 12;
-            }
-            if let Some(cutscene) = session.cutscene.as_mut() {
-                cutscene.seed_choosing = true;
-                cutscene.preloaded = true;
-            }
-            session.scene = Scene::SeedChoosing;
-            session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+            open_chooser(session);
         }
         // the Imitater's "choose a seed to copy" box over the panel
         "imitater_dialog" => {
-            session.pre_new_game();
             let mut player = pvz_core::save::player::PlayerInfo::new();
             player.level = 12;
             player.purchases[pvz_core::enums::StoreItem::StoreItemPlantImitater as usize] = 1;
             session.player = Some(player);
-            if let Some(board) = session.board.as_mut() {
-                board.base.level = 12;
-            }
-            if let Some(cutscene) = session.cutscene.as_mut() {
-                cutscene.seed_choosing = true;
-                cutscene.preloaded = true;
-            }
-            session.scene = Scene::SeedChoosing;
-            session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+            open_chooser(session);
             // ref: SeedChooserScreen.cpp:1010-1020 -- the Imitater packet button
             // opens the box on the press
             let button = session
@@ -739,10 +742,12 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
 /// Level 12 so ChooseSeedsOnCurrentLevel is true (first-time adventure up to
 /// level 7 skips the chooser).
 fn open_chooser(session: &mut AppSession) {
+    // level 12 so ChooseSeedsOnCurrentLevel is true (first-time adventure up to
+    // level 7 skips the chooser). The level has to be set *before* the board is
+    // built: a level-1 board comes with the tutorial peashooter already in its
+    // bank, which a later patch left sitting in slot 0.
+    session.level = 12;
     session.pre_new_game();
-    if let Some(board) = session.board.as_mut() {
-        board.base.level = 12;
-    }
     if let Some(cutscene) = session.cutscene.as_mut() {
         cutscene.seed_choosing = true;
         cutscene.preloaded = true;
@@ -751,6 +756,14 @@ fn open_chooser(session: &mut AppSession) {
     session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
     if let Some(chooser) = session.chooser.as_mut() {
         chooser.mouse_visible = true;
+    }
+    // the bank has slid down to its resting slot by the time the chooser is
+    // up (CutScene.cpp:1180-1193); the snapshots skip the cutscene, so put it
+    // there by hand or the chooser's bank cards land at y = -87
+    if let Some(board) = session.board.as_mut() {
+        board.seed_bank.x = pvz_core::constants::SEED_BANK_OFFSET_X;
+        board.seed_bank.y = 0;
+        board.seed_bank.cut_scene_darken = 128;
     }
 }
 

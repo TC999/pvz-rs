@@ -1544,3 +1544,28 @@ fn a_held_plate_draws_its_pressed_frame() {
         rec.images
     );
 }
+
+#[test]
+fn no_phantom_cards_come_from_the_unused_seed_slots() {
+    // The slot array is sized NUM_SEED_TYPES (53) because four art-challenge
+    // seeds are valid SeedType values, but every C++ loop stops at
+    // NUM_SEEDS_IN_CHOOSER (49). Walking the extra four painted a card at
+    // (0, 0) for each of them.
+    let app = FakeApp::adventure(31).full();
+    let mut ctor_ctx = box_app(&app);
+    let chooser = SeedChooserScreen::new(&mut ctor_ctx);
+    let draws = chooser.collect_draws(&app);
+    assert!(
+        !draws.iter().any(|draw| matches!(
+            draw,
+            pvz_ui::seed_chooser::SeedDraw::Packet { x: 0, y: 0, .. }
+        )),
+        "no packet may sit at the origin"
+    );
+    for draw in &draws {
+        if let pvz_ui::seed_chooser::SeedDraw::Packet { seed_type, .. } = draw {
+            assert_ne!(*seed_type, SeedType::SeedNone, "a card needs a seed");
+            assert!(app.has_seed_type(*seed_type), "unowned card {seed_type:?}");
+        }
+    }
+}

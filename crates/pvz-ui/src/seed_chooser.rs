@@ -466,6 +466,19 @@ pub struct SeedChooserScreen {
 }
 
 impl SeedChooserScreen {
+    /// The slots the C++ loops actually walk. The array is sized
+    /// `NUM_SEED_TYPES` (53) because a few art-challenge seeds are valid
+    /// `SeedType` values, but every loop in SeedChooserScreen.cpp stops at
+    /// `NUM_SEEDS_IN_CHOOSER` (49); the four extra slots are never placed, so
+    /// walking them drew phantom cards at (0, 0).
+    fn chooser_seeds(&self) -> &[ChosenSeed] {
+        &self.chosen_seeds[..NUM_SEEDS_IN_CHOOSER as usize]
+    }
+
+    fn chooser_seeds_mut(&mut self) -> &mut [ChosenSeed] {
+        &mut self.chosen_seeds[..NUM_SEEDS_IN_CHOOSER as usize]
+    }
+
     /// ref: SeedChooserScreen::SeedChooserScreen (45-205)
     ///
     /// `survival_repick` mirrors mBoard->mCutScene->IsSurvivalRepick(): the
@@ -1266,7 +1279,8 @@ impl SeedChooserScreen {
         self.tool_tip.update();
 
         // ref: 523-540 -- advance the flying seeds along their curves
-        for cs in &mut self.chosen_seeds {
+        let age = self.seed_chooser_age;
+        for cs in self.chooser_seeds_mut() {
             if !ctx.has_seed_type(cs.seed_type) {
                 continue;
             }
@@ -1279,7 +1293,7 @@ impl SeedChooserScreen {
                 cs.x = animate_curve(
                     t0,
                     t1,
-                    self.seed_chooser_age,
+                    age,
                     sx,
                     ex,
                     pvz_core::enums::PvzpCurves::CurveEaseInOut,
@@ -1287,7 +1301,7 @@ impl SeedChooserScreen {
                 cs.y = animate_curve(
                     t0,
                     t1,
-                    self.seed_chooser_age,
+                    age,
                     sy,
                     ey,
                     pvz_core::enums::PvzpCurves::CurveEaseInOut,
@@ -1297,7 +1311,7 @@ impl SeedChooserScreen {
         // ref: 534-537 -- land after the integrator tick, seed types resolved
         // separately to appease the borrow checker (same order as the C++)
         let mut landed = Vec::new();
-        for cs in &self.chosen_seeds {
+        for cs in self.chooser_seeds() {
             if (cs.seed_state == ChosenSeedState::SeedFlyingToBank
                 || cs.seed_state == ChosenSeedState::SeedFlyingToChooser)
                 && ctx.has_seed_type(cs.seed_type)
@@ -1740,7 +1754,7 @@ impl SeedChooserScreen {
     /// changed the packet count, then re-derive the start button.
     pub fn update_after_purchase(&mut self, ctx: &mut dyn ChooserContext) {
         let layout: Vec<(SeedType, (i32, i32))> = self
-            .chosen_seeds
+            .chooser_seeds()
             .iter()
             .filter_map(|cs| match cs.seed_state {
                 ChosenSeedState::SeedInBank => {
@@ -1903,7 +1917,7 @@ impl SeedChooserScreen {
         }
 
         // ref: 387-408 -- visible packets (chooser, bank, grayed)
-        for cs in &self.chosen_seeds {
+        for cs in self.chooser_seeds() {
             let state = cs.seed_state;
             if !ctx.has_seed_type(cs.seed_type)
                 || state == ChosenSeedState::SeedFlyingToBank
@@ -1933,7 +1947,7 @@ impl SeedChooserScreen {
         }
 
         // ref: 411-419 -- the flying packets on top
-        for cs in &self.chosen_seeds {
+        for cs in self.chooser_seeds() {
             if ctx.has_seed_type(cs.seed_type)
                 && (cs.seed_state == ChosenSeedState::SeedFlyingToBank
                     || cs.seed_state == ChosenSeedState::SeedFlyingToChooser)

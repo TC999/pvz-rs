@@ -900,6 +900,9 @@ impl AppSession {
             .map(|p| p.purchases)
             .unwrap_or([0; pvz_core::save::player::PURCHASE_COUNT]);
         match seed {
+            // SEED_NONE(-1) is "no seed at all"; without this guard the
+            // `seed < seeds_available` fallback below called it owned
+            SeedType::SeedNone => false,
             SeedType::SeedGatlingpea => purchases[0] > 0,
             SeedType::SeedTwinsunflower => purchases[1] > 0,
             SeedType::SeedGloomshroom => purchases[2] > 0,
@@ -3876,8 +3879,16 @@ impl ChooserContext for AppSession {
         )
     }
 
+    /// ref: GetSeedPositionInBank (308-312) -- the chooser places its bank
+    /// cards with the *live* `mSeedBank->mX/mY`, so the strip's slide-in and
+    /// its 0 -> 10 slide right both move the cards with the plate. Reading the
+    /// rest position (10, 0) instead put every banked card 10 px right of its
+    /// slot, and a strip still sliding in had its cards fly in from nowhere.
     fn bank_origin(&self) -> (i32, i32) {
-        pvz_core::seed_bank::SeedBank::rest_position()
+        self.board
+            .as_ref()
+            .map(|board| (board.seed_bank.x, board.seed_bank.y))
+            .unwrap_or_else(pvz_core::seed_bank::SeedBank::rest_position)
     }
 
     fn screen_origin(&self) -> (i32, i32) {

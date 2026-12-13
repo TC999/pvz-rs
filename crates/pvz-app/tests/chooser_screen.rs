@@ -27,10 +27,10 @@ fn pak() -> Option<PathBuf> {
 /// The chooser held open with the cutscene parked past preload.
 /// // ref: CutScene.cpp:1142-1163 + LawnApp::ShowSeedChooser
 fn open_chooser(session: &mut AppSession) {
+    // level 12, set *before* the board is built: a level-1 board carries the
+    // tutorial peashooter in its bank already
+    session.level = 12;
     session.pre_new_game();
-    if let Some(board) = session.board.as_mut() {
-        board.base.level = 12;
-    }
     if let Some(cutscene) = session.cutscene.as_mut() {
         cutscene.seed_choosing = true;
         cutscene.preloaded = true;
@@ -39,19 +39,28 @@ fn open_chooser(session: &mut AppSession) {
     session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
     if let Some(chooser) = session.chooser.as_mut() {
         chooser.mouse_visible = true;
+    }
+    park_seed_bank(session);
+}
+
+/// Put the bank strip where the cutscene leaves it when the chooser opens.
+/// // ref: CutScene.cpp:1180-1193 -- it slides down to y = 0 and darkens to 128
+fn park_seed_bank(session: &mut AppSession) {
+    if let Some(board) = session.board.as_mut() {
+        board.seed_bank.x = pvz_core::constants::SEED_BANK_OFFSET_X;
+        board.seed_bank.y = 0;
+        board.seed_bank.cut_scene_darken = 128;
     }
 }
 
 /// The same panel, but for a profile that owns the Imitater.
 fn open_chooser_with_imitater(session: &mut AppSession) {
-    session.pre_new_game();
     let mut player = pvz_core::save::player::PlayerInfo::new();
     player.level = 12;
     player.purchases[pvz_core::enums::StoreItem::StoreItemPlantImitater as usize] = 1;
     session.player = Some(player);
-    if let Some(board) = session.board.as_mut() {
-        board.base.level = 12;
-    }
+    session.level = 12;
+    session.pre_new_game();
     if let Some(cutscene) = session.cutscene.as_mut() {
         cutscene.seed_choosing = true;
         cutscene.preloaded = true;
@@ -61,6 +70,7 @@ fn open_chooser_with_imitater(session: &mut AppSession) {
     if let Some(chooser) = session.chooser.as_mut() {
         chooser.mouse_visible = true;
     }
+    park_seed_bank(session);
 }
 
 fn drawn_ids(list: &pvz_render::RenderList) -> Vec<String> {
@@ -270,5 +280,47 @@ fn the_imitater_button_opens_the_box_and_a_card_fills_the_slot() {
         imitater.seed_state,
         ChosenSeedState::SeedPacketHidden,
         "the Imitater left its button"
+    );
+}
+
+/// The chooser is drawn *over* the level's seed bank strip, exactly like the
+/// board shows it during the level.
+/// // ref: Board::DrawUIBottom (7176-7182) -> SeedBank::Draw (929-993)
+#[test]
+fn the_chooser_sits_on_the_levels_seed_bank_strip() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+
+    // before the cutscene preloads the strip is hidden (931-934)
+    let mut session = AppSession::new(None, false, false);
+    session.pre_new_game();
+    session.scene = Scene::LevelIntro;
+    if let Some(cutscene) = session.cutscene.as_mut() {
+        cutscene.preloaded = false;
+    }
+    let list = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
+    assert!(
+        !drawn_ids(&list)
+            .iter()
+            .any(|id| id == pvz_ui::seed_bank_draw::IMAGE_SEEDBANK),
+        "the strip must stay off screen before the preload"
+    );
+
+    // with the chooser up the strip is under the panel, with one empty-bank
+    // silhouette per slot
+    open_chooser(&mut session);
+    let list = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::seed_bank_draw::IMAGE_SEEDBANK),
+        "the seed bank strip draws under the chooser (got {ids:?})"
+    );
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::seed_chooser_draw::IMAGE_SEEDPACKETSILHOUETTE),
+        "the empty bank slots keep their silhouettes"
     );
 }

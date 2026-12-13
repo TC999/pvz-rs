@@ -3860,6 +3860,19 @@ fn draw_seed_bank_ui(
     let Some(board) = session.board.as_ref() else {
         return;
     };
+    // ref: SeedBank::Draw (931-934) -- the strip is hidden only while the intro
+    // is still before its preload (CutScene.cpp:954-957: SCENE_LEVEL_INTRO &&
+    // !mPreloaded). It slides down from above at the preload, and it is part of
+    // the screen throughout the seed choosing.
+    let intro_before_preload = session.scene == Scene::LevelIntro
+        && session
+            .cutscene
+            .as_ref()
+            .map(|cutscene| cutscene.is_before_preloading())
+            .unwrap_or(false);
+    if intro_before_preload {
+        return;
+    }
     // ref: SeedPacket.cpp:583 -- the packet's cost label is drawn with
     // FONT_PICO129, while the bank's sun counter uses FONT_CONTINUUMBOLD14
     // (985). Decoding only the latter left every cost label and the sun total

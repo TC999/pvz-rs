@@ -42,11 +42,6 @@ pub fn draw_seed_bank(
     slot_machine: bool,
     conveyor: bool,
 ) {
-    // ref: 931-934 -- the bank stays hidden before the cutscene preloads
-    if darken_active && bank.cut_scene_darken >= 255 {
-        return;
-    }
-
     // ref: 942-958 -- three bank flavours
     if slot_machine {
         canvas.draw_image(IMAGE_SUNBANK, 0, 0);
@@ -67,6 +62,9 @@ pub fn draw_seed_bank(
         canvas.draw_image_rect(IMAGE_SEEDBANK, bank.width - 12, 0, src);
     }
 
+    // The C++ hides the whole strip only before the cutscene preloads
+    // (931-934); darken_active tints the *packets*, never the plate, so the
+    // strip stays on screen through the whole intro.
     // ref: 960-968 -- one packet per slot
     for packet in packets.iter().take(bank.num_packets as usize) {
         if packet.packet_type == SeedType::SeedNone {
@@ -203,11 +201,14 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_bank_draws_nothing() {
-        // ref: 931-934 -- before the cutscene preloads the bank stays empty
+    fn a_darkened_bank_still_paints_its_plate() {
+        // ref: 931-934 -- only `IsBeforePreloading` hides the strip; the cutscene
+        // darken tints the *packets*, never the plate. Hiding the whole bank on
+        // the darken kept the strip off screen for the entire intro and for the
+        // seed chooser, which sits over it.
         let mut rec = Recorder::default();
         draw_seed_bank(&mut rec, &bank_with(0), &[], 100, 0, true, false, false);
-        assert!(rec.images.is_empty());
-        assert!(rec.texts.is_empty());
+        assert!(rec.images.contains(&IMAGE_SEEDBANK.to_string()));
+        assert_eq!(rec.texts.len(), 1, "the sun counter still paints");
     }
 }
