@@ -3476,6 +3476,17 @@ impl AppSession {
         }
     }
 
+    /// A right click over the board.
+    /// // ref: Board::MouseDownWithPlant (3587-3592) + MouseDownWithTool
+    /// (3984-3988) -- the seed goes back to its packet, the tool leaves the
+    /// hand.
+    pub fn cancel_cursor(&mut self) -> pvz_core::gameplay::ClickOutcome {
+        let Some(board) = self.board.as_mut() else {
+            return pvz_core::gameplay::ClickOutcome::Nothing;
+        };
+        pvz_core::gameplay::cancel_cursor(board)
+    }
+
     /// Turn the tutorial writes into session state: the advice line, the
     /// flashing arrow and the cut-scene rewind.
     ///

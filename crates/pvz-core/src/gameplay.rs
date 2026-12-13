@@ -1518,6 +1518,82 @@ pub fn mouse_down_with_tool(
     )
 }
 
+// =====================================================================
+// The mouse pointer over the board (Board::UpdateCursor, Board.cpp:2902-3001)
+// =====================================================================
+
+/// The two pointer shapes the board itself asks for.
+///
+/// // ref: Board::UpdateCursor (2902-3001) -- the C++ also has a dragging and
+/// a hidden cursor, but those belong to beghouled and the whack-a-zombie
+/// hammer, neither of which the port runs yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorKind {
+    /// ref: CURSOR_POINTER -- the plain arrow
+    Arrow,
+    /// ref: CURSOR_HAND -- something under the pointer can be clicked
+    Hand,
+}
+
+/// ref: Board::UpdateCursor (2902-3001) -- what the pointer should look like.
+///
+/// `over_menu_button` is the board menu plate's `IsMouseOver` and `shovel` is
+/// the shovel plate's rect: both live in pvz-ui / the asset store, so the shell
+/// answers them and the rule stays here.
+pub fn cursor_kind(
+    board: &Board,
+    x: i32,
+    y: i32,
+    over_menu_button: bool,
+    shovel: Option<Rect>,
+) -> CursorKind {
+    // ref: 2930-2932 -- the menu plate and the shovel plate
+    let over_shovel = board.base.show_shovel
+        && shovel
+            .map(|rect| {
+                x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+            })
+            .unwrap_or(false);
+    if over_menu_button || over_shovel {
+        return CursorKind::Hand;
+    }
+    // ref: 2946 -- a coin under the pointer
+    if coin_at(board, x, y).is_some() {
+        return CursorKind::Hand;
+    }
+    // ref: 2951-2953 -- a *charged* packet is clickable, a recharging one is not
+    if let Some(index) = packet_at(board, x, y) {
+        if board.packet_can_pick_up(index) {
+            return CursorKind::Hand;
+        }
+    }
+    // ref: 2966-2975 -- a ready cob cannon is clickable; the port's plant
+    // states do not carry STATE_COBCANNON_READY yet, so no plant asks for the
+    // hand here
+    CursorKind::Arrow
+}
+
+/// ref: Board::MouseDownWithPlant (3587-3592) + MouseDownWithTool (3984-3988)
+/// -- a right click puts whatever the cursor holds back.
+///
+/// A seed returns to its packet still charged (`RefreshSeedPacketFromCursor`);
+/// a tool simply leaves the hand. Both play FOLEY_DROP.
+pub fn cancel_cursor(board: &mut Board) -> ClickOutcome {
+    let mut dropped = false;
+    if board.cursor_plant.is_some() {
+        board.refresh_seed_packet_from_cursor();
+        dropped = true;
+    }
+    if board.cursor_tool.is_some() {
+        board.cursor_tool = None;
+        dropped = true;
+    }
+    if !dropped {
+        return ClickOutcome::Nothing;
+    }
+    board.pending_sounds.push("FOLEY_DROP");
+    ClickOutcome::Dropped
+}
 /// ref: Board::MouseDown (4363-4460) -- a coin pick-up, a packet pick-up or a
 /// planting.
 pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {

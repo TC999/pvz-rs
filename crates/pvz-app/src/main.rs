@@ -309,6 +309,49 @@ impl App {
         }
     }
 
+    /// The pointer's shape over the board.
+    /// // ref: Board::UpdateCursor (Board.cpp:2902-3001) -- the hand over
+    /// anything clickable, the arrow everywhere else. The widget-manager side
+    /// of the rule (dialogs, the seed chooser) is handled by the scene arms
+    /// above, so this only runs for the two board scenes.
+    fn update_board_cursor(&mut self, mx: i32, my: i32) {
+        if !matches!(
+            self.scene.scene,
+            pvz_app::scene::Scene::Playing | pvz_app::scene::Scene::LevelIntro
+        ) {
+            return;
+        }
+        let main_menu = matches!(
+            self.scene.game_mode,
+            pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+                | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
+        );
+        let over_menu_button = self.scene.menu_button_visible
+            && !self.scene.menu_button_disabled
+            && pvz_ui::board_hud::menu_button_hit(mx, my, main_menu);
+        let shovel = self.scene.board.as_ref().map(|_| {
+            pvz_core::rect::Rect::new(
+                self.scene.shovel_button.x,
+                self.scene.shovel_button.y,
+                self.scene.shovel_button.width,
+                self.scene.shovel_button.height,
+            )
+        });
+        let Some(kind) =
+            self.scene.board.as_ref().map(|board| {
+                pvz_core::gameplay::cursor_kind(board, mx, my, over_menu_button, shovel)
+            })
+        else {
+            return;
+        };
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor(match kind {
+                pvz_core::gameplay::CursorKind::Hand => winit::window::CursorIcon::Pointer,
+                pvz_core::gameplay::CursorKind::Arrow => winit::window::CursorIcon::Default,
+            });
+        }
+    }
+
     /// Keep the session's shovel-plate rect in step with the loaded art.
     /// // ref: Board::GetShovelButtonRect (Board.cpp:1278-1286)
     ///
@@ -1979,6 +2022,22 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            // ref: Board::MouseDownWithPlant (3587-3592) -- the right button
+            // puts whatever the cursor holds back (a seed returns to its
+            // packet still charged, a tool leaves the hand)
+            WindowEvent::MouseInput {
+                button: winit::event::MouseButton::Right,
+                state: winit::event::ElementState::Pressed,
+                ..
+            } => {
+                if matches!(
+                    self.scene.scene,
+                    pvz_app::scene::Scene::Playing | pvz_app::scene::Scene::LevelIntro
+                ) {
+                    let outcome = self.scene.cancel_cursor();
+                    tracing::debug!(?outcome, "right click");
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 // ref: `AchievementsWidget::MouseWheel` (213-220) -- the wheel
                 // re-arms the scroll and picks its direction; every other
@@ -2034,6 +2093,10 @@ impl ApplicationHandler for App {
                 // screen's buttons hit-test against the live pointer
                 self.scene.pointer = self.canvas_mouse();
                 self.overlay_hover();
+                // ref: Board::UpdateCursor (Board.cpp:2902-3001) -- the board
+                // swaps in the hand over anything clickable
+                let (mx, my) = self.canvas_mouse();
+                self.update_board_cursor(mx, my);
             }
             WindowEvent::MouseInput {
                 button: winit::event::MouseButton::Left,

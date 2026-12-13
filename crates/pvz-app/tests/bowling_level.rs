@@ -747,3 +747,40 @@ fn the_carried_seed_ghosts_onto_the_square() {
         "a translucent peashooter sits on column {col}, got {boxes:?}"
     );
 }
+/// The right button puts the tool back through the session, not just the core.
+/// // ref: Board::MouseDownWithTool (3984-3988)
+#[test]
+fn a_right_click_returns_the_shovel() {
+    let mut session = AppSession::new(None, false, false);
+    session.level = 6;
+    let mut events = Vec::new();
+    apply_exit(&mut session, SceneExit::TitleDone, &mut events);
+    assert!(selector_adventure_clicked(&mut session, &mut events));
+    apply_exit(&mut session, SceneExit::AdventureSelected, &mut events);
+    session.start_playing();
+
+    let shovel = ShovelButtonRect {
+        x: 456,
+        y: 0,
+        width: 70,
+        height: 72,
+    };
+    session.shovel_button = shovel;
+    assert_eq!(
+        session.board_click(shovel.x + shovel.width / 2, shovel.y + shovel.height / 2),
+        pvz_core::gameplay::ClickOutcome::PickedUpTool
+    );
+    assert!(session.board.as_ref().unwrap().cursor_tool.is_some());
+
+    assert_eq!(
+        session.cancel_cursor(),
+        pvz_core::gameplay::ClickOutcome::Dropped
+    );
+    assert_eq!(session.board.as_ref().unwrap().cursor_tool, None);
+    assert!(session
+        .board
+        .as_ref()
+        .unwrap()
+        .pending_sounds
+        .contains(&"FOLEY_DROP"));
+}

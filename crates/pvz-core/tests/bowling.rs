@@ -593,3 +593,94 @@ fn the_lawn_stays_put_for_everything_but_the_nuts() {
     };
     assert_eq!(before, after, "a peashooter does not roll");
 }
+// =====================================================================
+// The board pointer and the right click (Board.cpp:2902-3001, 3587-3592)
+// =====================================================================
+
+#[test]
+fn the_pointer_is_a_hand_over_anything_clickable() {
+    // ref: Board::UpdateCursor (2930-2953) -- the menu plate, the shovel
+    // plate, a coin and a charged packet all ask for CURSOR_HAND
+    let mut board = bowling_board();
+    board.base.show_shovel = true;
+    let shovel = pvz_core::rect::Rect::new(609, 0, 70, 72);
+    // empty lawn
+    assert_eq!(
+        pvz_core::gameplay::cursor_kind(&board, 400, 400, false, Some(shovel)),
+        pvz_core::gameplay::CursorKind::Arrow
+    );
+    // over the shovel plate
+    assert_eq!(
+        pvz_core::gameplay::cursor_kind(&board, 640, 30, false, Some(shovel)),
+        pvz_core::gameplay::CursorKind::Hand
+    );
+    // over the menu plate
+    assert_eq!(
+        pvz_core::gameplay::cursor_kind(&board, 400, 400, true, Some(shovel)),
+        pvz_core::gameplay::CursorKind::Hand
+    );
+    // a charged packet in the bank
+    board.seed_bank.update_width(1);
+    board
+        .seed_bank
+        .add_seed(&mut board.seed_packets, SeedType::SeedWallnut, true);
+    board.seed_packets[0].x = 91;
+    board.seed_packets[0].y = 8;
+    assert_eq!(
+        pvz_core::gameplay::cursor_kind(&board, 100, 20, false, Some(shovel)),
+        pvz_core::gameplay::CursorKind::Hand
+    );
+    // the same packet while it recharges is not a target
+    board.seed_packets[0].active = false;
+    assert_eq!(
+        pvz_core::gameplay::cursor_kind(&board, 100, 20, false, Some(shovel)),
+        pvz_core::gameplay::CursorKind::Arrow
+    );
+}
+
+#[test]
+fn a_right_click_puts_the_seed_back_in_its_packet() {
+    // ref: Board::MouseDownWithPlant (3587-3592) -- RefreshSeedPacketFromCursor
+    // + FOLEY_DROP
+    let mut board = bowling_board();
+    board
+        .seed_bank
+        .add_seed(&mut board.seed_packets, SeedType::SeedWallnut, true);
+    board.cursor_plant = Some(pvz_core::board::CursorPlant {
+        seed_type: SeedType::SeedWallnut,
+        imitater_type: SeedType::SeedNone,
+        seed_bank_index: 0,
+    });
+    board.seed_packets[0].active = false;
+
+    let outcome = pvz_core::gameplay::cancel_cursor(&mut board);
+
+    assert_eq!(outcome, ClickOutcome::Dropped);
+    assert_eq!(board.cursor_plant, None);
+    assert!(
+        board.seed_packets[0].active,
+        "the packet is clickable again"
+    );
+    assert!(board.pending_sounds.contains(&"FOLEY_DROP"));
+}
+
+#[test]
+fn a_right_click_drops_the_shovel_too() {
+    // ref: Board::MouseDownWithTool (3984-3988) -- ClearCursor + FOLEY_DROP
+    let mut board = bowling_board();
+    board.cursor_tool = Some(pvz_core::board::CursorTool::Shovel);
+    let outcome = pvz_core::gameplay::cancel_cursor(&mut board);
+    assert_eq!(outcome, ClickOutcome::Dropped);
+    assert_eq!(board.cursor_tool, None);
+    assert!(board.pending_sounds.contains(&"FOLEY_DROP"));
+}
+
+#[test]
+fn a_right_click_with_an_empty_cursor_does_nothing() {
+    let mut board = bowling_board();
+    assert_eq!(
+        pvz_core::gameplay::cancel_cursor(&mut board),
+        ClickOutcome::Nothing
+    );
+    assert!(board.pending_sounds.is_empty());
+}
