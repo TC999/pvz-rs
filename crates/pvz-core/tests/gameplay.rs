@@ -1069,8 +1069,11 @@ fn a_snow_pea_puffs_at_its_muzzle_on_every_shot() {
     let index = board.plants.alloc(pea).unwrap().index() as usize;
     board.base.main_counter = 0;
     board.pending_particles.clear();
-    let zombie =
+    let mut zombie =
         pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 0, 0, false);
+    // a fresh zombie spawns off-board (mX ~780, body at +36 = 816 > 800) and
+    // EffectedByDamage rejects it (Zombie.cpp:8151), so walk it in
+    zombie.pos_x = 700.0;
     let _ = board.zombies.alloc(zombie);
 
     // drive the plant until it fires
@@ -1157,7 +1160,9 @@ fn a_planted_potato_mine_arms_and_kills_the_zombie_on_it() {
     // a zombie walking onto the armed mine is caught by its blast
     let mut zombie =
         pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, row, 0, false);
-    zombie.pos_x = mine_x as f32 + 30.0;
+    // the mine's 55-px attack rect reaches a body rect 36 px right of pos, so
+    // the zombie has to be within ~19 px of the mine to be caught
+    zombie.pos_x = mine_x as f32 + 10.0;
     let zombie_index = board.zombies.alloc(zombie).expect("it is added").index() as usize;
     board.base.plants_eaten = 0;
     board.update(true);

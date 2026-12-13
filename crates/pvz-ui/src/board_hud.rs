@@ -146,16 +146,49 @@ pub const FLAGMETER_CEL_SIZE: (i32, i32) = (158, 27);
 pub const PROGRESS_METER_STRIP_WIDTH: i32 = 143;
 /// ref: 6602 -- the zombie head walks this far left over a full meter
 pub const PROGRESS_METER_HEAD_TRAVEL: i32 = 135;
+/// ref: 6581-6585 -- a raised flag climbs 14 px out of the trough
+pub const PROGRESS_METER_FLAG_RAISE: i32 = 14;
+
+/// The board state `Board::DrawProgressMeter` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgressMeterView {
+    /// ref: mApp->mGameMode -- picks the mode score text (6543-6569)
+    pub game_mode: GameMode,
+    /// ref: mProgressMeterWidth -- the filled length, 0..=PROGRESS_METER_COUNTER
+    pub width: i32,
+    /// ref: mChallenge->mChallengeScore
+    pub challenge_score: i32,
+    /// ref: mSunMoney
+    pub sun_money: i32,
+    /// ref: mNumWaves
+    pub num_waves: i32,
+    /// ref: mCurrentWave
+    pub current_wave: i32,
+    /// ref: mFlagRaiseCounter -- counts down from 100 as a flag rises
+    pub flag_raise_counter: i32,
+    /// ref: GetNumWavesPerFlag()
+    pub waves_per_flag: i32,
+    /// ref: ProgressMeterHasFlags() -- pvz_core::gameplay
+    pub has_flags: bool,
+}
 
 /// Draw the progress meter. // ref: DrawProgressMeter (6527-6604)
-pub fn draw_progress_meter(canvas: &mut dyn Canvas, progress: i32) {
+///
+/// `translate` is the C++'s `PvzpStringTranslate`: the mode score strings
+/// carry `[MATCHES]` / `[SQUIRRELS]` / `[SUN]` / `[BRAINS]` markers, and the
+/// caller owns the string table.
+pub fn draw_progress_meter(
+    canvas: &mut dyn Canvas,
+    meter: &ProgressMeterView,
+    translate: &dyn Fn(&str) -> String,
+) {
     // ref: 6532 -- the empty trough cel at (600, 575)
     canvas.draw_image_cel(IMAGE_FLAGMETER, 600, 575, 0);
     let (cel_width, cel_height) = canvas
         .image_cel_size(IMAGE_FLAGMETER)
         .unwrap_or(FLAGMETER_CEL_SIZE);
     // ref: 6535 -- the fill curve across the 0..PROGRESS_METER_COUNTER range
-    let clip_width = progress_meter_strip_width(progress);
+    let clip_width = progress_meter_strip_width(meter.width);
     if clip_width > 0 {
         // ref: 6536-6538 -- the filled part is the strip cel's right-hand
         // end: the destination walks left as the meter fills (`aCelWidth -
@@ -173,46 +206,117 @@ pub fn draw_progress_meter(canvas: &mut dyn Canvas, progress: i32) {
             ),
         );
     }
+    // ref: 6543-6591 -- the mode score, or the flags at each flag wave
+    if let Some(text) = progress_meter_mode_text(meter, translate) {
+        // ref: 6541/6543-6569 -- centred on the trough at y 589
+        let centre_x = cel_width / 2 + 600;
+        canvas.set_font(Some(FONT_DWARVENTODCRAFT12));
+        let text_width = canvas.text_width(&text);
+        canvas.draw_text(&text, centre_x - text_width / 2, 589, METER_COLOR);
+        canvas.set_font(None);
+    } else if meter.has_flags {
+        draw_progress_meter_flags(canvas, meter, cel_width);
+    }
     // ref: 6593 -- the label plaque sits on the trough, in every mode
     canvas.draw_image(IMAGE_FLAGMETERLEVELPROGRESS, 638, 589);
     // ref: 6602-6603 -- the zombie head marks the wave front: it starts at
-    // the trough's right end and walks 135 px left as the meter fills. (The
-    // C++ skips it in the beghouled / zombiquarium / squirrel / slot /
-    // izombie / boss modes, 6594-6601; those modes draw their score into
-    // the meter instead and their HUD batches own that gate here.)
-    let head_x = cel_width - progress_meter_head_offset(progress) + 580;
+    // the trough's right end and walks 135 px left as the meter fills
+    let head_x = cel_width - progress_meter_head_offset(meter.width) + 580;
     canvas.draw_image_cel(IMAGE_FLAGMETERPARTS, head_x, 572, 0);
 }
 
-/// ref: 6535 `PvzpAnimateCurve(0, PROGRESS_METER_COUNTER, width, 0, 143,
-/// CURVE_LINEAR)`, which rounds (`FloatRoundToInt`, PvzpCommon.cpp:178): a
-/// half-full meter is 72 px, not the 71 a truncating division gives.
+/// ref: 6570-6591 -- one pole and one flag per flag wave; a flag that has
+/// been passed stays up, the current one rises over `flag_raise_counter`.
+fn draw_progress_meter_flags(canvas: &mut dyn Canvas, meter: &ProgressMeterView, cel_width: i32) {
+    let per_flag = meter.waves_per_flag.max(1);
+    let num_flag_waves = meter.num_waves / per_flag;
+    let flags_pos_end = 590 + cel_width;
+    for flag_wave in 1..=num_flag_waves {
+        let total_waves_at_flag = flag_wave * per_flag;
+        // ref: 6577-6586 -- the passed flags are up, the current one climbs
+        let height = if total_waves_at_flag < meter.current_wave {
+            PROGRESS_METER_FLAG_RAISE
+        } else if total_waves_at_flag == meter.current_wave {
+            meter_curve(
+                100,
+                0,
+                meter.flag_raise_counter,
+                0,
+                PROGRESS_METER_FLAG_RAISE,
+            )
+        } else {
+            0
+        };
+        // ref: 6587 -- flags bunch up towards the left as the waves advance
+        let x = meter_curve(0, meter.num_waves, total_waves_at_flag, flags_pos_end, 606);
+        // ref: 6588-6589 -- cel 1 is the pole, cel 2 the flag
+        canvas.draw_image_cel(IMAGE_FLAGMETERPARTS, x, 571, 1);
+        canvas.draw_image_cel(IMAGE_FLAGMETERPARTS, x, 572 - height, 2);
+    }
+}
+
+/// ref: 6543-6569 -- the score line the challenge modes write into the meter.
+fn progress_meter_mode_text(
+    meter: &ProgressMeterView,
+    translate: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    use GameMode::*;
+    let (score, total, label) = match meter.game_mode {
+        GamemodeChallengeBeghouled | GamemodeChallengeBeghouledTwist => {
+            (meter.challenge_score, 75, "[MATCHES]")
+        }
+        GamemodeChallengeSquirrel => (meter.challenge_score, 7, "[SQUIRRELS]"),
+        GamemodeChallengeSlotMachine => (meter.sun_money.clamp(0, 2000), 2000, "[SUN]"),
+        GamemodeChallengeZombiquarium => (meter.sun_money.clamp(0, 1000), 1000, "[SUN]"),
+        mode if is_izombie_mode(mode) => (meter.challenge_score, 5, "[BRAINS]"),
+        _ => return None,
+    };
+    Some(format!("{score}/{total} {}", translate(label)))
+}
+
+/// ref: LawnApp::IsIZombieLevel -- the five I, Zombie puzzle modes.
+fn is_izombie_mode(mode: GameMode) -> bool {
+    (GameMode::GamemodePuzzleIZombie1 as i32..=GameMode::GamemodePuzzleIZombieEndless as i32)
+        .contains(&(mode as i32))
+}
+
+/// ref: `PvzpAnimateCurve` + `FloatRoundToInt` (PvzpCommon.cpp:178 / 376-379)
+/// -- the meter's curves round, so a half-full strip is 72 px, not 71.
+fn meter_curve(time_start: i32, time_end: i32, age: i32, from: i32, to: i32) -> i32 {
+    pvz_core::curve::animate_curve_f32(
+        time_start,
+        time_end,
+        age,
+        from as f32,
+        to as f32,
+        pvz_core::enums::PvzpCurves::CurveLinear,
+    )
+    .round() as i32
+}
+
+/// ref: 6535 -- the fill width across the 0..PROGRESS_METER_COUNTER range.
 fn progress_meter_strip_width(progress: i32) -> i32 {
     let age = progress.clamp(0, PROGRESS_METER_COUNTER);
-    let width = pvz_core::curve::animate_curve_f32(
+    meter_curve(
         0,
         PROGRESS_METER_COUNTER,
         age,
-        0.0,
-        PROGRESS_METER_STRIP_WIDTH as f32,
-        pvz_core::enums::PvzpCurves::CurveLinear,
-    );
-    width.round() as i32
+        0,
+        PROGRESS_METER_STRIP_WIDTH,
+    )
 }
 
 /// ref: 6602 `PvzpAnimateCurve(0, 150, mProgressMeterWidth, 0, 135,
 /// CURVE_LINEAR)` -- how far the head has walked from the right end.
 fn progress_meter_head_offset(progress: i32) -> i32 {
     let age = progress.clamp(0, PROGRESS_METER_COUNTER);
-    let offset = pvz_core::curve::animate_curve_f32(
+    meter_curve(
         0,
         PROGRESS_METER_COUNTER,
         age,
-        0.0,
-        PROGRESS_METER_HEAD_TRAVEL as f32,
-        pvz_core::enums::PvzpCurves::CurveLinear,
-    );
-    offset.round() as i32
+        0,
+        PROGRESS_METER_HEAD_TRAVEL,
+    )
 }
 
 /// ref: IMAGE_SHOVELBANK (Board.cpp:6862) -- the stone plate the shovel sits in
@@ -281,6 +385,7 @@ mod tests {
     struct Recorder {
         pub images: Vec<(String, i32, i32)>,
         pub rects: Vec<(String, i32, i32, pvz_core::rect::Rect)>,
+        pub cels: Vec<(String, i32, i32, i32)>,
         pub texts: Vec<(String, i32, i32)>,
     }
 
@@ -301,8 +406,8 @@ mod tests {
         fn image_cel_size(&self, img: &str) -> Option<(i32, i32)> {
             (img == IMAGE_FLAGMETER).then_some(FLAGMETER_CEL_SIZE)
         }
-        fn draw_image_cel(&mut self, img: &str, x: i32, y: i32, _c: i32) {
-            self.images.push((img.to_string(), x, y));
+        fn draw_image_cel(&mut self, img: &str, x: i32, y: i32, cel: i32) {
+            self.cels.push((img.to_string(), x, y, cel));
         }
         fn set_font(&mut self, _f: Option<&str>) {}
     }
@@ -328,14 +433,34 @@ mod tests {
         assert_eq!(stage_string(45), "5-5");
     }
 
+    /// The default adventure meter: no flags, no score line.
+    fn adventure_meter(width: i32) -> ProgressMeterView {
+        ProgressMeterView {
+            game_mode: GameMode::GamemodeAdventure,
+            width,
+            challenge_score: 0,
+            sun_money: 0,
+            num_waves: 20,
+            current_wave: 8,
+            flag_raise_counter: 0,
+            waves_per_flag: 10,
+            has_flags: false,
+        }
+    }
+
+    fn draw_meter(rec: &mut Recorder, meter: &ProgressMeterView) {
+        let translate = |key: &str| key.to_string();
+        draw_progress_meter(rec, meter, &translate);
+    }
+
     #[test]
     fn the_meter_draws_the_trough_and_the_fill_strip_in_place() {
         let mut rec = Recorder::default();
-        draw_progress_meter(&mut rec, PROGRESS_METER_COUNTER);
+        draw_meter(&mut rec, &adventure_meter(PROGRESS_METER_COUNTER));
         // ref: 6532 -- the trough cel at (600, 575)
         assert!(rec
-            .images
-            .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
+            .cels
+            .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575, 0)));
         let (_, dst_x, dst_y, src) = rec
             .rects
             .iter()
@@ -353,7 +478,7 @@ mod tests {
         // level: it hangs on the trough's right end and grows leftward.
         for progress in [1, 37, 75, 149, PROGRESS_METER_COUNTER] {
             let mut rec = Recorder::default();
-            draw_progress_meter(&mut rec, progress);
+            draw_meter(&mut rec, &adventure_meter(progress));
             let (_, dst_x, _, src) = rec
                 .rects
                 .iter()
@@ -369,12 +494,12 @@ mod tests {
             .contains(&(IMAGE_FLAGMETERLEVELPROGRESS.to_string(), 638, 589)));
         // ref: 6602 -- a full meter puts the head at 158 - 135 + 580 = 603
         assert!(rec
-            .images
-            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 603, 572)));
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 603, 572, 0)));
 
         // a half-full meter is 72 px: the curve rounds, per FloatRoundToInt
         let mut half = Recorder::default();
-        draw_progress_meter(&mut half, PROGRESS_METER_COUNTER / 2);
+        draw_meter(&mut half, &adventure_meter(PROGRESS_METER_COUNTER / 2));
         let (_, _, _, src) = half
             .rects
             .iter()
@@ -383,29 +508,129 @@ mod tests {
         assert_eq!(src.width, 72, "half of 143 rounds up, per FloatRoundToInt");
         // ref: 6602 -- the head has walked 68 px of its 135 at the half way
         assert!(half
-            .images
-            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 670, 572)));
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 670, 572, 0)));
 
         // ref: 6498-6499 -- before the first wave the width is 0: no strip
         // (the trough and the plaque are still drawn, 6532 / 6593)
         let mut empty = Recorder::default();
-        draw_progress_meter(&mut empty, 0);
+        draw_meter(&mut empty, &adventure_meter(0));
         assert!(
             !empty.rects.iter().any(|(img, ..)| img == IMAGE_FLAGMETER),
             "no strip before the first wave"
         );
         assert!(empty
-            .images
-            .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
+            .cels
+            .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575, 0)));
         assert!(empty
             .images
             .contains(&(IMAGE_FLAGMETERLEVELPROGRESS.to_string(), 638, 589)));
         // the head still waits at the trough's right end (6602)
         assert!(empty
-            .images
-            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 738, 572)));
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 738, 572, 0)));
     }
 
+    #[test]
+    fn the_flags_rise_and_slide_left_as_the_waves_advance() {
+        // ref: 6570-6591 -- one pole+flag per flag wave, from x = 748 down
+        // to 606; a passed flag stays 14 px up, the current one climbs.
+        let mut passed = Recorder::default();
+        let meter = ProgressMeterView {
+            has_flags: true,
+            current_wave: 10,
+            ..adventure_meter(PROGRESS_METER_COUNTER)
+        };
+        draw_meter(&mut passed, &meter);
+        // flag wave 1 (waves 10): x = 748 + 10/20 * (606 - 748) = 677
+        assert!(passed
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 677, 571, 1)));
+        // ... and its flag is fully raised (height 14, counter 0)
+        assert!(passed
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 677, 558, 2)));
+        // flag wave 2 (waves 20) is still ahead: pole at the left end, flag down
+        assert!(passed
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 606, 571, 1)));
+        assert!(passed
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 606, 572, 2)));
+
+        // mid-raise: flag_raise_counter 50 is half of the 14 px climb
+        let mut rising = Recorder::default();
+        let meter = ProgressMeterView {
+            has_flags: true,
+            current_wave: 10,
+            flag_raise_counter: 50,
+            ..adventure_meter(PROGRESS_METER_COUNTER)
+        };
+        draw_meter(&mut rising, &meter);
+        assert!(rising
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 677, 565, 2)));
+
+        // an earlier wave leaves every flag down
+        let mut early = Recorder::default();
+        let meter = ProgressMeterView {
+            has_flags: true,
+            current_wave: 5,
+            ..adventure_meter(PROGRESS_METER_COUNTER)
+        };
+        draw_meter(&mut early, &meter);
+        assert!(early
+            .cels
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 677, 572, 2)));
+        assert!(!early
+            .cels
+            .iter()
+            .any(|(_, _, y, cel)| *cel == 2 && *y < 572));
+    }
+
+    #[test]
+    fn the_challenge_modes_write_their_score_into_the_meter() {
+        // ref: 6543-6569 -- Beghouled counts matches out of 75, the squirrel
+        // level out of 7, I, Zombie eats 5 brains; the text is centred on the
+        // trough at y 589.
+        let mut rec = Recorder::default();
+        let meter = ProgressMeterView {
+            game_mode: GameMode::GamemodeChallengeBeghouled,
+            challenge_score: 3,
+            ..adventure_meter(PROGRESS_METER_COUNTER)
+        };
+        draw_meter(&mut rec, &meter);
+        let (text, x, y) = rec
+            .texts
+            .iter()
+            .find(|(t, ..)| t.contains("[MATCHES]"))
+            .expect("the score line draws");
+        assert_eq!(text, "3/75 [MATCHES]");
+        assert_eq!(*y, 589);
+        // the recorder's glyphs are 6 px, centred on the trough (x = 679)
+        assert_eq!(*x, 679 - text.chars().count() as i32 * 6 / 2);
+        // the score line replaces the flags (the C++ else-if chain)
+        assert!(!rec.cels.iter().any(|(_, _, _, cel)| *cel == 1));
+
+        let mut zombie = Recorder::default();
+        let meter = ProgressMeterView {
+            game_mode: GameMode::GamemodePuzzleIZombie3,
+            challenge_score: 2,
+            ..adventure_meter(PROGRESS_METER_COUNTER)
+        };
+        draw_meter(&mut zombie, &meter);
+        assert!(zombie.texts.iter().any(|(t, ..)| t == "2/5 [BRAINS]"));
+
+        // the slot machine clamps its sun reading to 0..=2000
+        let mut slot = Recorder::default();
+        let meter = ProgressMeterView {
+            game_mode: GameMode::GamemodeChallengeSlotMachine,
+            sun_money: 2500,
+            ..adventure_meter(PROGRESS_METER_COUNTER)
+        };
+        draw_meter(&mut slot, &meter);
+        assert!(slot.texts.iter().any(|(t, ..)| t == "2000/2000 [SUN]"));
+    }
     #[test]
     fn the_level_label_right_aligns_at_the_meter_position() {
         let mut rec = Recorder::default();

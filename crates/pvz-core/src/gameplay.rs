@@ -1813,20 +1813,6 @@ fn replace_plant_for(board: &mut Board, grid_x: i32, grid_y: i32, seed_type: See
 // =====================================================================
 
 impl Zombie {
-    /// ref: GetZombieRect (8298-8316) -- the body rect in board space.
-    pub fn body_rect(&self) -> Rect {
-        let mut rect = self.zombie_rect;
-        if self.is_walking_backwards() {
-            rect.x = self.width - rect.x - rect.width;
-        }
-        Rect::new(
-            self.pos_x as i32 + rect.x,
-            self.pos_y as i32 + rect.y,
-            rect.width,
-            rect.height,
-        )
-    }
-
     /// ref: GetZombieAttackRect (8318-8340) -- the bite rect in board space.
     pub fn bite_rect(&self) -> Rect {
         let mut rect = if matches!(
@@ -2104,15 +2090,26 @@ pub fn update_progress_meter(board: &mut Board) {
     }
 }
 
-/// ref: Board::ProgressMeterHasFlags (Board.cpp)
-fn progress_meter_has_flags(board: &Board) -> bool {
-    if board.is_whack_a_zombie_level() || board.is_wallnut_bowling_level() {
+/// ref: Board::ProgressMeterHasFlags (Board.cpp:6510-6525) -- whether the
+/// meter draws a flag at each flag wave. The level-1 tutorial lawn has none,
+/// and neither do the modes that put their own score text on the meter
+/// (beghouled, slot machine, squirrel, izombie, the final boss).
+///
+/// The HUD reads the same answer (`pvz_ui::board_hud`), so it stays public.
+pub fn progress_meter_has_flags(board: &Board) -> bool {
+    // ref: 6512-6513 -- the first lawn has no flags to raise
+    if board.first_time_adventure && board.base.level == 1 {
         return false;
     }
-    if board.game_mode == GameMode::GamemodeChallengeLastStand
+    if board.is_whack_a_zombie_level()
+        || board.is_final_boss_level()
+        || matches!(
+            board.game_mode,
+            GameMode::GamemodeChallengeBeghouled | GameMode::GamemodeChallengeBeghouledTwist
+        )
+        || board.is_slot_machine_level()
         || board.is_squirrel_level()
         || board.is_izombie_level()
-        || board.is_scary_potter_level()
     {
         return false;
     }

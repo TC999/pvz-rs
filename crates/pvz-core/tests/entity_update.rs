@@ -415,8 +415,9 @@ fn a_chomper_swallows_a_zombie_in_its_jaws() {
     let mut chomper = pvz_core::plant::Plant::new(SeedType::SeedChomper, 0, 0, 100, 80);
     chomper.state = PlantState::Ready;
     let _ = board.plants.alloc(chomper);
-    // the jaw rect is (100 + 80, 80, 40, 80), so a zombie at 190 is in reach
-    let _ = board.zombies.alloc(zombie(190.0, 0));
+    // the jaw rect is (100 + 80, 80, 40, 80), and the reach test runs against
+    // the zombie's body rect (pos + 36, 42 wide), so 150 is in reach
+    let _ = board.zombies.alloc(zombie(150.0, 0));
 
     // still chewing air: the bite resolves 70 ticks after the target appears
     for _ in 0..60 {

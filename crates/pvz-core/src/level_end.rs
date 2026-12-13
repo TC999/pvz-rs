@@ -211,7 +211,7 @@ pub fn try_spawn_level_award(
     board.base.level_award_spawned = true;
 
     // ref: 7171-7173 -- the award lands on the zombie's centre
-    let rect = zombie.body_rect();
+    let rect = zombie.rect();
     let center_x = rect.x + rect.width / 2;
     let center_y = rect.y + rect.height / 2;
 
@@ -345,7 +345,7 @@ pub fn drop_loot(
     }
 
     // ref: 7303-7317 -- the drop point and the yeti's four diamonds
-    let rect = zombie.body_rect();
+    let rect = zombie.rect();
     let center_x = rect.x + rect.width / 2;
     let center_y = rect.y + rect.height / 4;
     if zombie.zombie_type == ZombieType::ZombieYeti {

@@ -81,6 +81,9 @@ impl PlantBoard for Board {
                 is_flying: z.is_flying(),
                 target_col: z.target_col,
                 effected_by_damage: Board::zombie_effected_by_damage(z),
+                // ref: Plant::FindTargetZombie (4880) -- the reach test runs
+                // against `Zombie::GetZombieRect()`, which is what
+                // `Zombie::rect()` returns (the 42x115 body box).
                 rect: z.rect(),
                 helm_type: z.helm_type,
                 shield_type: z.shield_type,
@@ -556,12 +559,9 @@ impl MowerBoard for Board {
                 effected_by_damage: Board::zombie_effected_by_damage(z),
                 is_tangle_kelp_target: false,
                 // ref: LawnMower.cpp:223 -- the C++ compares
-                // `GetLawnMowerAttackRect()` against `GetZombieRect()`, i.e.
-                // the body rect (mZombieRect offset by the draw position),
-                // not the whole sprite box. Using `rect()` here made the
-                // zombie a 120x120 square that starts 36 px right of mX, so
-                // the mower at x = -21 never touched it.
-                rect: z.body_rect(),
+                // `GetLawnMowerAttackRect()` against `GetZombieRect()`, which
+                // is what `Zombie::rect()` returns (the 42x115 body box).
+                rect: z.rect(),
             })
             // ref: LawnMower.cpp:217-233 -- the C++ asks only for the row and
             // a plain rect overlap; the extra 1-pixel row test the port used

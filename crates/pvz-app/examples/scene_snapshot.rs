@@ -252,9 +252,13 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
             session.scene = Scene::Playing;
             if let Some(board) = session.board.as_mut() {
                 board.base.background = BackgroundType::Background1Day;
+                // 20 waves / 10 per flag puts two flags on the meter; wave
+                // 11 has raised the first one and left the second down
+                board.first_time_adventure = true;
                 board.base.level = 12;
-                board.base.current_wave = 8;
+                board.base.current_wave = 11;
                 board.base.num_waves = 20;
+                board.base.flag_raise_counter = 0;
                 board.base.progress_meter_width = 96;
             }
         }

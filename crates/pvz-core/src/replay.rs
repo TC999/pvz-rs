@@ -379,7 +379,9 @@ mod tests {
     fn mower_triggers_on_contact() {
         let mut sim = Simulation::new(9);
         // mower parks at pos_x = -160 with a 50-wide rect; overlap ≥ 0 triggers
-        sim.zombies[0].pos_x = -115.0;
+        // against the zombie's body rect (pos + 36, 42 wide), so the body has
+        // to reach x = -110: pos_x = -150 puts it at -114..-72
+        sim.zombies[0].pos_x = -150.0;
         sim.zombies[0].vel_x = 0.0;
         let mower_start = sim.mowers[0].pos_x;
         for _ in 0..5 {

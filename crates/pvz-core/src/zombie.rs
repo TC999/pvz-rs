@@ -206,13 +206,24 @@ impl Zombie {
         self.zombie_type == ZombieType::ZombieBalloon
     }
 
-    /// ref: GetZombieRect — the plain body rect used in damage scans
+    /// ref: GetZombieRect (Zombie.cpp:8298-8316) -- the body box in board space.
+    ///
+    /// Deliberately *not* the 120x120 sprite box: the body is `mZombieRect`
+    /// (36, 0, 42, 115) inside it, mirrored while the zombie walks backwards.
+    /// Every damage scan, projectile and plant-target test uses this rect, and
+    /// the C++ feeds the same one to all of them. (The C++ also adds the draw
+    /// position's `mBodyY` and clips the height under a low ceiling; the port
+    /// does not model either, so the body sits at the zombie's own y.)
     pub fn rect(&self) -> Rect {
+        let mut rect = self.zombie_rect;
+        if self.is_walking_backwards() {
+            rect.x = self.width - rect.x - rect.width;
+        }
         Rect::new(
-            self.pos_x as i32,
-            self.pos_y as i32,
-            self.width,
-            self.height,
+            self.pos_x as i32 + rect.x,
+            self.pos_y as i32 + rect.y,
+            rect.width,
+            rect.height,
         )
     }
 

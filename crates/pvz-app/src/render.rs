@@ -1420,6 +1420,8 @@ fn draw_board_hud(
     store.ensure_resolved(pvz_ui::board_hud::IMAGE_FLAGMETERLEVELPROGRESS);
     store.ensure_resolved(pvz_ui::board_hud::IMAGE_FLAGMETERPARTS);
     store.ensure_font_decoded(pvz_ui::board_hud::FONT_HOUSEOFTERROR16);
+    // ref: 6546 -- the meter's mode score line
+    store.ensure_font_decoded(pvz_ui::board_hud::FONT_DWARVENTODCRAFT12);
     // ref: Board.cpp:195-216 + GameButton.cpp:41-75 -- the menu button is a
     // stone plate, so its three slices and its label font must be decoded
     store.ensure_resolved(pvz_ui::dialog::IMAGE_BUTTON_LEFT);
@@ -1447,7 +1449,27 @@ fn draw_board_hud(
         .unwrap_or(0);
     let has_meter = pvz_ui::board_hud::has_progress_meter(game_mode, progress);
     if has_meter {
-        pvz_ui::board_hud::draw_progress_meter(&mut rc, progress);
+        // ref: DrawProgressMeter (6527-6604) -- the flags and the mode score
+        // text read the wave counters, which only the board carries.
+        if let Some(board) = session.board.as_ref() {
+            let meter = pvz_ui::board_hud::ProgressMeterView {
+                game_mode,
+                width: board.base.progress_meter_width,
+                challenge_score: board.challenge.challenge_score,
+                sun_money: board.base.sun_money,
+                num_waves: board.base.num_waves,
+                current_wave: board.base.current_wave,
+                flag_raise_counter: board.base.flag_raise_counter,
+                waves_per_flag: pvz_core::level_init::num_waves_per_flag(
+                    board.first_time_adventure,
+                    board.base.num_waves,
+                )
+                .max(1),
+                has_flags: pvz_core::gameplay::progress_meter_has_flags(board),
+            };
+            let translate = |key: &str| store.strings().translate(key);
+            pvz_ui::board_hud::draw_progress_meter(&mut rc, &meter, &translate);
+        }
     }
     // ref: MessageWidget::Draw (363-521) -- the advice line at the bottom.
     if session.message.is_being_displayed() {

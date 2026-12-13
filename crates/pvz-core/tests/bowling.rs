@@ -438,11 +438,17 @@ fn board_row_y(row: i32) -> f32 {
 #[test]
 fn a_bowled_wallnut_flattens_what_it_meets() {
     // ref: 2448-2451 -- a plain zombie takes the full 1800
+    //
+    // The hit test is Plant::FindTargetZombie (4880): the ball's 60-px
+    // attack rect against Zombie::GetZombieRect(), i.e. the body box at
+    // pos + 36 that is 42 px wide. A zombie standing 20 px ahead of the
+    // ball is therefore already in reach; the offsets here used to be +40
+    // back when the port compared against a 120-px sprite box.
     let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
     let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
     let slot = board
         .zombies
-        .alloc(test_zombie(ball_x + 40.0, 2))
+        .alloc(test_zombie(ball_x + 20.0, 2))
         .expect("the zombie lands");
     let before = board.zombies.get_at(slot.index()).unwrap().body_health;
 
@@ -470,7 +476,7 @@ fn an_explode_o_nut_clears_the_row_and_goes_off() {
     let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
     board
         .zombies
-        .alloc(test_zombie(ball_x + 40.0, 3))
+        .alloc(test_zombie(ball_x + 20.0, 3))
         .expect("the zombie lands");
 
     roll_ticks(&mut board, 5);
@@ -504,7 +510,7 @@ fn the_ball_glances_into_the_next_lane() {
     let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
     board
         .zombies
-        .alloc(test_zombie(ball_x + 40.0, 0))
+        .alloc(test_zombie(ball_x + 20.0, 0))
         .expect("the zombie lands");
 
     roll_ticks(&mut board, 5);
@@ -519,7 +525,7 @@ fn a_full_helmet_absorbs_the_hit() {
     // ref: 2435-2447 -- the pail takes 900 off the head and the body is spared
     let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
     let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
-    let mut zombie = test_zombie(ball_x + 40.0, 2);
+    let mut zombie = test_zombie(ball_x + 20.0, 2);
     zombie.helm_type = pvz_core::enums::HelmType::HelmtypePail;
     zombie.helm_health = 1100;
     zombie.helm_max_health = 1100;
@@ -541,7 +547,7 @@ fn a_shield_takes_four_hundred_per_hit() {
     // ref: 2431-2434 -- anything shielded but a door loses 400 off the shield
     let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
     let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
-    let mut zombie = test_zombie(ball_x + 40.0, 2);
+    let mut zombie = test_zombie(ball_x + 20.0, 2);
     zombie.shield_type = pvz_core::enums::ShieldType::ShieldtypeNewspaper;
     zombie.shield_health = 150;
     zombie.shield_max_health = 150;
