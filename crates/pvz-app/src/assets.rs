@@ -572,14 +572,17 @@ impl AssetStore {
         self.reanim_instances.get_mut(&key)
     }
 
-    /// Spawn the selector's zombie-hand reanimation.
+    /// Spawn the selector's zombie-hand reanimation, from the ground up.
+    ///
+    /// // ref: `GameSelector::ClickedAdventure` (GameSelector.cpp:1162-1168) --
+    /// *every* press adds a fresh `Reanimation` and stores its id. Reusing the
+    /// instance left the hand holding its last frame, so the second visit to the
+    /// selector showed it already raised with no rise animation. The port keeps
+    /// one slot per tag, so the slot is rebuilt instead of skipped.
     pub fn spawn_zombie_hand(&mut self) {
         let path = "reanim/Zombie_hand.reanim";
         const TAG: &str = "zombie_hand";
         let key = format!("{}#{}", path, TAG);
-        if self.reanim_instances.contains_key(&key) {
-            return;
-        }
         let def = match self.reanim_defs.get(path) {
             Some(def) => def.clone(),
             None => {

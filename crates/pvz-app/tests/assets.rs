@@ -431,9 +431,14 @@ fn projectile_sprites_resolve_against_the_pak() {
 }
 
 /// ref: GameSelector.cpp:1162-1168 -- a pressed mode door spawns the zombie
-/// hand as its own reanimation instance, once.
+/// hand as its own reanimation instance, and every *later* press has to raise
+/// it all over again.
+///
+/// The port used to keep the first instance around, so after one adventure run
+/// the hand sat on its last frame: the next press to the adventure door showed
+/// an already-raised hand with no rise animation.
 #[test]
-fn spawn_zombie_hand_creates_a_single_play_once_and_hold_instance() {
+fn spawn_zombie_hand_restarts_the_rise_every_time() {
     let Some(pak) = pak() else {
         return;
     };
@@ -441,26 +446,36 @@ fn spawn_zombie_hand_creates_a_single_play_once_and_hold_instance() {
     store.spawn_zombie_hand();
 
     let key = "reanim/Zombie_hand.reanim#zombie_hand";
+    {
+        let hand = store
+            .reanim_instance_by_key(key)
+            .expect("the zombie hand instance exists");
+        assert_eq!(
+            hand.loop_type,
+            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+            "the hand rises once and holds"
+        );
+        // the rock track draws outside the clip rect // ref: 1166-1168
+        let rock_ignores_clip = hand.definition.tracks.iter().enumerate().any(|(i, t)| {
+            t.name.len() >= 4
+                && t.name[..4].eq_ignore_ascii_case("rock")
+                && hand.track_instances[i].ignore_clip_rect
+        });
+        assert!(rock_ignores_clip, "the rock track ignores the clip rect");
+        // let the first rise finish (the animation is once-and-hold)
+        hand.anim_time = 0.75;
+    }
+
+    // a second press raises a fresh hand instead of holding the old one
+    store.spawn_zombie_hand();
     let hand = store
         .reanim_instance_by_key(key)
-        .expect("the zombie hand instance exists");
-    assert_eq!(
-        hand.loop_type,
-        pvz_reanim::ReanimLoopType::PlayOnceAndHold,
-        "the hand rises once and holds"
-    );
-    // the rock track draws outside the clip rect // ref: 1166-1168
-    let rock_ignores_clip = hand.definition.tracks.iter().enumerate().any(|(i, t)| {
-        t.name.len() >= 4
-            && t.name[..4].eq_ignore_ascii_case("rock")
-            && hand.track_instances[i].ignore_clip_rect
-    });
-    assert!(rock_ignores_clip, "the rock track ignores the clip rect");
-
-    // spawning twice does not duplicate the instance
-    store.spawn_zombie_hand();
+        .expect("the hand instance is rebuilt");
+    assert_eq!(hand.anim_time, 0.0, "the rise restarts from the ground");
+    assert_eq!(hand.loop_count, 0, "the hold counter restarts too");
+    assert_eq!(hand.loop_type, pvz_reanim::ReanimLoopType::PlayOnceAndHold);
     let keys = store.reanim_instance_keys("reanim/Zombie_hand.reanim");
-    assert_eq!(keys.len(), 1, "exactly one zombie-hand instance");
+    assert_eq!(keys.len(), 1, "still exactly one zombie-hand instance");
 }
 #[test]
 fn the_sod_roll_plays_its_whole_definition_and_the_cap_travels() {
