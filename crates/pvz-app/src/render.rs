@@ -616,7 +616,8 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                     draw_board_hud(session, store, &mut list, canvas);
                 }
                 // ref: Board::Draw (7427-7431) -- the cursor object is the last
-                // thing the board paints
+                // thing the board paints, over its planting preview
+                draw_cursor_preview(session, store, &mut list, canvas);
                 draw_cursor(session, store, &mut list, canvas);
             }
         }
@@ -3215,6 +3216,58 @@ fn plant_portrait_layers(seed: pvz_core::enums::SeedType) -> &'static [&'static 
 /// is the plant's reanimation. A first load registers the image ids it draws
 /// with, so this must run before the sprite table is copied into the list;
 /// otherwise the packet paints its card and nothing else.
+/// One seed's plant layers as plain draw commands (no transform applied).
+///
+/// // ref: ReanimationLawn.cpp:236-255 (MakeCachedPlantFrame) -- the cached
+/// plant frame is *several* animation layers composed in order: the body
+/// (anim_idle), then the head for the pea family, the split head pair, or the
+/// three heads. Drawing only anim_idle gives a headless plant.
+fn plant_portrait_commands(
+    store: &mut AssetStore,
+    seed: pvz_core::enums::SeedType,
+) -> Option<Vec<pvz_reanim::DrawCommand>> {
+    let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+    let path = pvz_core::reanim_defs::reanim_file(reanim_type)?;
+    let mut commands = Vec::new();
+    for layer in plant_portrait_layers(seed) {
+        let Some(reanim) =
+            store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
+        else {
+            continue;
+        };
+        commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+    }
+    if commands.is_empty() {
+        None
+    } else {
+        Some(commands)
+    }
+}
+
+/// Translate and scale one command list.
+/// // ref: Plant.cpp:280-281 -- the caller places the plant with a Graphics
+/// translate/scale; this is the port's equivalent matrix.
+fn placed_commands(
+    commands: &[pvz_reanim::DrawCommand],
+    x: f32,
+    y: f32,
+    scale: f32,
+) -> Vec<pvz_reanim::DrawCommand> {
+    let mut transform = pvz_reanim::Matrix3::identity();
+    transform.m00 = scale;
+    transform.m11 = scale;
+    transform.m02 = x;
+    transform.m12 = y;
+    commands
+        .iter()
+        .map(|command| {
+            let mut out = command.clone();
+            out.matrix = pvz_reanim::Matrix3::multiply(&transform, &command.matrix);
+            out
+        })
+        .collect()
+}
+
 fn preload_seed_portraits(session: &AppSession, store: &mut AssetStore) {
     let Some(board) = session.board.as_ref() else {
         return;
@@ -3242,6 +3295,28 @@ fn preload_seed_portraits(session: &AppSession, store: &mut AssetStore) {
             let _ = store.reanim_mut(path);
         }
     }
+    // the seed in hand draws the same reanimation (CursorObject::Draw 186-205),
+    // and it has to be registered before the sprite table is copied or the
+    // plant the player is carrying would come up empty
+    if let Some(seed) = cursor_seed(board) {
+        let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+        if let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) {
+            let _ = store.reanim_mut(path);
+        }
+    }
+}
+
+/// The plant type the cursor is carrying, with the imitater resolved.
+fn cursor_seed(board: &pvz_core::board::Board) -> Option<pvz_core::enums::SeedType> {
+    let cursor = board.cursor_plant?;
+    let seed = if cursor.seed_type == pvz_core::enums::SeedType::SeedImitater
+        && cursor.imitater_type != pvz_core::enums::SeedType::SeedNone
+    {
+        cursor.imitater_type
+    } else {
+        cursor.seed_type
+    };
+    (seed != pvz_core::enums::SeedType::SeedNone).then_some(seed)
 }
 
 /// Load Crazy Dave, his bubble art and his two fonts before the
@@ -3538,25 +3613,9 @@ fn draw_seed_bank_ui(
         {
             continue;
         }
-        let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
-        let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) else {
-            continue;
-        };
-        // ref: ReanimationLawn.cpp:236-255 (MakeCachedPlantFrame) -- the cached
-        // plant frame is *several* animation layers composed in order: the body
-        // (anim_idle), then the head for the pea family, the split head pair,
-        // or the three heads. Drawing only anim_idle gives a headless plant,
-        // which is exactly what the packet showed before this.
-        let mut commands = Vec::new();
-        for layer in plant_portrait_layers(seed) {
-            let Some(reanim) =
-                store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
-            else {
-                continue;
-            };
-            commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+        if let Some(commands) = plant_portrait_commands(store, seed) {
+            portraits.push((seed, commands));
         }
-        portraits.push((seed, commands));
     }
     // the draw path's lookups are installed after the portraits resolved: a
     // first reanimation load registers its art, so it has to run before these
@@ -3571,24 +3630,8 @@ fn draw_seed_bank_ui(
      -> Option<Vec<pvz_reanim::DrawCommand>> {
         let (_, commands) = portraits.iter().find(|(s, _)| *s == seed)?;
         // ref: Plant.cpp:280-281 -- the packet scales the plant's reanimation
-        // (aSeedG.mScaleX/Y = theScale * g->mScaleX) and offsets it. Applying
-        // the same matrix to every command is the port's equivalent of the
-        // C++ Graphics scale.
-        let mut transform = pvz_reanim::Matrix3::identity();
-        transform.m00 = scale;
-        transform.m11 = scale;
-        transform.m02 = x;
-        transform.m12 = y;
-        Some(
-            commands
-                .iter()
-                .map(|command| {
-                    let mut out = command.clone();
-                    out.matrix = pvz_reanim::Matrix3::multiply(&transform, &command.matrix);
-                    out
-                })
-                .collect(),
-        )
+        // (aSeedG.mScaleX/Y = theScale * g->mScaleX) and offsets it
+        Some(placed_commands(commands, x, y, scale))
     };
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
     rc.portrait = Some(&portrait);
@@ -3629,6 +3672,82 @@ fn draw_seed_bank_ui(
     }
 }
 
+/// The planting preview under the pointer.
+/// // ref: `CursorPreview::Update` (CursorObject.cpp:238-276) + `Draw` (278-342)
+///
+/// While a seed is in hand the original ghosts the plant onto the square under
+/// the pointer, at 100/255 alpha. That ghost is the only feedback telling the
+/// player where the seed will land, so the port has to paint it too.
+fn draw_cursor_preview(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    let Some(seed) = cursor_seed(board) else {
+        return;
+    };
+    // ref: 240-244 -- the preview only lives in play (or during the shovel
+    // tutorial, which also runs the board)
+    let interactive = session.scene == Scene::Playing
+        || pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state);
+    if !interactive {
+        return;
+    }
+    let (mouse_x, mouse_y) = session.pointer;
+    let grid_x = board.pixel_to_grid_x(mouse_x);
+    let grid_y = board.pixel_to_grid_y(mouse_x, mouse_y);
+    if grid_x < 0
+        || grid_x >= pvz_core::board::MAX_GRID_SIZE_X as i32
+        || grid_y < 0
+        || grid_y >= pvz_core::board::MAX_GRID_SIZE_Y as i32
+    {
+        return;
+    }
+    // ref: 253-257 -- only a legal square shows the ghost
+    if board.can_plant_at(grid_x, grid_y, seed) != pvz_core::enums::PlantingReason::PlantingOk {
+        return;
+    }
+    let Some(commands) = plant_portrait_commands(store, seed) else {
+        return;
+    };
+    // ref: 322-324 -- the ghost sits on the square with the seed's own height
+    // nudge, and is drawn at 100/255 alpha (284-285)
+    let x = board.grid_to_pixel_x(grid_x) as f32;
+    let y = board.grid_to_pixel_y(grid_x, grid_y) as f32
+        + pvz_ui::entity_draw::plant_draw_height_offset(
+            board,
+            seed,
+            grid_x,
+            grid_y,
+            false,
+            board.base.main_counter as i32,
+        );
+    let ghost_alpha = 100.0 / 255.0;
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let portrait = |wanted: pvz_core::enums::SeedType,
+                    px: f32,
+                    py: f32,
+                    scale: f32|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        if wanted != seed {
+            return None;
+        }
+        let mut commands = placed_commands(&commands, px, py, scale);
+        for command in commands.iter_mut() {
+            command.alpha *= ghost_alpha;
+        }
+        Some(commands)
+    };
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    rc.portrait = Some(&portrait);
+    pvz_ui::widget::Canvas::draw_seed_portrait(&mut rc, seed, x, y, 1.0, [1.0, 1.0, 1.0]);
+}
 /// The tool in hand, following the pointer.
 /// // ref: `CursorObject::Draw` (CursorObject.cpp:80-86) + `Update` (69-71)
 ///
@@ -3642,16 +3761,64 @@ fn draw_cursor(
     list: &mut RenderList,
     canvas: Canvas,
 ) {
-    let Some(tool) = session.board.as_ref().and_then(|board| board.cursor_tool) else {
+    let Some(board) = session.board.as_ref() else {
         return;
     };
-    // ref: 84-86 -- the only tool the board puts in the cursor so far
-    let (offset_x, offset_y) = match tool {
-        pvz_core::board::CursorTool::Shovel => (10, -30),
+    // ref: CursorObject::Draw (80-86) -- the tool in hand
+    if let Some(tool) = board.cursor_tool {
+        let (offset_x, offset_y) = match tool {
+            pvz_core::board::CursorTool::Shovel => (10, -30),
+        };
+        let x = session.pointer.0 - 25 + offset_x;
+        let y = session.pointer.1 - 35 + offset_y;
+        push_image_at(store, list, canvas, pvz_ui::board_hud::IMAGE_SHOVEL, x, y);
+        return;
+    }
+
+    // ref: CursorObject::Draw (186-205) -- a seed in hand is the *plant*, not
+    // the card: Plant::DrawSeedType paints its reanimation at (-10,
+    // PlantDrawHeightOffset - 25), and flying plants / the grave buster ride
+    // 30 px higher.
+    let Some(seed) = cursor_seed(board) else {
+        return;
     };
-    let x = session.pointer.0 - 25 + offset_x;
-    let y = session.pointer.1 - 35 + offset_y;
-    push_image_at(store, list, canvas, pvz_ui::board_hud::IMAGE_SHOVEL, x, y);
+    let Some(commands) = plant_portrait_commands(store, seed) else {
+        return;
+    };
+    // ref: 190-196 -- the placement inside the cursor object
+    let mut offset_y = pvz_ui::entity_draw::plant_draw_height_offset(
+        board,
+        seed,
+        -1,
+        -1,
+        false,
+        board.base.main_counter as i32,
+    ) - 10.0;
+    if pvz_core::plant_table::is_flying(seed) || seed == pvz_core::enums::SeedType::SeedGravebuster
+    {
+        offset_y += 30.0;
+    }
+    offset_y -= 15.0;
+    // the cursor object is the pointer minus (25, 35)
+    let x = session.pointer.0 as f32 - 25.0 - 10.0;
+    let y = session.pointer.1 as f32 - 35.0 + offset_y;
+
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let portrait = |wanted: pvz_core::enums::SeedType,
+                    px: f32,
+                    py: f32,
+                    scale: f32|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        if wanted != seed {
+            return None;
+        }
+        Some(placed_commands(&commands, px, py, scale))
+    };
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    rc.portrait = Some(&portrait);
+    pvz_ui::widget::Canvas::draw_seed_portrait(&mut rc, seed, x, y, 1.0, [1.0, 1.0, 1.0]);
 }
 
 /// The shovel plate's screen rect.

@@ -616,3 +616,134 @@ fn the_shovel_follows_the_pointer() {
         "the shovel trails the pointer at (385, 235), got {boxes:?}"
     );
 }
+/// The seed in hand is the plant itself (not the card), and it has to follow
+/// the pointer.
+///
+/// // ref: CursorObject::Draw (186-205) -- Plant::DrawSeedType at (-10,
+/// PlantDrawHeightOffset - 25) inside a cursor object that sits at
+/// (mouse - 25, mouse - 35).
+#[test]
+fn the_seed_in_hand_follows_the_pointer() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = first_time_session();
+    session.start_playing();
+    session.pointer = (400, 300);
+
+    // count the peashooter art without a seed in hand
+    let count_peashooter = |list: &pvz_render::RenderList| {
+        let mut n = 0;
+        for batch in &list.batches {
+            let Some(sprite) = list.batch_sprite(batch) else {
+                continue;
+            };
+            if sprite.id.starts_with("IMAGE_REANIM_PEASHOOTER") {
+                n += batch.quads.len();
+            }
+        }
+        n
+    };
+    let before = {
+        let list = pvz_app::render::build_frame(
+            &mut session,
+            &mut store,
+            pvz_render::Canvas::new(800, 600),
+        );
+        count_peashooter(&list)
+    };
+
+    if let Some(board) = session.board.as_mut() {
+        board.cursor_plant = Some(pvz_core::board::CursorPlant {
+            seed_type: SeedType::SeedPeashooter,
+            imitater_type: SeedType::SeedNone,
+            seed_bank_index: 0,
+        });
+    }
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
+    let after = count_peashooter(&list);
+    assert!(
+        after > before,
+        "the carried plant draws ({before} -> {after} quads)"
+    );
+
+    // and it sits around the pointer, not on the lawn
+    let mut boxes = Vec::new();
+    for batch in &list.batches {
+        let Some(sprite) = list.batch_sprite(batch) else {
+            continue;
+        };
+        if !sprite.id.starts_with("IMAGE_REANIM_PEASHOOTER") {
+            continue;
+        }
+        for quad in &batch.quads {
+            boxes.push(quad_pixel_box(&quad.quad));
+        }
+    }
+    assert!(
+        boxes
+            .iter()
+            .any(|(x, y, _, _)| (250..=500).contains(x) && (150..=400).contains(y)),
+        "the carried peashooter is drawn near the pointer (400, 300), got {boxes:?}"
+    );
+}
+/// A carried seed also ghosts onto the square the pointer is over, so the
+/// player can see where it will land.
+///
+/// // ref: CursorPreview::Update (CursorObject.cpp:238-276) + Draw (278-342)
+#[test]
+fn the_carried_seed_ghosts_onto_the_square() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = first_time_session();
+    session.start_playing();
+    // row 2, column 1 -- a bowling board only accepts the three left columns
+    // (Challenge::CanPlantAt 2196-2201), so the ghost can only land there
+    let (col, row) = (1, 2);
+    let (x, y) = {
+        let board = session.board.as_ref().unwrap();
+        (
+            board.grid_to_pixel_x(col) + 40,
+            board.grid_to_pixel_y(col, row) + 40,
+        )
+    };
+    session.pointer = (x, y);
+    if let Some(board) = session.board.as_mut() {
+        board.cursor_plant = Some(pvz_core::board::CursorPlant {
+            seed_type: SeedType::SeedPeashooter,
+            imitater_type: SeedType::SeedNone,
+            seed_bank_index: 0,
+        });
+    }
+
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
+    let mut boxes = Vec::new();
+    for batch in &list.batches {
+        let Some(sprite) = list.batch_sprite(batch) else {
+            continue;
+        };
+        if !sprite.id.starts_with("IMAGE_REANIM_PEASHOOTER") {
+            continue;
+        }
+        for quad in &batch.quads {
+            boxes.push((quad_pixel_box(&quad.quad), quad.alpha));
+        }
+    }
+    // the ghost lands on the square, not under the pointer's own pixel
+    let square_x = {
+        let board = session.board.as_ref().unwrap();
+        board.grid_to_pixel_x(col)
+    };
+    let ghost = boxes
+        .iter()
+        .find(|((bx, _, _, _), alpha)| (*bx - square_x).abs() <= 90 && *alpha < 0.9);
+    assert!(
+        ghost.is_some(),
+        "a translucent peashooter sits on column {col}, got {boxes:?}"
+    );
+}
