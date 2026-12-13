@@ -937,6 +937,290 @@ pub fn wrap_lines(canvas: &mut dyn Canvas, text: &str, width: i32) -> Vec<String
     out
 }
 
+// =====================================================================
+// ContinueDialog (Lawn/Widget/ContinueDialog.cpp)
+// =====================================================================
+
+/// ref: `ContinueDialog::ContinueDialog` (31-38) -- the base box's labels.
+pub const CONTINUE_LABEL: &str = "[CONTINUE_BUTTON]";
+pub const CONTINUE_LABEL_DEFAULT: &str = "CONTINUE";
+
+/// What the box asks: an adventure save offers a level restart, every other
+/// mode a brand-new game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContinuePrompt {
+    /// ref: 40-46 -- `IsAdventureMode()`
+    Adventure,
+    /// ref: 47-53 -- any other mode with a save
+    Other,
+}
+
+impl ContinuePrompt {
+    /// ref: `GetString("CONTINUE_GAME_HEADER", "CONTINUE GAME?")` (35)
+    pub fn header(self) -> (&'static str, &'static str) {
+        ("[CONTINUE_GAME_HEADER]", "CONTINUE GAME?")
+    }
+
+    /// ref: 42-43 / 49-50 -- the body question per mode
+    pub fn lines(self) -> (&'static str, &'static str) {
+        match self {
+            ContinuePrompt::Adventure => (
+                "[CONTINUE_GAME_OR_RESTART]",
+                "Do you want to continue your current game or restart the level?",
+            ),
+            ContinuePrompt::Other => (
+                "[CONTINUE_GAME]",
+                "Do you want to continue your current game or start a new game?",
+            ),
+        }
+    }
+
+    /// ref: 45 / 52 -- the second plate's label.
+    ///
+    /// The C++ passes `[RESTART_LEVEL]` (45), but this pak maps that key to
+    /// the confirmation sentence ("Are you sure that you want to restart the
+    /// level?"), which is a dialog *body*. The short label lives under
+    /// `[RESTART_LEVEL_BUTTON]`, so the plate uses that -- the same
+    /// substitution `pvz_ui::options_draw::OptionsButton::label_key` already
+    /// makes for NewOptionsDialog's restart plate (NewOptionsDialog.cpp:46).
+    pub fn new_game_label(self) -> (&'static str, &'static str) {
+        match self {
+            ContinuePrompt::Adventure => ("[RESTART_LEVEL_BUTTON]", "Restart Level"),
+            ContinuePrompt::Other => ("[NEW_GAME_BUTTON]", "New Game"),
+        }
+    }
+}
+
+/// The "continue your saved game?" box. // ref: class ContinueDialog
+/// (ContinueDialog.h:28-44)
+///
+/// The base `LawnDialog` is in OK/CANCEL mode (31-38) with its yes plate
+/// relabelled `[CONTINUE_BUTTON]`; `ContinueDialog` then adds a *second* stone
+/// plate of its own above the pair (`mNewGameButton`, 99-103) for restarting the
+/// level / starting a new game.
+#[derive(Debug, Clone)]
+pub struct ContinueDialog {
+    /// ref: the `LawnDialog` base (31-38) -- the yes plate is continue
+    pub box_dialog: LawnDialog,
+    /// ref: `mNewGameButton` (99-103)
+    pub new_game: DialogButton,
+    /// the resolved label on `new_game`
+    pub new_game_label: String,
+    pub prompt: ContinuePrompt,
+}
+
+impl ContinueDialog {
+    /// ref: `ContinueDialog::ContinueDialog` (31-56)
+    pub fn new(prompt: ContinuePrompt) -> Self {
+        let (_, header_default) = prompt.header();
+        let (_, lines_default) = prompt.lines();
+        let mut box_dialog = LawnDialog::new(
+            DIALOG_CONTINUE_ID,
+            header_default,
+            lines_default,
+            "[DIALOG_BUTTON_CANCEL]",
+            ButtonMode::OkCancel,
+        );
+        // ref: 37 -- the third ctor argument is `theTallBottom`
+        box_dialog.tall_bottom = true;
+        // ref: 44-52 -- the pair is continue / cancel
+        box_dialog.button_labels = Some((
+            CONTINUE_LABEL_DEFAULT.to_string(),
+            Some("CANCEL".to_string()),
+        ));
+        let (_, label_default) = prompt.new_game_label();
+        let mut dialog = Self {
+            box_dialog,
+            new_game: DialogButton {
+                id: CONTINUE_DIALOG_NEW_GAME_ID,
+                rect: Rect::new(0, 0, 0, 0),
+                is_over: false,
+                is_down: false,
+            },
+            new_game_label: label_default.to_string(),
+            prompt,
+        };
+        dialog.layout(&RoughFonts);
+        dialog
+    }
+
+    /// ref: `ContinueDialog::GetPreferredHeight` (90-93) -- the second plate
+    /// row needs 40 more pixels of footer (`LawnDialog::GetPreferredHeight` +
+    /// 40), which the port carries as extra height in the layout.
+    pub const EXTRA_HEIGHT: i32 = 40;
+
+    /// ref: `CalcSize(10, 60)` (56) -- the pair `LawnDialog` is asked to grow by
+    pub const EXTRA: (i32, i32) = (10, 60);
+
+    /// Resolve the `GetString` keys against the caller's table, keeping the
+    /// English default when the table has no entry.
+    /// // ref: `GetString(key, def)` (SexyAppBase)
+    pub fn localize(&mut self, lookup: &dyn Fn(&str) -> String) {
+        let (header_key, header_default) = self.prompt.header();
+        let (lines_key, lines_default) = self.prompt.lines();
+        let (label_key, label_default) = self.prompt.new_game_label();
+        self.box_dialog.header = crate::user_dialog::localized(lookup, header_key, header_default);
+        self.box_dialog.lines = crate::user_dialog::localized(lookup, lines_key, lines_default);
+        self.box_dialog.button_labels = Some((
+            crate::user_dialog::localized(lookup, CONTINUE_LABEL, CONTINUE_LABEL_DEFAULT),
+            Some(crate::user_dialog::localized(
+                lookup,
+                "[DIALOG_BUTTON_CANCEL]",
+                "CANCEL",
+            )),
+        ));
+        self.new_game_label = crate::user_dialog::localized(lookup, label_key, label_default);
+    }
+
+    /// ref: `ContinueDialog::Resize` (95-104) -- after the base layout put the
+    /// continue/cancel pair in place, the new-game plate goes one button row
+    /// above it, 20 px outside the pair on both ends.
+    pub fn layout(&mut self, fonts: &dyn DialogFonts) {
+        self.box_dialog.layout(fonts, Self::EXTRA, (400, 300));
+        self.grow_footer();
+        self.place_new_game_button();
+    }
+
+    /// Refit the box once fonts were localized. // ref: 31-56 + CalcSize
+    pub fn localized_relayout(
+        &mut self,
+        fonts: &dyn DialogFonts,
+        translate: &dyn Fn(&str) -> String,
+    ) {
+        self.localize(translate);
+        self.layout(fonts);
+    }
+
+    /// ref: 90-93 -- the box is 40 px taller than the base one, which keeps the
+    /// second plate row inside the footer instead of hanging off the frame.
+    fn grow_footer(&mut self) {
+        let bounds = self.box_dialog.bounds;
+        self.box_dialog.bounds = Rect::new(
+            bounds.x,
+            bounds.y - Self::EXTRA_HEIGHT / 2,
+            bounds.width,
+            bounds.height + Self::EXTRA_HEIGHT,
+        );
+        self.box_dialog.resize_buttons();
+    }
+
+    /// ref: `ContinueDialog::Resize` (99-103)
+    fn place_new_game_button(&mut self) {
+        let Some(base) = self.box_dialog.yes_button else {
+            return;
+        };
+        let art = self.box_dialog.art;
+        let width = art.button_left.0 + art.button_middle.0 * 3 + art.button_right.0;
+        self.new_game.rect = Rect::new(
+            base.rect.x - 20,
+            base.rect.y - base.rect.height,
+            width,
+            base.rect.height,
+        );
+        // the held/hover state survives a relayout, like the base box's plates
+        let (over, down) = (self.new_game.is_over, self.new_game.is_down);
+        self.new_game.is_over = over;
+        self.new_game.is_down = down;
+    }
+
+    /// ref: `ContinueDialog::AddedToManager` (106-111) -- the widget list order
+    /// puts the new-game plate after the pair, so hover and presses test it
+    /// first.
+    pub fn bounds(&self) -> Rect {
+        self.box_dialog.bounds
+    }
+
+    /// Hover. // ref: `ButtonWidget::Update`'s `mIsOver`
+    pub fn update_mouse(&mut self, x: i32, y: i32) {
+        self.box_dialog.update_mouse(x, y);
+        self.new_game.is_over = self.new_game.contains(x, y);
+    }
+
+    /// Press. // ref: `ButtonWidget::MouseDown`
+    pub fn mouse_down(&mut self, x: i32, y: i32) -> bool {
+        self.update_mouse(x, y);
+        if self.new_game.contains(x, y) {
+            self.new_game.is_down = true;
+            // the pair behind the plate must not stay armed
+            self.box_dialog.release_buttons();
+            self.new_game.is_over = true;
+            return true;
+        }
+        self.box_dialog.mouse_down(x, y)
+    }
+
+    /// Release. // ref: `ContinueDialog::ButtonDepress` (155-202)
+    pub fn mouse_up(&mut self, x: i32, y: i32) -> ContinueAnswer {
+        self.update_mouse(x, y);
+        let was_down = self.new_game.is_down;
+        self.new_game.is_down = false;
+        if was_down && self.new_game.contains(x, y) {
+            return ContinueAnswer::NewGame;
+        }
+        match self.box_dialog.mouse_up(x, y) {
+            DialogResult::Yes => ContinueAnswer::Continue,
+            // ref: 191-202 -- cancel leaves the level for the mode screen
+            DialogResult::No => ContinueAnswer::Quit,
+            DialogResult::Pending => ContinueAnswer::Pending,
+        }
+    }
+
+    /// ref: `ContinueDialog::KeyDown` (120-135) -- escape cancels; return and
+    /// space continue.
+    pub fn key_down(&mut self, key: u32) -> ContinueAnswer {
+        const KEYCODE_ESCAPE: u32 = 0x1B;
+        const KEYCODE_SPACE: u32 = 0x20;
+        const KEYCODE_RETURN: u32 = 0x0D;
+        if key == KEYCODE_ESCAPE {
+            return ContinueAnswer::Quit;
+        }
+        if key == KEYCODE_RETURN || key == KEYCODE_SPACE {
+            return ContinueAnswer::Continue;
+        }
+        ContinueAnswer::Pending
+    }
+
+    /// Draw the base box, then its own second plate.
+    /// // ref: `LawnDialog::Draw` (304-387) + `ContinueDialog::Resize` (99-103)
+    pub fn draw(&self, canvas: &mut dyn Canvas) {
+        self.box_dialog.draw(canvas);
+        draw_stone_plate(
+            canvas,
+            self.new_game.rect,
+            &self.new_game_label,
+            self.new_game.is_down && self.new_game.is_over,
+            self.new_game.is_over,
+            self.box_dialog.art,
+        );
+    }
+
+    /// Drop every held plate. // ref: `WidgetManager::SetFocus`
+    pub fn release_buttons(&mut self) {
+        self.box_dialog.release_buttons();
+        self.new_game.is_down = false;
+        self.new_game.is_over = false;
+    }
+}
+
+/// ref: `Dialogs::DIALOG_CONTINUE` (ConstEnums.h:307, value 37)
+pub const DIALOG_CONTINUE_ID: i32 = 37;
+/// ref: `ContinueDialog::ContinueDialog_NewGame` (ContinueDialog.h:34) -- the
+/// port's own id for the second plate (the C++ ids start past the dialogs)
+pub const CONTINUE_DIALOG_NEW_GAME_ID: i32 = 2001;
+
+/// The box's answer. // ref: `ContinueDialog::ButtonDepress` (155-202)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContinueAnswer {
+    #[default]
+    Pending,
+    /// ref: 157-161 -- `RestartLoopingSounds()` then `KillDialog`
+    Continue,
+    /// ref: 162-190 -- `DIALOG_RESTARTCONFIRM`
+    NewGame,
+    /// ref: 191-202 -- `BOARDRESULT_QUIT` + the mode screen
+    Quit,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1105,5 +1389,102 @@ b",
             200,
         );
         assert_eq!(lines, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn the_continue_box_puts_its_second_plate_above_the_pair() {
+        // ref: ContinueDialog.cpp:99-103 -- the new-game plate is one button
+        // row above the continue/cancel pair, 20 px outside it on both ends.
+        let dialog = ContinueDialog::new(ContinuePrompt::Adventure);
+        let continue_rect = dialog.box_dialog.yes_button.expect("the pair").rect;
+        let new_game = dialog.new_game.rect;
+        let art = dialog.box_dialog.art;
+        assert_eq!(new_game.y + new_game.height, continue_rect.y);
+        assert_eq!(new_game.x, continue_rect.x - 20);
+        assert_eq!(
+            new_game.width,
+            art.button_left.0 + art.button_middle.0 * 3 + art.button_right.0
+        );
+        assert!(new_game.height > 0);
+    }
+
+    #[test]
+    fn the_continue_box_labels_follow_the_mode() {
+        // ref: 40-53 -- adventure offers a level restart, everything else a
+        // brand-new game, and the yes plate is always continue.
+        let adventure = ContinueDialog::new(ContinuePrompt::Adventure);
+        let labels = adventure.box_dialog.button_labels.clone().expect("pair");
+        assert_eq!(labels.0, CONTINUE_LABEL_DEFAULT);
+        assert_eq!(labels.1.as_deref(), Some("CANCEL"));
+        assert_eq!(adventure.box_dialog.header, "CONTINUE GAME?");
+        assert!(adventure.box_dialog.lines.contains("restart the level"));
+        assert_eq!(adventure.new_game_label, "Restart Level");
+
+        let other = ContinueDialog::new(ContinuePrompt::Other);
+        assert!(other.box_dialog.lines.contains("start a new game"));
+        assert_eq!(other.new_game_label, "New Game");
+    }
+
+    #[test]
+    fn the_continue_box_localization_keeps_the_english_defaults() {
+        // ref: GetString(key, def) -- a table that does not know the key must
+        // not paint `<Missing ...>`; the English default survives.
+        let mut dialog = ContinueDialog::new(ContinuePrompt::Adventure);
+        let identity = |key: &str| key.to_string();
+        dialog.localized_relayout(&RoughFonts, &identity);
+        assert_eq!(dialog.box_dialog.header, "CONTINUE GAME?");
+        assert!(dialog.box_dialog.lines.contains("restart the level"));
+        assert_eq!(dialog.new_game_label, "Restart Level");
+
+        // and a real table wins over the default
+        let table = |key: &str| match key {
+            "[CONTINUE_BUTTON]" => "WEITER".to_string(),
+            "[CONTINUE_GAME_HEADER]" => "WEITERSPIELEN?".to_string(),
+            _ => key.to_string(),
+        };
+        dialog.localized_relayout(&RoughFonts, &table);
+        assert_eq!(dialog.box_dialog.header, "WEITERSPIELEN?");
+        assert_eq!(
+            dialog.box_dialog.button_labels.as_ref().unwrap().0,
+            "WEITER"
+        );
+    }
+
+    #[test]
+    fn the_continue_box_answers_continue_new_game_and_quit() {
+        // ref: 155-202 -- the continue plate resumes, the second plate asks
+        // for a restart, cancel leaves the level.
+        let mut dialog = ContinueDialog::new(ContinuePrompt::Adventure);
+        let continue_rect = dialog.box_dialog.yes_button.expect("pair").rect;
+        assert!(dialog.mouse_down(continue_rect.x + 4, continue_rect.y + 4));
+        assert_eq!(
+            dialog.mouse_up(continue_rect.x + 4, continue_rect.y + 4),
+            ContinueAnswer::Continue
+        );
+
+        let mut dialog = ContinueDialog::new(ContinuePrompt::Adventure);
+        let new_game = dialog.new_game.rect;
+        assert!(dialog.mouse_down(new_game.x + 4, new_game.y + 4));
+        assert_eq!(
+            dialog.mouse_up(new_game.x + 4, new_game.y + 4),
+            ContinueAnswer::NewGame
+        );
+
+        let mut dialog = ContinueDialog::new(ContinuePrompt::Adventure);
+        let no_rect = dialog.box_dialog.no_button.expect("cancel").rect;
+        assert!(dialog.mouse_down(no_rect.x + 4, no_rect.y + 4));
+        assert_eq!(
+            dialog.mouse_up(no_rect.x + 4, no_rect.y + 4),
+            ContinueAnswer::Quit
+        );
+    }
+
+    #[test]
+    fn the_continue_box_answers_its_keys() {
+        // ref: 120-135 -- escape cancels, return and space continue
+        let mut dialog = ContinueDialog::new(ContinuePrompt::Adventure);
+        assert_eq!(dialog.key_down(0x20), ContinueAnswer::Continue);
+        assert_eq!(dialog.key_down(0x0D), ContinueAnswer::Continue);
+        assert_eq!(dialog.key_down(0x1B), ContinueAnswer::Quit);
     }
 }

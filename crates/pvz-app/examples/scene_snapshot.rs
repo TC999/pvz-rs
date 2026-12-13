@@ -70,7 +70,7 @@ fn main() {
     // the HUD's art is resolved *during* the draw, and the render list's
     // sprite table is snapshotted before that, so its first frame has
     // zero-sized quads; wind one frame to get the decoded size in place.
-    if which == "board_meter" {
+    if which == "board_meter" || which == "board_continue" {
         let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
         let _ = pvz_app::render::build_frame(&mut session, &mut store, canvas);
     }
@@ -243,6 +243,18 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
             if let Some(board) = session.board.as_mut() {
                 board.base.background = BackgroundType::Background1Day;
             }
+        }
+        // a resumed level: the board paints behind the saved-game box
+        "board_continue" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 6;
+            }
+            session.open_continue_dialog();
         }
         // a level board whose wave counter is part-way, so the snapshot shows
         // the progress meter filling inside its trough

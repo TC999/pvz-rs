@@ -813,6 +813,11 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     if let Some(dialog) = session.new_user_dialog.as_ref() {
         draw_new_user_dialog(store, &mut list, canvas, dialog);
     }
+    // ref: LawnApp::DoContinueDialog (654-660) -- the saved-game box sits over
+    // the lawn the save restored; a restart confirm added later paints on top
+    if let Some(dialog) = session.continue_dialog.as_ref() {
+        draw_continue_dialog(store, &mut list, canvas, dialog);
+    }
     if let Some(modal) = session.dialog.as_ref() {
         draw_modal_dialog(store, &mut list, canvas, &modal.dialog);
     }
@@ -990,6 +995,35 @@ fn draw_modal_dialog(
     // box is laid out again once they are decoded (the store opened it with
     // the rough metrics)
     localized.relayout(&CanvasFontMetrics { store });
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    localized.draw(&mut rc);
+}
+
+/// The continue box. // ref: `ContinueDialog` (Lawn/Widget/ContinueDialog.cpp)
+fn draw_continue_dialog(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    dialog: &pvz_ui::dialog::ContinueDialog,
+) {
+    for id in pvz_ui::dialog::scene_images() {
+        store.ensure_resolved(id);
+    }
+    for font in [
+        pvz_ui::dialog::FONT_HEADER,
+        pvz_ui::dialog::FONT_LINES,
+        pvz_ui::dialog::FONT_BUTTON,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+    // ref: ContinueDialog.cpp:31-53 + LawnDialog 47-48 -- every label is a
+    // `GetString` lookup, measured with the decoded fonts
+    let translate = |text: &str| store.strings().translate(text);
+    let mut localized = dialog.clone();
+    localized.localized_relayout(&CanvasFontMetrics { store }, &translate);
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);

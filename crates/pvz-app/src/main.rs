@@ -315,6 +315,28 @@ impl App {
     /// of the rule (dialogs, the seed chooser) is handled by the scene arms
     /// above, so this only runs for the two board scenes.
     fn update_board_cursor(&mut self, mx: i32, my: i32) {
+        // ref: WidgetManager::MouseMove + ButtonWidget::Update -- while the
+        // saved-game box is up it owns the cursor: the hand appears over its
+        // three plates and nowhere else, even though the board paints behind
+        if let Some(dialog) = self.scene.continue_dialog.as_ref() {
+            let hand = dialog
+                .box_dialog
+                .yes_button
+                .is_some_and(|button| button.contains(mx, my))
+                || dialog
+                    .box_dialog
+                    .no_button
+                    .is_some_and(|button| button.contains(mx, my))
+                || dialog.new_game.contains(mx, my);
+            if let Some(window) = self.window.as_ref() {
+                window.set_cursor(if hand {
+                    winit::window::CursorIcon::Pointer
+                } else {
+                    winit::window::CursorIcon::Default
+                });
+            }
+            return;
+        }
         // ref: ImitaterDialog::UpdateCursor (67-78) -- the hand over a card the
         // level allows copying
         if self.scene.scene == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Imitater)
@@ -669,6 +691,20 @@ impl App {
                 if intent == pvz_app::scene::DialogIntent::Quit {
                     self.quit_requested = true;
                 }
+            }
+            return true;
+        }
+        // ref: ContinueDialog::KeyDown (120-135) -- escape cancels, return and
+        // space continue
+        if self.scene.continue_dialog.is_some() {
+            let answer = self
+                .scene
+                .continue_dialog
+                .as_mut()
+                .map(|dialog| dialog.key_down(code))
+                .unwrap_or(pvz_ui::dialog::ContinueAnswer::Pending);
+            if answer != pvz_ui::dialog::ContinueAnswer::Pending {
+                self.scene.resolve_continue(answer);
             }
             return true;
         }
@@ -1588,6 +1624,24 @@ impl App {
         pvz_app::render::sync_dialog_layout(&mut modal.dialog, &self.assets);
     }
 
+    /// The continue box's hit rects on the layout the player sees.
+    ///
+    /// The box opens before the fonts are decoded and before its labels are
+    /// localized, while the renderer draws a localized copy measured with the
+    /// real fonts. Without this sync the three plates would be off by the same
+    /// 27-47 px the plain message boxes used to be.
+    /// // ref: ContinueDialog.cpp:31-56 + LawnDialog::CalcSize (98-154)
+    fn sync_continue_geometry(&mut self) {
+        let Some(dialog) = self.scene.continue_dialog.as_mut() else {
+            return;
+        };
+        let translate = |text: &str| self.assets.strings().translate(text);
+        dialog.localized_relayout(
+            &pvz_app::render::CanvasFontMetrics::new(&self.assets),
+            &translate,
+        );
+    }
+
     /// A press while a modal box (or a user dialog) is up. Returns `true` when
     /// the box swallowed it.
     /// // ref: WidgetManager dispatch -- a modal dialog owns the click
@@ -1597,6 +1651,15 @@ impl App {
         }
         if let Some(modal) = self.scene.dialog.as_mut() {
             modal.dialog.mouse_down(mx, my);
+            return true;
+        }
+        // ref: LawnApp::DoContinueDialog (654-660) -- the saved-game box is the
+        // next modal down (a restart confirm can sit on top of it)
+        if self.scene.continue_dialog.is_some() {
+            self.sync_continue_geometry();
+        }
+        if let Some(dialog) = self.scene.continue_dialog.as_mut() {
+            dialog.mouse_down(mx, my);
             return true;
         }
         // ref: WidgetManager::GetWidgetAt -- the frontmost widget takes the
@@ -1695,6 +1758,21 @@ impl App {
                 if intent == pvz_app::scene::DialogIntent::Quit {
                     self.quit_requested = true;
                 }
+            }
+            return true;
+        }
+        // ref: ContinueDialog::ButtonDepress (155-214) -- continue resumes,
+        // the second plate asks for a restart, cancel leaves the level
+        if self.scene.continue_dialog.is_some() {
+            self.sync_continue_geometry();
+            let answer = self
+                .scene
+                .continue_dialog
+                .as_mut()
+                .map(|dialog| dialog.mouse_up(mx, my))
+                .unwrap_or(pvz_ui::dialog::ContinueAnswer::Pending);
+            if answer != pvz_ui::dialog::ContinueAnswer::Pending {
+                self.scene.resolve_continue(answer);
             }
             return true;
         }
@@ -2123,6 +2201,14 @@ impl ApplicationHandler for App {
                 }
                 if let Some(modal) = self.scene.dialog.as_mut() {
                     modal.dialog.update_mouse(mx, my);
+                }
+                // ref: WidgetManager::MouseMove -- the continue box's three
+                // plates light up on hover too
+                if self.scene.continue_dialog.is_some() {
+                    self.sync_continue_geometry();
+                }
+                if let Some(dialog) = self.scene.continue_dialog.as_mut() {
+                    dialog.update_mouse(mx, my);
                 }
                 // ref: SeedChooserScreen::Update (517-518) -- the widget copies
                 // the widget manager's last mouse position every frame, which

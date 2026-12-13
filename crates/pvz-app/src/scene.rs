@@ -188,6 +188,10 @@ pub struct AppSession {
     pub challenge: Option<pvz_ui::challenge_screen::ChallengeScreen>,
     /// the message box on screen right now, if any
     pub dialog: Option<ModalDialog>,
+    /// ref: `LawnApp::GetDialog(DIALOG_CONTINUE)` -- the "continue your saved
+    /// game?" box TryLoadGame raises. It is its own widget (not a
+    /// `LawnDialog` message box): three plates instead of two.
+    pub continue_dialog: Option<pvz_ui::dialog::ContinueDialog>,
     /// the profile picker (the "change user" wood sign)
     pub user_dialog: Option<pvz_ui::user_dialog::UserDialog>,
     /// the create / rename box
@@ -384,6 +388,7 @@ impl AppSession {
             dave_loop_count: 0,
             challenge: None,
             dialog: None,
+            continue_dialog: None,
             user_dialog: None,
             new_user_dialog: None,
             profiles: Vec::new(),
@@ -569,8 +574,95 @@ impl AppSession {
         self.scene = Scene::Playing;
         self.scene_age = 0;
         self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
+        // ref: LawnApp::TryLoadGame (393-397) -- a loaded save raises the
+        // "continue your game?" box; the C++ leaves mGameScene alone so the
+        // saved lawn paints behind it while the board does not tick. The port
+        // freezes the playing tick for as long as the box is up.
+        self.open_continue_dialog();
         tracing::debug!(?mode, profile = profile_id, "loaded mid-level save");
         true
+    }
+
+    /// ref: `LawnApp::DoContinueDialog` (654-660) -- build and centre the box.
+    pub fn open_continue_dialog(&mut self) {
+        if self.continue_dialog.is_some() {
+            return;
+        }
+        // ref: ContinueDialog.cpp:40 -- `IsAdventureMode()` picks the wording
+        let prompt = if self.game_mode == pvz_core::enums::GameMode::GamemodeAdventure {
+            pvz_ui::dialog::ContinuePrompt::Adventure
+        } else {
+            pvz_ui::dialog::ContinuePrompt::Other
+        };
+        self.continue_dialog = Some(pvz_ui::dialog::ContinueDialog::new(prompt));
+    }
+
+    /// Answer the continue box. // ref: `ContinueDialog::ButtonDepress` (155-214)
+    pub fn resolve_continue(&mut self, answer: pvz_ui::dialog::ContinueAnswer) {
+        use pvz_ui::dialog::ContinueAnswer;
+        match answer {
+            ContinueAnswer::Pending => {}
+            // ref: 157-161 -- RestartLoopingSounds(), then the box closes and
+            // the saved level carries on
+            ContinueAnswer::Continue => {
+                self.continue_dialog = None;
+                // the C++ re-starts the rain and every zombie's groaning loop;
+                // the port's audio graph is driven from the board, so the
+                // next tick's sounds resume on their own
+                tracing::debug!("continue: looping sounds restarted");
+                self.scene = Scene::Playing;
+            }
+            // ref: 162-190 -- DIALOG_RESTARTCONFIRM stacks on top of the box
+            ContinueAnswer::NewGame => self.open_continue_restart_confirm(),
+            // ref: 191-202 -- BOARDRESULT_QUIT then the mode screen
+            ContinueAnswer::Quit => {
+                self.continue_dialog = None;
+                self.board_result = pvz_core::enums::BoardResult::BoardresultQuit;
+                self.persist_player();
+                self.board = None;
+                self.cutscene = None;
+                self.scene = Scene::Selector;
+                self.scene_age = 0;
+                self.sync_selector();
+            }
+        }
+    }
+
+    /// ref: `ContinueDialog::ButtonDepress` (162-190) -- the confirm that
+    /// guards the restart / new-game plate. Adventure asks the level text,
+    /// every other mode the new-game text (166-189).
+    pub fn open_continue_restart_confirm(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let adventure = self.game_mode == pvz_core::enums::GameMode::GamemodeAdventure;
+        let (header, body, label) = if adventure {
+            (
+                "[RESTART_LEVEL_HEADER]",
+                "[RESTART_LEVEL_BODY]",
+                "[RESTART_BUTTON]",
+            )
+        } else {
+            ("[NEW_GAME_HEADER]", "[NEW_GAME]", "[NEW_GAME_BUTTON]")
+        };
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            CONFIRM_RESTART_DIALOG_ID,
+            header,
+            body,
+            "",
+            pvz_ui::dialog::ButtonMode::OkCancel,
+        );
+        dialog.button_labels = Some((
+            label.to_string(),
+            Some("[DIALOG_BUTTON_CANCEL]".to_string()),
+        ));
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::RestartLevel,
+            on_no: DialogIntent::Dismiss,
+            store_step: None,
+        });
     }
 
     /// ref: KillBoard (LawnApp.cpp:258-268) / PreNewGame (349-352) -- a won, lost,
@@ -1583,6 +1675,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::Playing => {
+            // ref: Board::Update (5712-5718) -- a paused board only ticks the
+            // challenge, and the continue box that TryLoadGame raises owns the
+            // screen until the player answers it. The C++ gets the same freeze
+            // from mGameScene staying out of SCENE_PLAYING while the box is up.
+            if session.continue_dialog.is_some() {
+                return;
+            }
             // ref: Board::Update 5709 -- mApp->UpdateCrazyDave() every tick
             let loop_count = session.dave_loop_count;
             let mut rand = |min: i32, max: i32| {
@@ -2589,6 +2688,8 @@ impl AppSession {
     /// false)` with `mBoardResult = BOARDRESULT_RESTART`.
     pub fn restart_level_confirmed(&mut self) {
         self.close_overlay();
+        // ref: LawnApp::FinishRestartConfirmDialog (992-1001) -- both boxes go
+        self.continue_dialog = None;
         // ref: KillBoard (LawnApp.cpp:258-268) -- BOARDRESULT_RESTART erases the
         // mid-level save, so a restarted level starts fresh instead of resuming.
         self.delete_saved_game();

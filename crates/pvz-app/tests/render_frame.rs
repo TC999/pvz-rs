@@ -1077,3 +1077,47 @@ fn planting_a_seed_spawns_the_dirt_particle_system() {
     }
     assert!(session.particles.is_empty(), "the planting dust settles");
 }
+
+#[test]
+fn the_continue_box_paints_over_the_saved_lawn() {
+    // ref: LawnApp::TryLoadGame (382-399) -> DoContinueDialog -- a resumed level
+    // keeps its lawn on screen and the box is the last thing painted.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    if let Some(board) = session.board.as_mut() {
+        board.base.background = pvz_core::enums::BackgroundType::Background1Day;
+    }
+    session.open_continue_dialog();
+    assert!(session.continue_dialog.is_some());
+
+    // the first frame only resolves the dialog art inside the draw, and the
+    // render list's sprite table is snapshotted before that
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<&str> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
+        .collect();
+    // a first-run 1-1 lawn still rolls its sod in, so either backdrop tile
+    assert!(
+        ids.contains(&"IMAGE_BACKGROUND1") || ids.contains(&"IMAGE_BACKGROUND1UNSODDED"),
+        "the saved lawn paints behind the box"
+    );
+    assert!(
+        ids.contains(&"IMAGE_DIALOG_TOPLEFT") && ids.contains(&"IMAGE_DIALOG_HEADER"),
+        "the message box frame and its banner are painted"
+    );
+    // three plates: the restart one above, then continue / cancel
+    assert!(
+        ids.iter().filter(|id| **id == "IMAGE_BUTTON_LEFT").count() >= 3,
+        "the box owns three stone plates"
+    );
+}

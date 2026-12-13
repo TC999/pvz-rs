@@ -717,3 +717,127 @@ fn a_resumed_save_keeps_both_the_level_and_the_plants() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resuming_a_save_asks_continue_and_freezes_the_board_until_answered() {
+    // ref: LawnApp::TryLoadGame (382-399) -- a loaded save raises
+    // DIALOG_CONTINUE and the level only runs once the player answers it.
+    let dir = temp_dir("continue-box");
+    let mut store = ProfileStore::new(&dir);
+    let mut info = store.add_profile("Dave").unwrap();
+    info.level = 6;
+    store.save_details(&info).unwrap();
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.player = Some(info.clone());
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    session.level = 6;
+    let mut board = pvz_core::board::Board::new(
+        pvz_core::enums::BackgroundType::Background1Day,
+        session.game_mode,
+    );
+    board.base.level = 6;
+    session.board = Some(board);
+    session.scene = Scene::Playing;
+    session.try_to_save_game();
+
+    let mut fresh = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    fresh.player = Some(info);
+    fresh.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    fresh.level = 6;
+    assert!(fresh.load_saved_game());
+    assert_eq!(
+        fresh.scene,
+        Scene::Playing,
+        "the saved lawn paints behind the box"
+    );
+    assert!(
+        fresh.continue_dialog.is_some(),
+        "the continue box is up on a resumed game"
+    );
+
+    // the frozen board: a playing tick does nothing while the box is up
+    let before = fresh.board.as_ref().unwrap().base.main_counter;
+    let mut events = Vec::new();
+    pvz_app::scene::tick(&mut fresh, 1.0, &mut events);
+    assert_eq!(
+        fresh.board.as_ref().unwrap().base.main_counter,
+        before,
+        "the level does not tick behind the box"
+    );
+
+    // continue closes the box and the level starts running
+    fresh.resolve_continue(pvz_ui::dialog::ContinueAnswer::Continue);
+    assert!(fresh.continue_dialog.is_none());
+    pvz_app::scene::tick(&mut fresh, 1.0, &mut events);
+    assert!(
+        fresh.board.as_ref().unwrap().base.main_counter > before,
+        "continue resumes the level"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_continue_box_restart_plate_asks_first_and_cancel_keeps_the_save() {
+    // ref: ContinueDialog.cpp:162-190 -- the restart plate raises
+    // DIALOG_RESTARTCONFIRM; 191-202 -- cancel leaves for the selector with
+    // the mid-level save intact.
+    let dir = temp_dir("continue-answers");
+    let mut store = ProfileStore::new(&dir);
+    let mut info = store.add_profile("Dave").unwrap();
+    info.level = 6;
+    store.save_details(&info).unwrap();
+    let mut session = AppSession::new(None, false, false).boot_with_store(store);
+    session.player = Some(info.clone());
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    session.level = 6;
+    let mut board = pvz_core::board::Board::new(
+        pvz_core::enums::BackgroundType::Background1Day,
+        session.game_mode,
+    );
+    board.base.level = 6;
+    session.board = Some(board);
+    session.scene = Scene::Playing;
+    session.try_to_save_game();
+
+    let mut fresh = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    fresh.player = Some(info);
+    fresh.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    fresh.level = 6;
+    assert!(fresh.load_saved_game());
+
+    // the restart plate: a confirm on top, the continue box still underneath
+    fresh.resolve_continue(pvz_ui::dialog::ContinueAnswer::NewGame);
+    let modal = fresh.dialog.as_ref().expect("the restart confirm is up");
+    assert_eq!(modal.dialog.header, "[RESTART_LEVEL_HEADER]");
+    assert_eq!(
+        modal.dialog.button_labels.as_ref().unwrap().0,
+        "[RESTART_BUTTON]"
+    );
+    assert!(
+        fresh.continue_dialog.is_some(),
+        "the continue box stays under it"
+    );
+
+    // cancelling the confirm returns to the continue box
+    let intent = fresh.resolve_dialog(pvz_ui::dialog::DialogResult::No);
+    assert_eq!(intent, pvz_app::scene::DialogIntent::Dismiss);
+    assert!(fresh.dialog.is_none());
+    assert!(fresh.continue_dialog.is_some());
+
+    // and cancel on the continue box leaves for the selector, keeping the save
+    fresh.resolve_continue(pvz_ui::dialog::ContinueAnswer::Quit);
+    assert_eq!(fresh.scene, Scene::Selector);
+    assert!(fresh.board.is_none());
+    assert!(
+        fresh
+            .profile_store
+            .as_ref()
+            .unwrap()
+            .board_save_exists(pvz_core::enums::GameMode::GamemodeAdventure, 0)
+            || fresh.has_saved_game(),
+        "a quit does not erase the mid-level save"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
