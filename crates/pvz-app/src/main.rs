@@ -346,6 +346,10 @@ impl App {
                 .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
+        // ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- the logic
+        // queued its particle spawns on the board during the tick; the shell
+        // owns the effect definitions, so it turns them into systems here.
+        self.scene.drain_particle_requests();
         // ref: `LawnApp::UpdateReanimations`'s particle sibling -- the effect
         // system advances every live particle system on the logic tick
         // (PvzpParticle.cpp:737-752), which is what makes the intro's screen

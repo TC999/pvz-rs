@@ -1026,3 +1026,54 @@ fn the_intro_screen_flash_is_a_particle_system_from_the_pak() {
     assert!(session.particles.is_empty(), "the flash system dies on schedule");
     assert!(guard < 100, "SystemDuration 50 ends it, took {guard} ticks");
 }
+
+/// A planted seed spawns the dirt particle through the board's request queue.
+///
+/// ref: Board::DoPlantingEffects (Board.cpp:2027-2069) -> the logic queues an
+/// `AddPvzpParticle`, `AppSession::drain_particle_requests` turns it into a real
+/// system from `particles/Planting.xml`.
+#[test]
+fn planting_a_seed_spawns_the_dirt_particle_system() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut pak_interface = pvz_asset::PakInterface::new();
+    pak_interface.add_pak_file(&pak).expect("the pak opens");
+    let mut session = AppSession::new(None, false, false);
+    {
+        let source = pvz_asset::ResourceSource {
+            pak: Some(&pak_interface),
+            dir: None,
+        };
+        assert!(session.load_particle_definitions(&source) > 50);
+    }
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    session.pre_new_game();
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    board.pending_particles.clear();
+    pvz_core::gameplay::add_plant(
+        board,
+        2,
+        2,
+        pvz_core::enums::SeedType::SeedPeashooter,
+        pvz_core::enums::SeedType::SeedNone,
+    );
+    assert_eq!(board.pending_particles.len(), 1, "planting queues one effect");
+
+    assert_eq!(session.drain_particle_requests(), 1);
+    assert!(!session.particles.is_empty(), "the dirt system is live");
+    assert!(
+        session.board.as_ref().unwrap().pending_particles.is_empty(),
+        "the queue is drained"
+    );
+
+    // and it ages out on its own
+    let mut guard = 0;
+    while !session.particles.is_empty() && guard < 400 {
+        session.update_particles();
+        guard += 1;
+    }
+    assert!(session.particles.is_empty(), "the planting dust settles");
+}

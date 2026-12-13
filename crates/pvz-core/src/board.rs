@@ -166,6 +166,28 @@ pub struct Board {
     /// `pending_level_end_events`: the core has no audio device, so the app
     /// drains this list after each tick and plays the ids.
     pub pending_sounds: Vec<&'static str>,
+    /// The particle systems the logic asks the shell to spawn.
+    ///
+    /// // ref: the `mApp->AddPvzpParticle(...)` calls that sit inside gameplay
+    /// code (Board.cpp:2062-2067 for planting, Projectile.cpp:933 for a splat,
+    /// Zombie.cpp:3581 for a dropped head). The core owns the decision and the
+    /// coordinates, the shell owns the effect definitions, so a request rides
+    /// here -- the same split as `pending_sounds`. A runtime-only field: it is
+    /// drained every tick and never serialized.
+    pub pending_particles: Vec<ParticleRequest>,
+}
+
+/// One `AddPvzpParticle` the logic performed.
+///
+/// `x`/`y` are board-space pixels (the C++ passes the same values to
+/// `AddPvzpParticle`), `render_order` is the `Board::MakeRenderOrder` value the
+/// particle system is sorted by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleRequest {
+    pub effect: crate::enums::ParticleEffect,
+    pub x: f32,
+    pub y: f32,
+    pub render_order: i32,
 }
 
 /// ref: `mCursorObject` while a seed packet is in hand.
@@ -223,6 +245,7 @@ impl Board {
             offset_y: 0,
             pending_level_end_events: Vec::new(),
             pending_sounds: Vec::new(),
+            pending_particles: Vec::new(),
         }
     }
 
@@ -241,6 +264,26 @@ impl Board {
     pub fn make_render_order(render_layer: RenderLayer, row: i32, layer_offset: i32) -> i32 {
         // ref: theRenderRow * RENDER_LAYER_ROW_OFFSET + theRenderLayer + theLayerOffset
         row * RenderLayer::RenderLayerRowOffset as i32 + render_layer as i32 + layer_offset
+    }
+
+    /// Queue one `AddPvzpParticle` for the shell.
+    ///
+    /// // ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- the C++
+    /// spawns at once; the port records the request because the effect
+    /// definitions live in `pvz-particle`, which `pvz-core` must not depend on.
+    pub fn add_particle(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    ) {
+        self.pending_particles.push(ParticleRequest {
+            effect,
+            x,
+            y,
+            render_order,
+        });
     }
 
     /// ref: Board::PixelToGridX (8782-8798)

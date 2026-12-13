@@ -76,8 +76,31 @@ pub enum ZombieDamageEvent {
     FlyerLanded,
     /// body health hit 0 → death anim + loot
     Died,
+    /// ref: `DropHead`'s tail (Zombie.cpp:3544-3581) -- the head came off on
+    /// the damage threshold and becomes a `PARTICLE_ZOMBIE_HEAD` system (or the
+    /// pool / mowered flavour). Carries the phase the C++ branches on so the
+    /// caller picks the right effect.
+    DroppedHead(HeadDropKind),
     /// boss threshold explosion // ref: BOSS_FLASH_HEALTH_FRACTION
     BossThresholdExplosion,
+}
+
+/// Which head-particle the zombie's death turns into.
+/// // ref: Zombie.cpp:3544-3552 and 3564-3570
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadDropKind {
+    /// the ordinary ground head
+    Normal,
+    /// mowed down (the mower's own head particle)
+    Mowered,
+    /// fell in the pool
+    Pool,
+    /// pogo's spring is a different sprite
+    Pogo,
+    /// balloon's popped hat
+    Balloon,
+    /// the newspaper zombie loses its paper head
+    Newspaper,
 }
 
 /// ref: class Zombie — the health/phase subset the damage pipeline uses
@@ -562,6 +585,9 @@ impl Zombie {
             && self.body_health < self.body_max_health / 3
         {
             self.has_head = false;
+            // ref: DropHead (Zombie.cpp:3544-3581) -- the head becomes a particle,
+            // and the flavour depends on the phase and the zombie's type
+            events.push(ZombieDamageEvent::DroppedHead(self.head_drop_kind()));
             events.push(ZombieDamageEvent::Died);
             return;
         }
@@ -570,6 +596,28 @@ impl Zombie {
             self.body_health = 0;
             // ref: PlayDeathAnim + DropLoot — view/board side effects
             events.push(ZombieDamageEvent::Died);
+        }
+    }
+
+    /// ref: `DropHead` (Zombie.cpp:3544-3570) -- which head particle this
+    /// zombie turns into.
+    ///
+    /// The C++ picks the mowered/pool flavour first and then overwrites it for
+    /// the newspaper, pogo and balloon zombies, so those three win over the
+    /// phase-based choice.
+    fn head_drop_kind(&self) -> HeadDropKind {
+        let base = if self.zombie_phase == ZombiePhase::PhaseZombieMowered {
+            HeadDropKind::Mowered
+        } else if self.in_pool {
+            HeadDropKind::Pool
+        } else {
+            HeadDropKind::Normal
+        };
+        match self.zombie_type {
+            ZombieType::ZombiePogo => HeadDropKind::Pogo,
+            ZombieType::ZombieBalloon => HeadDropKind::Balloon,
+            ZombieType::ZombieNewspaper => HeadDropKind::Newspaper,
+            _ => base,
         }
     }
 

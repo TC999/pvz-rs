@@ -1066,7 +1066,40 @@ pub fn add_plant(
     if sun_plants > board.base.max_sun_plants {
         board.base.max_sun_plants = sun_plants;
     }
+    // ref: Board::AddPlant (2071-2074) -- `NewPlant` then `DoPlantingEffects`
+    do_planting_effects(board, grid_x, grid_y, seed_type);
     Some(id.index() as usize)
+}
+
+/// ref: Board::DoPlantingEffects (Board.cpp:2027-2069) -- the log the planting
+/// kicks up.
+///
+/// The C++ plays a foley here too; the port's planting foley is driven from the
+/// seed-packet path, so only the particle half lives here.
+fn do_planting_effects(board: &mut Board, grid_x: i32, grid_y: i32, seed_type: SeedType) {
+    let x = board.grid_to_pixel_x(grid_x) as f32 + 41.0;
+    let mut y = board.grid_to_pixel_y(grid_x, grid_y) as f32 + 74.0;
+    // ref: 2031-2041 -- the lily pad and the flower pot sit lower in the square
+    match seed_type {
+        SeedType::SeedLilypad => y += 15.0,
+        SeedType::SeedFlowerpot => y += 30.0,
+        _ => {}
+    }
+    // ref: 2043-2057 -- the greenhouse is ceramic, the aquarium is water and a
+    // flying plant lands on nothing: none of them throw dirt
+    if board.base.background == crate::enums::BackgroundType::BackgroundGreenhouse
+        || board.base.background == crate::enums::BackgroundType::BackgroundZombiquarium
+        || crate::plant_table::is_flying(seed_type)
+    {
+        return;
+    }
+    let effect = if board.is_pool_square(grid_x, grid_y) {
+        crate::enums::ParticleEffect::ParticlePlantingPool
+    } else {
+        crate::enums::ParticleEffect::ParticlePlanting
+    };
+    let order = Board::make_render_order(crate::enums::RenderLayer::RenderLayerTop, 0, 0);
+    board.add_particle(effect, x, y, order);
 }
 
 /// ref: the `switch (theSeedType)` of PlantInitialize (Plant.cpp:288-492) --

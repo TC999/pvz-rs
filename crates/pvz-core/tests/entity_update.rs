@@ -289,3 +289,63 @@ fn a_sunflower_sun_pops_out_of_the_plant() {
     assert!(landed.hit_ground, "the sun falls back onto the lawn");
     assert!(landed.pos_y > highest, "and lands below where it spawned");
 }
+
+#[test]
+fn a_zombie_losing_its_head_reports_the_right_flavour() {
+    use pvz_core::zombie::{HeadDropKind, ZombieDamageEvent, ZombieDamageFlags};
+    // ref: DropHead (Zombie.cpp:3544-3570) -- the head line is a third of the
+    // body's maximum, and the flavour follows the phase and the zombie type
+    let drop = |mut z: pvz_core::zombie::Zombie| -> Option<HeadDropKind> {
+        z.body_max_health = 300;
+        z.body_health = 101;
+        let events = z.take_damage(20, ZombieDamageFlags(0));
+        events.iter().find_map(|e| match e {
+            ZombieDamageEvent::DroppedHead(kind) => Some(*kind),
+            _ => None,
+        })
+    };
+
+    assert_eq!(drop(zombie(700.0, 0)), Some(HeadDropKind::Normal));
+
+    // the mowered flavour is chosen by the mower's own death path
+    // (`mow_zombie_died`), not by body damage: a mowered zombie is already
+    // treated as dying, so it never reaches the head line here.
+
+    let mut pool = zombie(700.0, 0);
+    pool.in_pool = true;
+    assert_eq!(drop(pool), Some(HeadDropKind::Pool));
+
+    // ref: 3564-3570 -- the pogo / balloon / newspaper types win over the phase
+    let mut pogo = zombie(700.0, 0);
+    pogo.zombie_type = ZombieType::ZombiePogo;
+    assert_eq!(drop(pogo), Some(HeadDropKind::Pogo));
+}
+
+#[test]
+fn a_pea_hit_queues_the_splat_particle_at_the_hit_point() {
+    use pvz_core::enums::ParticleEffect;
+    // ref: Projectile::DoImpact (Projectile.cpp:864-866, 933) -- a pea splat at
+    // (mPosX - 15, mPosY + mPosZ) on the projectile's own layer + 1
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let _ = board.zombies.alloc(zombie(700.0, 0));
+    let _ = board.plants.alloc(peashooter(0, 0));
+
+    let mut splat = None;
+    for _ in 0..200 {
+        board.update(true);
+        if let Some(request) = board
+            .pending_particles
+            .iter()
+            .find(|r| r.effect == ParticleEffect::ParticlePeaSplat)
+        {
+            splat = Some(*request);
+            break;
+        }
+    }
+    let splat = splat.expect("the pea leaves a splat when it lands");
+    assert!(
+        splat.x > 500.0,
+        "the splat sits near the zombie, got {}",
+        splat.x
+    );
+}

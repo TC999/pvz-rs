@@ -30,6 +30,69 @@
 use crate::board::Board;
 use crate::grid_item::GridItemView;
 
+/// ref: `Projectile::DoImpact`'s `switch (mProjectileType)` (Projectile.cpp:864-904)
+/// -- which splat an impact leaves.
+fn splat_effect(
+    projectile_type: crate::enums::ProjectileType,
+) -> Option<crate::enums::ParticleEffect> {
+    use crate::enums::ParticleEffect;
+    use crate::enums::ProjectileType as P;
+    Some(match projectile_type {
+        P::ProjectilePea => ParticleEffect::ParticlePeaSplat,
+        P::ProjectileSnowpea => ParticleEffect::ParticleSnowpeaSplat,
+        P::ProjectileStar => ParticleEffect::ParticleStarSplat,
+        P::ProjectilePuff => ParticleEffect::ParticlePuffSplat,
+        P::ProjectileCabbage => ParticleEffect::ParticleCabbageSplat,
+        P::ProjectileButter => ParticleEffect::ParticleButterSplat,
+        // ref: 855-862 -- the cob cannon drops a blast mark *and* a popcorn
+        // splash; the blast mark rides the ground layer, so it is queued
+        // separately by the caller's render order and skipped here
+        P::ProjectileCobbig => ParticleEffect::ParticlePopcornsplash,
+        _ => return None,
+    })
+}
+
+/// ref: `DoImpact` (Projectile.cpp:842-898) -- the splat's anchor.
+fn splat_position(projectile: &crate::projectile::Projectile) -> (f32, f32) {
+    use crate::enums::ProjectileType as P;
+    let mut x = projectile.pos_x;
+    let mut y = projectile.pos_y + projectile.pos_z;
+    match projectile.projectile_type {
+        P::ProjectilePea | P::ProjectileSnowpea => x -= 15.0,
+        P::ProjectilePuff => x -= 20.0,
+        P::ProjectileCabbage => {
+            // ref: 891-892 -- the cabbage splats where it came from
+            x = projectile.pos_x - projectile.vel_x - 38.0;
+            y = projectile.pos_y + projectile.pos_z - projectile.vel_y - projectile.vel_z + 23.0;
+        }
+        P::ProjectileButter => {
+            // ref: 896-897
+            x = projectile.pos_x - projectile.vel_x - 20.0;
+            y = projectile.pos_y + projectile.pos_z - projectile.vel_y - projectile.vel_z + 63.0;
+        }
+        P::ProjectileCobbig => {
+            x += 80.0;
+            y += 40.0;
+        }
+        _ => {}
+    }
+    (x, y)
+}
+
+/// ref: `DropHead`'s effect choice (Zombie.cpp:3544-3570)
+fn head_particle(kind: crate::zombie::HeadDropKind) -> crate::enums::ParticleEffect {
+    use crate::enums::ParticleEffect as E;
+    use crate::zombie::HeadDropKind as K;
+    match kind {
+        K::Normal => E::ParticleZombieHead,
+        K::Mowered => E::ParticleMoweredZombieHead,
+        K::Pool => E::ParticleZombieHeadPool,
+        K::Pogo => E::ParticleZombiePogoHead,
+        K::Balloon => E::ParticleZombieBalloonHead,
+        K::Newspaper => E::ParticleZombieNewspaperHead,
+    }
+}
+
 impl Board {
     /// One logic tick of the whole board.
     ///
@@ -127,6 +190,10 @@ impl Board {
             // the motion update ends with CheckForCollision(), so the hit is
             // resolved on the same tick the projectile reaches the zombie.
             let outcome = projectile.check_for_collision(self);
+            // the splat is measured from the impact position, so it has to be
+            // captured before the projectile goes back into its slot
+            let splat = splat_effect(projectile.projectile_type)
+                .map(|effect| (effect, splat_position(&projectile), projectile.render_order));
             if let Some(slot) = self.projectiles.get_at_mut(index) {
                 *slot = projectile;
             }
@@ -134,6 +201,15 @@ impl Board {
                 crate::projectile::CollisionOutcome::Impact(impacts, _blast) => {
                     for impact in impacts {
                         self.apply_projectile_impact(impact);
+                    }
+                    // ref: Projectile::DoImpact (Projectile.cpp:909-935) -- the
+                    // splat the hit leaves behind. The C++ attaches it to the
+                    // zombie when the hit lands on one (`AddAttachedParticle`,
+                    // 929) and spawns a free system otherwise (933); the port
+                    // spawns the free form at the projectile's own position,
+                    // which is where the attached offset is measured from.
+                    if let Some((effect, (x, y), render_order)) = splat {
+                        self.add_particle(effect, x, y, render_order + 1);
                     }
                     if let Some(slot) = self.projectiles.get_at_mut(index) {
                         slot.dead = true;
@@ -200,9 +276,22 @@ impl Board {
         if impact.flags.contains(DamageFlags::DamageFreeze) {
             zombie.chilled_counter = zombie.chilled_counter.max(1000);
         }
-        let _ = events;
+        // ref: DropHead (Zombie.cpp:3534-3581) -- the lost head leaves a
+        // particle at the zombie's head, one render layer above the body
+        let head_drop = events.iter().find_map(|event| match event {
+            crate::zombie::ZombieDamageEvent::DroppedHead(kind) => Some(*kind),
+            _ => None,
+        });
+        let head_anchor = head_drop.map(|kind| {
+            let x = zombie.pos_x + 11.0;
+            let y = zombie.pos_y + 21.0;
+            (head_particle(kind), x, y, zombie.render_order + 1)
+        });
         // keep the unused import honest
         let _ = DamageFlagsSet::default();
+        if let Some((effect, x, y, order)) = head_anchor {
+            self.add_particle(effect, x, y, order);
+        }
         if died {
             // ref: TakeBodyDamage (Zombie.cpp:7962-7967) -- PlayDeathAnim +
             // DropLoot; the level award and the money drop both ride on it

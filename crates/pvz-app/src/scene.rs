@@ -1897,6 +1897,26 @@ impl AppSession {
         self.particles.update();
         true
     }
+
+    /// Turn the logic's queued `AddPvzpParticle` calls into real systems.
+    ///
+    /// // ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- the C++
+    /// spawns inside the logic call; the port queues the request on the board
+    /// and the shell, which owns the definitions, spawns it here.
+    pub fn drain_particle_requests(&mut self) -> usize {
+        let Some(board) = self.board.as_mut() else {
+            return 0;
+        };
+        if board.pending_particles.is_empty() {
+            return 0;
+        }
+        let requests = std::mem::take(&mut board.pending_particles);
+        let count = requests.len();
+        for request in requests {
+            self.spawn_particle(request.effect, request.x, request.y, request.render_order);
+        }
+        count
+    }
 }
 
 /// The scene machine's transitions.

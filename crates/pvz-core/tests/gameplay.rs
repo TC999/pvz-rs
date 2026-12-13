@@ -916,3 +916,73 @@ fn a_burn_kills_through_the_armour() {
     assert_eq!(tough.body_health, 1200, "a big body only takes 1800");
     assert!(!events.contains(&pvz_core::zombie::ZombieDamageEvent::Died));
 }
+
+// =====================================================================
+// Combat particles (PvzpParticle wiring)
+// =====================================================================
+
+#[test]
+fn planting_throws_the_dirt_particle_the_cpp_does() {
+    use pvz_core::enums::ParticleEffect;
+    // ref: Board::DoPlantingEffects (Board.cpp:2027-2069) -- at
+    // (GridToPixelX + 41, GridToPixelY + 74) on the top layer
+    let mut board = lawn(1);
+    board.pending_particles.clear();
+    add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    );
+    assert_eq!(board.pending_particles.len(), 1);
+    let request = board.pending_particles[0];
+    assert_eq!(request.effect, ParticleEffect::ParticlePlanting);
+    let expected_x = board.grid_to_pixel_x(2) as f32 + 41.0;
+    let expected_y = board.grid_to_pixel_y(2, 2) as f32 + 74.0;
+    assert_eq!(request.x, expected_x);
+    assert_eq!(request.y, expected_y);
+
+    // ref: 2033-2041 -- the lily pad sits 15 px lower, the pot 30
+    board.pending_particles.clear();
+    add_plant(&mut board, 0, 2, SeedType::SeedLilypad, SeedType::SeedNone);
+    let lily = board.pending_particles[0];
+    assert_eq!(lily.y, board.grid_to_pixel_y(0, 2) as f32 + 74.0 + 15.0);
+}
+
+#[test]
+fn a_pool_square_plants_with_the_water_particle() {
+    use pvz_core::enums::{GridSquareType, ParticleEffect, PlantRowType};
+    // ref: Board.cpp:2059-2062 -- `IsPoolSquare` picks the water flavour
+    let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
+    board.base.level = 22;
+    board.set_plant_row(3, PlantRowType::PlantrowPool);
+    board.set_grid_square_type(1, 3, GridSquareType::GridsquarePool);
+    assert!(board.is_pool_square(1, 3));
+    board.pending_particles.clear();
+    add_plant(&mut board, 1, 3, SeedType::SeedLilypad, SeedType::SeedNone);
+    assert!(!board.pending_particles.is_empty());
+    assert_eq!(
+        board.pending_particles[0].effect,
+        ParticleEffect::ParticlePlantingPool
+    );
+}
+
+#[test]
+fn a_flying_plant_throws_no_dirt() {
+    // ref: Board.cpp:2053-2057 -- flying plants only play the foley
+    let mut board = lawn(1);
+    board.pending_particles.clear();
+    // the coffee bean is not flying; the port's flying set is the balloon
+    // family, which no seed packet carries, so assert the gate directly on a
+    // seed the table marks as flying
+    for seed in SeedType::ALL {
+        if pvz_core::plant_table::is_flying(seed) {
+            add_plant(&mut board, 2, 2, seed, SeedType::SeedNone);
+        }
+    }
+    assert!(
+        board.pending_particles.is_empty(),
+        "flying plants do not throw dirt"
+    );
+}
