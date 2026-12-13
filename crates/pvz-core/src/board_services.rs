@@ -76,6 +76,7 @@ impl PlantBoard for Board {
                 // half that does not need it.
                 is_tangle_kelp_target: z.zombie_height == ZombieHeight::HeightDraggedUnder,
                 is_eating: z.is_eating,
+                is_immobilized: z.is_immobilized(),
                 in_pool: z.in_pool,
                 is_flying: z.is_flying(),
                 target_col: z.target_col,
@@ -266,6 +267,18 @@ impl PlantBoard for Board {
 
     fn queue_sound(&mut self, sound: &'static str) {
         self.pending_sounds.push(sound);
+    }
+
+    fn die_with_loot(&mut self, zombie_index: usize) {
+        // ref: Zombie::DieWithLoot (Zombie.cpp:7320-7324) -- DieNoLoot
+        // (`mDead = true`, TrySpawnLevelAward) and then DropLoot. The port's
+        // death pipeline does both: `on_zombie_died` runs the award / loot
+        // half, then the slot is marked dead so the zombie leaves the draw
+        // list at once -- an eaten zombie gets no death animation.
+        Board::on_zombie_died(self, zombie_index);
+        if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+            slot.dead = true;
+        }
     }
 
     /// ref: `GridToPixelY(0, row)` (Board.cpp:8884-8902) -- the row's baseline

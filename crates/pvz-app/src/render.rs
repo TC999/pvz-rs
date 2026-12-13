@@ -1417,6 +1417,8 @@ fn draw_board_hud(
     canvas: Canvas,
 ) {
     store.ensure_resolved(pvz_ui::board_hud::IMAGE_FLAGMETER);
+    store.ensure_resolved(pvz_ui::board_hud::IMAGE_FLAGMETERLEVELPROGRESS);
+    store.ensure_resolved(pvz_ui::board_hud::IMAGE_FLAGMETERPARTS);
     store.ensure_font_decoded(pvz_ui::board_hud::FONT_HOUSEOFTERROR16);
     // ref: Board.cpp:195-216 + GameButton.cpp:41-75 -- the menu button is a
     // stone plate, so its three slices and its label font must be decoded

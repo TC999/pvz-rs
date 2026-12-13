@@ -404,3 +404,34 @@ fn the_mower_puffs_the_zombies_it_cannot_fling() {
         "an ordinary zombie is flung, not puffed"
     );
 }
+
+#[test]
+fn a_chomper_swallows_a_zombie_in_its_jaws() {
+    // ref: Plant::UpdateChomper (Plant.cpp:1751-1837) -- the chomper spots a
+    // target, telegraphs the bite for 70 ticks, then eats it (Zombie::
+    // DieWithLoot). This drives the real Board, so it also pins the new
+    // `die_with_loot` / `is_immobilized` board services.
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let mut chomper = pvz_core::plant::Plant::new(SeedType::SeedChomper, 0, 0, 100, 80);
+    chomper.state = PlantState::Ready;
+    let _ = board.plants.alloc(chomper);
+    // the jaw rect is (100 + 80, 80, 40, 80), so a zombie at 190 is in reach
+    let _ = board.zombies.alloc(zombie(190.0, 0));
+
+    // still chewing air: the bite resolves 70 ticks after the target appears
+    for _ in 0..60 {
+        board.update(true);
+    }
+    assert!(
+        !board.zombies.get_at(0).expect("the zombie is there").dead,
+        "the bite is a 70-tick telegraph"
+    );
+
+    for _ in 0..20 {
+        board.update(true);
+    }
+    assert!(
+        board.zombies.get_at(0).expect("the zombie is there").dead,
+        "the jaws close and the zombie is swallowed whole"
+    );
+}

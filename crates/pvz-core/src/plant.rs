@@ -163,6 +163,11 @@ pub struct PlantTargetZombie {
     pub helm_type: HelmType,
     /// ref: mShieldType -- a shield takes 400, and a door 1800 (2427-2434)
     pub shield_type: ShieldType,
+    /// ref: IsImmobilizied (Zombie.cpp:6584-6587) -- ice-trapped or buttered.
+    /// The chomper still eats an immobilized zombie; a bouncing pogo or a
+    /// pole-vaulter mid-vault is only *missed* when it is free to move
+    /// (Plant.cpp:1784-1791).
+    pub is_immobilized: bool,
 }
 
 /// Board view for plant behavior.
@@ -257,6 +262,11 @@ pub trait PlantBoard {
     /// the entity queues the id and the shell plays it after the tick.
     fn queue_sound(&mut self, sound: &'static str);
 
+    /// ref: theZombie->DieWithLoot() (Zombie.cpp:7320-7324) -- the chomper's
+    /// meal vanishes on the spot: no death animation, but the kill still
+    /// counts for the level award and drops its loot.
+    fn die_with_loot(&mut self, zombie_index: usize);
+
     // =================================================================
     // Wall-nut bowling (Plant::UpdateBowling, Plant.cpp:2361-2511)
     // =================================================================
@@ -316,6 +326,44 @@ pub const POTATO_ARM_DELAY: i32 = 1500;
 /// `mLoopCount` turns 1 on the 106th. The reanimation and the board tick one
 /// after the other, so the C++ arms the mine within a tick of this number.
 pub const POTATO_RISE_TICKS: i32 = 106;
+
+/// ref: Plant.cpp:1758-1760 -- the chomper opens its jaws for 70 ticks before
+/// they close (`mStateCountdown = 70`).
+///
+/// The counter ticks down in Plant::Update (2546-2547) before UpdateChomper
+/// runs, so the bite resolves 70 ticks after the target was spotted.
+pub const CHOMPER_BITE_DELAY: i32 = 70;
+
+/// ref: Plant.cpp:1758-1822 -- the bite track is `anim_bite` at 24 fps and
+/// the chew starts on the tick its loop count turns positive.
+///
+/// The port has no reanimation in the logic layer, so the moment is carried
+/// as a tick count, the same way [`POTATO_RISE_TICKS`] carries `anim_rise`'s.
+/// In reanim/Chomper.reanim the `anim_bite` track is blank until frame 25 and
+/// blank again from frame 50 on (unset fields inherit the previous frame,
+/// Reanimator.cpp:205-259), so `GetFramesForLayer` yields start 25 / count 25.
+/// `Reanimation::Update` advances `mAnimTime` by `SECONDS_PER_UPDATE *
+/// mAnimRate / mFrameCount` (Reanimator.cpp:430) with `SECONDS_PER_UPDATE` =
+/// 1/100, so one pass at 24 fps lasts 25 / (0.01 * 24) = 104.2 ticks and
+/// `mLoopCount` turns 1 on the 105th.
+pub const CHOMPER_BITE_TICKS: i32 = 105;
+
+/// ref: Plant.cpp:1824-1836 -- `anim_swallow` at 12 fps; the same derivation
+/// off reanim/Chomper.reanim (start 66 / count 28) gives 28 / (0.01 * 12) =
+/// 233.3 ticks, so the loop count turns 1 on the 234th.
+pub const CHOMPER_SWALLOW_TICKS: i32 = 234;
+
+/// ref: Plant.cpp:1820-1821 -- the chew pause after a successful bite
+/// (`mStateCountdown = 4000`).
+pub const CHOMPER_DIGEST_TICKS: i32 = 4000;
+
+/// ref: IsBouncingPogo (Zombie.cpp:1425-1428) -- the inclusive phase range the
+/// chomper uses to tell "in the air" from "on the lawn". Repeated here because
+/// the plant layer only gets the zombie's phase snapshot.
+fn is_bouncing_pogo_phase(phase: ZombiePhase) -> bool {
+    (ZombiePhase::PhasePogoBouncing as i32..=ZombiePhase::PhasePogoForwardBounce7 as i32)
+        .contains(&(phase as i32))
+}
 
 /// ref: class Plant logic fields
 #[derive(Debug, Clone)]
@@ -1053,6 +1101,115 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::UpdateChomper (Plant.cpp:1751-1837) -- the chomper's whole
+    /// cycle: spot a zombie, open up, bite, chew, swallow, reload.
+    ///
+    /// Two moments the C++ waits on come from the body reanimation's loop
+    /// count; the logic layer has no reanimation, so each is carried as a tick
+    /// count (see the constants above).
+    ///
+    /// 1. READY spots a target in the jaw rect and telegraphs the bite for
+    ///    CHOMPER_BITE_DELAY ticks.
+    /// 2. CHOMPER_BITING resolves the bite on the tick the counter hits zero:
+    ///    a gargantuar / boss only takes 40 damage, a bouncing pogo or a
+    ///    mid-vault pole-vaulter is missed, anything else is eaten whole.
+    /// 3. CHOMPER_BITING_GOT_ONE waits out the rest of the bite animation,
+    ///    then chews for CHOMPER_DIGEST_TICKS.
+    /// 4. CHOMPER_DIGESTING swallows, and the swallow animation (or the missed
+    ///    bite's own tail) returns it to READY.
+    ///
+    /// The C++ reads the reanimation with `ReanimationTryToGet`, i.e. it does
+    /// not touch it when the view has none; the port has no such dependency at
+    /// all.
+    pub fn update_chomper(&mut self, board: &mut dyn PlantBoard) {
+        match self.state {
+            // ref: 1754-1761 -- a target in reach starts the bite
+            PlantState::Ready => {
+                if self
+                    .find_target_zombie(board, self.row, PlantWeapon::Primary)
+                    .is_some()
+                {
+                    self.state = PlantState::ChomperBiting;
+                    self.state_countdown = CHOMPER_BITE_DELAY;
+                }
+            }
+            // ref: 1763-1809 -- the jaws close
+            PlantState::ChomperBiting => {
+                if self.state_countdown == 0 {
+                    board.queue_sound("FOLEY_BIGCHOMP");
+                    let target = self.find_target_zombie(board, self.row, PlantWeapon::Primary);
+                    let target = target
+                        .and_then(|index| board.zombies().into_iter().find(|z| z.index == index));
+                    // ref: 1770-1778 -- the big zombies are only bitten
+                    let do_bite = target
+                        .map(|z| {
+                            matches!(
+                                z.zombie_type,
+                                ZombieType::ZombieGargantuar
+                                    | ZombieType::ZombieRedeyeGargantuar
+                                    | ZombieType::ZombieBoss
+                            )
+                        })
+                        .unwrap_or(false);
+                    // ref: 1779-1791 -- nothing there, or a jumping zombie
+                    let do_miss = match target {
+                        None => true,
+                        Some(z) => {
+                            !z.is_immobilized
+                                && (is_bouncing_pogo_phase(z.phase)
+                                    || matches!(
+                                        z.phase,
+                                        ZombiePhase::PhasePolevaulterInVault
+                                            | ZombiePhase::PhasePolevaulterPreVault
+                                    ))
+                        }
+                    };
+                    if do_bite {
+                        // ref: 1793-1798 -- FOLEY_SPLAT and a 40-damage chomp
+                        board.queue_sound("FOLEY_SPLAT");
+                        if let Some(z) = target {
+                            board.damage_zombie(z.index, 40);
+                        }
+                        self.state = PlantState::ChomperBitingMissed;
+                    } else if do_miss {
+                        self.state = PlantState::ChomperBitingMissed;
+                    } else {
+                        // ref: 1803-1807 -- swallowed whole: no death anim
+                        if let Some(z) = target {
+                            board.die_with_loot(z.index);
+                        }
+                        self.state = PlantState::ChomperBitingGotOne;
+                    }
+                    // the C++ now waits on the reanimation's loop count; the
+                    // bite has already been running for CHOMPER_BITE_DELAY
+                    // ticks, so this is what is left of it.
+                    self.state_countdown = (CHOMPER_BITE_TICKS - CHOMPER_BITE_DELAY).max(0);
+                }
+            }
+            // ref: 1810-1823 -- swallow once the bite animation is over
+            PlantState::ChomperBitingGotOne => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::ChomperDigesting;
+                    self.state_countdown = CHOMPER_DIGEST_TICKS;
+                }
+            }
+            // ref: 1824-1831 -- the meal is digested, reload
+            PlantState::ChomperDigesting => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::ChomperSwallowing;
+                    self.state_countdown = CHOMPER_SWALLOW_TICKS;
+                }
+            }
+            // ref: 1832-1836 -- the swallow (or the missed bite's tail) ends
+            PlantState::ChomperSwallowing | PlantState::ChomperBitingMissed
+                if self.state_countdown == 0 =>
+            {
+                self.state = PlantState::Ready;
+            }
+            _ => {}
+        }
+    }
+
     /// ref: Plant::DoSpecial (4291-4404) -- the instant-effect plants.
     ///
     /// The area blasts the port can resolve: the cherry bomb catches
@@ -1196,8 +1353,9 @@ impl Plant {
                 }
                 SeedType::SeedMarigold => self.update_production_plant(board),
                 SeedType::SeedPotatomine => self.update_potato(board),
+                SeedType::SeedChomper => self.update_chomper(board),
                 // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
-                // UpdateChomper / UpdateBlover / UpdateFlowerPot / UpdateLilypad /
+                // UpdateBlover / UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateCoffeeBean / UpdateUmbrella /
                 // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
                 // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /
@@ -1465,6 +1623,8 @@ mod tests {
         bowled_shield: Vec<(usize, i32)>,
         /// the row baseline the roll compares against
         ground_y: i32,
+        /// zombies the chomper swallowed whole (DieWithLoot)
+        looted: Vec<usize>,
     }
 
     impl TestBoard {
@@ -1492,6 +1652,7 @@ mod tests {
                 bowled_helm: Vec::new(),
                 bowled_shield: Vec::new(),
                 ground_y: 0,
+                looted: Vec::new(),
             }
         }
 
@@ -1505,6 +1666,7 @@ mod tests {
                 has_head: true,
                 is_tangle_kelp_target: false,
                 is_eating: false,
+                is_immobilized: false,
                 in_pool: false,
                 is_flying: false,
                 target_col: -1,
@@ -1597,6 +1759,10 @@ mod tests {
         }
         fn queue_sound(&mut self, sound: &'static str) {
             self.sounds.push(sound);
+        }
+
+        fn die_with_loot(&mut self, zombie_index: usize) {
+            self.looted.push(zombie_index);
         }
 
         fn ground_pixel_y(&self, _row: i32) -> i32 {
@@ -1730,6 +1896,109 @@ mod tests {
         mine.update(&mut board);
         assert_eq!(mine.state, PlantState::PotatoArmed);
         assert!(!mine.dead, "nothing was in reach");
+    }
+
+    #[test]
+    fn a_chomper_eats_a_zombie_and_reloads() {
+        // ref: Plant.cpp:1751-1837 -- READY bites, GOT_ONE chews, DIGESTING
+        // swallows and the plant returns to READY.
+        let mut board = TestBoard::new();
+        board.zombies = vec![TestBoard::zombie(0, 180, 0)];
+        let mut chomper = Plant::new(SeedType::SeedChomper, 0, 0, 100, 80);
+        chomper.state = PlantState::Ready;
+
+        // the target in the 40-px jaw rect starts the bite at once
+        chomper.update(&mut board);
+        assert_eq!(chomper.state, PlantState::ChomperBiting);
+        assert_eq!(chomper.state_countdown, CHOMPER_BITE_DELAY);
+
+        // ... but nothing is eaten before the jaws close
+        let mut bite = 0;
+        while chomper.state == PlantState::ChomperBiting {
+            chomper.update(&mut board);
+            bite += 1;
+            assert!(bite < 1000, "the bite has to resolve");
+        }
+        assert_eq!(chomper.state, PlantState::ChomperBitingGotOne);
+        assert_eq!(board.looted, vec![0], "the zombie is swallowed whole");
+        assert!(board.sounds.contains(&"FOLEY_BIGCHOMP"));
+        assert_eq!(
+            chomper.state_countdown,
+            CHOMPER_BITE_TICKS - CHOMPER_BITE_DELAY
+        );
+
+        // the bite animation's tail, then the chew
+        let mut tail = 0;
+        while chomper.state == PlantState::ChomperBitingGotOne {
+            chomper.update(&mut board);
+            tail += 1;
+            assert!(tail < 1000);
+        }
+        assert_eq!(tail, CHOMPER_BITE_TICKS - CHOMPER_BITE_DELAY);
+        assert_eq!(chomper.state, PlantState::ChomperDigesting);
+
+        // the chew runs 4000 ticks, then the swallow, then READY again
+        let mut digest = 0;
+        while chomper.state == PlantState::ChomperDigesting {
+            chomper.update(&mut board);
+            digest += 1;
+            assert!(digest < CHOMPER_DIGEST_TICKS + 10);
+        }
+        assert_eq!(digest, CHOMPER_DIGEST_TICKS);
+        assert_eq!(chomper.state, PlantState::ChomperSwallowing);
+
+        let mut swallow = 0;
+        while chomper.state == PlantState::ChomperSwallowing {
+            chomper.update(&mut board);
+            swallow += 1;
+            assert!(swallow < CHOMPER_SWALLOW_TICKS + 10);
+        }
+        assert_eq!(swallow, CHOMPER_SWALLOW_TICKS);
+        assert_eq!(chomper.state, PlantState::Ready);
+    }
+
+    #[test]
+    fn a_chomper_only_takes_a_chunk_out_of_a_gargantuar() {
+        // ref: 1770-1798 -- the gargantuar / boss cannot be swallowed, so the
+        // bite is FOLEY_SPLAT plus 40 body damage.
+        let mut board = TestBoard::new();
+        let mut zombie = TestBoard::zombie(0, 180, 0);
+        zombie.zombie_type = ZombieType::ZombieGargantuar;
+        board.zombies = vec![zombie];
+        let mut chomper = Plant::new(SeedType::SeedChomper, 0, 0, 100, 80);
+        chomper.state = PlantState::Ready;
+
+        chomper.update(&mut board);
+        assert_eq!(chomper.state, PlantState::ChomperBiting);
+        for _ in 0..CHOMPER_BITE_DELAY {
+            chomper.update(&mut board);
+        }
+        assert_eq!(chomper.state, PlantState::ChomperBitingMissed);
+        assert_eq!(board.bowled, vec![(0, 40)], "40 damage, not a kill");
+        assert!(board.looted.is_empty());
+        assert!(board.sounds.contains(&"FOLEY_SPLAT"));
+    }
+
+    #[test]
+    fn a_chomper_misses_a_zombie_that_jumps_away() {
+        // ref: 1779-1791 -- a zombie that starts bouncing after the bite
+        // began is missed: FindTargetZombie skips it, so the re-find at the
+        // bite comes back empty.
+        let mut board = TestBoard::new();
+        let mut zombie = TestBoard::zombie(0, 180, 0);
+        zombie.zombie_type = ZombieType::ZombiePogo;
+        board.zombies = vec![zombie];
+        let mut chomper = Plant::new(SeedType::SeedChomper, 0, 0, 100, 80);
+        chomper.state = PlantState::Ready;
+
+        chomper.update(&mut board);
+        assert_eq!(chomper.state, PlantState::ChomperBiting);
+        board.zombies[0].phase = ZombiePhase::PhasePogoBouncing;
+        for _ in 0..CHOMPER_BITE_DELAY {
+            chomper.update(&mut board);
+        }
+        assert_eq!(chomper.state, PlantState::ChomperBitingMissed);
+        assert!(board.looted.is_empty());
     }
 
     #[test]

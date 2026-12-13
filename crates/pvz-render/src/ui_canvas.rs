@@ -359,6 +359,22 @@ impl Canvas for RenderCanvas<'_> {
         self.image_quad(image, x, y, Some(src), [1.0, 1.0, 1.0], 1.0);
     }
 
+    /// ref: Image::GetCelWidth / GetCelHeight -- the texture size divided by
+    /// the grid the resource manifest declares.
+    fn image_cel_size(&self, image: &str) -> Option<(i32, i32)> {
+        let sprite = (self.sprite_of)(image)?;
+        let sprite = self.list.sprites.get(sprite as usize)?;
+        let (width, height) = sprite.cel_size();
+        // the list's sprite table is a snapshot taken before the draw, so an
+        // image decoded on this very frame still reads 0x0; callers must fall
+        // back to the shipped grid rather than divide by it
+        if width > 0.0 && height > 0.0 {
+            Some((width as i32, height as i32))
+        } else {
+            None
+        }
+    }
+
     /// ref: `Graphics::DrawImage(image, x, y, w, h)` -- the whole image
     /// stretched into the destination rectangle.
     fn draw_image_scaled(&mut self, image: &str, x: i32, y: i32, w: i32, h: i32) {

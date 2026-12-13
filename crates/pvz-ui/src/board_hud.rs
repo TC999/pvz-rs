@@ -12,8 +12,15 @@
 use crate::widget::Canvas;
 use pvz_core::enums::GameMode;
 
-/// ref: IMAGE_FLAGMETER (6532) — two cels: the pole, then the fill strip
+/// ref: IMAGE_FLAGMETER (6532) — two cels: the empty trough, then the fill
+/// strip
 pub const IMAGE_FLAGMETER: &str = "IMAGE_FLAGMETER";
+/// ref: IMAGE_FLAGMETERLEVELPROGRESS (6593) — the "LEVEL PROGRESS" plaque
+/// drawn across the trough
+pub const IMAGE_FLAGMETERLEVELPROGRESS: &str = "IMAGE_FLAGMETERLEVELPROGRESS";
+/// ref: IMAGE_FLAGMETERPARTS (6588-6589 / 6603) — the flag and the zombie
+/// head marker; cols="3", so cel 0 is the head, 1 the pole and 2 the flag
+pub const IMAGE_FLAGMETERPARTS: &str = "IMAGE_FLAGMETERPARTS";
 /// ref: FONT_DWARVENTODCRAFT12 (6546) / FONT_HOUSEOFTERROR16 (6677)
 pub const FONT_DWARVENTODCRAFT12: &str = "FONT_DWARVENTODCRAFT12";
 pub const FONT_HOUSEOFTERROR16: &str = "FONT_HOUSEOFTERROR16";
@@ -129,20 +136,83 @@ pub fn stage_string(level: i32) -> String {
     format!("{stage}-{sub}")
 }
 
-/// Draw the progress meter. // ref: DrawProgressMeter (6527-6538)
+/// ref: IMAGE_FLAGMETER -- two cels stacked in one 158x54 sheet (`rows="2"`
+/// in PROPERTIES/RESOURCES.XML), so a cel is 158x27. The C++ reads this off
+/// the loaded image (`GetCelWidth`); the port asks the canvas and falls back
+/// to the shipped art size when the sprite is not resolved yet.
+pub const FLAGMETER_CEL_SIZE: (i32, i32) = (158, 27);
+/// ref: 6535-6538 -- the fill strip spans the trough's inner 143 px (the
+/// destination is pinned 7 px inside the cel's right edge).
+pub const PROGRESS_METER_STRIP_WIDTH: i32 = 143;
+/// ref: 6602 -- the zombie head walks this far left over a full meter
+pub const PROGRESS_METER_HEAD_TRAVEL: i32 = 135;
+
+/// Draw the progress meter. // ref: DrawProgressMeter (6527-6604)
 pub fn draw_progress_meter(canvas: &mut dyn Canvas, progress: i32) {
-    // ref: 6532 -- the pole cel at (600, 575)
+    // ref: 6532 -- the empty trough cel at (600, 575)
     canvas.draw_image_cel(IMAGE_FLAGMETER, 600, 575, 0);
-    // ref: 6535-6538 -- the fill strip animates left-to-right up to 143 px
-    let clip_width = (progress * 143 / PROGRESS_METER_COUNTER).min(143);
+    let (cel_width, cel_height) = canvas
+        .image_cel_size(IMAGE_FLAGMETER)
+        .unwrap_or(FLAGMETER_CEL_SIZE);
+    // ref: 6535 -- the fill curve across the 0..PROGRESS_METER_COUNTER range
+    let clip_width = progress_meter_strip_width(progress);
     if clip_width > 0 {
+        // ref: 6536-6538 -- the filled part is the strip cel's right-hand
+        // end: the destination walks left as the meter fills (`aCelWidth -
+        // aClipWidth + 593`) and the source starts `7` px inside the strip
+        // cel's right edge (`aCelWidth - aClipWidth - 7`, second cel row).
         canvas.draw_image_rect(
             IMAGE_FLAGMETER,
-            593 + 36 - clip_width,
+            cel_width - clip_width + 593,
             575,
-            pvz_core::rect::Rect::new(0, 36, clip_width, 36),
+            pvz_core::rect::Rect::new(
+                cel_width - clip_width - 7,
+                cel_height,
+                clip_width,
+                cel_height,
+            ),
         );
     }
+    // ref: 6593 -- the label plaque sits on the trough, in every mode
+    canvas.draw_image(IMAGE_FLAGMETERLEVELPROGRESS, 638, 589);
+    // ref: 6602-6603 -- the zombie head marks the wave front: it starts at
+    // the trough's right end and walks 135 px left as the meter fills. (The
+    // C++ skips it in the beghouled / zombiquarium / squirrel / slot /
+    // izombie / boss modes, 6594-6601; those modes draw their score into
+    // the meter instead and their HUD batches own that gate here.)
+    let head_x = cel_width - progress_meter_head_offset(progress) + 580;
+    canvas.draw_image_cel(IMAGE_FLAGMETERPARTS, head_x, 572, 0);
+}
+
+/// ref: 6535 `PvzpAnimateCurve(0, PROGRESS_METER_COUNTER, width, 0, 143,
+/// CURVE_LINEAR)`, which rounds (`FloatRoundToInt`, PvzpCommon.cpp:178): a
+/// half-full meter is 72 px, not the 71 a truncating division gives.
+fn progress_meter_strip_width(progress: i32) -> i32 {
+    let age = progress.clamp(0, PROGRESS_METER_COUNTER);
+    let width = pvz_core::curve::animate_curve_f32(
+        0,
+        PROGRESS_METER_COUNTER,
+        age,
+        0.0,
+        PROGRESS_METER_STRIP_WIDTH as f32,
+        pvz_core::enums::PvzpCurves::CurveLinear,
+    );
+    width.round() as i32
+}
+
+/// ref: 6602 `PvzpAnimateCurve(0, 150, mProgressMeterWidth, 0, 135,
+/// CURVE_LINEAR)` -- how far the head has walked from the right end.
+fn progress_meter_head_offset(progress: i32) -> i32 {
+    let age = progress.clamp(0, PROGRESS_METER_COUNTER);
+    let offset = pvz_core::curve::animate_curve_f32(
+        0,
+        PROGRESS_METER_COUNTER,
+        age,
+        0.0,
+        PROGRESS_METER_HEAD_TRAVEL as f32,
+        pvz_core::enums::PvzpCurves::CurveLinear,
+    );
+    offset.round() as i32
 }
 
 /// ref: IMAGE_SHOVELBANK (Board.cpp:6862) -- the stone plate the shovel sits in
@@ -210,7 +280,7 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         pub images: Vec<(String, i32, i32)>,
-        pub rects: Vec<(String, i32, i32, i32, i32)>,
+        pub rects: Vec<(String, i32, i32, pvz_core::rect::Rect)>,
         pub texts: Vec<(String, i32, i32)>,
     }
 
@@ -226,7 +296,10 @@ mod tests {
             self.images.push((img.to_string(), x, y));
         }
         fn draw_image_rect(&mut self, img: &str, x: i32, y: i32, src: pvz_core::rect::Rect) {
-            self.rects.push((img.to_string(), x, y, src.x, src.width));
+            self.rects.push((img.to_string(), x, y, src));
+        }
+        fn image_cel_size(&self, img: &str) -> Option<(i32, i32)> {
+            (img == IMAGE_FLAGMETER).then_some(FLAGMETER_CEL_SIZE)
         }
         fn draw_image_cel(&mut self, img: &str, x: i32, y: i32, _c: i32) {
             self.images.push((img.to_string(), x, y));
@@ -256,45 +329,81 @@ mod tests {
     }
 
     #[test]
-    fn the_meter_draws_the_pole_and_the_fill_strip() {
+    fn the_meter_draws_the_trough_and_the_fill_strip_in_place() {
         let mut rec = Recorder::default();
-        // ref: 6535-6538 -- the fill strip maps the width (0..=PROGRESS_METER_
-        // COUNTER) onto the 143-px strip. A full meter draws 143 px.
         draw_progress_meter(&mut rec, PROGRESS_METER_COUNTER);
-        // ref: 6532 -- the pole cel
+        // ref: 6532 -- the trough cel at (600, 575)
         assert!(rec
             .images
             .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
-        let full = rec
+        let (_, dst_x, dst_y, src) = rec
             .rects
             .iter()
-            .find(|(img, _x, _, _, w)| img == IMAGE_FLAGMETER && *w > 0)
+            .find(|(img, ..)| img == IMAGE_FLAGMETER)
             .expect("the fill strip draws");
-        assert_eq!(full.4, 143, "a full meter fills the whole strip");
+        // ref: 6536-6538 -- a full meter is the strip's whole 143 px, drawn
+        // with its right edge 7 px inside the 158-px cel at x = 600, i.e.
+        // dst x = 158 - 143 + 593 = 608 and src x = 158 - 143 - 7 = 8.
+        assert_eq!(*dst_x, 608, "the filled bar ends inside the trough");
+        assert_eq!(*dst_y, 575, "same row as the trough");
+        assert_eq!((src.x, src.y), (8, 27), "the strip cel (row 1)");
+        assert_eq!((src.width, src.height), (143, 27), "the whole strip");
 
-        // a half meter draws half the strip: 75 * 143 / 150 = 71
+        // 600..758 is the trough, so the bar must live inside it at every
+        // level: it hangs on the trough's right end and grows leftward.
+        for progress in [1, 37, 75, 149, PROGRESS_METER_COUNTER] {
+            let mut rec = Recorder::default();
+            draw_progress_meter(&mut rec, progress);
+            let (_, dst_x, _, src) = rec
+                .rects
+                .iter()
+                .find(|(img, ..)| img == IMAGE_FLAGMETER)
+                .expect("the strip draws once there is progress");
+            assert_eq!(src.x + src.width, 151, "the strip's right edge is fixed");
+            assert_eq!(*dst_x + src.width, 751, "the bar ends 7 px inside the cel");
+            assert!(*dst_x >= 608, "the bar never leaves the trough");
+        }
+        // ref: 6593 -- the plaque is drawn on the trough
+        assert!(rec
+            .images
+            .contains(&(IMAGE_FLAGMETERLEVELPROGRESS.to_string(), 638, 589)));
+        // ref: 6602 -- a full meter puts the head at 158 - 135 + 580 = 603
+        assert!(rec
+            .images
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 603, 572)));
+
+        // a half-full meter is 72 px: the curve rounds, per FloatRoundToInt
         let mut half = Recorder::default();
         draw_progress_meter(&mut half, PROGRESS_METER_COUNTER / 2);
-        let half_w = half
+        let (_, _, _, src) = half
             .rects
             .iter()
-            .find(|(img, _, _, _, w)| img == IMAGE_FLAGMETER && *w > 0)
-            .expect("the half meter still draws");
-        assert_eq!(
-            half_w.4,
-            (PROGRESS_METER_COUNTER / 2) * 143 / PROGRESS_METER_COUNTER
-        );
+            .find(|(img, ..)| img == IMAGE_FLAGMETER)
+            .expect("the half meter draws");
+        assert_eq!(src.width, 72, "half of 143 rounds up, per FloatRoundToInt");
+        // ref: 6602 -- the head has walked 68 px of its 135 at the half way
+        assert!(half
+            .images
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 670, 572)));
 
-        // ref: 6498-6499 -- a zero width means no waves yet: no strip at all
+        // ref: 6498-6499 -- before the first wave the width is 0: no strip
+        // (the trough and the plaque are still drawn, 6532 / 6593)
         let mut empty = Recorder::default();
         draw_progress_meter(&mut empty, 0);
         assert!(
-            !empty
-                .rects
-                .iter()
-                .any(|(img, _, _, _, w)| img == IMAGE_FLAGMETER && *w > 0),
+            !empty.rects.iter().any(|(img, ..)| img == IMAGE_FLAGMETER),
             "no strip before the first wave"
         );
+        assert!(empty
+            .images
+            .contains(&(IMAGE_FLAGMETER.to_string(), 600, 575)));
+        assert!(empty
+            .images
+            .contains(&(IMAGE_FLAGMETERLEVELPROGRESS.to_string(), 638, 589)));
+        // the head still waits at the trough's right end (6602)
+        assert!(empty
+            .images
+            .contains(&(IMAGE_FLAGMETERPARTS.to_string(), 738, 572)));
     }
 
     #[test]

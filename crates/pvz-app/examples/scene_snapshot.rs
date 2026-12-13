@@ -67,6 +67,14 @@ fn main() {
         }
     }
 
+    // the HUD's art is resolved *during* the draw, and the render list's
+    // sprite table is snapshotted before that, so its first frame has
+    // zero-sized quads; wind one frame to get the decoded size in place.
+    if which == "board_meter" {
+        let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
+        let _ = pvz_app::render::build_frame(&mut session, &mut store, canvas);
+    }
+
     // board_pea_death is a static fixture: the scene injects a dying mid-fade
     // zombie and a pea in flight directly, so no gameplay ticks are needed.
 
@@ -234,6 +242,20 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
             session.scene = Scene::Playing;
             if let Some(board) = session.board.as_mut() {
                 board.base.background = BackgroundType::Background1Day;
+            }
+        }
+        // a level board whose wave counter is part-way, so the snapshot shows
+        // the progress meter filling inside its trough
+        "board_meter" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 12;
+                board.base.current_wave = 8;
+                board.base.num_waves = 20;
+                board.base.progress_meter_width = 96;
             }
         }
         // the level-8 board with a committed seed bank and a few plants, so

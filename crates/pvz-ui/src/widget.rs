@@ -68,6 +68,14 @@ pub trait Canvas {
     /// // ref: Graphics::DrawImage(image, x, y, srcRect)
     fn draw_image_rect(&mut self, _image: &str, _x: i32, _y: i32, _src: Rect) {}
 
+    /// The pixel size of one cel of a sprite sheet.
+    /// // ref: Image::GetCelWidth / GetCelHeight -- the loaded image's own
+    /// size divided by its resource grid. `None` when the image is not
+    /// resolved yet, so a caller that needs the size can fall back.
+    fn image_cel_size(&self, _image: &str) -> Option<(i32, i32)> {
+        None
+    }
+
     /// Draw a whole image stretched into a destination rectangle.
     ///
     /// // ref: `Graphics::DrawImage(image, x, y, w, h)` -- the C++ form with
