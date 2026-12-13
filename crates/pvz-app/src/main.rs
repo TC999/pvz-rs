@@ -1105,18 +1105,11 @@ impl App {
     /// The options layout for the current session.
     ///
     /// // ref: `NewOptionsDialog::NewOptionsDialog` (NewOptionsDialog.cpp:80-111)
-    /// -- which stone buttons show depends on the opener (selector vs in-game),
-    /// the mode (zen garden / tree of wisdom) and whether the intro is running.
+    /// -- which stone buttons show depends on the opener (selector, in-game
+    /// menu or the seed chooser), the mode (zen garden / tree of wisdom) and
+    /// whether the intro is running. `AppSession::options_layout` owns the rule.
     fn options_layout(&self) -> pvz_ui::options_draw::OptionsLayout {
-        let mut layout = pvz_ui::options_draw::OptionsLayout::new(self.scene.board.is_none());
-        layout.zen_garden = matches!(
-            self.scene.game_mode,
-            pvz_core::enums::GameMode::GamemodeChallengeZenGarden
-                | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
-        );
-        layout.level_intro = self.scene.scene == pvz_app::scene::Scene::LevelIntro;
-        layout.can_show_almanac = true;
-        layout
+        self.scene.options_layout()
     }
 
     /// A press on one of the non-challenge overlays.

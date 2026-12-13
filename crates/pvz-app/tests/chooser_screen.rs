@@ -324,3 +324,73 @@ fn the_chooser_sits_on_the_levels_seed_bank_strip() {
         "the empty bank slots keep their silhouettes"
     );
 }
+
+/// The chooser's menu plate opens its own variant of the options box: the pick
+/// screen keeps painting underneath, Restart and View Almanac stay hidden, and
+/// Back To Game returns to the chooser.
+/// // ref: SeedChooserScreen.cpp:750-756 + NewOptionsDialog.cpp:80-111
+#[test]
+fn the_chooser_menu_opens_its_own_options_box() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    open_chooser(&mut session);
+
+    let button = session
+        .chooser
+        .as_ref()
+        .expect("the chooser is up")
+        .menu_button;
+    let (x, y) = (button.x + 50, button.y + 20);
+    session.chooser_mouse_move(x, y);
+    session.tick_chooser();
+    let _ = session.chooser_mouse_down(x, y);
+    let _ = session.chooser_mouse_up(x, y);
+    assert_eq!(
+        session.scene,
+        Scene::Overlay(pvz_app::scene::OverlayKind::Options),
+        "the menu plate opens the box"
+    );
+    assert!(session.options_from_chooser, "the opener is remembered");
+
+    // the pick-screen variant: only the Main Menu row above Back To Game
+    use pvz_ui::options_draw::{OptionsButton, OptionsLayout};
+    let layout = session.options_layout();
+    assert!(
+        !layout.stone_button_visible(OptionsButton::RestartLevel),
+        "no Restart Level on the pick screen"
+    );
+    assert!(
+        !layout.stone_button_visible(OptionsButton::ViewAlmanac),
+        "no View Almanac on the pick screen"
+    );
+    assert!(layout.stone_button_visible(OptionsButton::MainMenu));
+    // and it is the plain (non-selector) variant, like the in-level menu
+    assert_eq!(
+        layout.from_game_selector,
+        OptionsLayout::in_game().from_game_selector
+    );
+
+    // the chooser keeps painting behind the box
+    let list = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::seed_chooser_draw::IMAGE_SEEDCHOOSER_BACKGROUND),
+        "the pick screen stays visible under the box (got {ids:?})"
+    );
+
+    // Back To Game comes back to the chooser, not out of the level
+    session.close_overlay();
+    assert_eq!(session.scene, Scene::SeedChoosing);
+    assert!(!session.options_from_chooser, "the opener flag clears");
+    assert!(session.chooser.is_some(), "the level was not abandoned");
+
+    // the board's own pause menu still offers its three rows
+    session.options_from_board = true;
+    let in_game = session.options_layout();
+    assert!(in_game.stone_button_visible(OptionsButton::RestartLevel));
+    assert!(in_game.stone_button_visible(OptionsButton::ViewAlmanac));
+}

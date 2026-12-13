@@ -561,6 +561,21 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
             session.player = Some(player);
             open_chooser(session);
         }
+        // the chooser's menu plate: the options box over the pick screen (no
+        // Restart / View Almanac rows, and Back To Game returns here)
+        "chooser_options" => {
+            open_chooser(session);
+            let button = session
+                .chooser
+                .as_ref()
+                .expect("the chooser was just built")
+                .menu_button;
+            let (x, y) = (button.x + 50, button.y + 20);
+            session.chooser_mouse_move(x, y);
+            session.tick_chooser();
+            let _ = session.chooser_mouse_down(x, y);
+            let _ = session.chooser_mouse_up(x, y);
+        }
         // the Imitater's "choose a seed to copy" box over the panel
         "imitater_dialog" => {
             let mut player = pvz_core::save::player::PlayerInfo::new();

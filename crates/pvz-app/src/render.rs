@@ -367,6 +367,13 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     //    table is copied: a decoded image is what gives its sprite its pixel
     //    size, and a zero-sized sprite would emit a degenerate quad.
     let mut scene_ids = scene_images(session.scene);
+    // the chooser's menu plate opens the options box *over* the pick screen, so
+    // that screen's art has to be decoded as well or the box paints on nothing
+    let chooser_behind_options =
+        session.scene == Scene::Overlay(OverlayKind::Options) && session.options_from_chooser;
+    if chooser_behind_options {
+        scene_ids.extend(scene_images(Scene::SeedChoosing));
+    }
     if session.scene == Scene::Award {
         scene_ids.extend(award_screen_images(session));
         // the note prints its title, the award name and the description
@@ -420,6 +427,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     }
     if matches!(session.scene, Scene::SeedChoosing)
         || matches!(session.scene, Scene::Overlay(OverlayKind::Imitater))
+        || chooser_behind_options
     {
         for font in [
             pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW,
@@ -722,6 +730,18 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 draw_selector(session, store, &mut list, canvas);
             } else {
                 draw_board(session, store, &mut list, canvas, background);
+                // ref: SeedChooserScreen.cpp:750-756 -- the chooser's menu plate
+                // opens the box over the pick screen, which keeps painting
+                if session.options_from_chooser {
+                    if let Some(chooser) = session.chooser.as_ref() {
+                        let draws = chooser.collect_draws(session);
+                        let has_imitater = ChooserContext::has_seed_type(
+                            session,
+                            pvz_core::enums::SeedType::SeedImitater,
+                        );
+                        draw_chooser_over(store, &mut list, canvas, chooser, &draws, has_imitater);
+                    }
+                }
             }
             // ref: NewOptionsDialog::Draw -- the dialog itself; the selector
             // opens the tall variant (DoNewOptions(true))
@@ -732,15 +752,9 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             let mut rc =
                 pvz_render::RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
             // the draw and the hit test must agree on which buttons exist, so
-            // both go through the same layout rules
+            // both go through the session's one layout rule
             // ref: NewOptionsDialog.cpp:80-111 + 167-170
-            let mut layout = pvz_ui::options_draw::OptionsLayout::new(from_selector);
-            layout.zen_garden = matches!(
-                session.game_mode,
-                pvz_core::enums::GameMode::GamemodeChallengeZenGarden
-                    | pvz_core::enums::GameMode::GamemodeTreeOfWisdom
-            );
-            layout.level_intro = session.scene == Scene::LevelIntro;
+            let layout = session.options_layout();
             // ref: 70-75 -- the sliders show `GetMusicVolume()` and
             // `GetSfxVolume() / 0.65`, both already 0..1; dividing them again
             // pinned both knobs to the left of the slot

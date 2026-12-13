@@ -224,6 +224,13 @@ pub struct AppSession {
     /// whichever screen raised it.
     /// // ref: `LawnApp::DoNewOptions` (610-618)
     pub options_from_board: bool,
+    /// Whether the options box was opened from the seed chooser's menu plate.
+    /// It is a third opener: the box draws over the pick screen and Back To
+    /// Game returns there, not to the board or the selector.
+    /// // ref: SeedChooserScreen.cpp:750-756 -- DoNewOptions(false) from the
+    /// chooser, which runs inside SCENE_LEVEL_INTRO (so Restart and View
+    /// Almanac are hidden, NewOptionsDialog.cpp:100-111)
+    pub options_from_chooser: bool,
     /// Whether the almanac was opened from the in-game menu's "View Almanac"
     /// plate. // ref: `NewOptionsDialog::ButtonDepress` (311-316) -- the
     /// almanac stacks over the options box, so closing it returns there.
@@ -391,6 +398,7 @@ impl AppSession {
             menu_button_down: false,
             menu_button_disabled: false,
             options_from_board: false,
+            options_from_chooser: false,
             almanac_returns_to_options: false,
             award_interlude: false,
             cutscene_reanims: Vec::new(),
@@ -634,6 +642,7 @@ impl AppSession {
         // previous one's chooser with it
         self.chooser = None;
         self.imitater_dialog = None;
+        self.options_from_chooser = false;
         // ref: the level -> background map (LawnApp.cpp:2076-2155 maps
         // level -> background; the board's own copy rides in base.background)
         let background = background_for_level(self.level);
@@ -1799,6 +1808,29 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
 }
 
 impl AppSession {
+    /// The options box's layout for whoever opened it.
+    ///
+    /// The draw path and the click routing both go through this so the plates
+    /// that are painted are exactly the plates that answer.
+    /// // ref: `NewOptionsDialog::NewOptionsDialog` (80-111) -- the three stone
+    /// plates and the slider offsets depend on the opener, not only on the
+    /// screen underneath.
+    pub fn options_layout(&self) -> pvz_ui::options_draw::OptionsLayout {
+        // the selector's door opens the tall variant (DoNewOptions(true))
+        let mut layout = pvz_ui::options_draw::OptionsLayout::new(self.board.is_none());
+        layout.zen_garden = matches!(
+            self.game_mode,
+            GameMode::GamemodeChallengeZenGarden | GameMode::GamemodeTreeOfWisdom
+        );
+        // ref: 100-111 -- during the level intro Restart and View Almanac are
+        // hidden. The seed chooser's menu plate runs inside that same scene, so
+        // the flag comes from the opener rather than from the scene the overlay
+        // itself is in.
+        layout.level_intro = self.scene == Scene::LevelIntro || self.options_from_chooser;
+        layout.can_show_almanac = true;
+        layout
+    }
+
     /// One frame of `SeedChooserScreen::Update` (513-553).
     ///
     /// The chooser used to be built and never ticked: the seed packets the
@@ -2521,6 +2553,17 @@ impl AppSession {
             self.pre_new_game();
             return;
         }
+        // ref: 610-618 -- the options box is a modal *over* whatever opened it.
+        // The seed chooser's menu plate is a third opener: it runs inside the
+        // level intro, so Back To Game has to come back to the pick screen
+        // rather than drop the player out of the level.
+        if self.options_from_chooser && self.chooser.is_some() {
+            self.options_from_chooser = false;
+            self.scene = Scene::SeedChoosing;
+            self.scene_age = 0;
+            return;
+        }
+        self.options_from_chooser = false;
         // ref: `LawnApp::DoNewOptions` (610-618) -- the options box is a modal
         // *over* whatever opened it: the selector's options door returns to the
         // selector, but the in-level menu button returns to the board. Always
@@ -3748,6 +3791,11 @@ impl AppSession {
         };
         if scene == Scene::Overlay(OverlayKind::Imitater) && self.imitater_dialog.is_none() {
             self.imitater_dialog = Some(pvz_ui::imitater_dialog::ImitaterDialog::new());
+        }
+        // ref: 750-756 -- the chooser's menu plate opens the options box over
+        // the pick screen; remember who raised it so Back To Game returns here
+        if scene == Scene::Overlay(OverlayKind::Options) {
+            self.options_from_chooser = true;
         }
         self.scene = scene;
     }
