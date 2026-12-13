@@ -64,6 +64,10 @@ pub enum OverlayKind {
     Zombatar,
     /// ref: LawnApp::ShowChallengeScreen -- the minigame/puzzle/survival tiles
     Challenge,
+    /// ref: SeedChooserScreen.cpp:1010-1020 -- the Imitater's copy-a-seed box,
+    /// opened *over* the chooser (the C++ adds it as a dialog widget, so the
+    /// seed panel keeps painting underneath)
+    Imitater,
 }
 
 /// Why the previous scene ended -- drives the transition table.
@@ -104,6 +108,8 @@ pub struct AppSession {
     pub board: Option<Board>,
     /// the seed chooser (built when the cutscene reaches SeedChoosing)
     pub chooser: Option<SeedChooserScreen>,
+    /// ref: mApp->GetDialog(DIALOG_IMITATER) -- the copy-a-seed box
+    pub imitater_dialog: Option<pvz_ui::imitater_dialog::ImitaterDialog>,
     /// the almanac dialog (built when the selector's almanac door opens)
     pub almanac: Option<pvz_ui::almanac::AlmanacDialog>,
     /// ref: `gZombieDefeated` -- which zombies the almanac has revealed. The C++
@@ -339,6 +345,7 @@ impl AppSession {
             selector,
             board: None,
             chooser: None,
+            imitater_dialog: None,
             almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
             almanac_state: pvz_ui::almanac::AlmanacState::default(),
             store: None,
@@ -626,6 +633,7 @@ impl AppSession {
         // ref: KillBoard (LawnApp.cpp:258-268) -- a new board takes the
         // previous one's chooser with it
         self.chooser = None;
+        self.imitater_dialog = None;
         // ref: the level -> background map (LawnApp.cpp:2076-2155 maps
         // level -> background; the board's own copy rides in base.background)
         let background = background_for_level(self.level);
@@ -1815,6 +1823,126 @@ impl AppSession {
             pvz_ui::seed_chooser::ViewLawnAction::None => {}
         }
     }
+
+    /// One press inside the Imitater box. Returns `true` when a mimic was
+    /// chosen (the box closed and the chooser took it).
+    /// // ref: ImitaterDialog::MouseDown (164-186)
+    pub fn imitater_press(&mut self, x: i32, y: i32) -> bool {
+        let Some(mut dialog) = self.imitater_dialog.take() else {
+            return false;
+        };
+        let answer = {
+            let facts = imitater_facts_for(self);
+            dialog.mouse_down(&facts, x, y)
+        };
+        match answer {
+            pvz_ui::imitater_dialog::ImitaterAnswer::Picked(seed) => {
+                // ref: 172-179 -- install the mimic, then KillDialog
+                let (chooser, rest) = self.split_chooser();
+                let mut shell = ChooserShell { open_scene: None };
+                chooser.imitater_dialog_picked(rest as &mut dyn ChooserContext, &mut shell, seed);
+                // the press that opened the box is long gone; without this the
+                // Imitater plate stays painted in its held frame
+                chooser.mouse_held = false;
+                self.scene = Scene::SeedChoosing;
+                self.scene_age = 0;
+                true
+            }
+            _ => {
+                self.imitater_dialog = Some(dialog);
+                false
+            }
+        }
+    }
+
+    /// ESC inside the Imitater box.
+    /// // ref: Dialog::KeyDown -- `ID_NO` then `KillDialog`
+    pub fn imitater_key(&mut self, key: u32) -> bool {
+        let Some(dialog) = self.imitater_dialog.as_ref() else {
+            return false;
+        };
+        if dialog.key_down(key) == pvz_ui::imitater_dialog::ImitaterAnswer::Closed {
+            self.close_overlay();
+            return true;
+        }
+        false
+    }
+}
+
+/// Re-size the Imitater box with the real font metrics.
+/// // ref: ImitaterDialog.cpp:38 -- CalcSize runs in the ctor, when the fonts
+/// are already loaded in the C++
+pub fn settle_imitater_dialog(session: &mut AppSession, store: &crate::assets::AssetStore) {
+    let Some(dialog) = session.imitater_dialog.as_mut() else {
+        return;
+    };
+    let translate = |key: &str| store.strings().translate(key);
+    dialog.settle(&crate::render::CanvasFontMetrics::new(store), &translate);
+}
+
+/// The facts the Imitater box asks the chooser.
+/// // ref: 70/103/126-127 -- HasSeedType / SeedNotAllowedToPick /
+/// SeedNotRecommendedToPick
+fn imitater_facts_for(session: &AppSession) -> pvz_ui::imitater_dialog::ImitaterFacts<'_> {
+    pvz_ui::imitater_dialog::ImitaterFacts {
+        has_seed: Box::new(|seed| ChooserContext::has_seed_type(session, seed)),
+        not_allowed: Box::new(|seed| {
+            session
+                .chooser
+                .as_ref()
+                .map(|chooser| chooser.seed_not_allowed_to_pick(session, seed))
+                .unwrap_or(false)
+        }),
+        not_recommended: Box::new(|seed| {
+            session
+                .chooser
+                .as_ref()
+                .map(|chooser| chooser.seed_not_recommended_to_pick(session, seed))
+                .unwrap_or(0)
+        }),
+    }
+}
+
+/// The hover tooltip inside the Imitater box. // ref: ShowToolTip (110-156)
+pub fn tick_imitater_tooltip(session: &mut AppSession, store: &crate::assets::AssetStore) {
+    use pvz_core::enums::SeedType;
+    let Some(mut dialog) = session.imitater_dialog.take() else {
+        return;
+    };
+    let translate = |key: &str| store.strings().translate(key);
+    // ref: 146 -- "Imitater <Plant>" for the title
+    let name_of = |seed: SeedType, imitater: SeedType| {
+        let translated = |s: SeedType| translate(&pvz_ui::award::plant_name_key(s));
+        if seed == SeedType::SeedImitater && imitater != SeedType::SeedNone {
+            format!("{} {}", translated(seed), translated(imitater))
+        } else {
+            translated(seed)
+        }
+    };
+    let tooltip_of = |seed: SeedType| translate(&pvz_ui::award::plant_tooltip_key(seed));
+    {
+        let facts = imitater_facts_for(session);
+        let (x, y) = (dialog.last_mouse_x, dialog.last_mouse_y);
+        dialog.show_tool_tip(&facts, x, y, store, &name_of, &tooltip_of, &translate);
+    }
+    session.imitater_dialog = Some(dialog);
+}
+
+/// Whether the Imitater box wants the hand cursor at this point.
+pub fn imitater_wants_hand(session: &AppSession, x: i32, y: i32) -> bool {
+    let Some(dialog) = session.imitater_dialog.as_ref() else {
+        return false;
+    };
+    let facts = imitater_facts_for(session);
+    dialog.wants_hand_cursor(&facts, x, y)
+}
+
+/// Move the Imitater box's pointer. // ref: the widget manager's last mouse
+pub fn imitater_mouse_move(session: &mut AppSession, x: i32, y: i32) {
+    if let Some(dialog) = session.imitater_dialog.as_mut() {
+        dialog.last_mouse_x = x;
+        dialog.last_mouse_y = y;
+    }
 }
 
 /// The chooser's hover tooltip. // ref: SeedChooserScreen::ShowToolTip (853-938)
@@ -2368,6 +2496,18 @@ impl AppSession {
     /// the challenge screen's back arrow (ChallengeScreen.cpp:644-665). All of
     /// them end at the selector, which is what the port does here.
     pub fn close_overlay(&mut self) {
+        // ref: ImitaterDialog is a dialog *over* the chooser (1010-1020), so
+        // closing it goes back to the pick screen rather than the selector
+        if self.scene == Scene::Overlay(OverlayKind::Imitater) {
+            self.imitater_dialog = None;
+            if let Some(chooser) = self.chooser.as_mut() {
+                // drop the held-button frame the opening press latched
+                chooser.mouse_held = false;
+                self.scene = Scene::SeedChoosing;
+                self.scene_age = 0;
+                return;
+            }
+        }
         // ref: AwardScreen.cpp:529-559 -- the award's store/almanac interlude
         // resumes the adventure instead of returning to the selector
         if self.award_interlude {
@@ -3143,8 +3283,8 @@ impl pvz_ui::seed_chooser::ChooserResponses for ChooserShell {
     fn set_cursor(&mut self, _hand: bool) {}
 
     fn open_imitater_dialog(&mut self) {
-        // ref: the ImitaterDialog (1010-1020); M7 keeps it informational
-        tracing::debug!("imitater dialog open");
+        // ref: 1010-1020 -- the dialog opens over the chooser
+        self.open_scene = Some(Scene::Overlay(OverlayKind::Imitater));
     }
 
     fn open_almanac(&mut self) {
@@ -3592,10 +3732,21 @@ impl AppSession {
         chooser.mouse_held = true;
         let mut shell = ChooserShell { open_scene: None };
         let result = chooser.mouse_down(rest as &mut dyn ChooserContext, &mut shell, x, y);
-        if let Some(scene) = shell.open_scene {
-            self.scene = scene;
-        }
+        self.apply_chooser_scene(shell.open_scene);
         result
+    }
+
+    /// Follow the scene a chooser response asked for, building the Imitater box
+    /// the first time it is requested.
+    /// // ref: 1010-1020 -- `new ImitaterDialog()` then `AddDialog`
+    fn apply_chooser_scene(&mut self, scene: Option<Scene>) {
+        let Some(scene) = scene else {
+            return;
+        };
+        if scene == Scene::Overlay(OverlayKind::Imitater) && self.imitater_dialog.is_none() {
+            self.imitater_dialog = Some(pvz_ui::imitater_dialog::ImitaterDialog::new());
+        }
+        self.scene = scene;
     }
 
     /// ref: SeedChooserScreen::Update (517-518) -- the widget copies
@@ -3616,9 +3767,7 @@ impl AppSession {
         chooser.mouse_held = false;
         let mut shell = ChooserShell { open_scene: None };
         let result = chooser.mouse_up(rest as &mut dyn ChooserContext, &mut shell, x, y);
-        if let Some(scene) = shell.open_scene {
-            self.scene = scene;
-        }
+        self.apply_chooser_scene(shell.open_scene);
         // ref: SeedChooserScreen::ButtonDepress (738-748) -- the store's
         // "go to tree" answer kills the board and starts TREE_OF_WISDOM fresh.
         if let pvz_ui::seed_chooser::ButtonDepressResult::Store {

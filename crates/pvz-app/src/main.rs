@@ -315,6 +315,20 @@ impl App {
     /// of the rule (dialogs, the seed chooser) is handled by the scene arms
     /// above, so this only runs for the two board scenes.
     fn update_board_cursor(&mut self, mx: i32, my: i32) {
+        // ref: ImitaterDialog::UpdateCursor (67-78) -- the hand over a card the
+        // level allows copying
+        if self.scene.scene == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Imitater)
+        {
+            let hand = pvz_app::scene::imitater_wants_hand(&self.scene, mx, my);
+            if let Some(window) = self.window.as_ref() {
+                window.set_cursor(if hand {
+                    winit::window::CursorIcon::Pointer
+                } else {
+                    winit::window::CursorIcon::Default
+                });
+            }
+            return;
+        }
         // ref: SeedChooserScreen::UpdateCursor (494-511) -- the chooser owns the
         // cursor while it is up: the hand over a pickable packet or a live
         // button, the arrow everywhere else
@@ -460,6 +474,13 @@ impl App {
         // asset store)
         if self.scene.scene == pvz_app::scene::Scene::SeedChoosing && self.scene.chooser.is_some() {
             pvz_app::scene::tick_chooser_tooltip(&mut self.scene, &self.assets);
+        }
+        // ref: ImitaterDialog::Update (80-85) -- CalcSize with the real fonts,
+        // then ShowToolTip, every frame the box is up
+        if self.scene.scene == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Imitater)
+        {
+            pvz_app::scene::settle_imitater_dialog(&mut self.scene, &self.assets);
+            pvz_app::scene::tick_imitater_tooltip(&mut self.scene, &self.assets);
         }
         // ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- the logic
         // queued its particle spawns on the board during the tick; the shell
@@ -782,6 +803,12 @@ impl App {
         use winit::keyboard::{Key, NamedKey};
         let escape = matches!(key, Key::Named(NamedKey::Escape));
         match self.scene.scene {
+            // ref: Dialog::KeyDown -- ESC answers NO, which kills the box
+            Scene::Overlay(OverlayKind::Imitater) => {
+                if escape {
+                    self.scene.imitater_key(0x1B);
+                }
+            }
             Scene::Overlay(OverlayKind::Almanac { .. }) => {
                 if !escape {
                     return;
@@ -1099,6 +1126,11 @@ impl App {
     /// 575-581 and AchievementsScreen.cpp:191-198.
     fn overlay_press(&mut self, mx: i32, my: i32) {
         match self.scene.scene {
+            // ref: ImitaterDialog::MouseDown (164-186) -- a press on a card
+            // picks the mimic outright (there is no OK button)
+            pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Imitater) => {
+                self.scene.imitater_press(mx, my);
+            }
             pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Almanac { .. }) => {
                 let Some(mut dialog) = self.scene.almanac.take() else {
                     return;
@@ -2105,6 +2137,13 @@ impl ApplicationHandler for App {
                 // tooltips
                 if self.scene.scene == pvz_app::scene::Scene::SeedChoosing {
                     self.scene.chooser_mouse_move(mx, my);
+                }
+                // ref: ImitaterDialog::Update (80-85) -- the box tracks the
+                // pointer for its own tooltip and hand cursor
+                if self.scene.scene
+                    == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Imitater)
+                {
+                    pvz_app::scene::imitater_mouse_move(&mut self.scene, mx, my);
                 }
                 // ref: WidgetManager::MouseMove -- the selector's doors track
                 // mIsOver so the wood signs can swap in their pressed art

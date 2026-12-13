@@ -549,6 +549,44 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
             session.scene = Scene::SeedChoosing;
             session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
         }
+        // the Imitater's "choose a seed to copy" box over the panel
+        "imitater_dialog" => {
+            session.pre_new_game();
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.level = 12;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemPlantImitater as usize] = 1;
+            session.player = Some(player);
+            if let Some(board) = session.board.as_mut() {
+                board.base.level = 12;
+            }
+            if let Some(cutscene) = session.cutscene.as_mut() {
+                cutscene.seed_choosing = true;
+                cutscene.preloaded = true;
+            }
+            session.scene = Scene::SeedChoosing;
+            session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+            // ref: SeedChooserScreen.cpp:1010-1020 -- the Imitater packet button
+            // opens the box on the press
+            let button = session
+                .chooser
+                .as_ref()
+                .expect("the chooser was just built")
+                .imitater_button;
+            let (x, y) = (button.x + 25, button.y + 35);
+            session.chooser_mouse_move(x, y);
+            session.tick_chooser();
+            let _ = session.chooser_mouse_down(x, y);
+            pvz_app::scene::settle_imitater_dialog(session, store);
+            // hover the second card so the box's tooltip is up
+            let hover = session
+                .imitater_dialog
+                .as_ref()
+                .map(|dialog| dialog.seed_position(pvz_core::enums::SeedType::SeedSunflower));
+            if let Some((x, y)) = hover {
+                pvz_app::scene::imitater_mouse_move(session, x + 20, y + 30);
+                pvz_app::scene::tick_imitater_tooltip(session, store);
+            }
+        }
         // the seed tooltip over a grid packet (ToolTipWidget::Draw)
         "chooser_tooltip" => {
             open_chooser(session);

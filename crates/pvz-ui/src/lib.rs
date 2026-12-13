@@ -16,6 +16,7 @@ pub mod draw_packet;
 pub mod entity_anim;
 pub mod entity_draw;
 pub mod event;
+pub mod imitater_dialog;
 pub mod message;
 pub mod options_draw;
 pub mod seed_bank_draw;

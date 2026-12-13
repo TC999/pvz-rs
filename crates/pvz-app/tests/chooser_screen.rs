@@ -42,6 +42,27 @@ fn open_chooser(session: &mut AppSession) {
     }
 }
 
+/// The same panel, but for a profile that owns the Imitater.
+fn open_chooser_with_imitater(session: &mut AppSession) {
+    session.pre_new_game();
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.level = 12;
+    player.purchases[pvz_core::enums::StoreItem::StoreItemPlantImitater as usize] = 1;
+    session.player = Some(player);
+    if let Some(board) = session.board.as_mut() {
+        board.base.level = 12;
+    }
+    if let Some(cutscene) = session.cutscene.as_mut() {
+        cutscene.seed_choosing = true;
+        cutscene.preloaded = true;
+    }
+    session.scene = Scene::SeedChoosing;
+    session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+    if let Some(chooser) = session.chooser.as_mut() {
+        chooser.mouse_visible = true;
+    }
+}
+
 fn drawn_ids(list: &pvz_render::RenderList) -> Vec<String> {
     list.batches
         .iter()
@@ -180,4 +201,74 @@ fn hovering_a_card_pins_the_seed_tooltip() {
             "the tooltip must paint {expected} (got {ids:?})"
         );
     }
+}
+
+/// The Imitater button opens the copy-a-seed box, a card fills the chooser's
+/// Imitater slot, and the box closes back onto the pick screen.
+/// // ref: SeedChooserScreen.cpp:1010-1020 + ImitaterDialog.cpp:164-186
+#[test]
+fn the_imitater_button_opens_the_box_and_a_card_fills_the_slot() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    open_chooser_with_imitater(&mut session);
+
+    let button = session
+        .chooser
+        .as_ref()
+        .expect("the chooser is up")
+        .imitater_button;
+    let (x, y) = (button.x + 25, button.y + 35);
+    session.chooser_mouse_move(x, y);
+    session.tick_chooser();
+    let _ = session.chooser_mouse_down(x, y);
+    assert_eq!(
+        session.scene,
+        Scene::Overlay(pvz_app::scene::OverlayKind::Imitater),
+        "the packet button opens the box"
+    );
+
+    pvz_app::scene::settle_imitater_dialog(&mut session, &store);
+    // the box paints over the panel
+    let list = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
+    let ids = drawn_ids(&list);
+    for expected in [
+        pvz_ui::dialog::IMAGE_DIALOG_TOPLEFT,
+        pvz_ui::dialog::IMAGE_DIALOG_CENTERMIDDLE,
+        pvz_ui::draw_packet::IMAGE_SEEDS,
+    ] {
+        assert!(
+            ids.iter().any(|id| id == expected),
+            "the box must paint {expected} (got {ids:?})"
+        );
+    }
+
+    // pick the first owned card the box lists
+    let seed = pvz_ui::imitater_dialog::copyable_seed_types()
+        .find(|seed| ChooserContext::has_seed_type(&session, *seed))
+        .expect("the profile owns a copyable seed");
+    let (cx, cy) = session
+        .imitater_dialog
+        .as_ref()
+        .expect("the box is up")
+        .seed_position(seed);
+    assert!(
+        session.imitater_press(cx + 10, cy + 10),
+        "the card was picked"
+    );
+    assert_eq!(session.scene, Scene::SeedChoosing, "the box closes back");
+
+    let imitater = session
+        .chooser
+        .as_ref()
+        .expect("the chooser stayed")
+        .chosen_seeds[pvz_core::enums::SeedType::SeedImitater as usize];
+    assert_eq!(imitater.imitater_type, seed, "the mimic is installed");
+    assert_ne!(
+        imitater.seed_state,
+        ChosenSeedState::SeedPacketHidden,
+        "the Imitater left its button"
+    );
 }

@@ -168,6 +168,12 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
             ]);
         }
+        // ref: 1010-1020 -- the Imitater box is a modal *over* the chooser, so
+        // the pick screen's art has to be decoded as well
+        Scene::Overlay(OverlayKind::Imitater) => {
+            ids.extend(scene_images(Scene::SeedChoosing));
+            ids.extend(pvz_ui::dialog::scene_images());
+        }
         // ref: the lost-game cut scene keeps the board backdrop and the
         // zombies-won door mask (Board.cpp:6262-6274)
         Scene::ZombiesWon => {
@@ -412,7 +418,9 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         // ref: CutScene::DrawIntro (2274-2290) -- the presents line
         store.ensure_font_decoded(INTRO_PRESENTS_FONT);
     }
-    if matches!(session.scene, Scene::SeedChoosing) {
+    if matches!(session.scene, Scene::SeedChoosing)
+        || matches!(session.scene, Scene::Overlay(OverlayKind::Imitater))
+    {
         for font in [
             pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW,
             pvz_ui::seed_chooser::FONT_BRIANNETOD12,
@@ -424,6 +432,11 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             // ref: ToolTipWidget.cpp -- the seed tooltip's two fonts
             pvz_ui::tooltip::FONT_TITLE,
             pvz_ui::tooltip::FONT_BODY,
+            // ref: LawnDialog.cpp:51-52 -- the box's header and body fonts
+            pvz_ui::dialog::FONT_HEADER,
+            pvz_ui::dialog::FONT_LINES,
+            // ref: DrawStoneButton -- the hidden OK/CANCEL pair still measures
+            pvz_ui::dialog::FONT_BUTTON,
         ] {
             store.ensure_font_decoded(font);
         }
@@ -660,6 +673,20 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 let has_imitater =
                     ChooserContext::has_seed_type(session, pvz_core::enums::SeedType::SeedImitater);
                 draw_chooser_over(store, &mut list, canvas, chooser, &draws, has_imitater);
+            }
+        }
+        // ref: 1010-1020 -- the copy-a-seed box sits over the pick screen (the
+        // C++ adds it as a dialog widget, so the chooser keeps painting)
+        Scene::Overlay(OverlayKind::Imitater) => {
+            draw_board(session, store, &mut list, canvas, background);
+            if let Some(chooser) = session.chooser.as_ref() {
+                let draws = chooser.collect_draws(session);
+                let has_imitater =
+                    ChooserContext::has_seed_type(session, pvz_core::enums::SeedType::SeedImitater);
+                draw_chooser_over(store, &mut list, canvas, chooser, &draws, has_imitater);
+            }
+            if let Some(dialog) = session.imitater_dialog.as_ref() {
+                draw_imitater_over(store, &mut list, canvas, session, dialog);
             }
         }
         Scene::Overlay(OverlayKind::Almanac { .. }) => {
@@ -1574,6 +1601,67 @@ fn draw_chooser_over(
         &translate,
         metrics,
     );
+}
+
+/// The Imitater box drawn through the render canvas bridge.
+/// // ref: ImitaterDialog::Draw (93-108)
+fn draw_imitater_over(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    session: &AppSession,
+    dialog: &pvz_ui::imitater_dialog::ImitaterDialog,
+) {
+    // ref: 104 -- every card is an Imitater packet carrying the copied plant's
+    // portrait, so those reanimations resolve first (a first load registers art)
+    let mut portraits: Vec<(pvz_core::enums::SeedType, Vec<pvz_reanim::DrawCommand>)> = Vec::new();
+    for seed in pvz_ui::imitater_dialog::copyable_seed_types() {
+        if !ChooserContext::has_seed_type(session, seed)
+            || pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
+            || !pvz_ui::draw_packet::draws_portrait(seed)
+            || portraits.iter().any(|(s, _)| *s == seed)
+        {
+            continue;
+        }
+        if let Some(commands) = plant_portrait_commands(store, seed) {
+            portraits.push((seed, commands));
+        }
+    }
+    let assets: &AssetStore = store;
+    let sprite_of = |id: &str| assets.sprite_of(id);
+    let sizes = |id: &str| assets.size_of(id);
+    let fonts = |id: &str| assets.font(id);
+    let metrics = assets;
+    let portrait = |seed: pvz_core::enums::SeedType,
+                    x: f32,
+                    y: f32,
+                    scale: f32|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        let (_, commands) = portraits.iter().find(|(s, _)| *s == seed)?;
+        Some(placed_commands(commands, x, y, scale))
+    };
+    // ref: 103 -- the gray flag combines "not allowed here" and "not
+    // recommended", both of which live on the chooser
+    let facts = pvz_ui::imitater_dialog::ImitaterFacts {
+        has_seed: Box::new(|seed| ChooserContext::has_seed_type(session, seed)),
+        not_allowed: Box::new(|seed| {
+            session
+                .chooser
+                .as_ref()
+                .map(|chooser| chooser.seed_not_allowed_to_pick(session, seed))
+                .unwrap_or(false)
+        }),
+        not_recommended: Box::new(|seed| {
+            session
+                .chooser
+                .as_ref()
+                .map(|chooser| chooser.seed_not_recommended_to_pick(session, seed))
+                .unwrap_or(0)
+        }),
+    };
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    rc.portrait = Some(&portrait);
+    dialog.draw(&mut rc, &facts, metrics);
 }
 
 /// The tooltip metrics backed by the decoded bitmap fonts.

@@ -903,8 +903,11 @@ impl SeedChooserScreen {
 }
 
 /// ref: NotRecommend::NOT_RECOMMENDED_NOCTURNAL = 0
+pub const NOT_RECOMMENDED_NOCTURNAL: u32 = 0;
+
+/// The bit index as the flags are spelled in the C++.
 fn not_recommended_nocturnal() -> u32 {
-    0
+    NOT_RECOMMENDED_NOCTURNAL
 }
 
 /// Boxes forward their context, so callers can pass `&mut Box<dyn ChooserContext>`.
