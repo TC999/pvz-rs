@@ -127,6 +127,32 @@ impl PlantBoard for Board {
         let _ = self.projectiles.alloc(projectile);
     }
 
+    fn add_particle(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    ) {
+        Board::add_particle(self, effect, x, y, render_order);
+    }
+
+    fn ice_zombies(&mut self) {
+        // ref: Plant::IceZombies (Plant.cpp:4203-4214) -- every live zombie is
+        // frozen and the trap counter starts
+        let count = self.zombies.max_used_count();
+        for index in 0..count {
+            let dead = self.zombies.get_at(index).map(|z| z.dead).unwrap_or(true);
+            if dead {
+                continue;
+            }
+            if let Some(zombie) = self.zombies.get_at_mut(index) {
+                zombie.hit_ice_trap();
+            }
+        }
+        self.base.ice_trap_counter = 300;
+    }
+
     fn rand(&mut self, range: i32) -> i32 {
         // ref: Sexy::Rand -- the board MTRand. The generator lives on the
         // board so the sequence continues across ticks (AGENTS.md 5.4).

@@ -717,6 +717,28 @@ impl Zombie {
             self.chilled_counter = self.chilled_counter.max(if from_ice { 1000 } else { 200 });
         }
     }
+
+    /// ref: `Zombie::HitIceTrap` (Zombie.cpp:8385-8422) -- the ice-shroom's
+    /// freeze. The trap length depends on whether the zombie was already cold,
+    /// and an unfreezable zombie only takes the chill.
+    pub fn hit_ice_trap(&mut self) {
+        let cold = self.chilled_counter > 0 || self.ice_trap_counter != 0;
+        self.apply_chill(true);
+        if !self.can_be_frozen() {
+            return;
+        }
+        // ref: 8397-8408 -- the pool, an already-cold zombie and a fresh one
+        // get progressively longer traps
+        self.ice_trap_counter = if self.in_pool {
+            300
+        } else if cold {
+            self.ice_trap_counter.max(300)
+        } else {
+            self.ice_trap_counter.max(400)
+        };
+        // ref: 8420 -- the trap itself deals a small hit
+        let _ = self.take_damage(20, ZombieDamageFlags(1));
+    }
 }
 
 /// The neutral zombie: a plain, undamaged, unmoving body. // ref: the

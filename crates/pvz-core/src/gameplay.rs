@@ -1187,6 +1187,55 @@ impl Board {
     }
 }
 
+/// ref: `SeedPacket::FlashIfReady` (SeedPacket.cpp:109-118) -- a packet that
+/// just became clickable blinks once so the player notices it.
+///
+/// The C++ flashes on three occasions: the board's first tick
+/// (`mMainCounter == 0`), when a recharge completes (Update, 172-181), and when
+/// a packet is activated after planting (885-888). The tutorial-state bookkeeping
+/// at 120-131 is not modelled yet, so only the particle is emitted here.
+fn flash_packet_if_ready(board: &mut Board, index: usize) {
+    let bank_x = board.seed_bank.x;
+    let bank_y = board.seed_bank.y;
+    let Some(packet) = board.seed_packets.get(index) else {
+        return;
+    };
+    // ref: 686-724 -- `CanPickUp`: the packet is charged, the mode is not the
+    // slot machine, and the player can pay for it
+    if board.base.paused
+        || packet.packet_type == SeedType::SeedNone
+        || !packet.active
+        || board.is_slot_machine_level()
+        || board.has_conveyor_belt_seed_bank()
+    {
+        return;
+    }
+    let use_seed = if packet.packet_type == SeedType::SeedImitater
+        && packet.imitater_type != SeedType::SeedNone
+    {
+        packet.imitater_type
+    } else {
+        packet.packet_type
+    };
+    let cost = board.current_plant_cost(packet.packet_type, packet.imitater_type);
+    if !board.can_take_sun_money(cost) {
+        return;
+    }
+    if plant_def(use_seed).is_none() {
+        return;
+    }
+    let x = packet.x as f32 + bank_x as f32;
+    let y = packet.y as f32 + bank_y as f32;
+    // ref: 116 -- the blink rides the bottom UI layer, just above the bank
+    let order = Board::make_render_order(crate::enums::RenderLayer::RenderLayerUiBottom, 0, 2);
+    board.add_particle(
+        crate::enums::ParticleEffect::ParticleSeedPacketFlash,
+        x,
+        y,
+        order,
+    );
+}
+
 /// ref: SeedPacket::Update (SeedPacket.cpp:606-...) -- the recharge tick.
 pub fn update_seed_packets(board: &mut Board) {
     let packets = board.seed_bank.num_packets.max(0) as usize;
@@ -1200,6 +1249,14 @@ pub fn update_seed_packets(board: &mut Board) {
             packet.refreshing = false;
             packet.active = true;
             packet.refresh_counter = 0;
+            // ref: 180 -- a packet that just finished recharging blinks
+            flash_packet_if_ready(board, index);
+        }
+    }
+    // ref: 167-170 -- the board's very first tick blinks every ready packet
+    if board.base.main_counter == 0 {
+        for index in 0..packets.min(board.seed_packets.len()) {
+            flash_packet_if_ready(board, index);
         }
     }
 }

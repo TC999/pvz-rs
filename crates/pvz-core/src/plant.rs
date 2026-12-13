@@ -192,6 +192,21 @@ pub trait PlantBoard {
     /// through the board; the port keeps that split so the plant logic does
     /// not have to own the projectile array.
     fn add_projectile(&mut self, projectile: crate::projectile::Projectile);
+    /// Queue one `AddPvzpParticle` for the shell.
+    ///
+    /// // ref: `Plant::Fire`'s muzzle puffs (Plant.cpp:4662-4676) and the
+    /// explosions in `DoSpecial` (2412, 4366, 4381). The core owns the
+    /// decision and the position; the shell owns the effect definitions.
+    fn add_particle(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    );
+    /// ref: `Plant::IceZombies` (Plant.cpp:4203-4214) -- the ice-shroom freezes
+    /// every live zombie and starts the trap counter.
+    fn ice_zombies(&mut self);
     /// ref: Sexy::Rand — the board's deterministic MTRand
     fn rand(&mut self, range: i32) -> i32;
     /// ref: RandRangeInt (derived from the same MTRand)
@@ -209,8 +224,7 @@ pub trait PlantBoard {
     /// (Plant.cpp:4657-4660) lifts the muzzle with it.
     fn flower_pot_at(&self, plant_col: i32, row: i32) -> bool;
 
-    /// ref: mBoard->KillAllZombiesInRadius (Board.cpp:9292-9340) -- an area
-    /// plant hands its blast to the board, which owns the zombie array and
+    /// ref: mBoard->KillAllZombiesInRadius (Board.cpp:9292-9340) -- an area    /// plant hands its blast to the board, which owns the zombie array and
     /// the damage-range test. Returns how many zombies the blast caught (the
     /// cherry bomb's Explodonator achievement counts on it).
     // the C++ call site passes all six values positionally; keeping the same
@@ -660,6 +674,28 @@ impl Plant {
         }
 
         board.add_projectile(projectile);
+
+        // ref: 4662-4676 -- the muzzle puff. The snow pea and the shroom family
+        // puff on every shot; everything else fires silently.
+        let puff = match self.seed_type {
+            SeedType::SeedSnowpea => Some((8.0, crate::enums::ParticleEffect::ParticleSnowpeaPuff)),
+            SeedType::SeedPuffshroom => {
+                Some((18.0, crate::enums::ParticleEffect::ParticlePuffshroomMuzzle))
+            }
+            SeedType::SeedScaredyshroom => {
+                Some((27.0, crate::enums::ParticleEffect::ParticlePuffshroomMuzzle))
+            }
+            _ => None,
+        };
+        if let Some((dx, effect)) = puff {
+            // ref: 4664 / 4669 -- the puff rides just above the lawn-mower layer
+            let order = crate::board::Board::make_render_order(
+                crate::enums::RenderLayer::RenderLayerLawnMower,
+                the_row,
+                1,
+            );
+            board.add_particle(effect, origin_x as f32 + dx, origin_y as f32 + 13.0, order);
+        }
     }
 
     /// ref: the muzzle-position table of Plant::Fire (Plant.cpp:4553-4653)
@@ -916,6 +952,13 @@ impl Plant {
                     true,
                     self.seed_type,
                 );
+                // ref: 4316 -- the blast leaves a Powie at the plant's centre
+                board.add_particle(
+                    crate::enums::ParticleEffect::ParticlePowie,
+                    pos_x as f32,
+                    pos_y as f32,
+                    crate::enums::RenderLayer::RenderLayerTop as i32,
+                );
                 self.die();
             }
             SeedType::SeedJalapeno => {
@@ -923,6 +966,47 @@ impl Plant {
                 board.queue_sound("FOLEY_JALAPENO_IGNITE");
                 board.queue_sound("FOLEY_JUICY");
                 board.burn_row(self.row, self.seed_type);
+                self.die();
+            }
+            // ref: 4360-4369 -- FOLEY_FROZEN, IceZombies, then the plant is gone
+            SeedType::SeedIceshroom => {
+                board.queue_sound("FOLEY_FROZEN");
+                board.ice_zombies();
+                board.add_particle(
+                    crate::enums::ParticleEffect::ParticleIceTrap,
+                    pos_x as f32,
+                    pos_y as f32,
+                    crate::enums::RenderLayer::RenderLayerTop as i32,
+                );
+                self.die();
+            }
+            // ref: 4371-4385 -- the potato mine blast, centred 20 px left of the
+            // plant's own centre, with the effect drawn back at the middle
+            SeedType::SeedPotatomine => {
+                let blast_x = self.x + self.width / 2 - 20;
+                let blast_y = self.y + self.height / 2;
+                board.queue_sound("SOUND_POTATO_MINE");
+                board.kill_all_zombies_in_radius(
+                    self.row,
+                    blast_x,
+                    blast_y,
+                    60,
+                    0,
+                    false,
+                    self.seed_type,
+                );
+                // ref: 4380-4381 -- the effect rides the particle layer
+                let order = crate::board::Board::make_render_order(
+                    crate::enums::RenderLayer::RenderLayerParticle,
+                    self.row,
+                    0,
+                );
+                board.add_particle(
+                    crate::enums::ParticleEffect::ParticlePotatoMine,
+                    blast_x as f32 + 20.0,
+                    blast_y as f32,
+                    order,
+                );
                 self.die();
             }
             _ => {}
@@ -1041,6 +1125,8 @@ mod tests {
         coins: Vec<CoinType>,
         coin_motions: Vec<CoinMotion>,
         projectiles: Vec<crate::projectile::Projectile>,
+        particles: Vec<(crate::enums::ParticleEffect, f32, f32, i32)>,
+        iced: bool,
         rng_seq: Vec<i32>,
         blasts: Vec<(i32, i32, i32, i32, i32, bool)>,
         burned_rows: Vec<i32>,
@@ -1062,6 +1148,8 @@ mod tests {
                 coins: Vec::new(),
                 coin_motions: Vec::new(),
                 projectiles: Vec::new(),
+                particles: Vec::new(),
+                iced: false,
                 rng_seq: Vec::new(),
                 blasts: Vec::new(),
                 burned_rows: Vec::new(),
@@ -1113,6 +1201,18 @@ mod tests {
         }
         fn add_projectile(&mut self, projectile: crate::projectile::Projectile) {
             self.projectiles.push(projectile);
+        }
+        fn add_particle(
+            &mut self,
+            effect: crate::enums::ParticleEffect,
+            x: f32,
+            y: f32,
+            render_order: i32,
+        ) {
+            self.particles.push((effect, x, y, render_order));
+        }
+        fn ice_zombies(&mut self) {
+            self.iced = true;
         }
         fn rand(&mut self, range: i32) -> i32 {
             if self.rng_seq.is_empty() {

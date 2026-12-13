@@ -986,3 +986,155 @@ fn a_flying_plant_throws_no_dirt() {
         "flying plants do not throw dirt"
     );
 }
+
+// =====================================================================
+// Plant-side particles (PvzpParticle wiring)
+// =====================================================================
+
+#[test]
+fn a_ready_packet_blinks_on_the_boards_first_tick() {
+    use pvz_core::enums::ParticleEffect;
+    // ref: SeedPacket::Update (SeedPacket.cpp:167-170) -- `mMainCounter == 0`
+    // flashes every packet that is clickable
+    let mut board = lawn(1);
+    board.base.main_counter = 0;
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].packet_type = SeedType::SeedPeashooter;
+    board.seed_packets[0].active = true;
+    board.base.sun_money = 500;
+    board.pending_particles.clear();
+    pvz_core::gameplay::update_seed_packets(&mut board);
+    assert!(
+        board
+            .pending_particles
+            .iter()
+            .any(|r| r.effect == ParticleEffect::ParticleSeedPacketFlash),
+        "the ready packet blinks"
+    );
+}
+
+#[test]
+fn a_packet_that_finishes_recharging_blinks_but_a_poor_player_sees_nothing() {
+    use pvz_core::enums::ParticleEffect;
+    // ref: 172-181 -- the recharge completion blink, gated by `CanPickUp`
+    let mut board = lawn(1);
+    board.base.main_counter = 10;
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].packet_type = SeedType::SeedPeashooter;
+    board.seed_packets[0].active = false;
+    board.seed_packets[0].refreshing = true;
+    board.seed_packets[0].refresh_counter = 749;
+    board.seed_packets[0].refresh_time = 750;
+    board.base.sun_money = 500;
+    board.pending_particles.clear();
+    pvz_core::gameplay::update_seed_packets(&mut board);
+    assert!(!board.seed_packets[0].refreshing, "the recharge finished");
+    assert!(
+        board
+            .pending_particles
+            .iter()
+            .any(|r| r.effect == ParticleEffect::ParticleSeedPacketFlash),
+        "the packet that just charged blinks"
+    );
+
+    // ref: 704-715 -- with no sun the packet is not clickable, so no blink
+    let mut board = lawn(1);
+    board.base.main_counter = 10;
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].packet_type = SeedType::SeedSunflower;
+    board.seed_packets[0].active = false;
+    board.seed_packets[0].refreshing = true;
+    board.seed_packets[0].refresh_counter = 749;
+    board.seed_packets[0].refresh_time = 750;
+    board.base.sun_money = 0;
+    board.pending_particles.clear();
+    pvz_core::gameplay::update_seed_packets(&mut board);
+    assert!(
+        !board
+            .pending_particles
+            .iter()
+            .any(|r| r.effect == ParticleEffect::ParticleSeedPacketFlash),
+        "a packet the player cannot afford stays dark"
+    );
+}
+
+#[test]
+fn a_snow_pea_puffs_at_its_muzzle_on_every_shot() {
+    use pvz_core::enums::ParticleEffect;
+    // ref: Plant::Fire (Plant.cpp:4662-4666) -- the snow pea's puff, 8 px in and
+    // 13 px down from the muzzle
+    let mut board = lawn(1);
+    let mut pea = pvz_core::plant::Plant::new(SeedType::SeedSnowpea, 0, 2, 240, 80);
+    pea.state = pvz_core::plant::PlantState::Ready;
+    let index = board.plants.alloc(pea).unwrap().index() as usize;
+    board.base.main_counter = 0;
+    board.pending_particles.clear();
+    let zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 0, 0, false);
+    let _ = board.zombies.alloc(zombie);
+
+    // drive the plant until it fires
+    let mut puffed = None;
+    for _ in 0..200 {
+        let mut plant = board.plants.get_at(index as u32).cloned().unwrap();
+        plant.update(&mut board);
+        board
+            .plants
+            .get_at_mut(index as u32)
+            .map(|slot| *slot = plant);
+        if let Some(r) = board
+            .pending_particles
+            .iter()
+            .find(|r| r.effect == ParticleEffect::ParticleSnowpeaPuff)
+        {
+            puffed = Some(*r);
+            break;
+        }
+    }
+    assert!(puffed.is_some(), "the snow pea puffs when it fires");
+}
+
+#[test]
+fn the_instant_plants_leave_their_blast_particles() {
+    use pvz_core::enums::ParticleEffect;
+    use pvz_core::plant::{Plant, PlantState};
+    // ref: Plant::DoSpecial (Plant.cpp:4316 / 4366 / 4381) -- the cherry bomb's
+    // Powie, the ice-shroom's trap and the potato mine's blast
+    let cases = [
+        (SeedType::SeedCherrybomb, ParticleEffect::ParticlePowie),
+        (SeedType::SeedIceshroom, ParticleEffect::ParticleIceTrap),
+        (SeedType::SeedPotatomine, ParticleEffect::ParticlePotatoMine),
+    ];
+    for (seed, expected) in cases {
+        let mut board = lawn(1);
+        board.pending_particles.clear();
+        let mut plant = Plant::new(seed, 2, 3, 320, 280);
+        plant.state = PlantState::Ready;
+        plant.do_special(&mut board);
+        assert!(
+            board.pending_particles.iter().any(|r| r.effect == expected),
+            "{seed:?} leaves {expected:?}, got {:?}",
+            board.pending_particles
+        );
+        assert!(plant.dead, "{seed:?} is consumed");
+    }
+}
+
+#[test]
+fn the_ice_shroom_freezes_the_lawn() {
+    use pvz_core::enums::ZombiePhase;
+    use pvz_core::plant::{Plant, PlantState};
+    // ref: Plant::IceZombies (Plant.cpp:4203-4214) + HitIceTrap (Zombie.cpp:
+    // 8385-8422) -- every live zombie is chilled and trapped
+    let mut board = lawn(1);
+    let zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 2, 0, false);
+    let _ = board.zombies.alloc(zombie);
+    let mut plant = Plant::new(SeedType::SeedIceshroom, 2, 3, 320, 280);
+    plant.state = PlantState::Ready;
+    plant.do_special(&mut board);
+    let zombie = board.zombies.get_at(0).expect("the zombie is there");
+    assert!(zombie.chilled_counter > 0, "the zombie is chilled");
+    assert!(zombie.ice_trap_counter > 0, "and trapped in ice");
+    let _ = ZombiePhase::PhaseZombieNormal;
+}
