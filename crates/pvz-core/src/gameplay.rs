@@ -1667,6 +1667,11 @@ pub fn mouse_down_with_plant(board: &mut Board, x: i32, y: i32) -> ClickOutcome 
     );
     packet_was_planted(board, cursor.seed_bank_index);
     board.cursor_plant = None;
+    // ref: 3944-3947 -- the wall-nut leaves the player's hand with the bowling
+    // sound on a bowling board
+    if board.is_wallnut_bowling_level() {
+        board.pending_sounds.push("SOUND_BOWLING");
+    }
     ClickOutcome::Planted {
         col: grid_x,
         row: grid_y,

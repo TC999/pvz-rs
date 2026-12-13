@@ -81,6 +81,8 @@ impl PlantBoard for Board {
                 target_col: z.target_col,
                 effected_by_damage: Board::zombie_effected_by_damage(z),
                 rect: z.rect(),
+                helm_type: z.helm_type,
+                shield_type: z.shield_type,
             })
             .collect()
     }
@@ -248,12 +250,11 @@ impl PlantBoard for Board {
             let Some(item) = self.grid_items.get_at(items) else {
                 continue;
             };
-            if item.dead
-                || item.grid_item_type != crate::enums::GridItemType::GriditemLadder
-            {
+            if item.dead || item.grid_item_type != crate::enums::GridItemType::GriditemLadder {
                 continue;
             }
-            if (item.grid_x - grid_x).abs() <= row_range && (item.grid_y - grid_y).abs() <= row_range
+            if (item.grid_x - grid_x).abs() <= row_range
+                && (item.grid_y - grid_y).abs() <= row_range
             {
                 if let Some(slot) = self.grid_items.get_at_mut(items) {
                     slot.dead = true;
@@ -265,6 +266,38 @@ impl PlantBoard for Board {
 
     fn queue_sound(&mut self, sound: &'static str) {
         self.pending_sounds.push(sound);
+    }
+
+    /// ref: `GridToPixelY(0, row)` (Board.cpp:8884-8902) -- the row's baseline
+    /// y, which is what update_bowling compares the ball against.
+    fn ground_pixel_y(&self, row: i32) -> i32 {
+        self.grid_to_pixel_y(0, row)
+    }
+
+    /// ref: `theZombie->TakeDamage(1800, 0U)` (Plant.cpp:2425-2451) -- the
+    /// bowling ball's own flags are 0, so nothing is filtered out.
+    fn damage_zombie(&mut self, zombie_index: usize, damage: i32) {
+        Board::damage_zombie(self, zombie_index, damage, 0);
+    }
+
+    fn damage_zombie_helm(&mut self, zombie_index: usize, damage: i32) {
+        Board::damage_zombie_helm(self, zombie_index, damage);
+    }
+
+    fn damage_zombie_shield(&mut self, zombie_index: usize, damage: i32) {
+        Board::damage_zombie_shield(self, zombie_index, damage);
+    }
+
+    fn plant_render_order(&self, plant: &crate::plant::Plant) -> i32 {
+        Board::plant_render_order(self, plant)
+    }
+
+    fn is_first_time_adventure(&self) -> bool {
+        self.first_time_adventure
+    }
+
+    fn level(&self) -> i32 {
+        Board::level(self)
     }
 
     fn burn_row(&mut self, row: i32, seed_type: SeedType) {
@@ -732,6 +765,34 @@ impl Board {
                 .contains(&crate::zombie::ZombieDamageEvent::Died),
             None => return,
         };
+        if died {
+            self.on_zombie_died(zombie_index);
+        }
+    }
+
+    /// ref: `theZombie->TakeHelmDamage(900, 0U)` (Plant.cpp:2446) -- the
+    /// wall-nut bowling ball only chews through the armour; the overflow does
+    /// not reach the body.
+    pub fn damage_zombie_helm(&mut self, zombie_index: usize, damage: i32) {
+        let mut died = false;
+        if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
+            let mut events = Vec::new();
+            zombie.take_helm_damage(damage, crate::zombie::ZombieDamageFlags(0), &mut events);
+            died = events.contains(&crate::zombie::ZombieDamageEvent::Died);
+        }
+        if died {
+            self.on_zombie_died(zombie_index);
+        }
+    }
+
+    /// ref: `theZombie->TakeShieldDamage(400, 0U)` (Plant.cpp:2433)
+    pub fn damage_zombie_shield(&mut self, zombie_index: usize, damage: i32) {
+        let mut died = false;
+        if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
+            let mut events = Vec::new();
+            zombie.take_shield_damage(damage, crate::zombie::ZombieDamageFlags(0), &mut events);
+            died = events.contains(&crate::zombie::ZombieDamageEvent::Died);
+        }
         if died {
             self.on_zombie_died(zombie_index);
         }

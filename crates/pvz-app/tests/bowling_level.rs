@@ -356,3 +356,64 @@ fn the_whole_opening_plays_through_to_the_bowling_level() {
     assert!(board.challenge.show_bowling_line, "the foul line is up");
     assert_eq!(board.seed_packets[0].packet_type, SeedType::SeedWallnut);
 }
+/// The tutorial arrow is a particle the shell has to be able to take back.
+///
+/// // ref: TutorialArrowShow / TutorialArrowRemove (Board.cpp:3969-3980) -- the
+/// C++ keeps mTutorialParticleID and kills exactly that system, because the
+/// flashing arrow has to vanish the moment the player picks the shovel up.
+#[test]
+fn the_tutorial_arrow_is_killed_when_the_shovel_is_picked_up() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let store = AssetStore::open(Some(&pak));
+    let mut session = first_time_session();
+    // ref: PvzpParticleLoadDefinitions (PvzpParticle.cpp:203-222)
+    let source = pvz_asset::ResourceSource {
+        pak: store.pak(),
+        dir: None,
+    };
+    assert!(
+        session.load_particle_definitions(&source) > 0,
+        "the pak carries the particle definitions"
+    );
+
+    let shovel = ShovelButtonRect {
+        x: 609,
+        y: 0,
+        width: 70,
+        height: 72,
+    };
+    session.shovel_button = shovel;
+
+    // the tutorial starts: the arrow goes up over the plate
+    let effects = {
+        let board = session.board.as_mut().expect("the board is up");
+        pvz_core::gameplay::set_tutorial_state(
+            board,
+            pvz_core::enums::TutorialState::TutorialShovelPickup,
+            shovel,
+        )
+    };
+    session.apply_tutorial_effects(&effects);
+    let arrow = session.tutorial_arrow.expect("the arrow is up");
+    assert!(!session.particles.is_empty());
+
+    // picking the shovel up kills the arrow (RemoveArrow) and moves on
+    let (_, effects) = {
+        let board = session.board.as_mut().expect("the board is up");
+        pvz_core::gameplay::board_mouse_down_with_tool(
+            board,
+            shovel.x + shovel.width / 2,
+            shovel.y + shovel.height / 2,
+            shovel,
+        )
+    };
+    session.apply_tutorial_effects(&effects);
+
+    assert_eq!(session.tutorial_arrow, None, "the handle is dropped");
+    assert!(
+        session.particles.system_id_at(0) != Some(arrow),
+        "the arrow system is gone"
+    );
+}

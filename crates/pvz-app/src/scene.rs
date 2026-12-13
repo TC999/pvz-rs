@@ -136,6 +136,10 @@ pub struct AppSession {
     pub pending_user_write: bool,
     /// ref: `MakeSureMusicIsPlaying` / `StopAllMusic` from the intro's script
     pub pending_music: Option<&'static str>,
+    /// ref: `mTutorialParticleID` -- the flashing arrow over the shovel plate.
+    /// `TutorialArrowShow` spawns it and `TutorialArrowRemove` kills it, so the
+    /// handle has to survive the ticks in between.
+    pub tutorial_arrow: Option<u32>,
     /// The one-shot samples the dialog script asks for (the bungee scream)
     pub pending_sounds: Vec<&'static str>,
     /// ref: the selector's live hover/down door (mIsOver / mIsDown). The C++
@@ -349,6 +353,7 @@ impl AppSession {
             shovel_button: pvz_core::gameplay::ShovelButtonRect::default(),
             pending_user_write: false,
             pending_music: None,
+            tutorial_arrow: None,
             pending_sounds: Vec::new(),
             selector_hover: None,
             selector_down: None,
@@ -1868,34 +1873,28 @@ impl AppSession {
     /// ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- spawn one
     /// system from its `ParticleEffect` file.
     ///
-    /// Returns `false` when the definitions do not carry that effect (a pak
-    /// without the file, or a definition that failed to parse).
+    /// Returns the system's id (the C++ `ParticleSystemID`), or `None` when the
+    /// definitions do not carry that effect (a pak without the file, or a
+    /// definition that failed to parse).
     pub fn spawn_particle(
         &mut self,
         effect: pvz_particle::ParticleEffect,
         x: f32,
         y: f32,
         render_order: i32,
-    ) -> bool {
+    ) -> Option<u32> {
         // ref: `PvzpParticleHolder::AllocParticleSystem` (1294-1298) -- the
         // file named by `gLawnParticleArray[effect]` is the system's definition
-        let Some(path) = pvz_particle::effect_path(effect) else {
-            return false;
-        };
-        let Some(definition) = self.particle_defs.get(&path.to_ascii_lowercase()) else {
-            return false;
-        };
-        let definition = definition.clone();
-        self.particles
-            .add_system(
-                effect,
-                definition,
-                x,
-                y,
-                render_order,
-                pvz_particle::holder::DETERMINISTIC_SYSTEM_SALT,
-            )
-            .is_some()
+        let path = pvz_particle::effect_path(effect)?;
+        let definition = self.particle_defs.get(&path.to_ascii_lowercase())?.clone();
+        self.particles.add_system(
+            effect,
+            definition,
+            x,
+            y,
+            render_order,
+            pvz_particle::holder::DETERMINISTIC_SYSTEM_SALT,
+        )
     }
 
     /// ref: CutScene.cpp:2247 -- the opening cinematic's white flash, spawned at
@@ -3409,23 +3408,27 @@ impl AppSession {
                 pvz_core::gameplay::TutorialEffect::ClearAdvice => self.message.clear(),
                 pvz_core::gameplay::TutorialEffect::ShowArrow { x, y } => {
                     // ref: TutorialArrowShow (3969-3974) -- a
-                    // PARTICLE_SEED_PACKET_PICK on the top render layer
+                    // PARTICLE_SEED_PACKET_PICK on the top render layer, and
+                    // `mTutorialParticleID` remembers it
                     let order = pvz_core::board::Board::make_render_order(
                         pvz_core::enums::RenderLayer::RenderLayerTop,
                         0,
                         0,
                     );
-                    self.spawn_particle(
+                    self.tutorial_arrow = self.spawn_particle(
                         pvz_core::enums::ParticleEffect::ParticleSeedPacketPick,
                         *x as f32,
                         *y as f32,
                         order,
                     );
                 }
-                // ref: TutorialArrowRemove (3976-3980) -- the C++ kills the
-                // system. Its definition runs a single 100-tick loop, so the
-                // port lets it expire instead of tracking the system index.
-                pvz_core::gameplay::TutorialEffect::RemoveArrow => {}
+                // ref: TutorialArrowRemove (3976-3980) -- kill the system the
+                // arrow handle points at
+                pvz_core::gameplay::TutorialEffect::RemoveArrow => {
+                    if let Some(id) = self.tutorial_arrow.take() {
+                        self.particles.die_by_id(id);
+                    }
+                }
                 pvz_core::gameplay::TutorialEffect::RewindCutscene {
                     time,
                     dave_dialog_start,

@@ -186,6 +186,9 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         // mDoSpecialCountdown, so a mid-fuse cherry bomb reloads with the fuse
         // it had
         do_special_countdown: tail.do_special_countdown,
+        // the roll accumulator is derived from the saved x, so a reloaded ball
+        // picks up from its whole-pixel position
+        roll_subpixel: 0.0,
     }
 }
 

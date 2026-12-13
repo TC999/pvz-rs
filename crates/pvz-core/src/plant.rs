@@ -9,7 +9,10 @@
 //! are view hooks.
 
 use crate::curve::animate_curve;
-use crate::enums::{CoinMotion, CoinType, GameMode, PvzpCurves, SeedType, ZombiePhase, ZombieType};
+use crate::enums::{
+    CoinMotion, CoinType, GameMode, HelmType, PvzpCurves, SeedType, ShieldType, ZombiePhase,
+    ZombieType,
+};
 use crate::plant_table::{plant_def, PlantSubClass, PlantWeapon};
 use crate::rect::Rect;
 
@@ -155,6 +158,11 @@ pub struct PlantTargetZombie {
     pub target_col: i32,
     pub effected_by_damage: bool,
     pub rect: Rect,
+    /// ref: mHelmType -- the bowling ball breaks the pail / cone with a 900
+    /// helm hit (Plant.cpp:2435-2447)
+    pub helm_type: HelmType,
+    /// ref: mShieldType -- a shield takes 400, and a door 1800 (2427-2434)
+    pub shield_type: ShieldType,
 }
 
 /// Board view for plant behavior.
@@ -248,7 +256,44 @@ pub trait PlantBoard {
     /// ref: mApp->PlayFoley(...) -- the board cannot play a sound itself, so
     /// the entity queues the id and the shell plays it after the tick.
     fn queue_sound(&mut self, sound: &'static str);
+
+    // =================================================================
+    // Wall-nut bowling (Plant::UpdateBowling, Plant.cpp:2361-2511)
+    // =================================================================
+
+    /// ref: `GridToPixelY(0, row)` -- the y a plant on this row rests at. The
+    /// roll only re-aims once the ball has settled back onto a row's baseline.
+    fn ground_pixel_y(&self, row: i32) -> i32;
+    /// ref: `theZombie->TakeDamage(1800, 0U)` (2425-2451)
+    fn damage_zombie(&mut self, zombie_index: usize, damage: i32);
+    /// ref: `theZombie->TakeHelmDamage(900, 0U)` (2446)
+    fn damage_zombie_helm(&mut self, zombie_index: usize, damage: i32);
+    /// ref: `theZombie->TakeShieldDamage(400, 0U)` (2433)
+    fn damage_zombie_shield(&mut self, zombie_index: usize, damage: i32);
+    /// ref: `Plant::CalcRenderOrder` (503-560) -- the roll changes rows, so the
+    /// order has to be recomputed after a lane change. Bowling plants ride the
+    /// projectile layer (512-515).
+    fn plant_render_order(&self, plant: &Plant) -> i32;
+    /// ref: mApp->IsFirstTimeAdventureMode() -- the bowling ball's coin reward
+    /// only exists on a replay or past level 10 (2453)
+    fn is_first_time_adventure(&self) -> bool;
+    /// ref: mApp->mPlayerInfo->GetLevel() (2453)
+    fn level(&self) -> i32;
 }
+
+/// ref: Plant::UpdateBowling (2366-2375) -- the roll speed.
+///
+/// The C++ asks the body reanimation for `_ground`'s track velocity: the
+/// track walks 224.6 px over its 55 frame steps (≈4.08 px/frame, measured
+/// off `reanim/Wallnut.reanim`), the bowling wall-nut plays it at 12-18 fps
+/// (Plant.cpp:176) and `GetTrackVelocity` (Reanimator.cpp:1238-1248) scales
+/// by the frame rate, so the roll is ≈4.08 × 15/100 = 0.61 px per 100 Hz tick.
+pub const BOWLING_ROLL_SPEED: f32 = 0.61;
+
+/// ref: 2367-2370 + 177-178 -- the giant wall-nut doubles the track velocity
+/// but plays the same track at 6-10 fps, so it rolls at
+/// 4.08 × 8/100 × 2 ≈ 0.65 px per tick.
+pub const BOWLING_ROLL_SPEED_GIANT: f32 = 0.65;
 
 /// ref: class Plant logic fields
 #[derive(Debug, Clone)]
@@ -282,6 +327,10 @@ pub struct Plant {
     /// coffee 100). The counter ticks down in `UpdateAbilities` and fires
     /// `DoSpecial` on zero (Plant.cpp:2582-2589).
     pub do_special_countdown: i32,
+    /// ref: mX is a float in the C++ and wall-nut bowling walks it ≈0.6 px per
+    /// tick, so the port accumulates the sub-pixel remainder here and moves the
+    /// integer `x` by whole steps.
+    pub roll_subpixel: f32,
 }
 
 impl Plant {
@@ -307,6 +356,7 @@ impl Plant {
             plant_max_health: 300,
             recently_eaten_countdown: 0,
             do_special_countdown: 0,
+            roll_subpixel: 0.0,
         }
     }
 
@@ -320,7 +370,9 @@ impl Plant {
         if self.seed_type == SeedType::SeedSquash
             && matches!(
                 self.state,
-                PlantState::SquashRising | PlantState::SquashFalling | PlantState::SquashDoneFalling
+                PlantState::SquashRising
+                    | PlantState::SquashFalling
+                    | PlantState::SquashDoneFalling
             )
         {
             return true;
@@ -1051,36 +1103,43 @@ impl Plant {
         // ref: 2546-2547 -- the state countdown ticks down after the abilities
         let _ = &mut self.state_countdown;
 
-        // ref: 2555-2576 -- the ability dispatch, one branch per seed type
-        match self.seed_type {
-            SeedType::SeedSunshroom => self.update_sunshroom(board),
-            SeedType::SeedSunflower | SeedType::SeedTwinsunflower => {
-                self.update_production_plant(board)
+        // ref: 2549-2553 -- a wall-nut bowling board hands its whole ability
+        // pass to UpdateBowling and returns: the ball does not shoot, does not
+        // produce and has no special fuse
+        if board.is_wallnut_bowling() {
+            self.update_bowling(board);
+        } else {
+            // ref: 2555-2576 -- the ability dispatch, one branch per seed type
+            match self.seed_type {
+                SeedType::SeedSunshroom => self.update_sunshroom(board),
+                SeedType::SeedSunflower | SeedType::SeedTwinsunflower => {
+                    self.update_production_plant(board)
+                }
+                SeedType::SeedMarigold => self.update_production_plant(board),
+                // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
+                // UpdateChomper / UpdateBlover / UpdateFlowerPot / UpdateLilypad /
+                // UpdateImitater / UpdateCoffeeBean / UpdateUmbrella /
+                // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
+                // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /
+                // UpdatePotato / UpdateSpikeweed / UpdateTanglekelp /
+                // UpdateScaredyShroom -- not ported yet, so nothing runs for them
+                _ => {}
             }
-            SeedType::SeedMarigold => self.update_production_plant(board),
-            // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
-            // UpdateChomper / UpdateBlover / UpdateFlowerPot / UpdateLilypad /
-            // UpdateImitater / UpdateCoffeeBean / UpdateUmbrella /
-            // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
-            // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /
-            // UpdatePotato / UpdateSpikeweed / UpdateTanglekelp /
-            // UpdateScaredyShroom -- not ported yet, so nothing runs for them
-            _ => {}
-        }
 
-        // ref: 2578-2581 -- the shooter subclass fires on top of its ability
-        if plant_def(self.seed_type).map(|d| d.sub_class) == Some(PlantSubClass::Shooter) {
-            self.update_shooter(board);
-        }
+            // ref: 2578-2581 -- the shooter subclass fires on top of its ability
+            if plant_def(self.seed_type).map(|d| d.sub_class) == Some(PlantSubClass::Shooter) {
+                self.update_shooter(board);
+            }
 
-        // ref: 2582-2589 -- the instant-effect fuse. A cherry bomb lights it
-        // when it is planted, the counter ticks down here and `DoSpecial` runs
-        // on the tick it reaches zero. Without this the planted bomb sat there
-        // forever: the zombies walked past the plant that never went off.
-        if self.do_special_countdown > 0 {
-            self.do_special_countdown -= 1;
-            if self.do_special_countdown == 0 {
-                self.do_special(board);
+            // ref: 2582-2589 -- the instant-effect fuse. A cherry bomb lights it
+            // when it is planted, the counter ticks down here and `DoSpecial` runs
+            // on the tick it reaches zero. Without this the planted bomb sat there
+            // forever: the zombies walked past the plant that never went off.
+            if self.do_special_countdown > 0 {
+                self.do_special_countdown -= 1;
+                if self.do_special_countdown == 0 {
+                    self.do_special(board);
+                }
             }
         }
 
@@ -1089,6 +1148,194 @@ impl Plant {
         // sunflower stayed in its bright spawn colour forever.
         if self.eaten_flash_countdown > 0 {
             self.eaten_flash_countdown -= 1;
+        }
+    }
+
+    /// ref: Plant::UpdateBowling (Plant.cpp:2361-2511) -- the wall-nut rolls
+    /// down the lawn, bounces between lanes and flattens what it meets.
+    ///
+    /// The C++ reads its speed off the reanimation's `_ground` track
+    /// (2364-2372); the port has no reanim in the logic layer, so the two
+    /// constants below carry that measurement (see their doc comments).
+    fn update_bowling(&mut self, board: &mut dyn PlantBoard) {
+        // ref: 2363-2376 -- only the wall-nut family carries the reanimation's
+        // `_ground` track, so only they roll and re-aim. The C++ still runs
+        // UpdateBowling for every plant on a bowling board; the rest simply
+        // find no track and no row to switch to, which is the same outcome as
+        // this early return.
+        if !matches!(
+            self.seed_type,
+            SeedType::SeedWallnut | SeedType::SeedExplodeONut | SeedType::SeedGiantWallnut
+        ) {
+            return;
+        }
+        // ref: 2367-2375 -- the ball walks left-to-right and leaves the level
+        // once it passes the lawn's right edge
+        let speed = if self.seed_type == SeedType::SeedGiantWallnut {
+            BOWLING_ROLL_SPEED_GIANT
+        } else {
+            BOWLING_ROLL_SPEED
+        };
+        // mX -= aSpeed with aSpeed negative, i.e. the nut rolls to the right.
+        // The integer x only takes whole steps; the rest waits in
+        // `roll_subpixel` (the C++ keeps mX as a float).
+        self.roll_subpixel += speed;
+        let step = self.roll_subpixel.trunc();
+        if step >= 1.0 {
+            self.x += step as i32;
+            self.roll_subpixel -= step;
+        }
+        if self.x > crate::constants::BOARD_WIDTH {
+            self.die();
+            return;
+        }
+
+        // ref: 2377-2384 -- the lane change is a two-pixel-per-tick slide
+        match self.state {
+            PlantState::BowlingUp => self.y -= 2,
+            PlantState::BowlingDown => self.y += 2,
+            _ => {}
+        }
+
+        // ref: 2385-2387 -- nothing else happens until the ball is back on a
+        // lane's baseline
+        let distance_to_grid = board.ground_pixel_y(self.row) - self.y;
+        if !(-2..=2).contains(&distance_to_grid) {
+            return;
+        }
+
+        // ref: 2389-2397 -- the top and bottom lanes turn the ball around
+        let mut new_state = self.state;
+        if self.state == PlantState::BowlingUp && self.row <= 0 {
+            new_state = PlantState::BowlingDown;
+        } else if self.state == PlantState::BowlingDown && self.row >= 4 {
+            new_state = PlantState::BowlingUp;
+        }
+
+        // ref: 2399-2497 -- whatever stands in the lane takes the hit
+        if let Some(index) = self.find_target_zombie(board, self.row, PlantWeapon::Primary) {
+            let pos_x = self.x + self.width / 2;
+            let pos_y = self.y + self.height / 2;
+            let target = board.zombies().into_iter().find(|z| z.index == index);
+            let helm = target
+                .map(|z| z.helm_type)
+                .unwrap_or(HelmType::HelmtypeNone);
+            let shield = target
+                .map(|z| z.shield_type)
+                .unwrap_or(ShieldType::ShieldtypeNone);
+
+            if self.seed_type == SeedType::SeedExplodeONut {
+                // ref: 2405-2418 -- the explode-o-nut clears the row band and
+                // takes itself out
+                board.queue_sound("FOLEY_CHERRYBOMB");
+                board.queue_sound("SOUND_BOWLINGIMPACT2");
+                board.kill_all_zombies_in_radius(
+                    self.row,
+                    pos_x,
+                    pos_y,
+                    90,
+                    1,
+                    true,
+                    self.seed_type,
+                );
+                // ref: 2412 -- PARTICLE_POWIE on the top layer (the C++ passes
+                // the bare layer id; the port uses the same MakeRenderOrder
+                // the cherry bomb's own blast uses)
+                board.add_particle(
+                    crate::enums::ParticleEffect::ParticlePowie,
+                    pos_x as f32,
+                    pos_y as f32,
+                    crate::board::Board::make_render_order(
+                        crate::enums::RenderLayer::RenderLayerTop,
+                        0,
+                        0,
+                    ),
+                );
+                self.die();
+                return;
+            }
+
+            // ref: 2420-2421 -- the impact foley (the C++ also shakes the
+            // board here; the port has no screen shake)
+            board.queue_sound("FOLEY_BOWLINGIMPACT");
+            if self.seed_type == SeedType::SeedGiantWallnut {
+                // ref: 2423-2426
+                board.damage_zombie(index, 1800);
+            } else if shield == ShieldType::ShieldtypeDoor && self.state != PlantState::Notready {
+                // ref: 2427-2430 -- the door cushions nothing against a ball
+                board.damage_zombie(index, 1800);
+            } else if shield != ShieldType::ShieldtypeNone {
+                // ref: 2431-2434
+                board.damage_zombie_shield(index, 400);
+            } else if helm != HelmType::HelmtypeNone {
+                // ref: 2435-2447 -- the pail rings, the cone clatters
+                if helm == HelmType::HelmtypePail {
+                    board.queue_sound("FOLEY_SHIELD_HIT");
+                } else if helm == HelmType::HelmtypeTrafficCone {
+                    board.queue_sound("FOLEY_PLASTIC_HIT");
+                }
+                board.damage_zombie_helm(index, 900);
+            } else {
+                // ref: 2448-2451
+                board.damage_zombie(index, 1800);
+            }
+
+            // ref: 2453-2480 -- a wall-nut that keeps hitting hands out coins on
+            // a replay or past adventure 10 (the Roll Some Heads achievement
+            // rides on the fifth hit; achievements are the shell's job)
+            if (!board.is_first_time_adventure() || board.level() > 10)
+                && self.seed_type == SeedType::SeedWallnut
+            {
+                self.launch_counter += 1;
+                let coins: &[(i32, CoinType)] = match self.launch_counter {
+                    2 => &[(0, CoinType::CoinSilver)],
+                    3 => &[(-5, CoinType::CoinSilver), (5, CoinType::CoinSilver)],
+                    4 => &[
+                        (-10, CoinType::CoinSilver),
+                        (0, CoinType::CoinSilver),
+                        (10, CoinType::CoinSilver),
+                    ],
+                    n if n >= 5 => &[(0, CoinType::CoinGold)],
+                    _ => &[],
+                };
+                if !coins.is_empty() {
+                    board.queue_sound("FOLEY_SPAWN_SUN");
+                    for (offset, coin_type) in coins {
+                        board.add_coin(
+                            pos_x + *offset,
+                            pos_y,
+                            *coin_type,
+                            CoinMotion::CoinMotionCoin,
+                        );
+                    }
+                }
+            }
+
+            // ref: 2482-2496 -- the ball glances into a neighbouring lane
+            if self.seed_type != SeedType::SeedGiantWallnut {
+                if self.row == 4 || self.state == PlantState::BowlingDown {
+                    new_state = PlantState::BowlingUp;
+                } else if self.row == 0 || self.state == PlantState::BowlingUp {
+                    new_state = PlantState::BowlingDown;
+                } else {
+                    new_state = if board.rand(2) != 0 {
+                        PlantState::BowlingUp
+                    } else {
+                        PlantState::BowlingDown
+                    };
+                }
+            }
+        }
+
+        // ref: 2499-2510 -- move into the new lane and re-sort the draw order
+        if new_state == PlantState::BowlingUp {
+            self.row -= 1;
+            self.state = PlantState::BowlingUp;
+            self.render_order = board.plant_render_order(self);
+        } else if new_state == PlantState::BowlingDown {
+            self.state = PlantState::BowlingDown;
+            self.render_order = board.plant_render_order(self);
+            self.row += 1;
         }
     }
 
@@ -1131,6 +1378,13 @@ mod tests {
         blasts: Vec<(i32, i32, i32, i32, i32, bool)>,
         burned_rows: Vec<i32>,
         sounds: Vec<&'static str>,
+        /// (zombie index, damage) from the bowling ball's body hits
+        bowled: Vec<(usize, i32)>,
+        /// (zombie index, damage) from the ball's armour hits
+        bowled_helm: Vec<(usize, i32)>,
+        bowled_shield: Vec<(usize, i32)>,
+        /// the row baseline the roll compares against
+        ground_y: i32,
     }
 
     impl TestBoard {
@@ -1154,6 +1408,10 @@ mod tests {
                 blasts: Vec::new(),
                 burned_rows: Vec::new(),
                 sounds: Vec::new(),
+                bowled: Vec::new(),
+                bowled_helm: Vec::new(),
+                bowled_shield: Vec::new(),
+                ground_y: 0,
             }
         }
 
@@ -1172,6 +1430,8 @@ mod tests {
                 target_col: -1,
                 effected_by_damage: true,
                 rect: Rect::new(x, 80 + row * 100, 40, 80),
+                helm_type: crate::enums::HelmType::HelmtypeNone,
+                shield_type: crate::enums::ShieldType::ShieldtypeNone,
             }
         }
     }
@@ -1257,6 +1517,32 @@ mod tests {
         }
         fn queue_sound(&mut self, sound: &'static str) {
             self.sounds.push(sound);
+        }
+
+        fn ground_pixel_y(&self, _row: i32) -> i32 {
+            self.ground_y
+        }
+        fn damage_zombie(&mut self, zombie_index: usize, damage: i32) {
+            self.bowled.push((zombie_index, damage));
+        }
+        fn damage_zombie_helm(&mut self, zombie_index: usize, damage: i32) {
+            self.bowled_helm.push((zombie_index, damage));
+        }
+        fn damage_zombie_shield(&mut self, zombie_index: usize, damage: i32) {
+            self.bowled_shield.push((zombie_index, damage));
+        }
+        fn plant_render_order(&self, plant: &Plant) -> i32 {
+            plant.row * 1000 + plant.x
+        }
+        fn is_first_time_adventure(&self) -> bool {
+            !self.bowling
+        }
+        fn level(&self) -> i32 {
+            if self.bowling {
+                5
+            } else {
+                1
+            }
         }
     }
 

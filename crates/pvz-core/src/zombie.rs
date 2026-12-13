@@ -454,7 +454,7 @@ impl Zombie {
     }
 
     /// ref: TakeShieldDamage (7600-7664)
-    fn take_shield_damage(
+    pub(crate) fn take_shield_damage(
         &mut self,
         damage: i32,
         flags: ZombieDamageFlags,
@@ -490,7 +490,7 @@ impl Zombie {
     }
 
     /// ref: TakeHelmDamage (7717-7801)
-    fn take_helm_damage(
+    pub(crate) fn take_helm_damage(
         &mut self,
         damage: i32,
         flags: ZombieDamageFlags,

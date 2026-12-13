@@ -343,3 +343,253 @@ fn a_wallnut_has_to_be_bowled_from_the_left_columns() {
         pvz_core::enums::PlantingReason::PlantingNotPassedLine
     );
 }
+// =====================================================================
+// Wall-nut bowling physics (Plant::UpdateBowling, Plant.cpp:2361-2511)
+// =====================================================================
+
+/// A bowling board (adventure 1-5) with one plant standing on row `row`.
+fn bowling_board_with_plant(seed: SeedType, row: i32) -> (Board, usize) {
+    let mut board = bowling_board();
+    board.seed_bank = empty_bank(10);
+    let index = pvz_core::gameplay::add_plant(&mut board, 0, row, seed, SeedType::SeedNone)
+        .expect("the plant lands");
+    (board, index)
+}
+
+fn roll_ticks(board: &mut Board, ticks: usize) {
+    for _ in 0..ticks {
+        board.update(true);
+    }
+}
+
+#[test]
+fn a_bowled_wallnut_rolls_to_the_right() {
+    // ref: 2363-2375 -- the ball walks right at the `_ground` track's velocity
+    // (≈0.61 px/tick, see BOWLING_ROLL_SPEED) until it leaves the lawn
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
+    let start = board.plants.get_at(index as u32).unwrap().x;
+    roll_ticks(&mut board, 100);
+    let now = board.plants.get_at(index as u32).unwrap().x;
+    assert!(
+        (55..=70).contains(&(now - start)),
+        "100 ticks moved the ball {} px",
+        now - start
+    );
+}
+
+/// A plain zombie standing `x` px into the lawn on `row`.
+fn test_zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
+    pvz_core::zombie::Zombie {
+        zombie_type: pvz_core::enums::ZombieType::ZombieNormal,
+        zombie_phase: pvz_core::enums::ZombiePhase::PhaseZombieNormal,
+        zombie_height: pvz_core::enums::ZombieHeight::HeightZombieNormal,
+        pos_x: x,
+        pos_y: board_row_y(row),
+        vel_x: 0.0,
+        vel_z: 0.0,
+        row,
+        altitude: 0.0,
+        dead: false,
+        has_head: true,
+        has_arm: true,
+        has_object: false,
+        in_pool: false,
+        on_high_ground: false,
+        is_eating: false,
+        mind_controlled: false,
+        body_health: 270,
+        body_max_health: 270,
+        helm_type: pvz_core::enums::HelmType::HelmtypeNone,
+        helm_health: 0,
+        helm_max_health: 0,
+        shield_type: pvz_core::enums::ShieldType::ShieldtypeNone,
+        shield_health: 0,
+        shield_max_health: 0,
+        flying_health: 0,
+        flying_max_health: 0,
+        just_got_shot_counter: 0,
+        shield_just_got_shot_counter: 0,
+        shield_recoil_counter: 0,
+        chilled_counter: 0,
+        buttered_counter: 0,
+        ice_trap_counter: 0,
+        blowing_away: false,
+        target_col: -1,
+        render_order: 0,
+        width: 120,
+        height: 120,
+        zombie_rect: pvz_core::rect::Rect::new(36, 0, 42, 115),
+        zombie_attack_rect: pvz_core::rect::Rect::new(50, 0, 20, 115),
+        from_wave: 1,
+        zombie_age: 0,
+        anim_ticks_per_frame: 12,
+        anim_counter: 0,
+        frame: 0,
+        dropped_loot: false,
+        zombie_fade: -1,
+    }
+}
+
+fn board_row_y(row: i32) -> f32 {
+    let board = bowling_board();
+    board.grid_to_pixel_y(0, row) as f32
+}
+
+#[test]
+fn a_bowled_wallnut_flattens_what_it_meets() {
+    // ref: 2448-2451 -- a plain zombie takes the full 1800
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
+    let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
+    let slot = board
+        .zombies
+        .alloc(test_zombie(ball_x + 40.0, 2))
+        .expect("the zombie lands");
+    let before = board.zombies.get_at(slot.index()).unwrap().body_health;
+
+    roll_ticks(&mut board, 5);
+
+    let after = board
+        .zombies
+        .get_at(slot.index())
+        .map(|z| z.body_health)
+        .unwrap_or(0);
+    assert!(
+        after < before,
+        "the ball hurt the zombie ({before} -> {after})"
+    );
+    assert!(
+        board.pending_sounds.contains(&"FOLEY_BOWLINGIMPACT"),
+        "the impact foley is queued"
+    );
+}
+#[test]
+fn an_explode_o_nut_clears_the_row_and_goes_off() {
+    // ref: 2405-2418 -- the blast is 90 px wide over one row band, the particle
+    // is PARTICLE_POWIE and the nut dies with the hit
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedExplodeONut, 3);
+    let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
+    board
+        .zombies
+        .alloc(test_zombie(ball_x + 40.0, 3))
+        .expect("the zombie lands");
+
+    roll_ticks(&mut board, 5);
+
+    assert!(
+        board
+            .pending_particles
+            .iter()
+            .any(|p| p.effect == pvz_core::enums::ParticleEffect::ParticlePowie),
+        "the blast particle is queued"
+    );
+    assert!(
+        board.pending_sounds.contains(&"SOUND_BOWLINGIMPACT2"),
+        "the explosion foley is queued"
+    );
+    assert!(
+        board
+            .plants
+            .get_at(index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(true),
+        "the explode-o-nut is gone"
+    );
+}
+
+#[test]
+fn the_ball_glances_into_the_next_lane() {
+    // ref: 2482-2496 -- after a hit the ball re-aims: the bottom lane sends it
+    // up, the top lane sends it down, anything else picks at random
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 0);
+    let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
+    board
+        .zombies
+        .alloc(test_zombie(ball_x + 40.0, 0))
+        .expect("the zombie lands");
+
+    roll_ticks(&mut board, 5);
+
+    let plant = board.plants.get_at(index as u32).unwrap();
+    assert_eq!(plant.row, 1, "row 0 can only bounce down");
+    assert_eq!(plant.state, pvz_core::plant::PlantState::BowlingDown);
+}
+
+#[test]
+fn a_full_helmet_absorbs_the_hit() {
+    // ref: 2435-2447 -- the pail takes 900 off the head and the body is spared
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
+    let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
+    let mut zombie = test_zombie(ball_x + 40.0, 2);
+    zombie.helm_type = pvz_core::enums::HelmType::HelmtypePail;
+    zombie.helm_health = 1100;
+    zombie.helm_max_health = 1100;
+    let slot = board.zombies.alloc(zombie).expect("the zombie lands");
+
+    roll_ticks(&mut board, 5);
+
+    let after = board.zombies.get_at(slot.index()).unwrap();
+    assert_eq!(after.body_health, 270, "the body is untouched");
+    assert_eq!(after.helm_health, 200, "the pail took the 900");
+    assert!(
+        board.pending_sounds.contains(&"FOLEY_SHIELD_HIT"),
+        "the pail rings"
+    );
+}
+
+#[test]
+fn a_shield_takes_four_hundred_per_hit() {
+    // ref: 2431-2434 -- anything shielded but a door loses 400 off the shield
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
+    let ball_x = board.plants.get_at(index as u32).unwrap().x as f32;
+    let mut zombie = test_zombie(ball_x + 40.0, 2);
+    zombie.shield_type = pvz_core::enums::ShieldType::ShieldtypeNewspaper;
+    zombie.shield_health = 150;
+    zombie.shield_max_health = 150;
+    let slot = board.zombies.alloc(zombie).expect("the zombie lands");
+
+    roll_ticks(&mut board, 5);
+
+    let after = board.zombies.get_at(slot.index()).unwrap();
+    assert_eq!(after.body_health, 270, "the body is untouched");
+    assert_eq!(
+        after.shield_type,
+        pvz_core::enums::ShieldType::ShieldtypeNone,
+        "the newspaper is torn off"
+    );
+}
+
+#[test]
+fn the_ball_leaves_the_lawn_at_the_right_edge() {
+    // ref: 2373-2374 -- past the lawn's right edge the ball is gone
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
+    if let Some(plant) = board.plants.get_at_mut(index as u32) {
+        // already at the edge: one step takes it past BOARD_WIDTH
+        plant.x = pvz_core::constants::BOARD_WIDTH;
+    }
+    roll_ticks(&mut board, 5);
+    assert!(
+        board
+            .plants
+            .get_at(index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(true),
+        "the ball rolled off the lawn"
+    );
+}
+#[test]
+fn the_lawn_stays_put_for_everything_but_the_nuts() {
+    // ref: 2363-2376 -- UpdateBowling runs for every plant on a bowling board,
+    // but only the wall-nut family carries the roll track; the level-5
+    // tutorial peashooters must not wander off
+    let (mut board, index) = bowling_board_with_plant(SeedType::SeedPeashooter, 2);
+    let before = {
+        let plant = board.plants.get_at(index as u32).unwrap();
+        (plant.x, plant.row, plant.y)
+    };
+    roll_ticks(&mut board, 200);
+    let after = {
+        let plant = board.plants.get_at(index as u32).unwrap();
+        (plant.x, plant.row, plant.y)
+    };
+    assert_eq!(before, after, "a peashooter does not roll");
+}

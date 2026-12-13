@@ -149,6 +149,11 @@ pub const DETERMINISTIC_SYSTEM_SALT: u32 = 0x9e37_79b9;
 /// // ref: `PvzpParticleSystem` (PvzpParticle.h:367-396)
 #[derive(Debug, Clone)]
 pub struct ParticleSystem {
+    /// ref: `ParticleSystemID` -- a stable handle. The C++ hands these out and
+    /// lets a caller kill one by id (`mApp->RemoveParticle(id)`), which the
+    /// tutorial arrow relies on; the port's index into `systems` shifts when
+    /// another system retires, so the id is kept separately.
+    pub id: u32,
     pub effect: ParticleEffect,
     pub definition: ParticleDefinition,
     pub emitters: Vec<crate::emitter::ParticleEmitter>,
@@ -175,6 +180,8 @@ pub struct ParticleSnapshot {
 #[derive(Debug, Clone, Default)]
 pub struct ParticleHolder {
     systems: Vec<ParticleSystem>,
+    /// ref: the id counter behind `ParticleSystemID`; 0 is the null handle
+    next_id: u32,
 }
 
 impl ParticleHolder {
@@ -209,7 +216,7 @@ impl ParticleHolder {
         y: f32,
         render_order: i32,
         salt: u32,
-    ) -> Option<usize> {
+    ) -> Option<u32> {
         // ref: 1252-1254 -- the C++ sizes all three arrays at 1024
         const MAX_PARTICLE_SYSTEMS: usize = 1024;
         const MAX_EMITTERS: usize = 1024;
@@ -236,7 +243,14 @@ impl ParticleHolder {
                 def, index, x, y, &mut rng,
             ));
         }
+        // ref: `AllocParticleSystemFromDef` hands the caller a ParticleSystemID
+        self.next_id = self.next_id.wrapping_add(1);
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        let id = self.next_id;
         self.systems.push(ParticleSystem {
+            id,
             effect,
             definition,
             emitters,
@@ -245,7 +259,26 @@ impl ParticleHolder {
             x,
             y,
         });
-        Some(self.systems.len() - 1)
+        Some(id)
+    }
+
+    /// ref: `PvzpParticleHolder::RemoveParticle` (`LawnApp::RemoveParticle`) --
+    /// kill one system by the id spawn returned.
+    pub fn die_by_id(&mut self, id: u32) -> bool {
+        if id == 0 {
+            return false;
+        }
+        let Some(system) = self.systems.iter_mut().find(|system| system.id == id) else {
+            return false;
+        };
+        system.dead = true;
+        self.systems.retain(|system| !system.dead);
+        true
+    }
+
+    /// The id of the system currently at `index`, if any.
+    pub fn system_id_at(&self, index: usize) -> Option<u32> {
+        self.systems.get(index).map(|system| system.id)
     }
 
     /// One tick of every system. // ref: `PvzpParticleSystem::Update` (737-752)
@@ -391,6 +424,42 @@ mod tests {
             assert!(file.starts_with("particles/"), "{file}");
             assert!(seen.insert(file.to_ascii_lowercase()), "duplicate {file}");
         }
+    }
+
+    #[test]
+    fn a_system_can_be_killed_by_its_id() {
+        // ref: LawnApp::RemoveParticle -- the tutorial arrow is removed while
+        // other systems keep running, so the handle must survive a shuffle of
+        // the systems vector
+        let definition =
+            crate::def::parse_definition(SCREEN_FLASH).expect("the shipped flash definition");
+        let mut holder = ParticleHolder::new();
+        let arrow = holder
+            .add_system(
+                ParticleEffect::ParticleSeedPacketPick,
+                definition.clone(),
+                619.0,
+                7.0,
+                0,
+                7,
+            )
+            .expect("the arrow spawns");
+        let dust = holder
+            .add_system(
+                ParticleEffect::ParticleScreenFlash,
+                definition,
+                400.0,
+                300.0,
+                0,
+                7,
+            )
+            .expect("the dust spawns");
+        assert_ne!(arrow, dust);
+        // retire the first system; the second one's id must still resolve
+        assert!(holder.die_by_id(arrow));
+        assert!(!holder.die_by_id(arrow), "already gone");
+        assert_eq!(holder.systems().len(), 1);
+        assert_eq!(holder.system_id_at(0), Some(dust));
     }
 
     #[test]
