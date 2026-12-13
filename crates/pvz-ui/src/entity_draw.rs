@@ -531,14 +531,34 @@ pub fn coin_visual(coin: &pvz_core::coin::Coin) -> CoinVisual {
     }
 }
 
+/// The body track one head layer is attached to.
+///
+/// // ref: `Plant::PlantInitialize` (Plant.cpp:233-283) -- the C++ calls
+/// `aHeadReanim->AttachToAnotherReanimation(aBodyReanim, track)`, so every head
+/// rides a transform of the body: swing the stem and the head swings with it.
+/// `None` is the pea family's rule -- `anim_stem` when the body has that track,
+/// `anim_idle` otherwise -- which can only be resolved against the live body
+/// reanimation, so the caller does that half.
+pub fn plant_head_attach_track(layer: &str) -> Option<&'static str> {
+    match layer {
+        // ref: 247-255 -- the split pea's two heads both ride the idle track
+        "anim_splitpea_idle" => Some("anim_idle"),
+        // ref: 268-283 -- the threepeater names one track per head
+        "anim_head_idle1" => Some("anim_head1"),
+        "anim_head_idle2" => Some("anim_head2"),
+        "anim_head_idle3" => Some("anim_head3"),
+        _ => None,
+    }
+}
+
 /// The extra animation layers a plant's body needs on top of itself.
 ///
 /// // ref: `Plant::PlantInitialize` (Plant.cpp:219-287) -- the pea family spawns
 /// a second reanimation playing `anim_head_idle` and attaches it to the body's
 /// `anim_stem` (or `anim_idle`); the split pea adds `anim_splitpea_idle`, the
 /// threepeater three heads. The port draws each layer as its own pass over a
-/// clone of the body reanimation, which is what `AttachToAnotherReanimation`
-/// amounts to when there is no attachment graph.
+/// clone of the body reanimation, re-based on the body track named by
+/// [`plant_head_attach_track`].
 pub fn plant_head_layers(seed: pvz_core::enums::SeedType) -> &'static [&'static str] {
     use pvz_core::enums::SeedType::*;
     match seed {

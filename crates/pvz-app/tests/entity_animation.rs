@@ -502,3 +502,135 @@ fn a_dropped_cone_leaves_the_head_bare() {
         }
     }
 }
+
+/// A shooting plant's head has to ride a body track.
+///
+/// // ref: Plant.cpp:233-236 -- `aHeadReanim->AttachToAnotherReanimation(
+/// aBodyReanim, "anim_stem")` re-parents the head to the stem, and
+/// `Reanimation::GetAttachmentOverlayMatrix` (Reanimator.cpp:1021-1034) hands
+/// it that track's pose relative to its base pose. The port drew the head at
+/// the body's *entity* placement instead, so the stem swayed and the head hung
+/// motionless in mid-air.
+#[test]
+fn a_peashooter_head_rides_the_swinging_stem() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    pvz_core::gameplay::add_plant(board, 0, 1, SeedType::SeedPeashooter, SeedType::SeedNone);
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(
+        SeedType::SeedPeashooter,
+    ))
+    .expect("peashooter reanim");
+    let body_key = format!("{path}#plant:0");
+    let head_key = format!("{path}#plant:0:head:anim_head_idle");
+
+    // the first frame creates both instances
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    let mut head_offsets = Vec::new(); // head world y - body world y
+    let mut stem_ys = Vec::new();
+    // sweep the body through its idle layer: the stem swings a few px
+    for step in 0..=10 {
+        if let Some(body) = store.reanim_instance_by_key(&body_key) {
+            body.anim_time = step as f32 / 10.0;
+        }
+        let _ = render::build_frame(&mut session, &mut store, canvas());
+        let (body_y, stem_y) = {
+            let body = store
+                .reanim_instance_by_key(&body_key)
+                .expect("the body instance exists");
+            let ft = body.frame_time();
+            let stem = body
+                .find_track_index("anim_stem")
+                .map(|idx| body.current_transform(idx, &ft).trans_y)
+                .unwrap_or(0.0);
+            (body.overlay_matrix.m12, stem)
+        };
+        let head_y = store
+            .reanim_instance_by_key(&head_key)
+            .expect("the head instance exists")
+            .overlay_matrix
+            .m12;
+        head_offsets.push(head_y - body_y);
+        stem_ys.push(stem_y);
+    }
+
+    let spread = |values: &[f32]| {
+        values.iter().cloned().fold(f32::MIN, f32::max)
+            - values.iter().cloned().fold(f32::MAX, f32::min)
+    };
+    assert!(
+        spread(&stem_ys) > 1.0,
+        "the stem actually swings over the idle layer (y {:?})",
+        stem_ys
+    );
+    assert!(
+        spread(&head_offsets) > 1.0,
+        "the head moved with it instead of hanging mid-air (offsets {:?})",
+        head_offsets
+    );
+    // the head carries exactly the stem's motion relative to its base pose
+    for i in 0..head_offsets.len() {
+        let head_delta = head_offsets[i] - head_offsets[0];
+        let stem_delta = stem_ys[i] - stem_ys[0];
+        assert!(
+            (head_delta - stem_delta).abs() < 1e-3,
+            "sample {i}: the head moved {head_delta}, the stem {stem_delta}"
+        );
+    }
+}
+
+/// Every head of a threepeater rides its *own* body track.
+///
+/// // ref: Plant.cpp:265-283 -- the three heads attach to `anim_head1`,
+/// `anim_head2` and `anim_head3`, not to one shared track, so they are free to
+/// move independently. The port's layer list names the idle layers; getting
+/// the attach track wrong would pin all three heads to the same place.
+#[test]
+fn a_threepeater_head_rides_its_own_track() {
+    let Some((mut session, mut store)) = board_session() else {
+        return;
+    };
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    pvz_core::gameplay::add_plant(board, 0, 1, SeedType::SeedThreepeater, SeedType::SeedNone);
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(
+        SeedType::SeedThreepeater,
+    ))
+    .expect("threepeater reanim");
+    // the first frame creates the body instance
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    // mid-animation the three head tracks sit at different heights (on the
+    // first frame every attach equals the placement, which proves nothing)
+    if let Some(body) = store.reanim_instance_by_key(&format!("{path}#plant:0")) {
+        body.anim_time = 0.5;
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+
+    let key = |layer: &str| format!("{path}#plant:0:head:{layer}");
+    let mut offsets = Vec::new();
+    for layer in ["anim_head_idle1", "anim_head_idle2", "anim_head_idle3"] {
+        let head = store
+            .reanim_instance_by_key(&key(layer))
+            .unwrap_or_else(|| panic!("{layer} instance missing"));
+        offsets.push((head.overlay_matrix.m02, head.overlay_matrix.m12));
+    }
+    assert_eq!(offsets.len(), 3);
+    // the three attach tracks sit at different body-space positions; if every
+    // head resolved to one track these would all collapse onto the same point
+    let distinct = offsets
+        .iter()
+        .filter(|(x, y)| {
+            let (x0, y0) = offsets[0];
+            (*x - x0).abs() > 0.5 || (*y - y0).abs() > 0.5
+        })
+        .count();
+    assert!(
+        distinct >= 1,
+        "the three heads attached to the same track: {offsets:?}"
+    );
+}

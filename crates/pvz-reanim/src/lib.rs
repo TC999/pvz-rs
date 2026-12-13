@@ -368,7 +368,12 @@ impl Reanimation {
         let t = self.current_transform(track_index, &ft);
         let transform_matrix = Self::matrix_from_transform(&t);
         // apply the overlay matrix on top // ref: 1027
-        let with_overlay = Matrix3::multiply(&transform_matrix, &self.overlay_matrix);
+        // The C++ writes `SexyMatrix3Multiply(aTransformMatrix, mOverlayMatrix,
+        // aTransformMatrix)`, i.e. result = mOverlayMatrix × transform, the
+        // same left-to-right order `draw_commands` uses (overlay × track).
+        // Getting it backwards only shows up once the track scales or rotates:
+        // a plain stem swing is a translation, which commutes.
+        let with_overlay = Matrix3::multiply(&self.overlay_matrix, &transform_matrix);
         let base_pose = self.get_track_base_pose_matrix(track_index);
         // the transform relative to the base pose: M * M_basepose^-1 // ref: 1033
         Matrix3::multiply(&with_overlay, &base_pose.inverse())
@@ -1175,6 +1180,43 @@ mod tests {
         r.track_instances[0].image_override = Some("IMG_OVERRIDE".to_string());
         let cmds = r.draw_commands(RENDER_GROUP_NORMAL);
         assert_eq!(cmds[0].image.as_deref(), Some("IMG_OVERRIDE"));
+    }
+
+    #[test]
+    fn attachment_overlay_carries_the_track_motion_from_its_base_pose() {
+        // ref: GetAttachmentOverlayMatrix (Reanimator.cpp:1021-1034) -- the
+        // matrix an attachment rides on is `mOverlayMatrix × track × base⁻¹`,
+        // in that order. The pea shooter's head is attached to the body's
+        // `anim_stem` this way, which is what makes it swing with the stem
+        // instead of hanging in mid-air.
+        const STEM: &str = "<fps>12</fps>
+<track><name>anim_stem</name>
+<t><x>0</x><y>0</y><sx>1</sx><sy>1</sy><f>0</f><i>IMG_STEM</i></t>
+<t><x>0</x><y>50</y><sx>1.5</sx><sy>1.5</sy><f>0</f><i>IMG_STEM</i></t>
+</track>";
+        let def = parse_reanim(STEM).unwrap();
+        let mut r = Reanimation::new(def);
+        r.frame_start = 0;
+        r.frame_count = 2;
+        r.anim_time = 0.0;
+        // the base pose is frame 0 (the idle pose the head was attached in)
+        r.frame_base_pose = 0;
+        // the plant sits at (220, 30): the same placement draw_commands uses
+        r.overlay_matrix = Matrix3::translation(220.0, 30.0);
+
+        // on the base pose the attachment is exactly the reanimation placement
+        let (x, y) = r.attachment_overlay_matrix(0).apply(0.0, 0.0);
+        assert!((x - 220.0).abs() < 1e-4 && (y - 30.0).abs() < 1e-4, "{x},{y}");
+
+        // on the swung frame the stem has slid 50 px down, so the attachment
+        // lands at (220, 30 + 50): the overlay is applied *after* the track.
+        // Composing them the other way round would scale the plant placement
+        // itself (x = 1.5 * 220 = 330, y = 50 + 1.5 * 30 = 95), which is how
+        // this used to be written.
+        r.anim_time = 1.0;
+        let (x, y) = r.attachment_overlay_matrix(0).apply(0.0, 0.0);
+        assert!((x - 220.0).abs() < 1e-4, "x = {x}");
+        assert!((y - 80.0).abs() < 1e-4, "y = {y}");
     }
 
     #[test]

@@ -2843,10 +2843,16 @@ fn draw_board_entities(
             pvz_ui::entity_draw::RenderItemKind::Zombie => format!("zombie:{}", item.index),
             _ => format!("body:{}", item.index),
         };
+        // The placement every entity's reanimation draws at. A head layer is
+        // the exception: it is attached to a body track and draws under that
+        // track's matrix instead of the entity's own placement.
+        let placement_overlay =
+            pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
         let draw = |store: &mut AssetStore,
                     tag: &str,
                     anim: pvz_ui::entity_anim::BodyAnimation,
-                    speed: f32| {
+                    speed: f32,
+                    overlay: pvz_reanim::Matrix3| {
             let loop_type = match anim.loop_type {
                 pvz_ui::entity_anim::BodyLoop::Loop => pvz_reanim::ReanimLoopType::Loop,
                 pvz_ui::entity_anim::BodyLoop::PlayOnceAndHold => {
@@ -2905,8 +2911,7 @@ fn draw_board_entities(
                 }
             }
             // ref: the C++ sets the position through the overlay matrix
-            reanim.overlay_matrix =
-                pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
+            reanim.overlay_matrix = overlay;
             // ref: DrawZombieBody (Zombie.cpp:5132-5138) -- a fading zombie
             // is drawn with a colour alpha of clamp(255 * fade / 10); the port
             // multiplies the whole reanimation by that alpha. Only the final
@@ -2965,7 +2970,7 @@ fn draw_board_entities(
             }
             _ => (idle_body_animation(), 0.0),
         };
-        let commands = match draw(store, &body_tag, body, speed) {
+        let commands = match draw(store, &body_tag, body, speed, placement_overlay) {
             Some(commands) => commands,
             None => continue,
         };
@@ -2979,17 +2984,17 @@ fn draw_board_entities(
         );
 
         // ref: Plant.cpp:219-287 -- the pea family's head (and the split /
-        // three heads) are separate animations layered over the body. The C++
-        // attaches them to a body track; the port replays each layer on the
-        // same reanimation at the same transform, which lands in the same
-        // place because the layer's own track matrices already carry the stem
-        // offset.
-        // ref: Plant.cpp:219-287 -- the pea family's head (and the split /
         // three heads) are separate animations layered over the body, each a
         // reanimation of its own. The port gives each head layer its own
         // instance (`plant:{id}:head:{layer}`) so it never disturbs the body
         // instance -- the shared-reanimation bug made the *next* plant lose
         // its base.
+        //
+        // The C++ then calls `AttachToAnotherReanimation(body, track)`, which
+        // re-parents the head to a *body track*: the head has to ride the
+        // stem's current transform, not sit at the entity's placement. Drawing
+        // the head at the same transform as the body is why the pea shooter's
+        // stem swung while its head hung motionless in the air.
         for layer in place.extra_layers {
             let head_tag = format!("plant:{}:head:{}", item.index, layer);
             // ref: Plant.cpp:742-851 -- a shooting pea swaps its head layer to
@@ -3000,7 +3005,14 @@ fn draw_board_entities(
                 .get_at(item.index)
                 .map(|plant| pvz_ui::entity_anim::plant_head_animation(plant, layer))
                 .unwrap_or_else(idle_body_animation);
-            let Some(extra) = draw(store, &head_tag, head, 0.0) else {
+            // ref: Plant.cpp:233-283 + Reanimator.cpp:1021-1034 -- the head's
+            // overlay is the attach track's attachment matrix, which already
+            // carries the plant's placement (the body's own overlay goes into
+            // it). Without a resolvable track the head falls back to the
+            // entity placement, which is what it drew with before.
+            let attach_overlay =
+                head_attach_overlay(store, path, &body_tag, layer).unwrap_or(placement_overlay);
+            let Some(extra) = draw(store, &head_tag, head, 0.0, attach_overlay) else {
                 continue;
             };
             let sprite_of = |id: &str| store.sprite_of(id);
@@ -3013,6 +3025,28 @@ fn draw_board_entities(
             );
         }
     }
+}
+
+/// The matrix a plant's head layer rides on.
+///
+/// // ref: `Plant::PlantInitialize` (Plant.cpp:233-283) --
+/// `aHeadReanim->AttachToAnotherReanimation(aBodyReanim, track)` binds the head
+/// to one body track, and `Reanimation::GetAttachmentOverlayMatrix`
+/// (Reanimator.cpp:1021-1034) turns that track's current pose into the matrix
+/// the attachment draws with. `None` when the body instance or its track is
+/// missing, so the caller can keep the head at the entity placement.
+fn head_attach_overlay(
+    store: &mut AssetStore,
+    path: &str,
+    body_tag: &str,
+    layer: &str,
+) -> Option<pvz_reanim::Matrix3> {
+    let body = store.reanim_instance_by_key(&format!("{}#{}", path, body_tag))?;
+    let track = pvz_ui::entity_draw::plant_head_attach_track(layer)
+        .and_then(|name| body.find_track_index(name))
+        .or_else(|| body.find_track_index("anim_stem"))
+        .or_else(|| body.find_track_index("anim_idle"))?;
+    Some(body.attachment_overlay_matrix(track))
 }
 
 /// Decode everything the current overlay screen draws with.
