@@ -1239,3 +1239,308 @@ fn random_picks_fill_the_bank_deterministically() {
 fn num_seeds_constant_matches_the_cpp() {
     assert_eq!(NUM_SEEDS_IN_CHOOSER, 49);
 }
+
+// =====================================================================
+// The button skins and the tooltip paint (M7-93)
+// =====================================================================
+
+/// Records what the panel draw emits.
+#[derive(Default)]
+struct PanelRecorder {
+    images: Vec<(String, i32, i32)>,
+    additive: Vec<(String, i32, i32)>,
+    texts: Vec<(String, i32, i32, u32)>,
+    fonts: Vec<String>,
+}
+
+impl pvz_ui::widget::Canvas for PanelRecorder {
+    fn fill_rect(&mut self, _rect: pvz_core::rect::Rect, _color: u32) {}
+    fn draw_text(&mut self, text: &str, x: i32, y: i32, color: u32) {
+        self.texts.push((text.to_string(), x, y, color));
+    }
+    fn text_width(&self, text: &str) -> i32 {
+        text.chars().count() as i32 * 6
+    }
+    fn draw_image(&mut self, image: &str, x: i32, y: i32) {
+        self.images.push((image.to_string(), x, y));
+    }
+    fn draw_image_additive(&mut self, image: &str, x: i32, y: i32) {
+        self.additive.push((image.to_string(), x, y));
+    }
+    fn set_font(&mut self, font: Option<&str>) {
+        self.fonts.push(font.unwrap_or("").to_string());
+    }
+}
+
+impl PanelRecorder {
+    fn draws(&self, image: &str) -> bool {
+        self.images.iter().any(|(id, _, _)| id == image)
+    }
+    fn glows(&self, image: &str) -> bool {
+        self.additive.iter().any(|(id, _, _)| id == image)
+    }
+    fn label(&self, text: &str) -> Option<u32> {
+        self.texts
+            .iter()
+            .find(|(drawn, _, _, _)| drawn == text)
+            .map(|(_, _, _, color)| *color)
+    }
+}
+
+/// The two fonts the tooltip measures with. // ref: ToolTipWidget.cpp:130-154
+struct TipMetrics;
+
+impl pvz_ui::tooltip::FontMetrics for TipMetrics {
+    fn body_char_width(&self, _c: char) -> i32 {
+        6
+    }
+    fn title_string_width(&self, s: &str) -> i32 {
+        s.chars().count() as i32 * 7
+    }
+    fn body_string_width(&self, s: &str) -> i32 {
+        s.chars().count() as i32 * 6
+    }
+    fn title_ascent(&self) -> i32 {
+        12
+    }
+    fn body_ascent(&self) -> i32 {
+        10
+    }
+}
+
+/// The keys the panel draws, localized the way PvzpStringTranslate does.
+fn translate(key: &str) -> String {
+    match key {
+        "[CHOOSE_YOUR_PLANTS]" => "Choose your plants".to_string(),
+        "[LETS_ROCK_BUTTON]" => "Let's Rock!".to_string(),
+        "[ALMANAC_BUTTON]" => "Almanac".to_string(),
+        "[SHOP_BUTTON]" => "Shop".to_string(),
+        "[MENU_BUTTON]" => "Menu".to_string(),
+        "[VIEW_LAWN]" => "View Lawn".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn draw_panel(app: &FakeApp, chooser: &SeedChooserScreen) -> PanelRecorder {
+    let mut rec = PanelRecorder::default();
+    let draws = chooser.collect_draws(app);
+    let has_imitater = app.has_seed_type(SeedType::SeedImitater);
+    pvz_ui::seed_chooser_draw::draw_seed_chooser(
+        &mut rec,
+        chooser,
+        &draws,
+        has_imitater,
+        &translate,
+        &TipMetrics,
+    );
+    rec
+}
+
+#[test]
+fn the_panel_paints_the_six_button_skins_and_their_labels() {
+    // ref: Draw (335-431) + the ctor's button art (61-158)
+    let app = FakeApp::adventure(31).full();
+    let mut ctor_ctx = box_app(&app);
+    let chooser = SeedChooserScreen::new(&mut ctor_ctx);
+    let rec = draw_panel(&app, &chooser);
+
+    assert!(rec.draws(pvz_ui::seed_chooser_draw::IMAGE_SEEDCHOOSER_BACKGROUND));
+    // the start plate is disabled until the bank fills
+    assert!(rec.draws(pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_DISABLED));
+    // the rounded Almanac and Shop plates share the same skin
+    let rounded = rec
+        .images
+        .iter()
+        .filter(|(id, _, _)| id == pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON2)
+        .count();
+    assert_eq!(rounded, 2, "almanac + shop");
+    // the menu plate is the tiled stone button
+    assert!(rec.draws(pvz_ui::dialog::IMAGE_BUTTON_LEFT));
+    assert!(rec.draws(pvz_ui::dialog::IMAGE_BUTTON_MIDDLE));
+    assert!(rec.draws(pvz_ui::dialog::IMAGE_BUTTON_RIGHT));
+
+    // labels are the localized strings, not the raw keys
+    assert_eq!(
+        rec.label("Let's Rock!"),
+        Some(pvz_ui::seed_chooser::LABEL_DISABLED_GREY)
+    );
+    assert!(rec.label("Almanac").is_some());
+    assert!(rec.label("Shop").is_some());
+    assert!(rec.label("Menu").is_some());
+    assert!(rec.label("Choose your plants").is_some());
+    assert!(
+        !rec.texts.iter().any(|(t, _, _, _)| t.starts_with('[')),
+        "no raw keys survive the draw: {:?}",
+        rec.texts
+    );
+    // no hover, so no glow
+    assert!(!rec.glows(pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_GLOW));
+}
+
+#[test]
+fn an_armed_hovered_start_plate_draws_its_normal_art_and_glow() {
+    // ref: GameButton::Draw (169-196)
+    let app = FakeApp::adventure(31).full();
+    let mut ctor_ctx = box_app(&app);
+    let mut chooser = SeedChooserScreen::new(&mut ctor_ctx);
+    chooser.enable_start_button(true);
+    chooser.start_button.is_over = true;
+    let rec = draw_panel(&app, &chooser);
+
+    assert!(rec.draws(pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON));
+    assert!(!rec.draws(pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_DISABLED));
+    assert!(rec.glows(pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_GLOW));
+    assert_eq!(
+        rec.label("Let's Rock!"),
+        Some(pvz_ui::seed_chooser::LABEL_WHITE)
+    );
+}
+
+#[test]
+fn a_disabled_button_never_reports_the_pointer() {
+    // ref: GameButton::IsMouseOver (229-232) + EnableStartButton
+    let app = FakeApp::adventure(31).full();
+    let mut chooser = SeedChooserScreen::new(&mut box_app(&app));
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
+    let mut rec = Recorder::default();
+    // the start plate is disabled: the pointer over it is not a hover
+    chooser.mouse_visible = true;
+    let start = chooser.start_button;
+    chooser.last_mouse_x = start.x + 10;
+    chooser.last_mouse_y = start.y + 10;
+    chooser.update(&mut ctx, &mut rec, 0);
+    assert!(
+        !chooser.start_button.is_over,
+        "a disabled plate is never over"
+    );
+    assert_eq!(rec.hand_cursor, Some(false));
+
+    // the Almanac plate is live: hovering it turns the cursor into a hand
+    let almanac = chooser.almanac_button;
+    chooser.last_mouse_x = almanac.x + 10;
+    chooser.last_mouse_y = almanac.y + 10;
+    chooser.update(&mut ctx, &mut rec, 0);
+    assert!(chooser.almanac_button.is_over);
+    assert_eq!(rec.hand_cursor, Some(true));
+}
+
+#[test]
+fn the_hand_cursor_follows_pickable_packets() {
+    // ref: UpdateCursor (494-511)
+    let app = FakeApp::adventure(31).full();
+    let mut chooser = SeedChooserScreen::new(&mut box_app(&app));
+    chooser.mouse_visible = true;
+    // over the peashooter card
+    let pea = chooser.chosen_seeds[SeedType::SeedPeashooter as usize];
+    assert!(chooser.wants_hand_cursor(&app, pea.x + 10, pea.y + 10));
+    // over the panel's empty area
+    assert!(
+        !chooser.wants_hand_cursor(&app, 700, 300),
+        "empty lawn space"
+    );
+    // the lawn view never shows the hand
+    chooser.choose_state = pvz_core::enums::SeedChooserState::ChooseViewLawn;
+    assert!(!chooser.wants_hand_cursor(&app, pea.x + 10, pea.y + 10));
+}
+
+#[test]
+fn a_pinned_tooltip_paints_its_box_and_text() {
+    // ref: ToolTipWidget::Draw (178-249)
+    let app = FakeApp::adventure(31).full();
+    let mut ctor_ctx = box_app(&app);
+    let mut chooser = SeedChooserScreen::new(&mut ctor_ctx);
+    chooser.tool_tip.set_title("Peashooter", &TipMetrics);
+    chooser
+        .tool_tip
+        .set_label("Shoots peas at the enemy", &TipMetrics);
+    chooser.tool_tip.x = 10;
+    chooser.tool_tip.y = 200;
+    chooser.tool_tip.visible = true;
+
+    let rec = draw_panel(&app, &chooser);
+    assert!(rec.label("Peashooter").is_some());
+    // the body wraps into lines, so match on the first words
+    assert!(rec
+        .texts
+        .iter()
+        .any(|(text, _, _, _)| text.starts_with("Shoots peas")));
+    // ref: 215 + 222 -- the title font, then the body font
+    assert!(rec.fonts.iter().any(|f| f == "FONT_TINYBOLD"));
+    assert!(rec.fonts.iter().any(|f| f == "FONT_PICO129"));
+}
+
+#[test]
+fn the_imitater_button_and_addon_only_paint_when_owned() {
+    // ref: 345-348 + 410
+    let mut app = FakeApp::adventure(31).full();
+    app.purchases[8] = 1;
+    let mut ctor_ctx = box_app(&app);
+    let chooser = SeedChooserScreen::new(&mut ctor_ctx);
+    assert!(!chooser.imitater_button.no_draw);
+    let rec = draw_panel(&app, &chooser);
+    assert!(rec.draws(pvz_ui::seed_chooser_draw::IMAGE_SEEDCHOOSER_IMITATERADDON));
+    assert!(rec.draws(pvz_ui::seed_chooser::IMAGE_IMITATERSEED));
+}
+
+#[test]
+fn the_seed_tooltip_translates_its_warning() {
+    // ref: ShowToolTip (882-908) -- SetWarningText translates the [KEY]
+    let app = FakeApp::adventure(31).full();
+    let mut chooser = SeedChooserScreen::new(&mut box_app(&app));
+    chooser.mouse_visible = true;
+    let lily = chooser.chosen_seeds[SeedType::SeedLilypad as usize];
+    chooser.last_mouse_x = lily.x + 10;
+    chooser.last_mouse_y = lily.y + 10;
+    let strings = |key: &str| match key {
+        "[NOT_RECOMMENDED_FOR_LEVEL]" => "Might not do well here".to_string(),
+        other => other.to_string(),
+    };
+    let name_of = |seed: SeedType, _mimic: SeedType| format!("name{}", seed as i32);
+    let tooltip_of = |seed: SeedType| format!("tip{}", seed as i32);
+    chooser.show_tool_tip(
+        &app,
+        true,
+        true,
+        0,
+        &TipMetrics,
+        &name_of,
+        &tooltip_of,
+        &strings,
+    );
+    assert!(chooser.tool_tip.visible);
+    assert_eq!(chooser.tool_tip.warning_text, "Might not do well here");
+    assert_eq!(
+        chooser.tool_tip.label,
+        format!("tip{}", SeedType::SeedLilypad as i32)
+    );
+}
+
+#[test]
+fn a_held_plate_draws_its_pressed_frame() {
+    // ref: GameButton::IsButtonDown (133-136) + Draw (200-205) -- a held plate
+    // paints its over/down art one pixel down-right
+    let app = FakeApp::adventure(31).full();
+    let mut chooser = SeedChooserScreen::new(&mut box_app(&app));
+    chooser.mouse_visible = true;
+    let almanac = chooser.almanac_button;
+    chooser.last_mouse_x = almanac.x + 10;
+    chooser.last_mouse_y = almanac.y + 10;
+    chooser.mouse_held = true;
+    let mut ctx = BoxedFake {
+        app: clone_fake(&app),
+    };
+    chooser.update(&mut ctx, &mut Recorder::default(), 0);
+    assert!(chooser.almanac_button.is_down, "the held plate is down");
+
+    let rec = draw_panel(&app, &chooser);
+    assert!(
+        rec.images.iter().any(|(id, x, y)| id
+            == pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON2_GLOW
+            && *x == almanac.x + 1
+            && *y == almanac.y + 1),
+        "the pressed art shifts one pixel: {:?}",
+        rec.images
+    );
+}

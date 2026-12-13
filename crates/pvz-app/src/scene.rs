@@ -1817,6 +1817,40 @@ impl AppSession {
     }
 }
 
+/// The chooser's hover tooltip. // ref: SeedChooserScreen::ShowToolTip (853-938)
+///
+/// The C++ runs this from SeedChooserScreen::Update (542); the port needs the
+/// decoded fonts and the string table to size and fill the box, so the shell
+/// calls it from its logic tick (and from a snapshot) instead.
+pub fn tick_chooser_tooltip(session: &mut AppSession, store: &crate::assets::AssetStore) {
+    use pvz_core::enums::SeedType;
+    let translate = |key: &str| store.strings().translate(key);
+    // ref: Plant::GetNameString (Plant.cpp:5037-5052) -- an Imitater shows its
+    // own name followed by the mimic's
+    let name_of = |seed: SeedType, imitater: SeedType| {
+        let translated = |s: SeedType| translate(&pvz_ui::award::plant_name_key(s));
+        if seed == SeedType::SeedImitater && imitater != SeedType::SeedNone {
+            format!("{} {}", translated(seed), translated(imitater))
+        } else {
+            translated(seed)
+        }
+    };
+    // ref: Plant::GetToolTip (5054-5059)
+    let tooltip_of = |seed: SeedType| translate(&pvz_ui::award::plant_tooltip_key(seed));
+    let dialog_count = session.dialog.is_some() as i32;
+    let (chooser, rest) = session.split_chooser();
+    chooser.show_tool_tip(
+        rest as &mut dyn ChooserContext,
+        true,
+        true,
+        dialog_count,
+        store,
+        &name_of,
+        &tooltip_of,
+        &translate,
+    );
+}
+
 /// One tick of `CutScene::UpdateIntro` (CutScene.cpp:2232-2263).
 ///
 /// The film is four cues over 1389 ticks: the board fills, the siren and the
@@ -3553,6 +3587,9 @@ impl AppSession {
     /// One chooser mouse-down. // ref: SeedChooserScreen::MouseDown
     pub fn chooser_mouse_down(&mut self, x: i32, y: i32) -> pvz_ui::seed_chooser::MouseDownResult {
         let (chooser, rest) = self.split_chooser();
+        // ref: GameButton::Update (256) -- mIsDown mirrors the manager's held
+        // button, so the plate depresses while the pointer is down
+        chooser.mouse_held = true;
         let mut shell = ChooserShell { open_scene: None };
         let result = chooser.mouse_down(rest as &mut dyn ChooserContext, &mut shell, x, y);
         if let Some(scene) = shell.open_scene {
@@ -3576,6 +3613,7 @@ impl AppSession {
     /// // ref: SeedChooserScreen::MouseUp + ButtonDepress
     pub fn chooser_mouse_up(&mut self, x: i32, y: i32) -> bool {
         let (chooser, rest) = self.split_chooser();
+        chooser.mouse_held = false;
         let mut shell = ChooserShell { open_scene: None };
         let result = chooser.mouse_up(rest as &mut dyn ChooserContext, &mut shell, x, y);
         if let Some(scene) = shell.open_scene {

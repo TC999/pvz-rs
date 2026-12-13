@@ -1,0 +1,183 @@
+//! The seed-choosing panel: its buttons, the card portraits and the tooltip.
+//!
+//! The panel used to paint labelled placeholder rectangles instead of the six
+//! GameButton skins, and an empty card for every plant whose portrait is a
+//! reanimation. These tests pin the real art:
+//! * the disabled/enabled "Let's Rock" plate and its additive hover glow,
+//! * the rounded Almanac/Shop plates and the stone menu plate,
+//! * the plant portrait inside each card,
+//! * the seed tooltip the panel pins over the hovering pointer.
+
+use std::path::{Path, PathBuf};
+
+use pvz_app::assets::AssetStore;
+use pvz_app::render;
+use pvz_app::scene::{AppSession, Scene};
+use pvz_render::Canvas;
+use pvz_ui::seed_chooser::{ChooserContext, ChosenSeedState};
+
+fn pak() -> Option<PathBuf> {
+    ["main.pak", "../../main.pak", "../../../main.pak"]
+        .iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+}
+
+/// The chooser held open with the cutscene parked past preload.
+/// // ref: CutScene.cpp:1142-1163 + LawnApp::ShowSeedChooser
+fn open_chooser(session: &mut AppSession) {
+    session.pre_new_game();
+    if let Some(board) = session.board.as_mut() {
+        board.base.level = 12;
+    }
+    if let Some(cutscene) = session.cutscene.as_mut() {
+        cutscene.seed_choosing = true;
+        cutscene.preloaded = true;
+    }
+    session.scene = Scene::SeedChoosing;
+    session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+    if let Some(chooser) = session.chooser.as_mut() {
+        chooser.mouse_visible = true;
+    }
+}
+
+fn drawn_ids(list: &pvz_render::RenderList) -> Vec<String> {
+    list.batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
+        .collect()
+}
+
+fn first_grid_slot(session: &AppSession) -> Option<(i32, i32)> {
+    let chooser = session.chooser.as_ref()?;
+    chooser
+        .chosen_seeds
+        .iter()
+        .filter(|chosen| chosen.seed_state == ChosenSeedState::SeedInChooser)
+        .find(|chosen| ChooserContext::has_seed_type(session, chosen.seed_type))
+        .map(|chosen| (chosen.x + 25, chosen.y + 35))
+}
+
+fn fill_bank(session: &mut AppSession) {
+    let packets = ChooserContext::num_packets(session);
+    for _ in 0..packets {
+        let Some((x, y)) = first_grid_slot(session) else {
+            break;
+        };
+        session.chooser_mouse_move(x, y);
+        let _ = session.chooser_mouse_down(x, y);
+        // ref: ClickedSeedInChooser (837-838) -- the card flies for 25 ticks
+        for _ in 0..30 {
+            session.tick_chooser();
+        }
+    }
+}
+
+/// The backdrop, the plates at the foot of the panel and the stone menu plate
+/// all paint, and the cards carry their plant portraits.
+/// // ref: SeedChooserScreen::Draw (335-431)
+#[test]
+fn the_chooser_paints_its_buttons_and_card_portraits() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    open_chooser(&mut session);
+
+    let list = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
+    let ids = drawn_ids(&list);
+    for expected in [
+        // ref: 344 -- the panel backdrop
+        pvz_ui::seed_chooser_draw::IMAGE_SEEDCHOOSER_BACKGROUND,
+        // ref: 421 + EnableStartButton(false) -- the start plate starts disabled
+        pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_DISABLED,
+        // ref: 423-425 -- the two rounded plates
+        pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON2,
+        // ref: 426-429 -- the stone menu plate
+        pvz_ui::dialog::IMAGE_BUTTON_LEFT,
+        // ref: 350 -- the header, in its dwarven font
+        "FONTIMAGE:FONT_DWARVENTODCRAFT18YELLOW",
+        // ref: SeedPacket.cpp:583 -- the card costs
+        "FONTIMAGE:FONT_PICO129",
+    ] {
+        assert!(
+            ids.iter().any(|id| id.contains(expected)),
+            "the panel must paint {expected} (got {ids:?})"
+        );
+    }
+    // ref: 352-374 -- an owned seed's card paints the plant's reanimation, not
+    // an empty card; the layer art ids carry the REANIM_ prefix
+    assert!(
+        ids.iter().any(|id| id.contains("REANIM_")),
+        "the card portraits must paint (got {ids:?})"
+    );
+}
+
+/// A full bank arms the plate, and hovering it adds the additive glow.
+/// // ref: EnableStartButton (793-798) + GameButton::Draw (191-196)
+#[test]
+fn a_full_bank_arms_the_start_plate_and_hovering_glows() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    open_chooser(&mut session);
+    fill_bank(&mut session);
+    let chooser = session.chooser.as_ref().expect("the chooser stays up");
+    assert!(!chooser.start_button.disabled, "the plate is armed");
+
+    let button = chooser.start_button;
+    let pointer = (button.x + button.width / 2, button.y + button.height / 2);
+    session.chooser_mouse_move(pointer.0, pointer.1);
+    session.tick_chooser();
+    let list = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON),
+        "the armed plate draws its normal art (got {ids:?})"
+    );
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_GLOW),
+        "the hovered plate draws its glow (got {ids:?})"
+    );
+}
+
+/// The pointer over a card pins the tooltip, which paints with the tooltip
+/// fonts and the plant's name.
+/// // ref: ShowToolTip (853-938) + ToolTipWidget::Draw (178-249)
+#[test]
+fn hovering_a_card_pins_the_seed_tooltip() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    open_chooser(&mut session);
+    let Some((x, y)) = first_grid_slot(&session) else {
+        return;
+    };
+    session.chooser_mouse_move(x, y);
+    session.tick_chooser();
+    pvz_app::scene::tick_chooser_tooltip(&mut session, &store);
+
+    let chooser = session.chooser.as_ref().expect("the chooser stays up");
+    assert!(chooser.tool_tip.visible, "the tooltip is pinned");
+    assert!(
+        !chooser.tool_tip.title.is_empty(),
+        "the tooltip names the seed"
+    );
+
+    let list = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
+    let ids = drawn_ids(&list);
+    for expected in ["FONTIMAGE:FONT_TINYBOLD", "FONTIMAGE:FONT_PICO129"] {
+        assert!(
+            ids.iter().any(|id| id.contains(expected)),
+            "the tooltip must paint {expected} (got {ids:?})"
+        );
+    }
+}

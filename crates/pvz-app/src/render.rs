@@ -133,6 +133,21 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 pvz_ui::seed_chooser_draw::IMAGE_SEEDPACKETSILHOUETTE,
                 pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
                 pvz_ui::draw_packet::IMAGE_SEEDS,
+                // ref: the six GameButton skins (SeedChooserScreen.cpp:61-147)
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON,
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_DISABLED,
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_GLOW,
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON2,
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON2_GLOW,
+                pvz_ui::seed_chooser::IMAGE_IMITATERSEED,
+                pvz_ui::seed_chooser::IMAGE_IMITATERSEEDDISABLED,
+                // ref: DrawStoneButton (GameButton.cpp:41-75) -- the menu plate
+                pvz_ui::dialog::IMAGE_BUTTON_LEFT,
+                pvz_ui::dialog::IMAGE_BUTTON_MIDDLE,
+                pvz_ui::dialog::IMAGE_BUTTON_RIGHT,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_LEFT,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_MIDDLE,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_RIGHT,
             ]);
         }
         Scene::Overlay(OverlayKind::Almanac { .. }) => {
@@ -398,8 +413,20 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         store.ensure_font_decoded(INTRO_PRESENTS_FONT);
     }
     if matches!(session.scene, Scene::SeedChoosing) {
-        store.ensure_font_decoded(pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW);
-        store.ensure_font_decoded(pvz_ui::seed_bank_draw::FONT_CONTINUUMBOLD14);
+        for font in [
+            pvz_ui::seed_chooser_draw::FONT_DWARVENTODCRAFT18YELLOW,
+            pvz_ui::seed_chooser::FONT_BRIANNETOD12,
+            pvz_ui::seed_bank_draw::FONT_CONTINUUMBOLD14,
+            // ref: DrawStoneButton (GameButton.cpp:70-71) -- the menu plate's
+            // label and its hover variant
+            pvz_ui::dialog::FONT_BUTTON,
+            pvz_ui::dialog::FONT_BUTTON_HILITE,
+            // ref: ToolTipWidget.cpp -- the seed tooltip's two fonts
+            pvz_ui::tooltip::FONT_TITLE,
+            pvz_ui::tooltip::FONT_BODY,
+        ] {
+            store.ensure_font_decoded(font);
+        }
         store.ensure_resolved("IMAGE_SEEDBANK");
         store.ensure_resolved(pvz_ui::draw_packet::IMAGE_SEEDS);
         store.ensure_resolved(pvz_ui::draw_packet::IMAGE_PACKET_PLANTS);
@@ -557,6 +584,9 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // registers its art, so it has to happen before the copy below or the
     // packet draws an empty card
     preload_seed_portraits(session, store);
+    // the chooser's cards paint the same portraits, and its grid can show
+    // every plant the player owns, not just the banked ones
+    preload_chooser_portraits(session, store);
 
     // the overlay screens register their art the same way: every id the draw
     // path names has to exist before the sprite table is copied
@@ -1486,11 +1516,103 @@ fn draw_chooser_over(
     draws: &[pvz_ui::seed_chooser::SeedDraw],
     has_imitater: bool,
 ) {
-    let sprite_of = |id: &str| store.sprite_of(id);
-    let sizes = |id: &str| store.size_of(id);
-    let fonts = |id: &str| store.font(id);
+    // ref: SeedPacket.cpp:277-283 -> Plant::DrawSeedType (4099-4180) -- every
+    // card that is not one of the oversized seeds paints the plant's own
+    // reanimation, so those portraits are resolved up front into plain
+    // command lists (a first load registers the art the sprite table needs)
+    let mut portraits: Vec<(pvz_core::enums::SeedType, Vec<pvz_reanim::DrawCommand>)> = Vec::new();
+    for draw in draws {
+        let pvz_ui::seed_chooser::SeedDraw::Packet {
+            seed_type,
+            imitater_type,
+            ..
+        } = *draw
+        else {
+            continue;
+        };
+        let seed = if seed_type == pvz_core::enums::SeedType::SeedImitater
+            && imitater_type != pvz_core::enums::SeedType::SeedNone
+        {
+            imitater_type
+        } else {
+            seed_type
+        };
+        if seed == pvz_core::enums::SeedType::SeedNone
+            || pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
+            || !pvz_ui::draw_packet::draws_portrait(seed)
+            || portraits.iter().any(|(s, _)| *s == seed)
+        {
+            continue;
+        }
+        if let Some(commands) = plant_portrait_commands(store, seed) {
+            portraits.push((seed, commands));
+        }
+    }
+    let assets: &AssetStore = store;
+    let sprite_of = |id: &str| assets.sprite_of(id);
+    let sizes = |id: &str| assets.size_of(id);
+    let fonts = |id: &str| assets.font(id);
+    // ref: PvzpStringTranslate -- the C++ translates every label it draws and
+    // every string the tooltip sets
+    let translate = |key: &str| assets.strings().translate(key);
+    let metrics = assets;
+    let portrait = |seed: pvz_core::enums::SeedType,
+                    x: f32,
+                    y: f32,
+                    scale: f32|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        let (_, commands) = portraits.iter().find(|(s, _)| *s == seed)?;
+        Some(placed_commands(commands, x, y, scale))
+    };
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    pvz_ui::seed_chooser_draw::draw_seed_chooser(&mut rc, chooser, draws, has_imitater);
+    rc.portrait = Some(&portrait);
+    pvz_ui::seed_chooser_draw::draw_seed_chooser(
+        &mut rc,
+        chooser,
+        draws,
+        has_imitater,
+        &translate,
+        metrics,
+    );
+}
+
+/// The tooltip metrics backed by the decoded bitmap fonts.
+/// // ref: ToolTipWidget.cpp:130-154 -- FONT_TINYBOLD for the title,
+/// // FONT_PICO129 for the warning and the body lines
+impl pvz_ui::tooltip::FontMetrics for AssetStore {
+    fn body_char_width(&self, c: char) -> i32 {
+        self.font(pvz_ui::tooltip::FONT_BODY)
+            .and_then(|font| font.layers.first())
+            .and_then(|layer| layer.chars.get(&c).map(|data| data.width))
+            .filter(|width| *width > 0)
+            .unwrap_or(8)
+    }
+
+    fn title_string_width(&self, s: &str) -> i32 {
+        self.font(pvz_ui::tooltip::FONT_TITLE)
+            .map(|font| font.string_width(s))
+            .unwrap_or_else(|| s.chars().count() as i32 * 10)
+    }
+
+    fn body_string_width(&self, s: &str) -> i32 {
+        self.font(pvz_ui::tooltip::FONT_BODY)
+            .map(|font| font.string_width(s))
+            .unwrap_or_else(|| s.chars().count() as i32 * 8)
+    }
+
+    fn title_ascent(&self) -> i32 {
+        self.font(pvz_ui::tooltip::FONT_TITLE)
+            .and_then(|font| font.layers.first())
+            .map(|layer| layer.ascent)
+            .unwrap_or(12)
+    }
+
+    fn body_ascent(&self) -> i32 {
+        self.font(pvz_ui::tooltip::FONT_BODY)
+            .and_then(|font| font.layers.first())
+            .map(|layer| layer.ascent)
+            .unwrap_or(10)
+    }
 }
 
 /// One whole-image button at a floating position, with the button colour
@@ -3337,6 +3459,43 @@ fn preload_seed_portraits(session: &AppSession, store: &mut AssetStore) {
         if let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) {
             let _ = store.reanim_mut(path);
         }
+    }
+}
+
+/// Load every plant reanimation the chooser's seed cards paint.
+///
+/// The chooser draws a card per *owned* seed (SeedChooserScreen.cpp:352-408),
+/// so the set is the chooser's own slots rather than the board's seed bank.
+/// Loading here (before the sprite table is copied) is what stops the grid from
+/// coming up as empty cards.
+fn preload_chooser_portraits(session: &AppSession, store: &mut AssetStore) {
+    let Some(chooser) = session.chooser.as_ref() else {
+        return;
+    };
+    let mut wanted: Vec<pvz_core::enums::SeedType> = Vec::new();
+    for chosen in &chooser.chosen_seeds {
+        if !ChooserContext::has_seed_type(session, chosen.seed_type) {
+            continue;
+        }
+        let seed = if chosen.seed_type == pvz_core::enums::SeedType::SeedImitater
+            && chosen.imitater_type != pvz_core::enums::SeedType::SeedNone
+        {
+            chosen.imitater_type
+        } else {
+            chosen.seed_type
+        };
+        if seed == pvz_core::enums::SeedType::SeedNone
+            || pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
+            || !pvz_ui::draw_packet::draws_portrait(seed)
+            || wanted.contains(&seed)
+        {
+            continue;
+        }
+        let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+        if let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) {
+            let _ = store.reanim_mut(path);
+        }
+        wanted.push(seed);
     }
 }
 

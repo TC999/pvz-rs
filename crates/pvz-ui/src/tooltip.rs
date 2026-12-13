@@ -31,7 +31,22 @@ pub trait FontMetrics {
     /// renderer passes each font's real ascent via the two accessors below.
     fn title_ascent(&self) -> i32;
     fn body_ascent(&self) -> i32;
+    /// The bitmap-font id the title draws with. The C++ sets FONT_TINYBOLD
+    /// (ToolTipWidget.cpp:215) before the title line.
+    fn title_font(&self) -> &'static str {
+        FONT_TITLE
+    }
+    /// The bitmap-font id the body, the warning and the wrapped lines draw
+    /// with. // ref: ToolTipWidget.cpp:222, 242 -- FONT_PICO129
+    fn body_font(&self) -> &'static str {
+        FONT_BODY
+    }
 }
+
+/// ref: FONT_TINYBOLD (ToolTipWidget.cpp:130, 215)
+pub const FONT_TITLE: &str = "FONT_TINYBOLD";
+/// ref: FONT_PICO129 (ToolTipWidget.cpp:80, 222, 242)
+pub const FONT_BODY: &str = "FONT_PICO129";
 
 /// Opening punctuation that must not end a line.
 /// // ref: Sexy::IsOpeningPunctuation (Common.h:308-321)
@@ -351,6 +366,9 @@ impl ToolTipWidget {
         );
         let mut text_y = pos_y + 1;
 
+        // ref: 215-218 -- the title is FONT_TINYBOLD, the rest FONT_PICO129;
+        // the C++ sets the font before each block, never restores it
+        canvas.set_font(Some(m.title_font()));
         if !self.title.is_empty() {
             let tw = m.title_string_width(&self.title);
             canvas.draw_text(
@@ -362,6 +380,7 @@ impl ToolTipWidget {
             text_y += m.title_ascent() + 2;
         }
 
+        canvas.set_font(Some(m.body_font()));
         if !self.warning_text.is_empty() {
             let ww = m.body_string_width(&self.warning_text);
             // flash: black while the counter's 20-frame cycle is in its first half
@@ -389,6 +408,7 @@ impl ToolTipWidget {
             );
             text_y += m.body_ascent() + 2;
         }
+        canvas.set_font(None);
     }
 }
 

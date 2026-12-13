@@ -31,7 +31,7 @@ fn main() {
 
     let mut store = AssetStore::open(Some(Path::new(&pak)));
     let mut session = AppSession::new(None, false, false);
-    apply_scene(&mut session, &which);
+    apply_scene(&mut session, &store, &which);
 
     // let a scene's reanimation settle before the snapshot: the selector's
     // backdrop plays anim_open once and holds, so its last frame is the one the
@@ -166,7 +166,7 @@ fn snapshot_zombie(pos_x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie
 }
 
 /// Put the session into the requested scene.
-fn apply_scene(session: &mut AppSession, which: &str) {
+fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
     match which {
         "title" => {
             session.scene = Scene::Title;
@@ -518,11 +518,27 @@ fn apply_scene(session: &mut AppSession, which: &str) {
                 dialog.show_plant(pvz_core::enums::SeedType::SeedPeashooter);
             }
         }
-        "chooser" => {
+        "chooser" => open_chooser(session),
+        // the same panel after the player banked their seeds: the "Let's Rock"
+        // plate is armed (white label) and the pointer hovers it (glow)
+        "chooser_filled" => {
+            open_chooser(session);
+            fill_chooser_bank(session);
+            if let Some(chooser) = session.chooser.as_ref() {
+                let button = chooser.start_button;
+                let pointer = (button.x + button.width / 2, button.y + button.height / 2);
+                session.chooser_mouse_move(pointer.0, pointer.1);
+                session.tick_chooser();
+            }
+        }
+        // the Imitater packet button and its grid add-on (61-158)
+        "chooser_imitater" => {
             session.pre_new_game();
-            // hold the cutscene at the seed-choosing point (past preload) and
-            // build the chooser; level 12 so ChooseSeedsOnCurrentLevel is true
-            // (first-time adventure up to level 7 skips the chooser)
+            // the profile that owns the Imitater (LawnApp::HasSeedType)
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.level = 12;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemPlantImitater as usize] = 1;
+            session.player = Some(player);
             if let Some(board) = session.board.as_mut() {
                 board.base.level = 12;
             }
@@ -532,6 +548,13 @@ fn apply_scene(session: &mut AppSession, which: &str) {
             }
             session.scene = Scene::SeedChoosing;
             session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+        }
+        // the seed tooltip over a grid packet (ToolTipWidget::Draw)
+        "chooser_tooltip" => {
+            open_chooser(session);
+            hover_first_packet(session);
+            session.tick_chooser();
+            pvz_app::scene::tick_chooser_tooltip(session, store);
         }
         "help" => {
             session.open_help_note();
@@ -669,8 +692,66 @@ fn apply_scene(session: &mut AppSession, which: &str) {
         }
         other => {
             eprintln!("unknown scene {other:?}; using title");
-            apply_scene(session, "title");
+            apply_scene(session, store, "title");
         }
+    }
+}
+
+/// The seed-choosing panel, held open with the cutscene parked past preload.
+/// Level 12 so ChooseSeedsOnCurrentLevel is true (first-time adventure up to
+/// level 7 skips the chooser).
+fn open_chooser(session: &mut AppSession) {
+    session.pre_new_game();
+    if let Some(board) = session.board.as_mut() {
+        board.base.level = 12;
+    }
+    if let Some(cutscene) = session.cutscene.as_mut() {
+        cutscene.seed_choosing = true;
+        cutscene.preloaded = true;
+    }
+    session.scene = Scene::SeedChoosing;
+    session.chooser = Some(pvz_ui::seed_chooser::SeedChooserScreen::new(session));
+    if let Some(chooser) = session.chooser.as_mut() {
+        chooser.mouse_visible = true;
+    }
+}
+
+/// The centre of every clickable card still sitting in the chooser grid.
+fn chooser_grid_slots(session: &AppSession) -> Vec<(i32, i32)> {
+    use pvz_ui::seed_chooser::{ChooserContext, ChosenSeedState};
+    let Some(chooser) = session.chooser.as_ref() else {
+        return Vec::new();
+    };
+    chooser
+        .chosen_seeds
+        .iter()
+        .filter(|chosen| chosen.seed_state == ChosenSeedState::SeedInChooser)
+        .filter(|chosen| ChooserContext::has_seed_type(session, chosen.seed_type))
+        .map(|chosen| (chosen.x + 25, chosen.y + 35))
+        .collect()
+}
+
+/// Click the grid until the bank holds every packet it can.
+fn fill_chooser_bank(session: &mut AppSession) {
+    use pvz_ui::seed_chooser::ChooserContext;
+    let packets = ChooserContext::num_packets(session);
+    for _ in 0..packets {
+        let Some(&(x, y)) = chooser_grid_slots(session).first() else {
+            break;
+        };
+        session.chooser_mouse_move(x, y);
+        let _ = session.chooser_mouse_down(x, y);
+        // the packet flies for 25 ticks (ClickedSeedInChooser, 838)
+        for _ in 0..30 {
+            session.tick_chooser();
+        }
+    }
+}
+
+/// Park the pointer on the first grid card so its tooltip shows.
+fn hover_first_packet(session: &mut AppSession) {
+    if let Some(&(x, y)) = chooser_grid_slots(session).first() {
+        session.chooser_mouse_move(x, y);
     }
 }
 

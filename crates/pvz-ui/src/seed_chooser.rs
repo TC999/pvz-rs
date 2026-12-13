@@ -81,10 +81,44 @@ impl Default for ChosenSeed {
 // Buttons (the data half of GameButton)
 // =====================================================================
 
-/// Position + visibility state of one chooser button. The C++ uses six
-/// GameButtons; the renderer draws their skins, this struct owns what the
-/// state machine reads.
-/// // ref: the GameButton members (SeedChooserScreen.h:40-52)
+/// The art every chooser button paints. // ref: the Sexy::IMAGE_* globals
+pub const IMAGE_SEEDCHOOSER_BUTTON: &str = "IMAGE_SEEDCHOOSER_BUTTON";
+pub const IMAGE_SEEDCHOOSER_BUTTON_DISABLED: &str = "IMAGE_SEEDCHOOSER_BUTTON_DISABLED";
+pub const IMAGE_SEEDCHOOSER_BUTTON_GLOW: &str = "IMAGE_SEEDCHOOSER_BUTTON_GLOW";
+pub const IMAGE_SEEDCHOOSER_BUTTON2: &str = "IMAGE_SEEDCHOOSER_BUTTON2";
+pub const IMAGE_SEEDCHOOSER_BUTTON2_GLOW: &str = "IMAGE_SEEDCHOOSER_BUTTON2_GLOW";
+pub const IMAGE_IMITATERSEED: &str = "IMAGE_IMITATERSEED";
+pub const IMAGE_IMITATERSEEDDISABLED: &str = "IMAGE_IMITATERSEEDDISABLED";
+/// ref: the blank plate the debug "(Debug Play)" button draws over
+pub const IMAGE_BLANK: &str = "IMAGE_BLANK";
+
+/// ref: SetFont -- the label fonts (SeedChooserScreen.cpp:68, 84, 105)
+pub const FONT_DWARVENTODCRAFT18YELLOW: &str = "FONT_DWARVENTODCRAFT18YELLOW";
+pub const FONT_BRIANNETOD12: &str = "FONT_BRIANNETOD12";
+
+/// ref: the labels the ctor sets (61-141). The bracketed ones are localization
+/// keys; "(Debug Play)" is literal text and is never translated.
+pub const LABEL_LETS_ROCK: &str = "[LETS_ROCK_BUTTON]";
+pub const LABEL_MENU: &str = "[MENU_BUTTON]";
+pub const LABEL_RANDOM: &str = "(Debug Play)";
+pub const LABEL_VIEW_LAWN: &str = "[VIEW_LAWN]";
+pub const LABEL_ALMANAC: &str = "[ALMANAC_BUTTON]";
+pub const LABEL_SHOP: &str = "[SHOP_BUTTON]";
+
+/// ref: Color::White / Color(64,64,64) -- EnableStartButton (793-798)
+pub const LABEL_WHITE: u32 = 0xFF_FF_FF_FF;
+pub const LABEL_DISABLED_GREY: u32 = 0xFF_40_40_40;
+/// ref: Color(42,42,90) -- the two rounded square buttons (94, 106-107)
+pub const LABEL_SQUARE_BUTTON: u32 = 0xFF_2A_2A_5A;
+/// ref: Color(255,240,0) / Color(200,200,255) -- the debug button (85-86)
+pub const LABEL_DEBUG: u32 = 0xFF_FF_F0_00;
+pub const LABEL_DEBUG_HILITE: u32 = 0xFF_C8_C8_FF;
+
+/// One chooser button: the geometry the state machine hit-tests *and* the art
+/// that GameButton::Draw paints. The C++ keeps six GameButton widgets; the
+/// port flattens them into this record so the click routing and the renderer
+/// read the same source of truth.
+/// // ref: GameButton.h:44-77 + the ctor block (SeedChooserScreen.cpp:61-158)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChooserButton {
     pub x: i32,
@@ -99,7 +133,24 @@ pub struct ChooserButton {
     pub is_over: bool,
     /// ref: mIsDown
     pub is_down: bool,
+    /// the localization key (or literal text, for the debug button)
     pub label: &'static str,
+    /// ref: mFont
+    pub font: &'static str,
+    /// ref: mButtonImage / mOverImage / mDownImage / mDisabledImage
+    pub normal: Option<&'static str>,
+    pub over: Option<&'static str>,
+    pub down: Option<&'static str>,
+    pub disabled_art: Option<&'static str>,
+    /// ref: mOverOverlayImage -- painted additively while the pointer is over
+    pub over_overlay: Option<&'static str>,
+    /// ref: mColors.mLabel / mColors.mLabelHilite
+    pub label_color: u32,
+    pub label_hilite_color: u32,
+    /// ref: mTextOffsetX / mTextOffsetY
+    pub text_offset: (i32, i32),
+    /// ref: mDrawStoneButton -- the plate is the tiled IMAGE_BUTTON_* slices
+    pub draw_stone_button: bool,
 }
 
 impl ChooserButton {
@@ -114,6 +165,82 @@ impl ChooserButton {
             is_over: false,
             is_down: false,
             label,
+            font: "",
+            normal: None,
+            over: None,
+            down: None,
+            disabled_art: None,
+            over_overlay: None,
+            label_color: LABEL_WHITE,
+            label_hilite_color: LABEL_WHITE,
+            text_offset: (0, 0),
+            draw_stone_button: false,
+        }
+    }
+
+    /// ref: 61-72 -- the "Let's Rock" plate, disabled until the bank fills
+    fn start() -> Self {
+        Self {
+            normal: Some(IMAGE_SEEDCHOOSER_BUTTON),
+            disabled_art: Some(IMAGE_SEEDCHOOSER_BUTTON_DISABLED),
+            over_overlay: Some(IMAGE_SEEDCHOOSER_BUTTON_GLOW),
+            font: FONT_DWARVENTODCRAFT18YELLOW,
+            label_color: LABEL_DISABLED_GREY,
+            text_offset: (0, -1),
+            disabled: true,
+            ..Self::new(154, 545, 156, 42, LABEL_LETS_ROCK)
+        }
+    }
+
+    /// ref: 74-77 -- the stone plate in the board's top-right corner
+    fn menu() -> Self {
+        Self {
+            draw_stone_button: true,
+            ..Self::new(681, -10, 117, 46, LABEL_MENU)
+        }
+    }
+
+    /// ref: 79-92 -- the cheat-only "(Debug Play)" button; it paints IMAGE_BLANK
+    /// so only the yellow label shows
+    fn random() -> Self {
+        Self {
+            normal: Some(IMAGE_BLANK),
+            over: Some(IMAGE_BLANK),
+            down: Some(IMAGE_BLANK),
+            font: FONT_BRIANNETOD12,
+            label_color: LABEL_DEBUG,
+            label_hilite_color: LABEL_DEBUG_HILITE,
+            ..Self::new(332, 546, 100, 30, LABEL_RANDOM)
+        }
+    }
+
+    /// ref: 100-139 -- one of the rounded IMAGE_SEEDCHOOSER_BUTTON2 plates
+    fn square(x: i32, y: i32, label: &'static str) -> Self {
+        Self {
+            normal: Some(IMAGE_SEEDCHOOSER_BUTTON2),
+            over: Some(IMAGE_SEEDCHOOSER_BUTTON2_GLOW),
+            font: FONT_BRIANNETOD12,
+            label_color: LABEL_SQUARE_BUTTON,
+            label_hilite_color: LABEL_SQUARE_BUTTON,
+            text_offset: (0, 1),
+            ..Self::new(
+                x,
+                y,
+                CHOOSER_SQUARE_BUTTON_W,
+                CHOOSER_SQUARE_BUTTON_H,
+                label,
+            )
+        }
+    }
+
+    /// ref: 141-147 -- the Imitater packet itself doubles as the button
+    fn imitater() -> Self {
+        Self {
+            normal: Some(IMAGE_IMITATERSEED),
+            over: Some(IMAGE_IMITATERSEED),
+            down: Some(IMAGE_IMITATERSEED),
+            disabled_art: Some(IMAGE_IMITATERSEEDDISABLED),
+            ..Self::new(464, 515, IMITATER_BUTTON_W, IMITATER_BUTTON_H, "")
         }
     }
 
@@ -124,6 +251,32 @@ impl ChooserButton {
     /// ref: Widget::IsMouseOver -- a hidden or disabled button is never "over".
     fn is_mouse_over(&self) -> bool {
         self.is_over && !self.no_draw && !self.disabled
+    }
+
+    /// ref: GameButton::IsButtonDown (133-136)
+    pub fn is_button_down(&self) -> bool {
+        self.is_down && self.is_over && !self.disabled && !self.no_draw
+    }
+
+    /// The image the button paints right now. // ref: GameButton::Draw (169-206)
+    pub fn paint(&self) -> Option<&'static str> {
+        if self.no_draw {
+            return None;
+        }
+        if self.is_button_down() {
+            return self
+                .down
+                .or(self.over)
+                .or(self.normal)
+                .or(self.disabled_art);
+        }
+        if self.disabled {
+            return self.disabled_art.or(self.normal);
+        }
+        if self.is_over {
+            return self.over.or(self.normal);
+        }
+        self.normal
     }
 }
 
@@ -289,6 +442,10 @@ pub struct SeedChooserScreen {
     pub last_mouse_x: i32,
     pub last_mouse_y: i32,
     pub mouse_visible: bool,
+    /// ref: the widget manager's `mDownButtons & 5` -- a held mouse button.
+    /// The shell sets it on a press/release so the plates depress like the
+    /// C++ GameButtons do.
+    pub mouse_held: bool,
     pub choose_state: SeedChooserState,
     pub view_lawn_time: i32,
     /// ref: mToolTipSeed -- SEED_NONE(-1) when no tooltip is pinned
@@ -329,40 +486,24 @@ impl SeedChooserScreen {
             last_mouse_x: -1,
             last_mouse_y: -1,
             mouse_visible: true,
+            mouse_held: false,
             choose_state: SeedChooserState::ChooseNormal,
             view_lawn_time: 0,
             tool_tip_seed: -1,
             tool_tip: ToolTipWidget::new(),
             board_offset_x: 0,
             y: 0,
-            start_button: ChooserButton::new(154, 545, 156, 42, "LETS_ROCK_BUTTON"),
-            menu_button: ChooserButton::new(681, -10, 117, 46, "MENU_BUTTON"),
-            random_button: ChooserButton::new(332, 546, 100, 30, "(Debug Play)"),
-            view_lawn_button: ChooserButton::new(
-                22,
-                561,
-                CHOOSER_SQUARE_BUTTON_W,
-                CHOOSER_SQUARE_BUTTON_H,
-                "VIEW_LAWN",
-            ),
-            almanac_button: ChooserButton::new(
-                560,
-                572,
-                CHOOSER_SQUARE_BUTTON_W,
-                CHOOSER_SQUARE_BUTTON_H,
-                "ALMANAC_BUTTON",
-            ),
-            store_button: ChooserButton::new(
-                680,
-                572,
-                CHOOSER_SQUARE_BUTTON_W,
-                CHOOSER_SQUARE_BUTTON_H,
-                "SHOP_BUTTON",
-            ),
-            imitater_button: ChooserButton::new(464, 515, IMITATER_BUTTON_W, IMITATER_BUTTON_H, ""),
+            start_button: ChooserButton::start(),
+            menu_button: ChooserButton::menu(),
+            random_button: ChooserButton::random(),
+            view_lawn_button: ChooserButton::square(22, 561, LABEL_VIEW_LAWN),
+            almanac_button: ChooserButton::square(560, 572, LABEL_ALMANAC),
+            store_button: ChooserButton::square(680, 572, LABEL_SHOP),
+            imitater_button: ChooserButton::imitater(),
         };
         screen.tool_tip.max_lines_width = 0;
-        screen.start_button.disabled = true;
+        // ref: 72 -- the plate starts disabled *and* recoloured
+        screen.enable_start_button(false);
 
         // ref: 88-92 -- the "(Debug Play)" button is cheat-only
         if !ctx.cheat_keys() {
@@ -633,9 +774,15 @@ impl SeedChooserScreen {
         SeedType::SeedNone
     }
 
-    /// ref: EnableStartButton (793-798)
+    /// ref: EnableStartButton (793-798) -- the disabled plate also greys its
+    /// label (white when armed, Color(64,64,64) when not).
     pub fn enable_start_button(&mut self, enabled: bool) {
         self.start_button.disabled = !enabled;
+        self.start_button.label_color = if enabled {
+            LABEL_WHITE
+        } else {
+            LABEL_DISABLED_GREY
+        };
     }
 
     /// ref: UpdateImitaterButton (962-974)
@@ -1162,12 +1309,7 @@ impl SeedChooserScreen {
 
         // ref: 505-511 -- cursor refresh (the C++ checks dialogs first)
         if dialog_count == 0 {
-            let mouse_seed = self.seed_hit_test(ctx, self.last_mouse_x, self.last_mouse_y);
-            let hand = self.mouse_visible
-                && self.choose_state != SeedChooserState::ChooseViewLawn
-                && ((mouse_seed != SeedType::SeedNone
-                    && !self.seed_not_allowed_to_pick(ctx, mouse_seed))
-                    || self.is_over_any_button(self.last_mouse_x, self.last_mouse_y));
+            let hand = self.wants_hand_cursor(ctx, self.last_mouse_x, self.last_mouse_y);
             responses.set_cursor(hand);
         }
 
@@ -1177,6 +1319,24 @@ impl SeedChooserScreen {
         // ref: 550 -- the ViewLawn pan; the advice show/clear rides on the
         // returned action instead of direct board calls
         self.update_view_lawn(ctx)
+    }
+
+    /// ref: UpdateCursor (494-511) -- the hand shows over a pickable packet or
+    /// any live button, and never during the lawn view. A banked packet Dave
+    /// picked himself is not pickable, so it keeps the arrow.
+    pub fn wants_hand_cursor(&self, ctx: &dyn ChooserContext, x: i32, y: i32) -> bool {
+        if !self.mouse_visible || self.choose_state == SeedChooserState::ChooseViewLawn {
+            return false;
+        }
+        let mut seed = self.seed_hit_test(ctx, x, y);
+        if seed != SeedType::SeedNone {
+            let cs = &self.chosen_seeds[seed as usize];
+            if cs.seed_state == ChosenSeedState::SeedInBank && cs.crazy_dave_picked {
+                seed = SeedType::SeedNone;
+            }
+        }
+        (seed != SeedType::SeedNone && !self.seed_not_allowed_to_pick(ctx, seed))
+            || self.is_over_any_button(x, y)
     }
 
     fn is_over_any_button(&self, x: i32, y: i32) -> bool {
@@ -1191,8 +1351,12 @@ impl SeedChooserScreen {
 
     /// Recompute mIsOver for every button from the stored mouse position.
     /// Chooser-local coordinates (the buttons live in the chooser frame).
+    /// // ref: GameButton::Update (249-262) -> IsMouseOver (229-247) -- a
+    /// disabled or hidden button never reports the pointer, so its hover art
+    /// and glow stay off, and mIsDown only latches on the held button.
     fn refresh_button_hover(&mut self, _ctx: &dyn ChooserContext) {
         let (x, y) = (self.last_mouse_x, self.last_mouse_y);
+        let held = self.mouse_held;
         for b in [
             &mut self.start_button,
             &mut self.menu_button,
@@ -1202,7 +1366,8 @@ impl SeedChooserScreen {
             &mut self.store_button,
             &mut self.imitater_button,
         ] {
-            b.is_over = b.contains(x, y);
+            b.is_over = b.contains(x, y) && !b.no_draw && !b.disabled;
+            b.is_down = held && b.is_over;
         }
     }
 
@@ -1291,7 +1456,10 @@ impl SeedChooserScreen {
     ///
     /// `fonts` supplies text metrics for sizing; `name_of`/`tooltip_of`
     /// resolve the localized plant names and descriptions (the C++ calls
-    /// Plant::GetNameString / Plant::GetToolTip directly).
+    /// Plant::GetNameString / Plant::GetToolTip directly) and `strings`
+    /// translates the `[WARNING]` keys the C++ hands to SetWarningText, which
+    /// translates internally.
+    #[allow(clippy::too_many_arguments)]
     pub fn show_tool_tip(
         &mut self,
         ctx: &dyn ChooserContext,
@@ -1301,6 +1469,7 @@ impl SeedChooserScreen {
         fonts: &dyn crate::tooltip::FontMetrics,
         name_of: &dyn Fn(SeedType, SeedType) -> String,
         tooltip_of: &dyn Fn(SeedType) -> String,
+        strings: &dyn Fn(&str) -> String,
     ) {
         if !mouse_in
             || !app_active
@@ -1327,23 +1496,24 @@ impl SeedChooserScreen {
                     self.remove_tool_tip();
                     let cs = &self.chosen_seeds[seed as usize];
                     let rec_flags = self.seed_not_recommended_to_pick(ctx, seed);
-                    if self.seed_not_allowed_to_pick(ctx, seed) {
-                        self.tool_tip
-                            .set_warning_text("[NOT_ALLOWED_ON_THIS_LEVEL]", fonts);
+                    // ref: 882-908 -- the warning keys, translated the way
+                    // SetWarningText does inside the C++ widget
+                    let warning = if self.seed_not_allowed_to_pick(ctx, seed) {
+                        "[NOT_ALLOWED_ON_THIS_LEVEL]"
                     } else if self.seed_not_allowed_during_trial(ctx, seed) {
-                        self.tool_tip.set_warning_text("[FULL_VERSION_ONLY]", fonts);
+                        "[FULL_VERSION_ONLY]"
                     } else if cs.seed_state == ChosenSeedState::SeedInBank && cs.crazy_dave_picked {
-                        self.tool_tip.set_warning_text("[CRAZY_DAVE_WANTS]", fonts);
+                        "[CRAZY_DAVE_WANTS]"
                     } else if rec_flags != 0 {
                         if rec_flags & (1 << not_recommended_nocturnal()) != 0 {
-                            self.tool_tip.set_warning_text("[NOCTURNAL_WARNING]", fonts);
+                            "[NOCTURNAL_WARNING]"
                         } else {
-                            self.tool_tip
-                                .set_warning_text("[NOT_RECOMMENDED_FOR_LEVEL]", fonts);
+                            "[NOT_RECOMMENDED_FOR_LEVEL]"
                         }
                     } else {
-                        self.tool_tip.set_warning_text("", fonts);
-                    }
+                        ""
+                    };
+                    self.tool_tip.set_warning_text(&strings(warning), fonts);
 
                     if seed == SeedType::SeedImitater {
                         let imitater_type = cs.imitater_type;
@@ -1498,8 +1668,12 @@ impl SeedChooserScreen {
         responses: &mut dyn ChooserResponses,
         id: ChooserButtonId,
     ) -> ButtonDepressResult {
-        // ref: 724 -- fliers and the lawn view block everything
-        if self.seeds_in_flight > 0 || self.choose_state == SeedChooserState::ChooseViewLawn {
+        // ref: 724 -- fliers, the lawn view and a hidden pointer block
+        // everything (the C++ also gates on mMouseVisible)
+        if self.seeds_in_flight > 0
+            || self.choose_state == SeedChooserState::ChooseViewLawn
+            || !self.mouse_visible
+        {
             return ButtonDepressResult::Ignored;
         }
         match id {

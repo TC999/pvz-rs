@@ -1,13 +1,15 @@
 //! The seed chooser screen drawing.
 //!
-//! Clean-room rewrite of `SeedChooserScreen::Draw` (SeedChooserScreen.cpp:335-431).
+//! Clean-room rewrite of SeedChooserScreen::Draw (SeedChooserScreen.cpp:335-431).
 //! The C++ draws the chooser backdrop, the "Choose your plants" header, one
-//! silhouette or packet per seed slot, the flying packets on top, and the six
-//! chooser buttons; the port turns [`SeedDraw`] entries from
-//! [`SeedChooserScreen::collect_draws`] into the same draw calls.
+//! silhouette or packet per seed slot, the flying packets on top, the six
+//! chooser buttons and the seed tooltip; the port turns SeedDraw entries from
+//! SeedChooserScreen::collect_draws into the same draw calls.
 
+use crate::dialog::{draw_stone_plate, DialogArt};
 use crate::draw_packet::draw_seed_packet;
-use crate::seed_chooser::{SeedChooserScreen, SeedDraw};
+use crate::seed_chooser::{ChooserButton, SeedChooserScreen, SeedDraw};
+use crate::tooltip::FontMetrics;
 use crate::widget::Canvas;
 use pvz_core::rect::Rect;
 
@@ -16,22 +18,28 @@ pub const IMAGE_SEEDCHOOSER_BACKGROUND: &str = "IMAGE_SEEDCHOOSER_BACKGROUND";
 pub const IMAGE_SEEDCHOOSER_IMITATERADDON: &str = "IMAGE_SEEDCHOOSER_IMITATERADDON";
 pub const IMAGE_SEEDPACKETSILHOUETTE: &str = "IMAGE_SEEDPACKETSILHOUETTE";
 
-/// ref: FONT_DWARVENTODCRAFT18YELLOW (SeedChooserScreen.cpp:350)
-pub const FONT_DWARVENTODCRAFT18YELLOW: &str = "FONT_DWARVENTODCRAFT18YELLOW";
+/// ref: FONT_DWARVENTODCRAFT18YELLOW (SeedChooserScreen.cpp:350) -- the header
+/// font, re-exported so the shell decodes the same id the button art uses.
+pub use crate::seed_chooser::FONT_DWARVENTODCRAFT18YELLOW;
 
 /// ref: "[CHOOSE_YOUR_PLANTS]" at (229, 110), centred (350)
 pub const CHOOSE_HEADER: &str = "[CHOOSE_YOUR_PLANTS]";
 
 /// Draw one chooser frame.
 ///
-/// `draws` comes from [`SeedChooserScreen::collect_draws`]; `has_imitater`
-/// mirrors `mApp->HasSeedType(SEED_IMITATER)` for the grid add-on.
+/// draws comes from SeedChooserScreen::collect_draws; has_imitater mirrors
+/// mApp->HasSeedType(SEED_IMITATER) for the grid add-on. strings translates the
+/// [KEY] labels the way PvzpStringTranslate does inside the C++ draw calls, and
+/// metrics sizes the seed tooltip.
 /// // ref: SeedChooserScreen::Draw (335-431)
+#[allow(clippy::too_many_arguments)]
 pub fn draw_seed_chooser(
     canvas: &mut dyn Canvas,
     chooser: &SeedChooserScreen,
     draws: &[SeedDraw],
     has_imitater: bool,
+    strings: &dyn Fn(&str) -> String,
+    metrics: &dyn FontMetrics,
 ) {
     // ref: 344 -- the backdrop covers the chooser band
     canvas.draw_image(IMAGE_SEEDCHOOSER_BACKGROUND, 0, 87);
@@ -41,8 +49,9 @@ pub fn draw_seed_chooser(
     }
     // ref: 350 -- the header, DS_ALIGN_CENTER at x 229
     canvas.set_font(Some(FONT_DWARVENTODCRAFT18YELLOW));
-    let header_width = canvas.text_width(CHOOSE_HEADER);
-    canvas.draw_text(CHOOSE_HEADER, 229 - header_width / 2, 110, 0xFF_FF_FF_FF);
+    let header = strings(CHOOSE_HEADER);
+    let header_width = canvas.text_width(&header);
+    canvas.draw_text(&header, 229 - header_width / 2, 110, 0xFF_FF_FF_FF);
     canvas.set_font(None);
 
     // ref: 352-374 -- the grid and bank silhouettes, then the packets
@@ -73,199 +82,95 @@ pub fn draw_seed_chooser(
         }
     }
 
-    // ref: 421-425 -- the start / random / view-lawn / almanac / store buttons
-    // draw through their DialogButton images; the port draws a labelled
-    // placeholder rectangle per button until the button batch wires images
-    for (button, label) in [
-        (&chooser.start_button, "[START!]"),
-        (&chooser.view_lawn_button, "[VIEW_LAWN]"),
-        (&chooser.almanac_button, "[ALMANAC_BUTTON]"),
-        (&chooser.store_button, "[STORE_BUTTON]"),
-    ] {
-        // the C++ buttons draw their DialogButton images (421-425); the port
-        // paints a labelled placeholder panel until the button batch wires them
-        canvas.fill_rect(
-            Rect::new(button.x, button.y, button.width, button.height),
-            0xFF_5A_3A_1E,
-        );
-        canvas.set_font(Some(FONT_DWARVENTODCRAFT18YELLOW));
-        let text_w = canvas.text_width(label);
-        canvas.draw_text(
-            label,
-            button.x + (button.width - text_w) / 2,
-            button.y + button.height / 2 + 4,
-            0xFF_FF_FF_FF,
-        );
-        canvas.set_font(None);
+    // ref: 410 -- the Imitater packet button, over the packets it opens.
+    // (the flying packets are the trailing SeedDraw::Packet entries of
+    // collect_draws, exactly like 411-419)
+    draw_chooser_button(canvas, &chooser.imitater_button, strings);
+
+    // ref: 421-425 -- the plates at the foot of the panel
+    draw_chooser_button(canvas, &chooser.start_button, strings);
+    draw_chooser_button(canvas, &chooser.random_button, strings);
+    draw_chooser_button(canvas, &chooser.view_lawn_button, strings);
+    draw_chooser_button(canvas, &chooser.almanac_button, strings);
+    draw_chooser_button(canvas, &chooser.store_button, strings);
+    // ref: 426-429 -- the menu plate draws with the chooser widget translation
+    // removed, so it keeps its board-space corner while the panel slides; the
+    // port draws in absolute space already
+    draw_chooser_button(canvas, &chooser.menu_button, strings);
+
+    // ref: 430 -- the seed tooltip, last of all
+    if chooser.tool_tip.visible {
+        chooser.tool_tip.draw(canvas, metrics);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::seed_chooser::SeedChooserScreen;
-    use pvz_core::enums::SeedType;
-
-    /// Records the draw calls.
-    #[derive(Default)]
-    struct Recorder {
-        pub images: Vec<(String, i32, i32)>,
-        pub texts: Vec<(String, i32, i32)>,
-        pub fills: usize,
+/// One GameButton. // ref: GameButton::Draw (138-219)
+///
+/// The stone plate (mDrawStoneButton) goes through the tiled IMAGE_BUTTON_*
+/// slices; every other button paints its image, then its label, then the
+/// additive hover glow.
+pub fn draw_chooser_button(
+    canvas: &mut dyn Canvas,
+    button: &ChooserButton,
+    strings: &dyn Fn(&str) -> String,
+) {
+    if button.no_draw {
+        return;
     }
+    // ref: 62-63 -- the labels carry a [KEY] marker; anything else (the debug
+    // plate's "(Debug Play)") is literal text
+    let label = if button.label.starts_with('[') {
+        strings(button.label)
+    } else {
+        button.label.to_string()
+    };
 
-    impl Canvas for Recorder {
-        fn fill_rect(&mut self, _rect: Rect, _color: u32) {
-            self.fills += 1;
-        }
-        fn draw_text(&mut self, text: &str, x: i32, y: i32, _color: u32) {
-            self.texts.push((text.to_string(), x, y));
-        }
-        fn text_width(&self, text: &str) -> i32 {
-            text.chars().count() as i32 * 6
-        }
-        fn draw_image(&mut self, image: &str, x: i32, y: i32) {
-            self.images.push((image.to_string(), x, y));
-        }
-        fn draw_image_rect(&mut self, image: &str, x: i32, y: i32, _src: Rect) {
-            self.images.push((image.to_string(), x, y));
-        }
-        fn draw_image_cel(&mut self, image: &str, x: i32, y: i32, _cel: i32) {
-            self.images.push((image.to_string(), x, y));
-        }
-        fn set_font(&mut self, _font: Option<&str>) {}
-    }
-
-    #[test]
-    fn the_chooser_draws_backdrop_header_and_slots() {
-        // a minimal context: level 1 has peashooter available, no packets
-        struct Ctx;
-        use crate::seed_chooser::ChooserContext;
-        use pvz_core::enums::ZombieType;
-        impl ChooserContext for Ctx {
-            fn has_seed_type(&self, _s: SeedType) -> bool {
-                false
-            }
-            fn seeds_available(&self) -> i32 {
-                6
-            }
-            fn num_packets(&self) -> i32 {
-                0
-            }
-            fn packet_position_x(&self, _i: i32) -> i32 {
-                0
-            }
-            fn bank_origin(&self) -> (i32, i32) {
-                (0, 0)
-            }
-            fn screen_origin(&self) -> (i32, i32) {
-                (0, 0)
-            }
-            fn seed_not_recommended_for_level(&self, _s: SeedType) -> u32 {
-                0
-            }
-            fn zombie_allowed(&self, _z: ZombieType) -> bool {
-                false
-            }
-            fn stage_has_fog(&self) -> bool {
-                false
-            }
-            fn stage_has_roof(&self) -> bool {
-                false
-            }
-            fn stage_has_pool(&self) -> bool {
-                false
-            }
-            fn level(&self) -> i32 {
-                1
-            }
-            fn level_rand_seed(&self) -> i32 {
-                0
-            }
-            fn num_waves(&self) -> i32 {
-                0
-            }
-            fn zombie_in_wave(&self, _w: i32, _i: i32) -> Option<ZombieType> {
-                None
-            }
-            fn fly_protection_planted(&self) -> bool {
-                false
-            }
-            fn is_survival_repick(&self) -> bool {
-                false
-            }
-            fn is_seed_choosing(&self) -> bool {
-                false
-            }
-            fn purchase(&self, _i: usize) -> u32 {
-                0
-            }
-            fn has_finished_adventure(&self) -> bool {
-                false
-            }
-            fn is_first_time_adventure_mode(&self) -> bool {
-                true
-            }
-            fn can_show_almanac(&self) -> bool {
-                true
-            }
-            fn can_show_store(&self) -> bool {
-                true
-            }
-            fn cheat_keys(&self) -> bool {
-                false
-            }
-            fn app_width(&self) -> i32 {
-                800
-            }
-            fn packet_info(&self, _i: i32) -> Option<(SeedType, bool, i32)> {
-                None
-            }
-            fn rand_below(&mut self, _b: i32) -> i32 {
-                0
-            }
-            fn game_mode(&self) -> pvz_core::enums::GameMode {
-                pvz_core::enums::GameMode::GamemodeAdventure
-            }
-            fn is_adventure_mode(&self) -> bool {
-                true
-            }
-            fn is_trial_stage_locked(&self) -> bool {
-                false
-            }
-            fn is_survival_mode(&self) -> bool {
-                false
-            }
-            fn choose_seeds_on_current_level(&self) -> bool {
-                true
-            }
-            fn is_before_preloading(&self) -> bool {
-                false
-            }
-        }
-        let mut ctx = Ctx;
-        let chooser = SeedChooserScreen::new(&mut ctx);
-        let draws = chooser.collect_draws(&ctx);
-
-        let mut rec = Recorder::default();
-        draw_seed_chooser(&mut rec, &chooser, &draws, false);
-
-        // the backdrop, the header, and the level-1 silhouettes
-        assert!(rec
-            .images
-            .contains(&(IMAGE_SEEDCHOOSER_BACKGROUND.to_string(), 0, 87)));
-        assert!(
-            rec.images
-                .iter()
-                .all(|(img, _, _)| img != IMAGE_SEEDCHOOSER_IMITATERADDON),
-            "no imitater add-on without the seed"
+    if button.draw_stone_button {
+        // ref: 145-148 -- DrawStoneButton owns the whole paint, label included
+        draw_stone_plate(
+            canvas,
+            Rect::new(button.x, button.y, button.width, button.height),
+            &label,
+            button.is_button_down(),
+            button.is_over,
+            DialogArt::SHIPPED,
         );
-        // the header is centred at 229
-        let header = rec
-            .texts
-            .iter()
-            .find(|(t, _, _)| t == CHOOSE_HEADER)
-            .unwrap();
-        assert_eq!(header.1, 229 - CHOOSE_HEADER.chars().count() as i32 * 3);
+        return;
+    }
+
+    let is_down = button.is_button_down();
+    // ref: 200-205 -- a held button draws its art one pixel down-right
+    let (shift_x, shift_y) = if is_down { (1, 1) } else { (0, 0) };
+    if let Some(image) = button.paint() {
+        canvas.draw_image(image, button.x + shift_x, button.y + shift_y);
+    }
+
+    if !label.is_empty() && !button.font.is_empty() {
+        // ref: 156-166 -- the label is centred on the rect (mLabelJustify is
+        // the default BUTTON_LABEL_CENTER) and its baseline rides the height
+        canvas.set_font(Some(button.font));
+        let text_width = canvas.text_width(&label);
+        let ascent = canvas.font_ascent();
+        let mut x = button.x + button.text_offset.0 + (button.width - text_width) / 2;
+        let mut y = button.y + button.text_offset.1 + (button.height - ascent / 6 + ascent - 1) / 2;
+        if is_down {
+            // ref: 208 -- the pressed label shifts with the art
+            x += 1;
+            y += 1;
+        }
+        let color = if button.is_over || is_down {
+            button.label_hilite_color
+        } else {
+            button.label_color
+        };
+        canvas.draw_text(&label, x, y, color);
+        canvas.set_font(None);
+    }
+
+    // ref: 191-196 -- the additive glow rides on top while the pointer is over
+    if (button.is_over || is_down) && button.over_overlay.is_some() {
+        if let Some(overlay) = button.over_overlay {
+            canvas.draw_image_additive(overlay, button.x, button.y);
+        }
     }
 }

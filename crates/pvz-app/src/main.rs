@@ -315,6 +315,25 @@ impl App {
     /// of the rule (dialogs, the seed chooser) is handled by the scene arms
     /// above, so this only runs for the two board scenes.
     fn update_board_cursor(&mut self, mx: i32, my: i32) {
+        // ref: SeedChooserScreen::UpdateCursor (494-511) -- the chooser owns the
+        // cursor while it is up: the hand over a pickable packet or a live
+        // button, the arrow everywhere else
+        if self.scene.scene == pvz_app::scene::Scene::SeedChoosing {
+            let hand = self
+                .scene
+                .chooser
+                .as_ref()
+                .map(|chooser| chooser.wants_hand_cursor(&self.scene, mx, my))
+                .unwrap_or(false);
+            if let Some(window) = self.window.as_ref() {
+                window.set_cursor(if hand {
+                    winit::window::CursorIcon::Pointer
+                } else {
+                    winit::window::CursorIcon::Default
+                });
+            }
+            return;
+        }
         if !matches!(
             self.scene.scene,
             pvz_app::scene::Scene::Playing | pvz_app::scene::Scene::LevelIntro
@@ -436,6 +455,12 @@ impl App {
                 .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
+        // ref: SeedChooserScreen::Update (542) -- ShowToolTip runs every frame
+        // the chooser is up (it needs the decoded fonts, which live in the
+        // asset store)
+        if self.scene.scene == pvz_app::scene::Scene::SeedChoosing && self.scene.chooser.is_some() {
+            pvz_app::scene::tick_chooser_tooltip(&mut self.scene, &self.assets);
+        }
         // ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- the logic
         // queued its particle spawns on the board during the tick; the shell
         // owns the effect definitions, so it turns them into systems here.
