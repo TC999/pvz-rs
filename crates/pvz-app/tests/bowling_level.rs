@@ -15,7 +15,8 @@ use std::path::Path;
 
 use pvz_app::assets::AssetStore;
 use pvz_app::scene::{
-    apply_exit, selector_adventure_clicked, tick, AppSession, Scene, SceneEvent, SceneExit,
+    apply_exit, selector_adventure_clicked, tick, AppSession, IntroClick, Scene, SceneEvent,
+    SceneExit,
 };
 use pvz_core::enums::{SeedType, TutorialState};
 use pvz_core::gameplay::ShovelButtonRect;
@@ -415,5 +416,203 @@ fn the_tutorial_arrow_is_killed_when_the_shovel_is_picked_up() {
     assert!(
         session.particles.system_id_at(0) != Some(arrow),
         "the arrow system is gone"
+    );
+}
+/// The lesson the report pinned down: a click during the 1-5 intro must reach
+/// the board once Dave has left, or the shovel can never be picked up.
+///
+/// // ref: CutScene::MouseDown (1652-1669) -> AdvanceCrazyDaveDialog's
+/// "no line pending" guard -> Board::MouseDown (4401-4404)
+#[test]
+fn the_tutorial_click_reaches_the_board_once_dave_has_left() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    store.ensure_resolved(pvz_ui::board_hud::IMAGE_SHOVELBANK);
+    let mut session = first_time_session();
+    let shovel = ShovelButtonRect {
+        x: 609,
+        y: 0,
+        width: 70,
+        height: 72,
+    };
+    session.shovel_button = shovel;
+
+    // walk the intro until the game waits for the shovel
+    let mut events = Vec::new();
+    for _ in 0..2000 {
+        if session.crazy_dave.message_index != -1 {
+            session.advance_dave_dialog(store.strings());
+            continue;
+        }
+        let waiting = session
+            .board
+            .as_ref()
+            .map(|board| {
+                board.base.tutorial_state == pvz_core::enums::TutorialState::TutorialShovelPickup
+            })
+            .unwrap_or(false);
+        if waiting {
+            break;
+        }
+        tick(&mut session, 1.0, &mut events);
+        for event in events.drain(..) {
+            if let SceneEvent::DaveTalk(index) = event {
+                session.start_dave_dialog(index, store.strings());
+            }
+        }
+    }
+
+    // Dave is still inside his cut scene window, but he has no line up: the
+    // click belongs to the board
+    assert!(session.cutscene.as_ref().unwrap().is_showing_crazy_dave());
+    assert_eq!(session.crazy_dave.message_index, -1);
+    assert_eq!(session.intro_click_target(), IntroClick::Board);
+
+    let outcome = session.level_intro_click(
+        shovel.x + shovel.width / 2,
+        shovel.y + shovel.height / 2,
+        store.strings(),
+    );
+    assert_eq!(
+        outcome,
+        Some(pvz_core::gameplay::ClickOutcome::PickedUpTool),
+        "the plate answers"
+    );
+    assert_eq!(
+        session.board.as_ref().unwrap().cursor_tool,
+        Some(pvz_core::board::CursorTool::Shovel)
+    );
+
+    // and the click on a peashooter digs it up through the same path
+    let target = session.board.as_ref().and_then(|board| {
+        board.plants.iter().find(|(_, p)| !p.dead).map(|(_, p)| {
+            (
+                board.grid_to_pixel_x(p.plant_col) + 40,
+                board.grid_to_pixel_y(p.plant_col, p.row),
+            )
+        })
+    });
+    let (x, y) = target.expect("a tutorial peashooter");
+    let dug = session.level_intro_click(x, y, store.strings());
+    assert!(
+        matches!(dug, Some(pvz_core::gameplay::ClickOutcome::Dug { .. })),
+        "the plant is gone ({dug:?})"
+    );
+}
+
+/// A normal level (the shovel shows from 1-5 on) has to work the same way once
+/// the level is playing, not only during the tutorial.
+#[test]
+fn the_shovel_works_on_a_playing_level_too() {
+    let mut session = AppSession::new(None, false, false);
+    session.level = 6;
+    let mut events = Vec::new();
+    apply_exit(&mut session, SceneExit::TitleDone, &mut events);
+    assert!(selector_adventure_clicked(&mut session, &mut events));
+    apply_exit(&mut session, SceneExit::AdventureSelected, &mut events);
+    session.start_playing();
+
+    let shovel = ShovelButtonRect {
+        x: 456,
+        y: 0,
+        width: 70,
+        height: 72,
+    };
+    session.shovel_button = shovel;
+    assert!(session.board.as_ref().unwrap().base.show_shovel);
+
+    // put a peashooter down and dig it up
+    let planted = {
+        let board = session.board.as_mut().unwrap();
+        pvz_core::gameplay::add_plant(board, 2, 2, SeedType::SeedPeashooter, SeedType::SeedNone)
+            .expect("the plant lands")
+    };
+    assert_eq!(
+        session.board_click(shovel.x + shovel.width / 2, shovel.y + shovel.height / 2),
+        pvz_core::gameplay::ClickOutcome::PickedUpTool
+    );
+    let (x, y) = {
+        let board = session.board.as_ref().unwrap();
+        let plant = board.plants.get_at(planted as u32).unwrap();
+        (
+            board.grid_to_pixel_x(plant.plant_col) + 40,
+            board.grid_to_pixel_y(plant.plant_col, plant.row),
+        )
+    };
+    assert!(
+        matches!(
+            session.board_click(x, y),
+            pvz_core::gameplay::ClickOutcome::Dug { .. }
+        ),
+        "the shovel digs"
+    );
+    assert!(session
+        .board
+        .as_ref()
+        .unwrap()
+        .plants
+        .get_at(planted as u32)
+        .map(|p| p.dead)
+        .unwrap_or(true));
+}
+/// One quad's pixel box inside the 800x600 canvas.
+fn quad_pixel_box(quad: &pvz_render::Quad) -> (i32, i32, i32, i32) {
+    let to_px = |x: f32, y: f32| {
+        (
+            ((x + 1.0) * 0.5 * 800.0).clamp(0.0, 800.0),
+            ((1.0 - y) * 0.5 * 600.0).clamp(0.0, 600.0),
+        )
+    };
+    let (x0, y0) = to_px(quad.corners[0].0, quad.corners[0].1);
+    let (x1, y1) = to_px(quad.corners[2].0, quad.corners[2].1);
+    (
+        x0.min(x1) as i32,
+        y0.min(y1) as i32,
+        x0.max(x1) as i32,
+        y0.max(y1) as i32,
+    )
+}
+
+/// Picking the shovel up has to be visible: the original swaps the mouse for
+/// the shovel art while it is in hand.
+///
+/// // ref: CursorObject::Draw (CursorObject.cpp:80-86) + Update (69-71) -- the
+/// cursor object sits at (mouse - 25, mouse - 35) and the shovel at (10, -30),
+/// i.e. (mouse - 15, mouse - 65) on screen.
+#[test]
+fn the_shovel_follows_the_pointer() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = first_time_session();
+    session.start_playing();
+    session.pointer = (400, 300);
+    if let Some(board) = session.board.as_mut() {
+        board.cursor_tool = Some(pvz_core::board::CursorTool::Shovel);
+    }
+
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
+    let mut boxes = Vec::new();
+    for batch in &list.batches {
+        let Some(sprite) = list.batch_sprite(batch) else {
+            continue;
+        };
+        if sprite.id != pvz_ui::board_hud::IMAGE_SHOVEL {
+            continue;
+        }
+        for quad in &batch.quads {
+            boxes.push(quad_pixel_box(&quad.quad));
+        }
+    }
+    // pointer (400, 300) -> shovel (400 - 15, 300 - 65)
+    assert!(
+        boxes
+            .iter()
+            .any(|(x, y, _, _)| (*x - 385).abs() <= 2 && (*y - 235).abs() <= 2),
+        "the shovel trails the pointer at (385, 235), got {boxes:?}"
     );
 }

@@ -2063,6 +2063,23 @@ pub fn game_event_sound(event: pvz_core::gameplay::GameEvent) -> Option<&'static
     }
 }
 
+/// What a click during the level intro belongs to.
+///
+/// // ref: Board::MouseDown (4401-4404) -> CutScene::MouseDown (1652-1669) --
+/// the click first advances Dave's box, and when no line is pending it falls
+/// through to the board. That fall-through is what lets the player dig during
+/// the adventure 1-5 shovel tutorial, so the two must not be exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntroClick {
+    /// a line is on screen: the click advances (or ends) it
+    DaveDialog,
+    /// the board owns it (the shovel tutorial is the only interactive part
+    /// of the intro)
+    Board,
+    /// nothing in the intro answers this click yet
+    None,
+}
+
 /// What the shell must apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneEvent {
@@ -3393,6 +3410,70 @@ impl AppSession {
             strings,
         };
         pvz_core::cutscene::advance_crazy_dave_dialog(&mut shell, false, &mut events);
+    }
+
+    /// One board click, shovel included: hit test, apply, report.
+    ///
+    /// // ref: Board::MouseDown (4363-4460) -- the shovel plate (4128-4140),
+    /// a tool in hand (3982-4024), then the coins, packets and planting.
+    /// The shell plays the foley the outcome asks for.
+    pub fn board_click(&mut self, x: i32, y: i32) -> pvz_core::gameplay::ClickOutcome {
+        let shovel = self.shovel_button;
+        let (outcome, effects) = {
+            let Some(board) = self.board.as_mut() else {
+                return pvz_core::gameplay::ClickOutcome::Nothing;
+            };
+            pvz_core::gameplay::board_mouse_down_with_tool(board, x, y, shovel)
+        };
+        self.apply_tutorial_effects(&effects);
+        outcome
+    }
+
+    /// Who owns a click during the level intro.
+    /// // ref: CutScene::MouseDown (1652-1669) + AdvanceCrazyDaveDialog's
+    /// `mCrazyDaveMessageIndex == -1` guard (1538-1543)
+    ///
+    /// Dave's box takes the click only while a line is actually up. The port
+    /// used to treat the whole Dave window as a dialog click, which swallowed
+    /// every tutorial click: on adventure 1-5 the intro sits at cut scene time
+    /// 2760 (well inside `TimePanRightEnd + mCrazyDaveTime`) with no line
+    /// pending, so the shovel plate could never be picked up.
+    pub fn intro_click_target(&self) -> IntroClick {
+        if self.crazy_dave.message_index != -1 {
+            return IntroClick::DaveDialog;
+        }
+        let in_shovel = self
+            .board
+            .as_ref()
+            .map(|board| {
+                pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state)
+            })
+            .unwrap_or(false);
+        if in_shovel {
+            IntroClick::Board
+        } else {
+            IntroClick::None
+        }
+    }
+
+    /// One click during the level intro.
+    /// // ref: Board::MouseDown (4401-4404) -> CutScene::MouseDown (1652-1669)
+    ///
+    /// Returns the board outcome when the click reached the board.
+    pub fn level_intro_click(
+        &mut self,
+        x: i32,
+        y: i32,
+        strings: &pvz_asset::StringTable,
+    ) -> Option<pvz_core::gameplay::ClickOutcome> {
+        match self.intro_click_target() {
+            IntroClick::DaveDialog => {
+                self.advance_dave_dialog(strings);
+                None
+            }
+            IntroClick::Board => Some(self.board_click(x, y)),
+            IntroClick::None => None,
+        }
     }
 
     /// Turn the tutorial writes into session state: the advice line, the

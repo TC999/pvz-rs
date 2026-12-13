@@ -615,6 +615,9 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 if session.scene == Scene::Playing {
                     draw_board_hud(session, store, &mut list, canvas);
                 }
+                // ref: Board::Draw (7427-7431) -- the cursor object is the last
+                // thing the board paints
+                draw_cursor(session, store, &mut list, canvas);
             }
         }
         Scene::SeedChoosing => {
@@ -3624,6 +3627,31 @@ fn draw_seed_bank_ui(
             pvz_ui::board_hud::draw_shovel(&mut rc, rect);
         }
     }
+}
+
+/// The tool in hand, following the pointer.
+/// // ref: `CursorObject::Draw` (CursorObject.cpp:80-86) + `Update` (69-71)
+///
+/// The cursor object is the pointer minus (25, 35) and the shovel art sits at
+/// (10, -30) inside it, so the blade trails the pointer by (-15, -65). Without
+/// this the player had no way to see that the shovel had been picked up at
+/// all -- the plate just went back to its idle art.
+fn draw_cursor(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(tool) = session.board.as_ref().and_then(|board| board.cursor_tool) else {
+        return;
+    };
+    // ref: 84-86 -- the only tool the board puts in the cursor so far
+    let (offset_x, offset_y) = match tool {
+        pvz_core::board::CursorTool::Shovel => (10, -30),
+    };
+    let x = session.pointer.0 - 25 + offset_x;
+    let y = session.pointer.1 - 35 + offset_y;
+    push_image_at(store, list, canvas, pvz_ui::board_hud::IMAGE_SHOVEL, x, y);
 }
 
 /// The shovel plate's screen rect.

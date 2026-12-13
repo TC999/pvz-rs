@@ -1374,14 +1374,7 @@ impl App {
     /// One board click, shovel included: hit test, apply, play the foley.
     /// // ref: Board::MouseDown (4363-4460)
     fn board_click(&mut self, mx: i32, my: i32) {
-        let shovel = self.scene.shovel_button;
-        let (outcome, effects) = {
-            let Some(board) = self.scene.board.as_mut() else {
-                return;
-            };
-            pvz_core::gameplay::board_mouse_down_with_tool(board, mx, my, shovel)
-        };
-        self.scene.apply_tutorial_effects(&effects);
+        let outcome = self.scene.board_click(mx, my);
         if outcome != pvz_core::gameplay::ClickOutcome::Nothing {
             tracing::debug!(?outcome, "board click");
         }
@@ -1401,29 +1394,15 @@ impl App {
     /// Dave's voice box takes the click while he is up; otherwise the shovel
     /// tutorial is the only interactive part of the intro.
     fn level_intro_press(&mut self, mx: i32, my: i32) {
-        let showing_dave = self
-            .scene
-            .cutscene
-            .as_ref()
-            .map(|cutscene| cutscene.is_showing_crazy_dave())
-            .unwrap_or(false);
-        if showing_dave {
-            // ref: 1660-1663 -- AdvanceCrazyDaveDialog(false)
-            let strings = self.assets.strings();
-            self.scene.advance_dave_dialog(strings);
-            return;
-        }
-        let in_shovel = self
-            .scene
-            .board
-            .as_ref()
-            .map(|board| {
-                pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state)
-            })
-            .unwrap_or(false);
-        if in_shovel {
-            // ref: 4136-4140 + 4420-4460 -- the shovel plate and the dig
-            self.board_click(mx, my);
+        // ref: CutScene::MouseDown (1652-1669) -> AdvanceCrazyDaveDialog, whose
+        // first guard is "no line pending", after which Board::MouseDown
+        // (4401-4404) still runs. Treating the whole Dave window as a dialog
+        // click is what kept the 1-5 shovel tutorial from ever starting.
+        let strings = self.assets.strings();
+        if let Some(outcome) = self.scene.level_intro_click(mx, my, strings) {
+            if matches!(outcome, pvz_core::gameplay::ClickOutcome::Planted { .. }) {
+                self.audio.play("FOLEY_PLANT");
+            }
         }
     }
 
