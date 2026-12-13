@@ -1121,6 +1121,68 @@ fn the_instant_plants_leave_their_blast_particles() {
 }
 
 #[test]
+fn a_planted_potato_mine_arms_and_kills_the_zombie_on_it() {
+    // ref: Plant.cpp:337-355 + 1145-1195 -- a mine planted during play is
+    // buried for 1500 ticks, rises for 106 and then blows up the first zombie
+    // that reaches it. Before this the mine was planted already rising and
+    // never armed, so zombies strolled over it.
+    use pvz_core::plant::{PlantState, POTATO_ARM_DELAY, POTATO_RISE_TICKS};
+
+    let mut board = lawn(1);
+    let index = add_plant(
+        &mut board,
+        3,
+        2,
+        SeedType::SeedPotatomine,
+        SeedType::SeedNone,
+    )
+    .expect("the mine is planted");
+    let planted = board.plants.get_at(index as u32).expect("it is there");
+    assert_eq!(planted.state, PlantState::Notready, "the mine starts buried");
+    assert_eq!(planted.state_countdown, POTATO_ARM_DELAY);
+    let mine_x = planted.x;
+    let row = planted.row;
+
+    // a clean lawn: the mine rises and arms with nothing to shoot at
+    for _ in 0..POTATO_ARM_DELAY + POTATO_RISE_TICKS + 2 {
+        board.update(true);
+    }
+    let armed = board
+        .plants
+        .get_at(index as u32)
+        .expect("it is still there");
+    assert_eq!(armed.state, PlantState::PotatoArmed);
+    assert!(!armed.dead);
+
+    // a zombie walking onto the armed mine is caught by its blast
+    let mut zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, row, 0, false);
+    zombie.pos_x = mine_x as f32 + 30.0;
+    let zombie_index = board.zombies.alloc(zombie).expect("it is added").index() as usize;
+    board.base.plants_eaten = 0;
+    board.update(true);
+
+    assert!(
+        board
+            .plants
+            .get_at(index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(false),
+        "the mine went off"
+    );
+    let zombie = board
+        .zombies
+        .get_at(zombie_index as u32)
+        .expect("it is there");
+    assert!(
+        zombie.dead || zombie.body_health <= 0,
+        "the blast killed the zombie (health {})",
+        zombie.body_health
+    );
+    assert_eq!(board.base.plants_eaten, 0, "the zombie never got a bite in");
+}
+
+#[test]
 fn the_ice_shroom_freezes_the_lawn() {
     use pvz_core::enums::ZombiePhase;
     use pvz_core::plant::{Plant, PlantState};

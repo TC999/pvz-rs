@@ -28,7 +28,7 @@ use crate::level_init::{
     SUN_COUNTDOWN_MAX, SUN_COUNTDOWN_RANGE, ZOMBIE_COUNTDOWN, ZOMBIE_COUNTDOWN_BEFORE_FLAG,
     ZOMBIE_COUNTDOWN_RANGE,
 };
-use crate::plant::{Plant, PlantState};
+use crate::plant::{Plant, PlantState, POTATO_ARM_DELAY};
 use crate::plant_table::{is_upgrade, plant_cost, plant_def};
 use crate::rect::Rect;
 use crate::zombie::Zombie;
@@ -1037,7 +1037,11 @@ pub fn add_plant(
 
     // ref: 351-476 -- the per-seed opening state
     match seed_type {
-        SeedType::SeedPotatomine => plant.state = PlantState::PotatoRising,
+        // ref: 337-355 -- a mine planted during play starts buried
+        // (STATE_NOTREADY) with a 1500-tick arming countdown; UpdatePotato
+        // rises it and arms it. The C++ arms a mine at once only in the zen
+        // garden, which the port keeps in zen_garden.rs.
+        SeedType::SeedPotatomine => plant.state_countdown = POTATO_ARM_DELAY,
         SeedType::SeedSunshroom => plant.state = PlantState::SunshroomSmall,
         SeedType::SeedCactus => plant.state = PlantState::CactusLow,
         SeedType::SeedCobcannon => plant.state = PlantState::CobcannonArming,

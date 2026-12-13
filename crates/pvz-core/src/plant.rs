@@ -295,6 +295,28 @@ pub const BOWLING_ROLL_SPEED: f32 = 0.61;
 /// 4.08 × 8/100 × 2 ≈ 0.65 px per tick.
 pub const BOWLING_ROLL_SPEED_GIANT: f32 = 0.65;
 
+/// ref: Plant.cpp:343-352 -- a potato mine planted during play is buried for
+/// this many ticks (mStateCountdown = 1500, a 15 second arming delay) before
+/// it starts to rise.
+pub const POTATO_ARM_DELAY: i32 = 1500;
+
+/// ref: Plant.cpp:1159-1177 -- the mine only leaves STATE_POTATO_RISING once
+/// the body animation's loop count is positive, i.e. after the `anim_rise`
+/// layer played through once (`PlayBodyReanim("anim_rise",
+/// REANIM_PLAY_ONCE_AND_HOLD, 20, 18.0f)`).
+///
+/// The port has no reanimation in the logic layer, so the same moment is
+/// carried as a tick count. In reanim/PotatoMine.reanim the `anim_rise`
+/// track is blank on frame 0, visible from frame 1 on and blank again on
+/// frame 20 (unset fields inherit the previous frame, Reanimator.cpp:205-259),
+/// so `GetFramesForLayer` yields start 1 / count 19. `Reanimation::Update`
+/// advances `mAnimTime` by `SECONDS_PER_UPDATE * mAnimRate / mFrameCount`
+/// (Reanimator.cpp:430), `SECONDS_PER_UPDATE` is 1/100 and the C++ plays the
+/// layer at 18 fps, so one loop takes 19 / (0.01 * 18) = 105.6 ticks and
+/// `mLoopCount` turns 1 on the 106th. The reanimation and the board tick one
+/// after the other, so the C++ arms the mine within a tick of this number.
+pub const POTATO_RISE_TICKS: i32 = 106;
+
 /// ref: class Plant logic fields
 #[derive(Debug, Clone)]
 pub struct Plant {
@@ -976,15 +998,71 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::UpdatePotato (Plant.cpp:1145-1195) -- the mine's whole life.
+    ///
+    /// Three states, in order:
+    ///
+    /// 1. NOTREADY (the arming delay) -- the mine is still buried. When the
+    ///    countdown runs out it throws the PARTICLE_POTATO_MINE_RISE dirt
+    ///    puff, plays FOLEY_DIRT_RISE and starts the rise animation.
+    /// 2. POTATO_RISING -- the mine climbs out. The C++ waits on the body
+    ///    reanimation's loop count; the logic layer has no reanimation, so
+    ///    the view-independent equivalent is POTATO_RISE_TICKS (see the
+    ///    constant's derivation).
+    /// 3. POTATO_ARMED -- the mine looks for a zombie in its attack rect and
+    ///    blows up on the tick it finds one, which is what kills the zombies
+    ///    that would otherwise stroll across the lawn.
+    ///
+    /// The armed branch also re-times the glow reanimation from the distance
+    /// to the closest zombie (1186-1193); that is a pure view effect and is
+    /// left to the shell.
+    pub fn update_potato(&mut self, board: &mut dyn PlantBoard) {
+        match self.state {
+            PlantState::Notready => {
+                if self.state_countdown == 0 {
+                    // ref: 1153-1156 -- the dirt puff, the rise track, the foley
+                    let pos_x = (self.x + self.width / 2) as f32;
+                    let pos_y = (self.y + self.height / 2) as f32;
+                    board.add_particle(
+                        crate::enums::ParticleEffect::ParticlePotatoMineRise,
+                        pos_x,
+                        pos_y,
+                        self.render_order,
+                    );
+                    board.queue_sound("FOLEY_DIRT_RISE");
+                    self.state = PlantState::PotatoRising;
+                    self.state_countdown = POTATO_RISE_TICKS;
+                }
+            }
+            PlantState::PotatoRising => {
+                // ref: 1159-1178 -- the rise finished: arm the mine
+                if self.state_countdown == 0 {
+                    self.state = PlantState::PotatoArmed;
+                }
+            }
+            PlantState::PotatoArmed => {
+                // ref: 1180-1185 -- a zombie in reach sets the mine off
+                if self
+                    .find_target_zombie(board, self.row, PlantWeapon::Primary)
+                    .is_some()
+                {
+                    self.do_special(board);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// ref: Plant::DoSpecial (4291-4404) -- the instant-effect plants.
     ///
-    /// Only the two area blasts the port can resolve are here: the cherry bomb
-    /// catches everything in a 115 px circle around itself (one row up and one
-    /// down), the jalapeno burns its whole row. Both remove the plant
-    /// afterwards.
+    /// The area blasts the port can resolve: the cherry bomb catches
+    /// everything in a 115 px circle around itself (one row up and one down),
+    /// the jalapeno burns its whole row, the ice-shroom freezes the lawn and
+    /// the potato mine blows up a 60 px circle centred 20 px left of itself.
+    /// All four remove the plant afterwards.
     ///
     /// Not ported yet (the branches of the same switch): blover, doom-shroom,
-    /// umbrella leaf, ice-shroom, potato mine, instant coffee.
+    /// umbrella leaf, instant coffee.
     pub fn do_special(&mut self, board: &mut dyn PlantBoard) {
         // ref: 4293-4295 -- the blast is centred on the plant's own rect
         let pos_x = self.x + self.width / 2;
@@ -1091,17 +1169,18 @@ impl Plant {
     /// have no logic to run, so the chain falls through to the next branch
     /// exactly as the C++ does when a branch does nothing.
     pub fn update(&mut self, board: &mut dyn PlantBoard) {
-        // ref: 2867 -- the ability chain runs when the plant is in play
-        if self.state == PlantState::Notready {
-            // ref: IsInPlay (Plant.cpp:2515) -- a not-ready plant does nothing
-            return;
-        }
-
+        // ref: 2515 -- IsInPlay() only excludes a plant that is off the board
+        // and the zen garden; NOTREADY is *not* an early-out. A buried potato
+        // mine does all of its work while it is not ready (the rise, the
+        // arming countdown), so the port must not skip a not-ready plant here.
         // ref: 2544 -- UpdateShooting() (the aim countdown) runs first
         self.update_shooting(board);
 
-        // ref: 2546-2547 -- the state countdown ticks down after the abilities
-        let _ = &mut self.state_countdown;
+        // ref: 2546-2547 -- the state countdown ticks down before the
+        // abilities run, so a plant that reaches zero arms on this very tick
+        if self.state_countdown > 0 {
+            self.state_countdown -= 1;
+        }
 
         // ref: 2549-2553 -- a wall-nut bowling board hands its whole ability
         // pass to UpdateBowling and returns: the ball does not shoot, does not
@@ -1116,12 +1195,13 @@ impl Plant {
                     self.update_production_plant(board)
                 }
                 SeedType::SeedMarigold => self.update_production_plant(board),
+                SeedType::SeedPotatomine => self.update_potato(board),
                 // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
                 // UpdateChomper / UpdateBlover / UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateCoffeeBean / UpdateUmbrella /
                 // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
                 // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /
-                // UpdatePotato / UpdateSpikeweed / UpdateTanglekelp /
+                // UpdateSpikeweed / UpdateTanglekelp /
                 // UpdateScaredyShroom -- not ported yet, so nothing runs for them
                 _ => {}
             }
@@ -1611,6 +1691,74 @@ mod tests {
             gloom.find_target_zombie(&mut board2, 3, PlantWeapon::Primary),
             Some(2)
         );
+    }
+
+    #[test]
+    fn a_potato_mine_is_buried_then_rises_then_arms() {
+        // ref: Plant.cpp:337-355 (the 1500-tick countdown) + 1145-1178 (the
+        // three states: buried, rising, armed)
+        let mut board = TestBoard::new();
+        let mut mine = Plant::new(SeedType::SeedPotatomine, 0, 0, 100, 80);
+        mine.state_countdown = POTATO_ARM_DELAY;
+
+        for tick in 0..POTATO_ARM_DELAY - 1 {
+            mine.update(&mut board);
+            assert_eq!(
+                mine.state,
+                PlantState::Notready,
+                "still buried on tick {tick}"
+            );
+        }
+        assert_eq!(mine.state_countdown, 1);
+        assert!(board.particles.is_empty(), "a buried mine throws no dirt");
+
+        // the tick the countdown reaches zero starts the rise
+        mine.update(&mut board);
+        assert_eq!(mine.state, PlantState::PotatoRising);
+        assert_eq!(mine.state_countdown, POTATO_RISE_TICKS);
+        assert!(board
+            .particles
+            .iter()
+            .any(|(effect, ..)| *effect == crate::enums::ParticleEffect::ParticlePotatoMineRise));
+        assert!(board.sounds.contains(&"FOLEY_DIRT_RISE"));
+
+        // ... and it arms when the rise is over
+        for _ in 0..POTATO_RISE_TICKS - 1 {
+            mine.update(&mut board);
+            assert_eq!(mine.state, PlantState::PotatoRising);
+        }
+        mine.update(&mut board);
+        assert_eq!(mine.state, PlantState::PotatoArmed);
+        assert!(!mine.dead, "nothing was in reach");
+    }
+
+    #[test]
+    fn an_armed_potato_mine_detonates_on_a_zombie_in_reach() {
+        // ref: Plant.cpp:1180-1185 + DoSpecial 4371-4385 -- the blast is a
+        // 60 px circle centred 20 px left of the plant, and it consumes the
+        // mine
+        let mut board = TestBoard::new();
+        board.zombies = vec![TestBoard::zombie(0, 120, 0)];
+        let mut mine = Plant::new(SeedType::SeedPotatomine, 0, 0, 100, 80);
+        mine.state = PlantState::PotatoArmed;
+        mine.update(&mut board);
+        assert!(mine.dead, "the mine is consumed by its own blast");
+        assert_eq!(board.blasts, vec![(0, 120, 120, 60, 0, false)]);
+        assert!(board.sounds.contains(&"SOUND_POTATO_MINE"));
+    }
+
+    #[test]
+    fn a_potato_mine_with_an_empty_lawn_stays_armed() {
+        // ref: 1180-1193 -- with no target the armed mine just waits (and
+        // re-times its glow; that half is a view effect)
+        let mut board = TestBoard::new();
+        let mut mine = Plant::new(SeedType::SeedPotatomine, 0, 0, 100, 80);
+        mine.state = PlantState::PotatoArmed;
+        for _ in 0..10 {
+            mine.update(&mut board);
+        }
+        assert!(!mine.dead);
+        assert!(board.blasts.is_empty());
     }
 
     #[test]

@@ -931,10 +931,14 @@ mod tests {
 
     #[test]
     fn a_potato_mine_rises_then_arms() {
-        // ref: 1154-1164
+        // ref: Plant.cpp:169-170 (a new plant starts on anim_idle) and
+        // 1154-1164 (rise, then armed)
         let mut p = plant(SeedType::SeedPotatomine);
+        p.state = PlantState::Notready;
+        assert_eq!(plant_body_animation(&p).layer, "anim_idle");
         p.state = PlantState::PotatoRising;
         assert_eq!(plant_body_animation(&p).layer, "anim_rise");
+        assert_eq!(plant_body_animation(&p).rate, Some(18.0));
         p.state = PlantState::PotatoArmed;
         assert_eq!(plant_body_animation(&p).layer, "anim_armed");
     }
