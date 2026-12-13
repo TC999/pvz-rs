@@ -127,6 +127,17 @@ pub struct AppSession {
     pub trial_locked: bool,
     /// ticks since scene entry (for the title's loading progress)
     pub scene_age: i32,
+    /// The shovel plate's rect on screen, refreshed by the shell from
+    /// IMAGE_SHOVELBANK's size. The tutorial arrow and its hit test hang off
+    /// it, and neither the session nor the core can read an image size.
+    pub shovel_button: pvz_core::gameplay::ShovelButtonRect,
+    /// ref: `WriteCurrentUserConfig()` -- a dialog answer asked the shell to
+    /// persist the profile
+    pub pending_user_write: bool,
+    /// ref: `MakeSureMusicIsPlaying` / `StopAllMusic` from the intro's script
+    pub pending_music: Option<&'static str>,
+    /// The one-shot samples the dialog script asks for (the bungee scream)
+    pub pending_sounds: Vec<&'static str>,
     /// ref: the selector's live hover/down door (mIsOver / mIsDown). The C++
     /// keeps it on the button; the port keeps the pair here because the draw
     /// path needs it and the buttons are not widgets.
@@ -233,8 +244,7 @@ pub struct AppSession {
     /// definition comes from the pak's `particles/*.xml`.
     pub particles: pvz_particle::ParticleHolder,
     /// the parsed `particles/*.xml` definitions, keyed by lower-cased pak path
-    pub particle_defs:
-        std::collections::HashMap<String, pvz_particle::ParticleDefinition>,
+    pub particle_defs: std::collections::HashMap<String, pvz_particle::ParticleDefinition>,
 }
 
 /// One screen-space reanimation the intro added.
@@ -336,6 +346,10 @@ impl AppSession {
             cheat_keys,
             trial_locked,
             scene_age: 0,
+            shovel_button: pvz_core::gameplay::ShovelButtonRect::default(),
+            pending_user_write: false,
+            pending_music: None,
+            pending_sounds: Vec::new(),
             selector_hover: None,
             selector_down: None,
             selector_landed: false,
@@ -445,7 +459,6 @@ impl AppSession {
         }
     }
 
-
     /// The current profile's id for save-file naming.
     /// // ref: `mPlayerInfo->mId` -- `GetSavedGameName(mGameMode, mId)`.
     fn profile_id(&self) -> i32 {
@@ -513,18 +526,12 @@ impl AppSession {
         };
         let mode = self.game_mode;
         let profile_id = self.profile_id();
-        let Some(save) = store
-            .load_board(mode, profile_id)
-            .unwrap_or_default()
-        else {
+        let Some(save) = store.load_board(mode, profile_id).unwrap_or_default() else {
             return false;
         };
 
         // ref: MakeNewBoard + Board::LoadGame (LawnApp.cpp:356-364, Board.cpp:361-363)
-        let mut board = Board::new(
-            background_for_level(save.base.level),
-            mode,
-        );
+        let mut board = Board::new(background_for_level(save.base.level), mode);
         save.apply_to(&mut board);
         // a continued game keeps the level's own RNG seed, so a replay of the
         // same save produces the same sequence.
@@ -678,11 +685,16 @@ impl AppSession {
                 can_spawn_yetis: false,
             },
         );
-        let finished = self
-            .player
-            .as_ref()
-            .map(|p| p.finished_adventure > 0)
-            .unwrap_or(false);
+        let finished = !first_time;
+        // ref: Board::InitLevel (Board.cpp:1524) -- `mChallenge->InitLevel()`
+        // runs right after the lawn, the seed bank and the wave plan, and it
+        // is what plants the level-5 tutorial peashooters, seeds the final
+        // boss belt and fills the conveyor modes. The port computed these
+        // effects but never applied them, so an adventure 1-5 board came up
+        // with an empty lawn and an empty belt.
+        let challenge_effects = pvz_core::challenge::challenge_init_level(&board, finished);
+        let _shell_effects =
+            pvz_core::challenge::apply_board_effects(&mut board, &challenge_effects);
         // ref: CutScene.cpp:750-753 -- a lost or restarted board gets the short
         // restart prologue instead of the full level intro.
         let is_restart = matches!(
@@ -716,6 +728,17 @@ impl AppSession {
             0
         };
         board.offset_y = 0;
+        // ref: CutScene::StartLevelIntro (690 / 772-784) -- the intro clears
+        // `mShowShovel` first, then a wall-nut bowling level puts it straight
+        // back: the player can dig the three tutorial peashooters away during
+        // the intro, so the shovel has to be on screen from the first frame.
+        // A repeat visit also gets the foul line early (781), because its
+        // pitch is the 2411 "we're going bowling" one rather than the tutorial.
+        let bowling = board.is_wallnut_bowling_level() && board.is_adventure_mode();
+        board.base.show_shovel = bowling;
+        if bowling && !first_time {
+            board.challenge.show_bowling_line = true;
+        }
         self.board = Some(board);
         self.cutscene = Some(Cutscene::new(durations));
         // ref: the per-level intro -- `cutscene_placed_*` are per-cutscene
@@ -786,6 +809,29 @@ impl AppSession {
     pub fn start_playing(&mut self) {
         self.scene = Scene::Playing;
         self.scene_age = 0;
+        // ref: Board::StartLevel (Board.cpp:1628-1633) -- `mChallenge->StartLevel()`
+        // is the second half of the level setup: it hands the bowling level its
+        // first wall-nut, its belt timer and the fifteen-tick zombie countdown,
+        // and the conveyor modes their first packets.
+        let first_time = !self.has_finished_adventure();
+        if let Some(board) = self.board.as_mut() {
+            let effects = pvz_core::challenge::challenge_start_level(board);
+            let _shell_effects = pvz_core::challenge::apply_board_effects(board, &effects);
+            // ref: CutScene::Update (1447) -> ShowShovel (1326-1342) -- the
+            // shovel button appears once the intro is over, for every level
+            // past the tutorial's first four. The port never set it, so no
+            // level after 1-4 could dig a plant up.
+            if pvz_core::cutscene::should_show_shovel(
+                board.game_mode,
+                board.is_whack_a_zombie_level(),
+                board.is_wallnut_bowling_level(),
+                board.is_izombie_level(),
+                first_time,
+                board.level(),
+            ) {
+                board.base.show_shovel = true;
+            }
+        }
         // ref: Board.cpp:5676-5688 -- on the very first playthrough the first
         // two levels open with a tutorial hint at the bottom of the lawn.
         if self.game_mode == GameMode::GamemodeAdventure && !self.has_finished_adventure() {
@@ -997,9 +1043,8 @@ impl AppSession {
             );
         }
         // ref: 235-242 -- a reel takes the note over until its continue lands
-        self.award = Some(
-            pvz_ui::award::AwardScreen::new(award, level, finished).with_achievements(reel),
-        );
+        self.award =
+            Some(pvz_ui::award::AwardScreen::new(award, level, finished).with_achievements(reel));
         self.last_level_award = Some(award);
         self.scene = Scene::Award;
         self.scene_age = 0;
@@ -1359,11 +1404,15 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 return;
             };
             cutscene.board_update_counter += 1;
-            // ref: CutScene.cpp:1686-1687 -- the intro waves Dave in
-            if cutscene.durations.crazy_dave_time > 0
-                && session.crazy_dave.state == pvz_core::enums::CrazyDaveState::CrazyDaveOff
-                && cutscene.cutscene_time >= pvz_core::cutscene::TIME_INTRO_END
-            {
+            // ref: CutScene.cpp:1103-1128 -- Dave walks in at
+            // TimeEarlyDaveEnterStart, starts his numbered pitch at
+            // TimeEarlyDaveEnterEnd, and a non-scrolling cut scene jumps its
+            // clock to the pan-left end once he has left. The port used to walk
+            // him in at TimeIntroEnd and never started the pitch at all, so the
+            // 1-5 opening had no Dave voice box.
+            let non_scrolling = pvz_core::cutscene::is_non_scrolling_cutscene(board);
+            let cue = cutscene.dave_cue(non_scrolling);
+            if cue == pvz_core::cutscene::DaveCue::Enter {
                 let stormy = board.is_stormy_night_level();
                 let mut rand = |min: i32, max: i32| {
                     let span = (max - min).max(1);
@@ -1371,6 +1420,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 };
                 session.crazy_dave.enter(stormy, &mut rand);
             }
+            if let pvz_core::cutscene::DaveCue::Talk(index) = cue {
+                events.push(SceneEvent::DaveTalk(index));
+            }
+            // the cut scene's time-stop check reads the mirror, not the app's
+            // own field
+            cutscene.crazy_dave_message_index = session.crazy_dave.message_index;
             let loop_count = session.dave_loop_count;
             let mut rand = |min: i32, max: i32| {
                 let span = (max - min).max(1);
@@ -1382,7 +1437,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 .as_ref()
                 .map(|p| p.finished_adventure > 0)
                 .unwrap_or(false);
-            let in_shovel = false; // the shovel tutorial is M6
+            // ref: CutScene::Update (1410) -- IsInShovelTutorial stops the
+            // clock, which is what holds the 1-5 opening until the player has
+            // dug the tutorial peashooters up
+            let in_shovel =
+                pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state);
             let upsell = false;
             cutscene.update(board, finished, in_shovel, upsell, &mut Vec::new());
             // ref: CutScene::AnimateBoard (1096-1324) -- the intro's staging.
@@ -1554,6 +1613,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 pvz_core::gameplay::update_sun_spawning(board, true);
                 pvz_core::gameplay::update_zombie_spawning(board, &mut gameplay_events);
                 pvz_core::gameplay::update_seed_packets(board);
+                // ref: Challenge::Update (1888-1914) -- a conveyor level runs
+                // its belt every playing tick. This is the only place a belt
+                // packet is ever created, so without it the ten bowling slots
+                // stayed empty for the whole level.
+                if board.has_conveyor_belt_seed_bank() {
+                    pvz_core::challenge::update_conveyor_belt(board);
+                }
 
                 // ref: the zombies' eat check runs after their move, exactly
                 // like Zombie::Update calls UpdateZombieEating at the end
@@ -1864,10 +1930,7 @@ impl AppSession {
     /// ref: `PvzpParticleLoadDefinitions` (PvzpParticle.cpp:203-222) -- the C++
     /// loads all of them at startup; the port parses the files it finds, so a
     /// partial pak still boots.
-    pub fn load_particle_definitions(
-        &mut self,
-        source: &pvz_asset::ResourceSource<'_>,
-    ) -> usize {
+    pub fn load_particle_definitions(&mut self, source: &pvz_asset::ResourceSource<'_>) -> usize {
         // the pak-plus-folder reader is the `ImageSource` trait's; the particle
         // XMLs come through the same path the sprite lookup uses
         use pvz_asset::ImageSource as _;
@@ -2026,6 +2089,10 @@ pub enum SceneEvent {
     MusicFadeOutEarly,
     /// ref: CutScene.cpp:1244-1247 -- PlaceLawnItems at the pan-left start
     PlaceLawnItems,
+    /// ref: AnimateBoard (1117-1122) -- `mApp->CrazyDaveTalkIndex(index)`. The
+    /// session cannot look the line up (no string table), so the shell starts
+    /// it.
+    DaveTalk(i32),
 }
 
 /// ref: ButtonDepress (GameSelector.cpp:1176-1258) -- the non-adventure
@@ -3051,6 +3118,328 @@ impl pvz_ui::seed_chooser::ChooserResponses for ChooserShell {
     fn clear_click_to_continue(&mut self) {}
 }
 
+// =====================================================================
+// Crazy Dave's pre-level dialog
+// =====================================================================
+
+/// The string-table half of Dave's dialog.
+///
+/// The core's `advance_crazy_dave_dialog` looks lines up
+/// (`AdvanceCrazyDaveText` -> `PvzpStringListExists`) and the session holds no
+/// assets, so the shell hands the table in through this adapter -- the same
+/// split `ChooserShell`/`StoreShell` use for the screens.
+pub struct DaveShell<'a> {
+    pub session: &'a mut AppSession,
+    pub strings: &'a pvz_asset::StringTable,
+}
+
+impl DaveShell<'_> {
+    /// ref: LawnApp::GetCrazyDaveText (2371-2379) -- the line with its three
+    /// substitutions. The port translates the key first, which is what the
+    /// original game does; the C++ substitutes into the raw key and lets the
+    /// draw path translate it, so its substitutions never land.
+    fn text(&self, index: i32) -> String {
+        let player_name = self
+            .session
+            .player
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let money = self.session.player.as_ref().map(|p| p.coins).unwrap_or(0);
+        let cost =
+            pvz_core::cutscene::packet_upgrade_cost(self.session.packet_upgrades().max(0) as u32);
+        let strings = self.strings;
+        let translate = |key: &str, default: &str| {
+            if strings.contains_key(key) {
+                strings.translate(key)
+            } else {
+                default.to_string()
+            }
+        };
+        pvz_ui::crazy_dave::crazy_dave_text(
+            index,
+            &player_name,
+            &money.to_string(),
+            &cost.to_string(),
+            &translate,
+        )
+    }
+}
+
+impl pvz_core::cutscene::CutsceneDave for DaveShell<'_> {
+    fn crazy_dave_message_index(&self) -> i32 {
+        self.session.crazy_dave.message_index
+    }
+
+    fn set_crazy_dave_message_index(&mut self, index: i32) {
+        self.session.crazy_dave.message_index = index;
+        // keep the cut scene's mirror in step: its time-stop check reads it
+        if let Some(cutscene) = self.session.cutscene.as_mut() {
+            cutscene.crazy_dave_message_index = index;
+        }
+    }
+
+    /// ref: LawnApp::AdvanceCrazyDaveText (2359-2369)
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        let next = self.session.crazy_dave.message_index + 1;
+        let key = format!("[CRAZY_DAVE_{next}]");
+        if !self.strings.contains_key(&key) {
+            return false;
+        }
+        let text = self.text(next);
+        self.session.crazy_dave.talk_index(next, &text);
+        self.set_crazy_dave_message_index(next);
+        true
+    }
+
+    fn crazy_dave_leave(&mut self) {
+        self.session.crazy_dave.leave();
+        self.set_crazy_dave_message_index(-1);
+    }
+
+    fn crazy_dave_talk(&mut self, index: i32) {
+        let text = self.text(index);
+        self.session.crazy_dave.talk_index(index, &text);
+        self.set_crazy_dave_message_index(index);
+    }
+
+    fn coins(&self) -> i32 {
+        self.session.player.as_ref().map(|p| p.coins).unwrap_or(0)
+    }
+
+    fn add_coins(&mut self, amount: i32) {
+        if let Some(player) = self.session.player.as_mut() {
+            player.coins = (player.coins + amount).max(0);
+        }
+    }
+
+    fn packet_upgrades(&self) -> u32 {
+        self.session.packet_upgrades().max(0) as u32
+    }
+
+    fn set_packet_upgrades(&mut self, value: u32) {
+        if let Some(player) = self.session.player.as_mut() {
+            let index = pvz_core::enums::StoreItem::StoreItemPacketUpgrade as usize;
+            if index < player.purchases.len() {
+                player.purchases[index] = value;
+            }
+        }
+    }
+
+    fn didnt_purchase_packet_upgrade(&self) -> i32 {
+        self.session
+            .player
+            .as_ref()
+            .map(|p| p.didnt_purchase_packet_upgrade)
+            .unwrap_or(0)
+    }
+
+    fn set_didnt_purchase_packet_upgrade(&mut self, value: i32) {
+        if let Some(player) = self.session.player.as_mut() {
+            player.didnt_purchase_packet_upgrade = value;
+        }
+    }
+
+    fn tree_food_owned(&self) -> bool {
+        // ref: a tree food purchase is the count offset plus how many were
+        // eaten, so "owned" means the offset bit is set
+        let offset = pvz_core::save::player::PURCHASE_COUNT_OFFSET;
+        self.session
+            .player
+            .as_ref()
+            .map(|p| p.purchases[pvz_core::enums::StoreItem::StoreItemTreeFood as usize] >= offset)
+            .unwrap_or(false)
+    }
+
+    fn set_tree_food_owned(&mut self) {
+        let offset = pvz_core::save::player::PURCHASE_COUNT_OFFSET;
+        if let Some(player) = self.session.player.as_mut() {
+            let index = pvz_core::enums::StoreItem::StoreItemTreeFood as usize;
+            if index < player.purchases.len() {
+                player.purchases[index] = offset;
+            }
+        }
+    }
+
+    /// ref: 1620 -- `mBoard->mSeedBank->UpdateWidth()` after the upsell
+    fn seed_bank_update_width(&mut self) {
+        let seeds = self.session.seeds_available();
+        let upgrades = self.session.packet_upgrades();
+        let Some(board) = self.session.board.as_mut() else {
+            return;
+        };
+        let packets = board.num_seeds_in_bank(upgrades, seeds);
+        board.seed_bank.update_width(packets);
+        let conveyor = board.has_conveyor_belt_seed_bank();
+        for (index, packet) in board
+            .seed_packets
+            .iter_mut()
+            .enumerate()
+            .take(packets.max(0) as usize)
+        {
+            packet.x = pvz_core::seed_bank::SeedBank::packet_position_x(
+                index as i32,
+                packets,
+                false,
+                conveyor,
+            );
+        }
+    }
+
+    fn write_user_config(&mut self) {
+        self.session.pending_user_write = true;
+    }
+
+    /// ref: 1614 -- the extra-slot upsell. The port has no `LawnMessageBox` on
+    /// this path yet, so the offer is declined (which is what the original
+    /// does when the player says no) rather than silently bought.
+    fn purchase_slot_prompt(&mut self, _slots: i32, _cost: i32) -> bool {
+        false
+    }
+
+    /// ref: Challenge::ShovelAddWallnuts -- only the shovel and squirrel
+    /// challenges grow wall-nuts, and neither is reachable yet
+    fn shovel_add_wallnuts(&mut self) {}
+
+    /// ref: 1600-1601 -- the bowling stripe for the repeat visit
+    fn set_show_bowling_line(&mut self, value: bool) {
+        if let Some(board) = self.session.board.as_mut() {
+            board.challenge.show_bowling_line = value;
+        }
+    }
+
+    fn enable_grave_stones(&mut self) {
+        if let Some(board) = self.session.board.as_mut() {
+            board.base.enable_gravestones = true;
+        }
+    }
+
+    /// ref: 1546 -- "pick up the shovel" starts the tutorial
+    fn start_shovel_tutorial(&mut self) {
+        let shovel = self.session.shovel_button;
+        let effects = {
+            let Some(board) = self.session.board.as_mut() else {
+                return;
+            };
+            pvz_core::gameplay::set_tutorial_state(
+                board,
+                pvz_core::enums::TutorialState::TutorialShovelPickup,
+                shovel,
+            )
+        };
+        self.session.apply_tutorial_effects(&effects);
+    }
+
+    fn music_choose_seeds(&mut self) {
+        self.session.pending_music = Some("CHOOSE_YOUR_SEEDS");
+    }
+    fn music_zen_garden(&mut self) {
+        self.session.pending_music = Some("ZEN_GARDEN");
+    }
+    fn music_fade_out(&mut self) {
+        self.session.pending_music = Some("STOP_MUSIC");
+    }
+    fn play_bungee_scream(&mut self) {
+        self.session.pending_sounds.push("SOUND_BUNGEE_SCREAM");
+    }
+
+    fn is_final_boss_adventure(&self) -> bool {
+        self.session
+            .board
+            .as_ref()
+            .map(|b| b.is_final_boss_level() && b.is_adventure_mode())
+            .unwrap_or(false)
+    }
+
+    fn is_tree_of_wisdom(&self) -> bool {
+        self.session.game_mode == GameMode::GamemodeTreeOfWisdom
+    }
+
+    fn choose_seeds_on_current_level(&self) -> bool {
+        let finished = self.session.has_finished_adventure();
+        self.session
+            .board
+            .as_ref()
+            .map(|b| b.choose_seeds_on_current_level(finished))
+            .unwrap_or(false)
+    }
+
+    fn non_scrolling(&self) -> bool {
+        self.session
+            .board
+            .as_ref()
+            .map(pvz_core::cutscene::is_non_scrolling_cutscene)
+            .unwrap_or(false)
+    }
+}
+
+impl AppSession {
+    /// ref: LawnApp::CrazyDaveTalkIndex (2512-2517) -- start a numbered line.
+    pub fn start_dave_dialog(&mut self, index: i32, strings: &pvz_asset::StringTable) {
+        let mut shell = DaveShell {
+            session: self,
+            strings,
+        };
+        pvz_core::cutscene::CutsceneDave::crazy_dave_talk(&mut shell, index);
+    }
+
+    /// ref: CutScene::MouseDown (1652-1669) -> AdvanceCrazyDaveDialog -- one
+    /// click, one line. When the last line has been read Dave leaves and, for
+    /// the shovel tutorial, the TUTORIAL_SHOVEL_PICKUP state goes up instead
+    /// (Core's advance_crazy_dave_dialog handles that through the trait).
+    pub fn advance_dave_dialog(&mut self, strings: &pvz_asset::StringTable) {
+        let mut events = Vec::new();
+        let mut shell = DaveShell {
+            session: self,
+            strings,
+        };
+        pvz_core::cutscene::advance_crazy_dave_dialog(&mut shell, false, &mut events);
+    }
+
+    /// Turn the tutorial writes into session state: the advice line, the
+    /// flashing arrow and the cut-scene rewind.
+    ///
+    /// // ref: Board::SetTutorialState (5570-5629)
+    pub fn apply_tutorial_effects(&mut self, effects: &[pvz_core::gameplay::TutorialEffect]) {
+        for effect in effects {
+            match effect {
+                pvz_core::gameplay::TutorialEffect::Advice { label, style } => {
+                    self.message.set(label, *style);
+                }
+                pvz_core::gameplay::TutorialEffect::ClearAdvice => self.message.clear(),
+                pvz_core::gameplay::TutorialEffect::ShowArrow { x, y } => {
+                    // ref: TutorialArrowShow (3969-3974) -- a
+                    // PARTICLE_SEED_PACKET_PICK on the top render layer
+                    let order = pvz_core::board::Board::make_render_order(
+                        pvz_core::enums::RenderLayer::RenderLayerTop,
+                        0,
+                        0,
+                    );
+                    self.spawn_particle(
+                        pvz_core::enums::ParticleEffect::ParticleSeedPacketPick,
+                        *x as f32,
+                        *y as f32,
+                        order,
+                    );
+                }
+                // ref: TutorialArrowRemove (3976-3980) -- the C++ kills the
+                // system. Its definition runs a single 100-tick loop, so the
+                // port lets it expire instead of tracking the system index.
+                pvz_core::gameplay::TutorialEffect::RemoveArrow => {}
+                pvz_core::gameplay::TutorialEffect::RewindCutscene {
+                    time,
+                    dave_dialog_start,
+                } => {
+                    if let Some(cutscene) = self.cutscene.as_mut() {
+                        cutscene.cutscene_time = *time;
+                        cutscene.pending_dave_dialog_start = *dave_dialog_start;
+                        cutscene.crazy_dave_message_index = -1;
+                    }
+                }
+            }
+        }
+    }
+}
 impl AppSession {
     /// Split the chooser field away from the rest of the session so the chooser
     /// can borrow its context while the shell drives it.

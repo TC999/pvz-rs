@@ -494,6 +494,18 @@ pub fn compute_durations(facts: &IntroFacts) -> CutsceneDurations {
     }
 }
 
+/// What `Cutscene::dave_cue` asks the shell to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaveCue {
+    None,
+    /// ref: 1106-1108 -- `mApp->CrazyDaveEnter()`
+    Enter,
+    /// ref: 1117-1122 -- `mApp->CrazyDaveTalkIndex(index)`
+    Talk(i32),
+    /// ref: 1124-1127 -- the clock jumped to the pan-left end
+    SkipToPanLeftEnd,
+}
+
 // =====================================================================
 // The running cutscene state machine
 // =====================================================================
@@ -515,6 +527,10 @@ pub struct Cutscene {
     pub pre_updating_board: bool,
     /// ref: mCrazyDaveMessageIndex mirror -- the shell keeps the real one
     pub crazy_dave_message_index: i32,
+    /// ref: mCrazyDaveDialogStart -- the numbered line Dave is due to start.
+    /// It is seeded from the duration table at StartLevelIntro (756-846) and
+    /// re-armed when a tutorial completes (Board::SetTutorialState 5621).
+    pub pending_dave_dialog_start: i32,
     /// ref: mBoard->mPaused
     pub paused: bool,
     /// ref: mBoard->mBoardUpdateCounter (1392)
@@ -524,6 +540,7 @@ pub struct Cutscene {
 impl Cutscene {
     /// ref: StartLevelIntro (684) + the init flags (692-694)
     pub fn new(durations: CutsceneDurations) -> Self {
+        let pending_dave_dialog_start = durations.crazy_dave_dialog_start;
         Self {
             cutscene_time: 0,
             durations,
@@ -533,6 +550,7 @@ impl Cutscene {
             placed_lawn_items: false,
             pre_updating_board: false,
             crazy_dave_message_index: -1,
+            pending_dave_dialog_start,
             paused: false,
             board_update_counter: 0,
         }
@@ -562,6 +580,37 @@ impl Cutscene {
             && self.cutscene_time < TIME_PAN_RIGHT_END + self.durations.crazy_dave_time
     }
 
+    /// The Dave cues `AnimateBoard` fires during the intro.
+    /// // ref: CutScene.cpp:1103-1128
+    ///
+    /// The C++ does all three inline; the port returns them so the shell can
+    /// apply the ones that live on the app (Dave enters, talks) and take the
+    /// clock jump itself.
+    pub fn dave_cue(&mut self, non_scrolling: bool) -> DaveCue {
+        let dave_time = self.durations.crazy_dave_time;
+        if dave_time <= 0 {
+            return DaveCue::None;
+        }
+        // ref: 1106 -- Dave walks in while the board pans right
+        if self.cutscene_time == TIME_EARLY_DAVE_ENTER_START {
+            return DaveCue::Enter;
+        }
+        // ref: 1117-1122 -- the numbered pitch starts once he has landed
+        if self.cutscene_time == TIME_EARLY_DAVE_ENTER_END && self.pending_dave_dialog_start != -1 {
+            let index = self.pending_dave_dialog_start;
+            self.pending_dave_dialog_start = -1;
+            return DaveCue::Talk(index);
+        }
+        // ref: 1124-1127 -- a non-scrolling cut scene (the bowling level, the
+        // whack-a-zombie levels, ...) has no pan left to watch, so the clock
+        // jumps straight to where that pan would have ended
+        if self.cutscene_time == TIME_EARLY_DAVE_LEAVE_END && non_scrolling {
+            self.cutscene_time = TIME_PAN_LEFT_END + dave_time;
+            return DaveCue::SkipToPanLeftEnd;
+        }
+        DaveCue::None
+    }
+
     /// ref: IsBeforePreloading (954-957)
     pub fn is_before_preloading(&self) -> bool {
         !self.preloaded
@@ -569,13 +618,16 @@ impl Cutscene {
 
     /// ref: IsInShovelTutorial (1344-1350) -- the shell reports the board
     /// tutorial state; this mirrors the three shovel ids.
-    pub fn is_in_shovel_tutorial(tutorial_state: u32) -> bool {
-        const TUTORIAL_SHOVEL_PICKUP: u32 = 4;
-        const TUTORIAL_SHOVEL_DIG: u32 = 5;
-        const TUTORIAL_SHOVEL_KEEP_DIGGING: u32 = 6;
+    pub fn is_in_shovel_tutorial(tutorial_state: crate::enums::TutorialState) -> bool {
+        // ref: ConstEnums.h:1204-1207 -- TUTORIAL_SHOVEL_PICKUP = 15, then DIG
+        // and KEEP_DIGGING. The port compared raw ids against 4/5/6, which are
+        // the level-1 and level-2 tutorial completions, so the check never
+        // matched anything.
         matches!(
             tutorial_state,
-            TUTORIAL_SHOVEL_PICKUP | TUTORIAL_SHOVEL_DIG | TUTORIAL_SHOVEL_KEEP_DIGGING
+            crate::enums::TutorialState::TutorialShovelPickup
+                | crate::enums::TutorialState::TutorialShovelDig
+                | crate::enums::TutorialState::TutorialShovelKeepDigging
         )
     }
 

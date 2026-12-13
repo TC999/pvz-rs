@@ -28,7 +28,6 @@ use crate::plant::Plant;
 use crate::plant_table::plant_def;
 use crate::projectile::Projectile;
 use crate::save::board_base::BoardBase;
-use crate::zombie::Zombie;
 use crate::save::datasync::{DataError, DataSync};
 use crate::save::entity::{self, GameObject};
 use crate::save::tails::{
@@ -37,6 +36,7 @@ use crate::save::tails::{
     ZombieTail,
 };
 use crate::save::v4::{self, Chunk, ChunkType};
+use crate::zombie::Zombie;
 /// The bookkeeping words every entity chunk starts with
 /// (SaveGame.cpp:1407-1416).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -719,7 +719,11 @@ impl BoardSave {
 
         apply_entity_chunk(&self.zombies, &mut board.zombies, zombie_from_tail);
         apply_entity_chunk(&self.plants, &mut board.plants, plant_from_tail);
-        apply_entity_chunk(&self.projectiles, &mut board.projectiles, projectile_from_tail);
+        apply_entity_chunk(
+            &self.projectiles,
+            &mut board.projectiles,
+            projectile_from_tail,
+        );
         apply_entity_chunk(&self.coins, &mut board.coins, coin_from_tail);
         apply_entity_chunk(&self.mowers, &mut board.lawn_mowers, |tail, _| {
             mower_from_tail(tail)
@@ -739,8 +743,7 @@ impl BoardSave {
             packet.refresh_counter = tail.refresh_counter;
             packet.refresh_time = tail.refresh_time;
             packet.offset_x = tail.offset_x;
-            packet.packet_type =
-                SeedType::try_from(tail.packet_type).unwrap_or(SeedType::SeedNone);
+            packet.packet_type = SeedType::try_from(tail.packet_type).unwrap_or(SeedType::SeedNone);
             packet.imitater_type =
                 SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
             packet.active = tail.active;
@@ -752,6 +755,11 @@ impl BoardSave {
             }
         }
 
+        // ref: chunk 19 -- the challenge record comes back with the board
+        if let Some(tail) = &self.challenge {
+            board.challenge = challenge_from_tail(tail);
+        }
+
         board.cursor_plant = self.cursor.as_ref().and_then(|(_, tail)| {
             let seed = SeedType::try_from(tail.cursor_type_holder).ok()?;
             if seed == SeedType::SeedNone {
@@ -759,8 +767,7 @@ impl BoardSave {
             }
             Some(crate::board::CursorPlant {
                 seed_type: seed,
-                imitater_type: SeedType::try_from(tail.imitater_type)
-                    .unwrap_or(SeedType::SeedNone),
+                imitater_type: SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone),
                 seed_bank_index: tail.seed_bank_index,
             })
         });
@@ -857,6 +864,12 @@ impl BoardSave {
             })
             .collect();
 
+        // ref: chunk 19 -- SyncChallengeTailPortable (SaveGame.cpp:714-738).
+        // The belt timer, the bowling stripe and the survival stage all live
+        // here, so a mid-level save of 1-5 resumes with its belt still
+        // running.
+        save.challenge = Some(challenge_tail(&board.challenge));
+
         save
     }
 }
@@ -875,7 +888,6 @@ pub enum SaveError {
     #[error("save file has no board-base chunk")]
     MissingBoardBase,
 }
-
 
 // =====================================================================
 // live board <-> save records
@@ -939,11 +951,8 @@ where
 
 /// Rebuild a live `DataArray` from one entity chunk.
 /// // ref: SyncDataArrayPortableTLV read half (1418-1441)
-fn apply_entity_chunk<U, T, F>(
-    chunk: &EntityChunk<U>,
-    array: &mut DataArray<T>,
-    to_value: F,
-) where
+fn apply_entity_chunk<U, T, F>(chunk: &EntityChunk<U>, array: &mut DataArray<T>, to_value: F)
+where
     F: Fn(&U, &GameObject) -> T,
 {
     array.clear_slots();
@@ -1032,6 +1041,86 @@ fn zombie_tail(z: &Zombie) -> ZombieTail {
     tail.dead = z.dead;
     tail.vel_z = z.vel_z;
     tail
+}
+
+/// The live `Challenge` record as its save tail.
+/// // ref: SyncChallengeTailPortable (SaveGame.cpp:714-738)
+///
+/// `reanim_challenge` and `reanim_clouds` are view handles the port has no
+/// equivalent for; they are written as the null id, which is what the C++
+/// writes for a challenge that never spawned one.
+fn challenge_tail(challenge: &crate::challenge::Challenge) -> ChallengeTail {
+    let mut tail = ChallengeTail::default();
+    tail.beghouled_mouse_capture = challenge.beghouled_mouse_capture as i32;
+    tail.beghouled_mouse_down_x = challenge.beghouled_mouse_down_x;
+    tail.beghouled_mouse_down_y = challenge.beghouled_mouse_down_y;
+    // ref: the C++ writes mBeghouledEated as a flat 54-int run, row by row
+    let mut index = 0usize;
+    for column in challenge.beghouled_eated.iter() {
+        for cell in column.iter() {
+            tail.beghouled_eated[index] = *cell as i32;
+            index += 1;
+        }
+    }
+    for (slot, purchased) in tail
+        .beghouled_purchased_upgrade
+        .iter_mut()
+        .zip(challenge.beghouled_purchased_upgrade.iter())
+    {
+        *slot = *purchased as i32;
+    }
+    tail.beghouled_matches_this_move = challenge.beghouled_matches_this_move;
+    tail.challenge_state = challenge.challenge_state as i32;
+    tail.challenge_state_counter = challenge.challenge_state_counter;
+    tail.conveyor_belt_counter = challenge.conveyor_belt_counter;
+    tail.challenge_score = challenge.challenge_score;
+    tail.show_bowling_line = challenge.show_bowling_line as i32;
+    tail.last_conveyor_seed_type = challenge.last_conveyor_seed_type as i32;
+    tail.survival_stage = challenge.survival_stage;
+    tail.slot_machine_roll_count = challenge.slot_machine_roll_count;
+    tail.clouds_counter = challenge.clouds_counter;
+    tail.challenge_grid_x = challenge.challenge_grid_x;
+    tail.challenge_grid_y = challenge.challenge_grid_y;
+    tail.scary_potter_pots = challenge.scary_potter_pots;
+    tail.rain_counter = challenge.rain_counter;
+    tail.tree_of_wisdom_talk_index = challenge.tree_of_wisdom_talk_index;
+    tail
+}
+
+/// The save tail back into the live record.
+fn challenge_from_tail(tail: &ChallengeTail) -> crate::challenge::Challenge {
+    use crate::challenge::{BEGHOULED_STATE_X, BEGHOULED_STATE_Y, NUM_BEGHOULED_UPGRADES};
+    let mut challenge = crate::challenge::Challenge::default();
+    challenge.beghouled_mouse_capture = tail.beghouled_mouse_capture != 0;
+    challenge.beghouled_mouse_down_x = tail.beghouled_mouse_down_x;
+    challenge.beghouled_mouse_down_y = tail.beghouled_mouse_down_y;
+    for column in 0..BEGHOULED_STATE_X {
+        for row in 0..BEGHOULED_STATE_Y {
+            challenge.beghouled_eated[column][row] =
+                tail.beghouled_eated[column * BEGHOULED_STATE_Y + row] != 0;
+        }
+    }
+    for index in 0..NUM_BEGHOULED_UPGRADES {
+        challenge.beghouled_purchased_upgrade[index] = tail.beghouled_purchased_upgrade[index] != 0;
+    }
+    challenge.beghouled_matches_this_move = tail.beghouled_matches_this_move;
+    challenge.challenge_state = crate::enums::ChallengeState::try_from(tail.challenge_state)
+        .unwrap_or(crate::enums::ChallengeState::StatechallengeNormal);
+    challenge.challenge_state_counter = tail.challenge_state_counter;
+    challenge.conveyor_belt_counter = tail.conveyor_belt_counter;
+    challenge.challenge_score = tail.challenge_score;
+    challenge.show_bowling_line = tail.show_bowling_line != 0;
+    challenge.last_conveyor_seed_type =
+        SeedType::try_from(tail.last_conveyor_seed_type).unwrap_or(SeedType::SeedNone);
+    challenge.survival_stage = tail.survival_stage;
+    challenge.slot_machine_roll_count = tail.slot_machine_roll_count;
+    challenge.clouds_counter = tail.clouds_counter;
+    challenge.challenge_grid_x = tail.challenge_grid_x;
+    challenge.challenge_grid_y = tail.challenge_grid_y;
+    challenge.scary_potter_pots = tail.scary_potter_pots;
+    challenge.rain_counter = tail.rain_counter;
+    challenge.tree_of_wisdom_talk_index = tail.tree_of_wisdom_talk_index;
+    challenge
 }
 
 fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
@@ -1125,13 +1214,7 @@ fn plant_tail(p: &Plant) -> PlantTail {
 
 fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
     let seed_type = SeedType::try_from(tail.seed_type).unwrap_or(SeedType::SeedNone);
-    let mut plant = Plant::new(
-        seed_type,
-        object.row,
-        tail.plant_col,
-        object.x,
-        object.y,
-    );
+    let mut plant = Plant::new(seed_type, object.row, tail.plant_col, object.x, object.y);
     plant.width = object.width.max(1);
     plant.height = object.height.max(1);
     plant.state = crate::plant::plant_state_from_i32(tail.state);
@@ -1280,8 +1363,7 @@ fn coin_from_tail(tail: &CoinTail, object: &GameObject) -> Coin {
     coin.is_being_collected = tail.is_being_collected;
     coin.disappear_counter = tail.disappear_counter;
     coin.coin_type = CoinType::try_from(tail.coin_type).unwrap_or(CoinType::CoinSilver);
-    coin.coin_motion =
-        CoinMotion::try_from(tail.coin_motion).unwrap_or(CoinMotion::CoinMotionCoin);
+    coin.coin_motion = CoinMotion::try_from(tail.coin_motion).unwrap_or(CoinMotion::CoinMotionCoin);
     coin.collection_distance = tail.collection_distance;
     coin.needs_bouncy_arrow = tail.needs_bouncy_arrow;
     coin.has_bouncy_arrow = tail.has_bouncy_arrow;
@@ -1354,7 +1436,11 @@ fn grid_item_tail(g: &GridItem) -> GridItemTail {
     tail.highlighted = g.highlighted;
     tail.transparent_counter = g.transparent_counter;
     tail.sun_count = g.sun_count;
-    for (slot, frame) in tail.motion_trail_frames.iter_mut().zip(g.motion_trail_frames) {
+    for (slot, frame) in tail
+        .motion_trail_frames
+        .iter_mut()
+        .zip(g.motion_trail_frames)
+    {
         slot.pos_x = frame.pos_x;
         slot.pos_y = frame.pos_y;
         slot.anim_time = frame.anim_time;
@@ -1388,7 +1474,11 @@ fn grid_item_from_tail(tail: &GridItemTail) -> GridItem {
     item.highlighted = tail.highlighted;
     item.transparent_counter = tail.transparent_counter;
     item.sun_count = tail.sun_count;
-    for (slot, frame) in item.motion_trail_frames.iter_mut().zip(tail.motion_trail_frames) {
+    for (slot, frame) in item
+        .motion_trail_frames
+        .iter_mut()
+        .zip(tail.motion_trail_frames)
+    {
         slot.pos_x = frame.pos_x;
         slot.pos_y = frame.pos_y;
         slot.anim_time = frame.anim_time;

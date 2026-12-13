@@ -276,16 +276,62 @@ impl App {
                 SceneEvent::MusicChange(name) => self.audio.music(name),
                 // ref: CutScene.cpp:1202-1224 -- FOLEY_DIGGER while the sod rolls
                 SceneEvent::SodRollStarted => self.audio.play("FOLEY_DIGGER"),
-                SceneEvent::SodRollEnded => self.audio.stop_foley(pvz_app::audio::FoleyType::Digger),
+                SceneEvent::SodRollEnded => {
+                    self.audio.stop_foley(pvz_app::audio::FoleyType::Digger)
+                }
                 // ref: CutScene.cpp:1306-1314 -- SOUND_READYSETPLANT
                 SceneEvent::ReadySetPlant => self.audio.play("SOUND_READYSETPLANT"),
                 // ref: CutScene.cpp:1315-1321 -- no-banner levels fade the music
                 SceneEvent::MusicFadeOutEarly => {
                     self.audio.music("STOP_MUSIC");
                 }
+                // ref: CutScene::AnimateBoard (1117-1122) -- Dave starts a
+                // numbered line; the session cannot read the string table, so
+                // the shell hands it in here
+                SceneEvent::DaveTalk(index) => {
+                    let strings = self.assets.strings();
+                    self.scene.start_dave_dialog(*index, strings);
+                }
                 _ => {}
             }
         }
+        // the dialog script's own side effects (music, the bungee scream, a
+        // profile write) ride on the session instead of the event list
+        if let Some(music) = self.scene.pending_music.take() {
+            self.audio.music(music);
+        }
+        for sound in std::mem::take(&mut self.scene.pending_sounds) {
+            self.audio.play(sound);
+        }
+        if std::mem::take(&mut self.scene.pending_user_write) {
+            self.scene.persist_player();
+            self.persist_current_user();
+        }
+    }
+
+    /// Keep the session's shovel-plate rect in step with the loaded art.
+    /// // ref: Board::GetShovelButtonRect (Board.cpp:1278-1286)
+    ///
+    /// The tutorial's arrow and its hit test measure against the plate, and
+    /// the size is IMAGE_SHOVELBANK's, so the shell resolves it here -- the
+    /// same helper the draw path uses.
+    fn refresh_shovel_button(&mut self) {
+        self.assets
+            .ensure_resolved(pvz_ui::board_hud::IMAGE_SHOVELBANK);
+        let rect = self
+            .scene
+            .board
+            .as_ref()
+            .and_then(|board| pvz_app::render::shovel_button_rect(&self.assets, board));
+        self.scene.shovel_button = match rect {
+            Some(rect) => pvz_core::gameplay::ShovelButtonRect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            },
+            None => pvz_core::gameplay::ShovelButtonRect::default(),
+        };
     }
 
     /// Advance the audio scheduler and keep its volumes on the live settings.
@@ -326,6 +372,7 @@ impl App {
         };
 
         self.note_scene();
+        self.refresh_shovel_button();
         let mut events = Vec::new();
         self.assets.update_reanim_instances();
         // ref: GameSelector::Update 898 -- the backdrop reanimation advances
@@ -371,6 +418,27 @@ impl App {
         // positions move.
         if let Some(board) = self.scene.board.as_mut() {
             self.assets.advance_entity_reanims(board);
+        }
+        // ref: LawnApp::UpdateReanimations (2630-2665) + UpdateCrazyDave
+        // (2809-2883) -- Dave's reanimation is not a board entity, so nothing
+        // advanced it and his `mLoopCount` stayed 0, which is the value
+        // `UpdateCrazyDave` uses to settle the enter/talk/leave loops. He
+        // stood frozen mid-entry for the whole level.
+        if self.scene.crazy_dave.is_on_screen() {
+            if let Some(path) = pvz_core::reanim_defs::reanim_file(
+                pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave,
+            ) {
+                if let Some(reanim) = self.assets.reanim_get_mut(path) {
+                    reanim.update();
+                }
+                self.scene.dave_loop_count = self
+                    .assets
+                    .reanim_get_mut(path)
+                    .map(|reanim| reanim.loop_count)
+                    .unwrap_or(0);
+            }
+        } else {
+            self.scene.dave_loop_count = 0;
         }
         // ref: LawnApp::UpdateReanimations (LawnApp.cpp:2630-2665) -- the
         // screen-space reanimations the cut scene added (the sod roll, the
@@ -1297,12 +1365,23 @@ impl App {
                 return;
             }
         }
-        let outcome = {
+        // ref: Board::MouseDown (4128-4140) -- the shovel plate is hit-tested
+        // before the packets, and a tool in hand digs instead of planting, so
+        // the click goes through the tool-aware entry
+        self.board_click(mx, my);
+    }
+
+    /// One board click, shovel included: hit test, apply, play the foley.
+    /// // ref: Board::MouseDown (4363-4460)
+    fn board_click(&mut self, mx: i32, my: i32) {
+        let shovel = self.scene.shovel_button;
+        let (outcome, effects) = {
             let Some(board) = self.scene.board.as_mut() else {
                 return;
             };
-            pvz_core::gameplay::board_mouse_down(board, mx, my)
+            pvz_core::gameplay::board_mouse_down_with_tool(board, mx, my, shovel)
         };
+        self.scene.apply_tutorial_effects(&effects);
         if outcome != pvz_core::gameplay::ClickOutcome::Nothing {
             tracing::debug!(?outcome, "board click");
         }
@@ -1311,7 +1390,40 @@ impl App {
         match outcome {
             pvz_core::gameplay::ClickOutcome::Planted { .. } => self.audio.play("FOLEY_PLANT"),
             pvz_core::gameplay::ClickOutcome::NotEnoughSun => self.audio.play("SOUND_BUZZER"),
+            // the pick-up and dig foleys ride on the board's pending_sounds
             _ => {}
+        }
+    }
+
+    /// One click during the level intro.
+    /// // ref: Board::MouseDown (4401-4404) -> CutScene::MouseDown (1652-1669)
+    ///
+    /// Dave's voice box takes the click while he is up; otherwise the shovel
+    /// tutorial is the only interactive part of the intro.
+    fn level_intro_press(&mut self, mx: i32, my: i32) {
+        let showing_dave = self
+            .scene
+            .cutscene
+            .as_ref()
+            .map(|cutscene| cutscene.is_showing_crazy_dave())
+            .unwrap_or(false);
+        if showing_dave {
+            // ref: 1660-1663 -- AdvanceCrazyDaveDialog(false)
+            let strings = self.assets.strings();
+            self.scene.advance_dave_dialog(strings);
+            return;
+        }
+        let in_shovel = self
+            .scene
+            .board
+            .as_ref()
+            .map(|board| {
+                pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state)
+            })
+            .unwrap_or(false);
+        if in_shovel {
+            // ref: 4136-4140 + 4420-4460 -- the shovel plate and the dig
+            self.board_click(mx, my);
         }
     }
 
@@ -1848,6 +1960,12 @@ impl ApplicationHandler for App {
                         // plantings while the level runs.
                         self.board_press(mx, my);
                     }
+                    // ref: Board::MouseDown (4401-4404) -- during the intro the
+                    // board still answers the mouse: Dave's box, then the
+                    // shovel tutorial that adventure 1-5 opens with
+                    pvz_app::scene::Scene::LevelIntro => {
+                        self.level_intro_press(mx, my);
+                    }
                     // ref: AwardScreen::MouseDown (575-581) -- only the tap
                     // sound; the action lands on the release
                     pvz_app::scene::Scene::Award => {
@@ -1880,7 +1998,6 @@ impl ApplicationHandler for App {
                         self.scene.pointer = (mx, my);
                         self.overlay_press(mx, my);
                     }
-                    _ => {}
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {

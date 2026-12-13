@@ -145,6 +145,52 @@ pub fn draw_progress_meter(canvas: &mut dyn Canvas, progress: i32) {
     }
 }
 
+/// ref: IMAGE_SHOVELBANK (Board.cpp:6862) -- the stone plate the shovel sits in
+pub const IMAGE_SHOVELBANK: &str = "IMAGE_SHOVELBANK";
+/// ref: IMAGE_SHOVEL (Board.cpp:6871) -- the shovel itself
+pub const IMAGE_SHOVEL: &str = "IMAGE_SHOVEL";
+
+/// The shovel button's rect.
+/// // ref: `Board::GetShovelButtonRect` (Board.cpp:1278-1286)
+///
+/// The plate sits just right of the seed bank, so its x is the bank's extra
+/// width plus 456. `bank_width`/`bank_height` are `IMAGE_SHOVELBANK`'s own
+/// size -- the C++ reads them off the loaded image, the port takes them from
+/// the asset store so the rect and the quad agree.
+pub fn shovel_button_rect(
+    extra_width: i32,
+    bank_width: i32,
+    bank_height: i32,
+    slot_machine: bool,
+    squirrel: bool,
+) -> pvz_core::rect::Rect {
+    // ref: 1281-1284 -- the slot machine and squirrel levels park the plate at
+    // a fixed x, because their bank is a different width
+    let x = if slot_machine || squirrel {
+        600
+    } else {
+        extra_width + 456
+    };
+    pvz_core::rect::Rect::new(x, 0, bank_width, bank_height)
+}
+
+/// Draw the shovel button.
+/// // ref: `Board::DrawShovel` (Board.cpp:6855-6881)
+pub fn draw_shovel(canvas: &mut dyn Canvas, rect: pvz_core::rect::Rect) {
+    canvas.draw_image(IMAGE_SHOVELBANK, rect.x, rect.y);
+    // ref: 6871 -- the shovel art sits 7 px left and 3 px up inside the plate
+    canvas.draw_image(IMAGE_SHOVEL, rect.x - 7, rect.y - 3);
+}
+
+/// ref: IMAGE_WALLNUT_BOWLINGSTRIPE (Challenge.cpp:2155) -- the foul line the
+/// wall-nuts are bowled from.
+pub const IMAGE_WALLNUT_BOWLINGSTRIPE: &str = "IMAGE_WALLNUT_BOWLINGSTRIPE";
+
+/// The bowling stripe's board-space position.
+/// // ref: `Challenge::DrawBackdrop` (Challenge.cpp:2153-2156)
+pub const BOWLING_STRIPE_X: i32 = 268;
+pub const BOWLING_STRIPE_Y: i32 = 77;
+
 /// Draw the level label. // ref: DrawLevel (6632-6678)
 pub fn draw_level_label(canvas: &mut dyn Canvas, level: i32, has_meter: bool) {
     // ref: 6635-6637 -- the adventure stage string ("[LEVEL] 1-1")

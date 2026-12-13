@@ -135,6 +135,14 @@ pub struct Board {
     /// ref: mSeedPackets[SEEDBANK_MAX] -- the packets themselves. The first
     /// `seed_bank.num_packets` slots are live.
     pub seed_packets: [crate::seed_bank::SeedPacket; crate::constants::SEEDBANK_MAX as usize],
+    /// ref: mChallenge (Board.h:145) -- the per-mode rules record.
+    ///
+    /// The board owns it in the C++ and every challenge-flavoured level reads
+    /// it: the bowling stripe (`mShowBowlingLine`), the conveyor-belt spawn
+    /// timer, the beghouled grid, the survival stage. Adventure levels reach
+    /// these through `IsWallnutBowlingLevel` and friends, so an adventure
+    /// board needs the record too.
+    pub challenge: crate::challenge::Challenge,
     /// ref: mApp->IsFirstTimeAdventureMode() -- `IsAdventureMode() &&
     /// !mPlayerInfo->mFinishedAdventure`. `IsFlagWave` (Board.cpp:527) reads
     /// it, so the wave logic needs it on the board.
@@ -149,6 +157,10 @@ pub struct Board {
     /// the bank slot it came from (`mType`/`mSeedBankIndex`/`mImitaterType`).
     /// `None` means the cursor is empty (`CURSOR_TYPE_NORMAL`).
     pub cursor_plant: Option<CursorPlant>,
+    /// ref: mCursorObject->mCursorType for the tools (`None` is
+    /// CURSOR_TYPE_NORMAL). The shovel is picked up from its button and is
+    /// what digs a plant up.
+    pub cursor_tool: Option<CursorTool>,
     /// ref: the widget position `mX`/`mY` -- `CutScene::AnimateBoard` pans the
     /// whole board during the intro (CutScene.cpp:1130-1170), and every entity
     /// and the backdrop draw translated by it (`GameObject::BeginDraw` 49-54).
@@ -188,6 +200,15 @@ pub struct ParticleRequest {
     pub x: f32,
     pub y: f32,
     pub render_order: i32,
+}
+
+/// ref: the tool half of `mCursorObject->mCursorType` -- the shovel the
+/// tutorial and every level past 1-4 let the player carry. The zen-garden
+/// tools ride with their own batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorTool {
+    /// ref: CURSOR_TYPE_SHOVEL
+    Shovel,
 }
 
 /// ref: `mCursorObject` while a seed packet is in hand.
@@ -237,10 +258,14 @@ impl Board {
             seed_bank: crate::seed_bank::SeedBank::default(),
             seed_packets: [crate::seed_bank::SeedPacket::default();
                 crate::constants::SEEDBANK_MAX as usize],
+            // ref: Board::Board -- `mChallenge = new Challenge()`, whose
+            // constructor (Challenge.cpp:68-105) zeroes every field
+            challenge: crate::challenge::Challenge::default(),
             first_time_adventure: true,
             finished_adventure: false,
             packet_upgrades: 0,
             cursor_plant: None,
+            cursor_tool: None,
             offset_x: 0,
             offset_y: 0,
             pending_level_end_events: Vec::new(),

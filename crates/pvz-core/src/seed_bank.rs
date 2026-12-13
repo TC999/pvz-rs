@@ -233,7 +233,145 @@ impl SeedBank {
     pub fn rect(&self) -> crate::rect::Rect {
         crate::rect::Rect::new(self.x, self.y, self.width, self.height)
     }
+
+    // =================================================================
+    // The conveyor-belt bank (SeedPacket.cpp:1018-1163)
+    //
+    // A conveyor level does not recharge its packets: the belt carries a
+    // queue of seeds, Challenge::UpdateConveyorBelt pushes a new one on the
+    // right whenever the timer expires, and each packet slides left until it
+    // lands on its slot. The packets themselves live on the board (the C++
+    // keeps them inside the widget), so every helper takes the slice.
+    // =================================================================
+
+    /// ref: SeedBank::GetNumSeedsOnConveyorBelt (1082-1092) -- the queue is
+    /// packed from slot 0, so the first empty packet is the count.
+    pub fn num_seeds_on_conveyor(&self, packets: &[SeedPacket]) -> i32 {
+        for index in 0..self.num_packets.max(0) as usize {
+            let Some(packet) = packets.get(index) else {
+                return index as i32;
+            };
+            if packet.packet_type == SeedType::SeedNone {
+                return index as i32;
+            }
+        }
+        self.num_packets.max(0)
+    }
+
+    /// ref: SeedBank::CountOfTypeOnConveyorBelt (1094-1105)
+    pub fn count_of_type_on_conveyor(&self, packets: &[SeedPacket], seed: SeedType) -> i32 {
+        let mut count = 0;
+        for index in 0..self.num_packets.max(0) as usize {
+            let Some(packet) = packets.get(index) else {
+                break;
+            };
+            if packet.packet_type == SeedType::SeedNone {
+                break;
+            }
+            if packet.packet_type == seed {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// ref: SeedBank::AddSeed (1018-1048) -- append one seed to the queue and
+    /// let it slide in from the right edge. `place_on_left` lands it
+    /// immediately (the C++ uses it for the level's first packet).
+    pub fn add_seed(
+        &mut self,
+        packets: &mut [SeedPacket],
+        seed_type: SeedType,
+        place_on_left: bool,
+    ) {
+        if seed_type == SeedType::SeedNone {
+            return;
+        }
+        let num_seeds = self.num_seeds_on_conveyor(packets);
+        if num_seeds >= self.num_packets {
+            return;
+        }
+        let index = num_seeds as usize;
+        if index >= packets.len() {
+            return;
+        }
+        // ref: 1035-1047 -- the slide-in offset starts off the right edge and
+        // never lands closer than 40 px behind the packet in front of it
+        let mut offset_x = 515 - (crate::constants::SEED_PACKET_WIDTH + 1) * num_seeds;
+        if place_on_left {
+            offset_x = 0;
+        }
+        if num_seeds > 0 {
+            let previous_offset = packets[index - 1].offset_x;
+            if offset_x < previous_offset {
+                offset_x = previous_offset + 40;
+            }
+        }
+        let packet = &mut packets[index];
+        packet.packet_type = seed_type;
+        packet.refresh_counter = 0;
+        packet.refresh_time = 0;
+        packet.refreshing = false;
+        packet.active = true;
+        packet.offset_x = offset_x;
+    }
+
+    /// ref: SeedBank::RemoveSeed (1050-1080) -- a planted seed leaves the
+    /// queue and everything behind it slides one slot down (with an extra
+    /// offset so the strip visibly closes up).
+    pub fn remove_seed(&mut self, packets: &mut [SeedPacket], index: i32) {
+        if index < 0 || index >= self.num_packets {
+            return;
+        }
+        for slot in index..self.num_packets {
+            let i = slot as usize;
+            // ref: 1058-1061 -- the queue is packed, so the first empty slot
+            // ends the walk
+            if packets.get(i).map(|p| p.packet_type) == Some(SeedType::SeedNone) {
+                break;
+            }
+            if slot == self.num_packets - 1 {
+                let packet = &mut packets[i];
+                packet.packet_type = SeedType::SeedNone;
+                packet.offset_x = 0;
+            } else {
+                // ref: 1069-1073 -- the next seed takes this slot and keeps its
+                // slide-in offset, plus one packet width so the strip closes up
+                let next = packets[i + 1];
+                let packet = &mut packets[i];
+                packet.packet_type = next.packet_type;
+                packet.offset_x = next.offset_x + crate::constants::SEED_PACKET_WIDTH + 1;
+            }
+            let packet = &mut packets[i];
+            packet.refresh_counter = 0;
+            packet.refresh_time = 0;
+            packet.refreshing = false;
+            packet.active = true;
+        }
+    }
+
+    /// ref: SeedBank::UpdateConveyorBelt (1147-1163) -- the belt art advances
+    /// one cel every `CONVEYOR_SPEED` ticks and the waiting packets slide one
+    /// pixel closer to their slot on the same beat.
+    pub fn update_conveyor_belt(&mut self, packets: &mut [SeedPacket]) {
+        self.conveyor_belt_counter += 1;
+        if self.conveyor_belt_counter % CONVEYOR_SPEED != 0 {
+            return;
+        }
+        for index in 0..self.num_packets.max(0) as usize {
+            let Some(packet) = packets.get_mut(index) else {
+                break;
+            };
+            if packet.offset_x > 0 {
+                packet.offset_x = (packet.offset_x - 1).max(0);
+            }
+        }
+    }
 }
+
+/// ref: CONVEYOR_SPEED (SeedPacket.cpp:36) -- the belt steps one pixel every
+/// four ticks, which is also its art's cel rate.
+pub const CONVEYOR_SPEED: i32 = 4;
 
 /// The hard capacity the C++ arrays hold. // ref: SEEDBANK_MAX
 pub const SEED_BANK_CAPACITY: usize = SEEDBANK_MAX as usize;

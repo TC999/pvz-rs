@@ -1267,6 +1267,345 @@ pub fn challenge_start_level(board: &Board) -> Vec<ChallengeEffect> {
 }
 
 // =====================================================================
+// The conveyor belt (1378-1679)
+// =====================================================================
+
+/// The level's conveyor-belt seed table.
+/// // ref: Challenge::UpdateConveyorBelt's pick arrays (1408-1612)
+///
+/// One entry per candidate: the seed and its starting weight. A conveyor
+/// level never uses the seed bank's recharge -- the belt is the whole seed
+/// supply, so the table is what decides which packets appear.
+fn conveyor_seed_picks(board: &Board) -> Vec<(SeedType, i32)> {
+    let level = board.level();
+    let mode = board.game_mode;
+    // ref: 1410-1427 -- the mini-boss stages each hand out a themed set
+    if level == 10 {
+        return vec![
+            (SeedType::SeedPeashooter, 20),
+            (SeedType::SeedCherrybomb, 20),
+            (SeedType::SeedWallnut, 15),
+            (SeedType::SeedRepeater, 20),
+            (SeedType::SeedSnowpea, 10),
+            (SeedType::SeedChomper, 5),
+            (SeedType::SeedPotatomine, 10),
+        ];
+    }
+    // ref: 1428-1445
+    if level == 20 {
+        return vec![
+            (SeedType::SeedGravebuster, 20),
+            (SeedType::SeedIceshroom, 15),
+            (SeedType::SeedDoomshroom, 15),
+            (SeedType::SeedHypnoshroom, 10),
+            (SeedType::SeedScaredyshroom, 15),
+            (SeedType::SeedFumeshroom, 15),
+            (SeedType::SeedPuffshroom, 10),
+        ];
+    }
+    // ref: 1446-1465
+    if level == 30 {
+        return vec![
+            (SeedType::SeedLilypad, 25),
+            (SeedType::SeedSquash, 5),
+            (SeedType::SeedThreepeater, 25),
+            (SeedType::SeedTanglekelp, 5),
+            (SeedType::SeedJalapeno, 10),
+            (SeedType::SeedSpikeweed, 10),
+            (SeedType::SeedTorchwood, 10),
+            (SeedType::SeedTallnut, 10),
+        ];
+    }
+    // ref: 1466-1485
+    if level == 40 {
+        return vec![
+            (SeedType::SeedLilypad, 25),
+            (SeedType::SeedSeashroom, 10),
+            (SeedType::SeedMagnetshroom, 5),
+            (SeedType::SeedBlover, 5),
+            (SeedType::SeedCactus, 15),
+            (SeedType::SeedStarfruit, 25),
+            (SeedType::SeedSplitpea, 5),
+            (SeedType::SeedPumpkinshell, 10),
+        ];
+    }
+    // ref: 1486-1501
+    if board.is_final_boss_level() {
+        return vec![
+            (SeedType::SeedFlowerpot, 55),
+            (SeedType::SeedMelonpult, 10),
+            (SeedType::SeedJalapeno, 12),
+            (SeedType::SeedCabbagepult, 10),
+            (SeedType::SeedKernelpult, 5),
+            (SeedType::SeedIceshroom, 8),
+        ];
+    }
+    // ref: 1502-1507
+    if board.is_shovel_level() {
+        return vec![(SeedType::SeedPeashooter, 100)];
+    }
+    // ref: 1508-1517
+    if mode == GameMode::GamemodeChallengeWallnutBowling2 {
+        return vec![
+            (SeedType::SeedWallnut, 85),
+            (SeedType::SeedExplodeONut, 15),
+            (SeedType::SeedGiantWallnut, 15),
+        ];
+    }
+    // ref: 1518-1525 -- the bowling level, adventure 1-5 included
+    if board.is_wallnut_bowling_level() {
+        return vec![(SeedType::SeedWallnut, 85), (SeedType::SeedExplodeONut, 15)];
+    }
+    // ref: 1526-1537
+    if board.is_little_trouble_level() {
+        return vec![
+            (SeedType::SeedLilypad, 25),
+            (SeedType::SeedWallnut, 15),
+            (SeedType::SeedPeashooter, 25),
+            (SeedType::SeedCherrybomb, 35),
+        ];
+    }
+    // ref: 1538-1551
+    if board.is_stormy_night_level() {
+        return vec![
+            (SeedType::SeedLilypad, 30),
+            (SeedType::SeedCactus, 10),
+            (SeedType::SeedPeashooter, 20),
+            (SeedType::SeedPuffshroom, 15),
+            (SeedType::SeedCherrybomb, 25),
+        ];
+    }
+    // ref: 1552-1563
+    if board.is_bungee_blitz_level() {
+        return vec![
+            (SeedType::SeedFlowerpot, 50),
+            (SeedType::SeedChomper, 25),
+            (SeedType::SeedPumpkinshell, 15),
+            (SeedType::SeedCherrybomb, 10),
+        ];
+    }
+    // ref: 1564-1579
+    if mode == GameMode::GamemodeChallengePortalCombat {
+        return vec![
+            (SeedType::SeedPeashooter, 25),
+            (SeedType::SeedRepeater, 20),
+            (SeedType::SeedTorchwood, 10),
+            (SeedType::SeedCactus, 15),
+            (SeedType::SeedWallnut, 15),
+            (SeedType::SeedCherrybomb, 15),
+        ];
+    }
+    // ref: 1580-1595
+    if mode == GameMode::GamemodeChallengeColumn {
+        return vec![
+            (SeedType::SeedFlowerpot, 155),
+            (SeedType::SeedMelonpult, 5),
+            (SeedType::SeedChomper, 5),
+            (SeedType::SeedPumpkinshell, 15),
+            (SeedType::SeedJalapeno, 10),
+            (SeedType::SeedSquash, 10),
+        ];
+    }
+    // ref: 1596-1611
+    if mode == GameMode::GamemodeChallengeInvisighoul {
+        return vec![
+            (SeedType::SeedPeashooter, 25),
+            (SeedType::SeedWallnut, 15),
+            (SeedType::SeedKernelpult, 5),
+            (SeedType::SeedSquash, 15),
+            (SeedType::SeedLilypad, 30),
+            (SeedType::SeedIceshroom, 10),
+        ];
+    }
+    // ref: 1612 -- the C++ asserts; a level without a table gets nothing
+    Vec::new()
+}
+
+/// ref: Challenge::UpdateConveyorBelt (1378-1679) -- the belt timer, the
+/// weighted pick and the new packet.
+///
+/// Runs once per playing tick for every conveyor level (`Challenge::Update`
+/// 1911-1914). Without it the belt stayed empty for the whole level: the
+/// packets are only ever created here.
+pub fn update_conveyor_belt(board: &mut Board) {
+    if crate::level_end::has_level_award_dropped(board) {
+        return;
+    }
+    // ref: 1383 -- the belt art and the slide-in offsets
+    let bank = &mut board.seed_bank;
+    bank.update_conveyor_belt(&mut board.seed_packets);
+
+    // ref: 1384-1386 -- the spawn timer
+    board.challenge.conveyor_belt_counter -= 1;
+    if board.challenge.conveyor_belt_counter > 0 {
+        return;
+    }
+
+    // ref: 1388-1404 -- the belt runs slower on the final boss and faster in
+    // the modes that hand out seeds quickly
+    let multiplier = if board.is_final_boss_level() {
+        0.875_f32
+    } else if board.is_shovel_level() || board.game_mode == GameMode::GamemodeChallengePortalCombat
+    {
+        1.5
+    } else if board.game_mode == GameMode::GamemodeChallengeInvisighoul {
+        2.0
+    } else if board.game_mode == GameMode::GamemodeChallengeColumn {
+        3.0
+    } else {
+        1.0
+    };
+    // ref: 1405-1406 -- a crowded belt is refilled more slowly
+    let on_belt = board.seed_bank.num_seeds_on_conveyor(&board.seed_packets);
+    let base = if on_belt > 8 {
+        1000
+    } else if on_belt > 6 {
+        500
+    } else if on_belt > 4 {
+        425
+    } else {
+        400
+    };
+    // the C++ assigns the float product straight into an int
+    board.challenge.conveyor_belt_counter = (multiplier * base as f32) as i32;
+
+    // ref: 1408-1612 -- the level's table
+    let picks = conveyor_seed_picks(board);
+    if picks.is_empty() {
+        return;
+    }
+    let mut weighted: Vec<(i32, i32, i32)> = picks
+        .iter()
+        .map(|(seed, weight)| (*seed as i32, 0, *weight))
+        .collect();
+
+    // ref: 1614-1674 -- the per-seed weight adjustments
+    for entry in weighted.iter_mut() {
+        let seed = SeedType::try_from(entry.0).unwrap_or(SeedType::SeedNone);
+        let in_bank = board
+            .seed_bank
+            .count_of_type_on_conveyor(&board.seed_packets, seed);
+        let total = board.count_plant_by_type(seed) + in_bank;
+        match seed {
+            // ref: 1621-1628 -- a grave buster is only worth handing out while
+            // graves are left. The port does not model gravestones as grid
+            // items yet, so the branch stays inert (C++: weight 0 once
+            // GetGraveStonesCount() <= total).
+            SeedType::SeedGravebuster => {}
+            // ref: 1629-1632 -- lily pads dwindle as the lawn fills up
+            SeedType::SeedLilypad => {
+                entry.2 = animate_curve(0, 18, total, entry.2 as f32, 1.0, false) as i32;
+            }
+            // ref: 1633-1636 -- flower pots, with the column mode's higher cap
+            SeedType::SeedFlowerpot => {
+                let cap = if board.game_mode == GameMode::GamemodeChallengeColumn {
+                    45
+                } else {
+                    35
+                };
+                entry.2 = animate_curve(0, cap, total, entry.2 as f32, 1.0, false) as i32;
+            }
+            _ => {}
+        }
+    }
+    // ref: 1659-1673 -- a belt with several candidates avoids stacking the
+    // same seed; the two-seed bowling tables skip the whole block
+    if picks.len() > 2 {
+        for entry in weighted.iter_mut() {
+            let seed = SeedType::try_from(entry.0).unwrap_or(SeedType::SeedNone);
+            let in_bank = board
+                .seed_bank
+                .count_of_type_on_conveyor(&board.seed_packets, seed);
+            if in_bank >= 4 {
+                entry.2 = 1;
+            } else if in_bank >= 3 {
+                entry.2 = 5;
+            } else if seed == board.challenge.last_conveyor_seed_type {
+                entry.2 /= 2;
+            }
+        }
+    }
+
+    // ref: 1676-1678 -- pick and push it onto the belt
+    let Some(index) = weighted_pick_index(&weighted, &mut board.rand) else {
+        return;
+    };
+    let seed = SeedType::try_from(weighted[index].0).unwrap_or(SeedType::SeedNone);
+    board
+        .seed_bank
+        .add_seed(&mut board.seed_packets, seed, false);
+    board.challenge.last_conveyor_seed_type = seed;
+}
+
+/// Apply the board writes an InitLevel / StartLevel effect list asks for.
+///
+/// The C++ mutates the board, the seed bank and the app directly. The port
+/// returns the writes as a list so the logic stays headless; this helper
+/// performs the ones that belong to the board and hands back the rest (the
+/// foley ids, the advice lines and the subsystems a shell still owns).
+pub fn apply_board_effects(board: &mut Board, effects: &[ChallengeEffect]) -> Vec<ChallengeEffect> {
+    let mut for_shell = Vec::new();
+    for effect in effects {
+        match effect {
+            ChallengeEffect::AddSeed(seed) => {
+                board
+                    .seed_bank
+                    .add_seed(&mut board.seed_packets, *seed, false);
+            }
+            ChallengeEffect::SetState(state) => board.challenge.challenge_state = *state,
+            ChallengeEffect::SetStateCounter(counter) => {
+                board.challenge.challenge_state_counter = *counter
+            }
+            ChallengeEffect::SetConveyorBeltCounter(counter) => {
+                board.challenge.conveyor_belt_counter = *counter
+            }
+            ChallengeEffect::SetZombieCountdown(countdown) => {
+                board.base.zombie_countdown = *countdown;
+                board.base.zombie_countdown_start = *countdown;
+            }
+            ChallengeEffect::SetCurrentWave(wave) => board.base.current_wave = *wave,
+            ChallengeEffect::ShowBowlingLine => board.challenge.show_bowling_line = true,
+            ChallengeEffect::SetChallengeGrid(x, y) => {
+                board.challenge.challenge_grid_x = *x;
+                board.challenge.challenge_grid_y = *y;
+            }
+            ChallengeEffect::NewPlant { col, row, seed } => {
+                crate::gameplay::add_plant(board, *col, *row, *seed, SeedType::SeedNone);
+            }
+            ChallengeEffect::FreezeRow(_row) => {
+                // ref: 205-211 -- mIceMinX/mIceTimer per row. The ice system
+                // belongs to the bobsled/bobsled-bonanza batch, so the row
+                // freeze is reported to the shell instead of being dropped.
+                for_shell.push(effect.clone());
+            }
+            ChallengeEffect::FillSeedBank {
+                packets,
+                has_crater,
+            } => {
+                let _ = has_crater;
+                // ref: 622-636 -- the first match's packets, fully charged
+                board.seed_bank.num_packets = packets.len() as i32;
+                for (index, seed) in packets.iter().enumerate() {
+                    if index < board.seed_packets.len() {
+                        board.seed_packets[index].set_packet_type(
+                            *seed,
+                            SeedType::SeedNone,
+                            false,
+                            true,
+                        );
+                    }
+                }
+            }
+            ChallengeEffect::SetTutorialSlotMachinePull => {
+                for_shell.push(effect.clone());
+            }
+            other => for_shell.push(other.clone()),
+        }
+    }
+    for_shell
+}
+
+// =====================================================================
 // Drag / twist input (361-501)
 // =====================================================================
 

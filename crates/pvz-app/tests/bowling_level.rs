@@ -1,0 +1,358 @@
+//! Adventure 1-5: the wall-nut bowling level.
+//!
+//! This is the level that screen was empty for. It is not an ordinary
+//! adventure board: it is a conveyor-belt level (`IsWallnutBowlingLevel` is
+//! true for adventure level 5, LawnApp.cpp:2076-2085), `Challenge::InitLevel`
+//! plants three peashooters for the opening, Crazy Dave walks in with a
+//! numbered pitch (2400-2406) that hands the player the shovel, and only when
+//! the last peashooter is dug up does he come back with the wall-nut
+//! (2410-2415). The assertions below pin that whole chain.
+//!
+//! The render half runs against the real `main.pak` and is skipped when it is
+//! absent, like the other frame tests.
+
+use std::path::Path;
+
+use pvz_app::assets::AssetStore;
+use pvz_app::scene::{
+    apply_exit, selector_adventure_clicked, tick, AppSession, Scene, SceneEvent, SceneExit,
+};
+use pvz_core::enums::{SeedType, TutorialState};
+use pvz_core::gameplay::ShovelButtonRect;
+
+fn pak() -> Option<std::path::PathBuf> {
+    ["main.pak", "../../main.pak", "../../../main.pak"]
+        .iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+}
+
+/// A first-time profile sitting on adventure level 5.
+fn first_time_session() -> AppSession {
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.name = "Dave".into();
+    player.level = 5;
+    player.finished_adventure = 0;
+    let mut session = AppSession::new(Some(player), false, false);
+    session.level = 5;
+    let mut events = Vec::new();
+    apply_exit(&mut session, SceneExit::TitleDone, &mut events);
+    assert!(selector_adventure_clicked(&mut session, &mut events));
+    apply_exit(&mut session, SceneExit::AdventureSelected, &mut events);
+    session
+}
+
+fn board_of(session: &AppSession) -> &pvz_core::board::Board {
+    session.board.as_ref().expect("the board is up")
+}
+
+#[test]
+fn level_5_is_a_bowling_level_with_a_conveyor_belt() {
+    let session = first_time_session();
+    let board = board_of(&session);
+    assert_eq!(board.base.level, 5);
+    assert!(board.is_wallnut_bowling_level());
+    assert!(board.has_conveyor_belt_seed_bank());
+    // ref: GetNumSeedsInBank (8562-8622) -- a conveyor bank holds ten packets
+    assert_eq!(board.seed_bank.num_packets, 10);
+}
+
+#[test]
+fn the_shovel_is_up_from_the_first_intro_frame() {
+    // ref: CutScene::StartLevelIntro (690 / 772-784) -- the intro clears
+    // mShowShovel and a bowling level puts it straight back, because the
+    // opening is a shovel tutorial
+    let session = first_time_session();
+    assert!(board_of(&session).base.show_shovel);
+}
+
+#[test]
+fn the_tutorial_peashooters_are_planted() {
+    // ref: Challenge::InitLevel (168-173) -- (5,1), (7,2) and (6,3)
+    let session = first_time_session();
+    let board = board_of(&session);
+    assert_eq!(board.count_plant_by_type(SeedType::SeedPeashooter), 3);
+    // the exact cells the C++ plants them on
+    let cells: Vec<(i32, i32)> = board
+        .plants
+        .iter()
+        .filter(|(_, plant)| !plant.dead)
+        .map(|(_, plant)| (plant.plant_col, plant.row))
+        .collect();
+    assert_eq!(cells, vec![(5, 1), (7, 2), (6, 3)]);
+}
+
+#[test]
+fn dave_walks_in_and_opens_the_shovel_lesson() {
+    // ref: CutScene::AnimateBoard (1106-1122) -- CrazyDaveEnter at
+    // TimeEarlyDaveEnterStart (2000), then CrazyDaveTalkIndex(2400) at
+    // TimeEarlyDaveEnterEnd (2750)
+    let mut session = first_time_session();
+    let mut events = Vec::new();
+    let mut talked = false;
+    for ticks in 0..600 {
+        tick(&mut session, 1.0, &mut events);
+        for event in events.drain(..) {
+            if let SceneEvent::DaveTalk(2400) = event {
+                talked = true;
+            }
+        }
+        if talked {
+            let cutscene = session.cutscene.as_ref().unwrap();
+            assert!(
+                (2750..3000).contains(&cutscene.cutscene_time),
+                "the pitch starts at tick {ticks}"
+            );
+            assert!(
+                matches!(
+                    session.crazy_dave.state,
+                    pvz_core::enums::CrazyDaveState::CrazyDaveTalking
+                        | pvz_core::enums::CrazyDaveState::CrazyDaveIdling
+                        | pvz_core::enums::CrazyDaveState::CrazyDaveEntering
+                ),
+                "Dave is on screen ({:?})",
+                session.crazy_dave.state
+            );
+            return;
+        }
+    }
+    panic!("Dave never started his 2400 pitch");
+}
+
+#[test]
+fn the_shovel_tutorial_state_is_what_opens_the_level() {
+    // ref: Board::SetTutorialState (5599-5607) + CutScene::Update (1410) --
+    // the intro clock stops while the tutorial runs, so the level cannot start
+    // until the last peashooter is dug up
+    let mut session = first_time_session();
+    let shovel = ShovelButtonRect {
+        x: 609,
+        y: 0,
+        width: 70,
+        height: 72,
+    };
+    session.shovel_button = shovel;
+    let effects = {
+        let board = session.board.as_mut().unwrap();
+        pvz_core::gameplay::set_tutorial_state(board, TutorialState::TutorialShovelPickup, shovel)
+    };
+    session.apply_tutorial_effects(&effects);
+    assert_eq!(
+        board_of(&session).base.tutorial_state,
+        TutorialState::TutorialShovelPickup
+    );
+    let (outcome, effects) = {
+        let board = session.board.as_mut().unwrap();
+        pvz_core::gameplay::board_mouse_down_with_tool(
+            board,
+            shovel.x + shovel.width / 2,
+            shovel.y + shovel.height / 2,
+            shovel,
+        )
+    };
+    session.apply_tutorial_effects(&effects);
+    assert_eq!(outcome, pvz_core::gameplay::ClickOutcome::PickedUpTool);
+    assert_eq!(
+        board_of(&session).base.tutorial_state,
+        TutorialState::TutorialShovelDig
+    );
+}
+
+#[test]
+fn the_bowling_art_is_on_the_lawn_and_the_hud() {
+    // ref: Challenge::DrawBackdrop (2153-2156) + Board::DrawShovel (6855-6881)
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = first_time_session();
+    // the strike line arrives with Challenge::StartLevel, which runs at
+    // StartPlaying; the plate is up from the intro
+    session.start_playing();
+
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
+    let ids: Vec<&str> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
+        .collect();
+    assert!(
+        ids.contains(&pvz_ui::board_hud::IMAGE_WALLNUT_BOWLINGSTRIPE),
+        "the bowling foul line"
+    );
+    assert!(
+        ids.contains(&pvz_ui::board_hud::IMAGE_SHOVELBANK),
+        "the shovel plate"
+    );
+    assert!(
+        ids.contains(&pvz_ui::board_hud::IMAGE_SHOVEL),
+        "the shovel itself"
+    );
+    assert!(
+        ids.contains(&pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT),
+        "the conveyor belt"
+    );
+    assert!(
+        ids.contains(&pvz_ui::draw_packet::IMAGE_SEEDS),
+        "the wall-nut packet on the belt"
+    );
+}
+
+#[test]
+fn start_playing_gives_the_level_its_wallnut_and_its_countdown() {
+    // ref: Challenge::StartLevel (218-225)
+    let mut session = first_time_session();
+    session.start_playing();
+    let board = board_of(&session);
+    assert_eq!(board.seed_packets[0].packet_type, SeedType::SeedWallnut);
+    assert_eq!(board.base.zombie_countdown, 200);
+    assert_eq!(board.base.zombie_countdown_start, 200);
+    assert!(board.challenge.show_bowling_line);
+    assert_eq!(session.scene, Scene::Playing);
+}
+
+#[test]
+fn the_belt_is_refilled_while_the_level_runs() {
+    // ref: Challenge::Update (1911-1914) -> UpdateConveyorBelt
+    let mut session = first_time_session();
+    session.start_playing();
+    let before = board_of(&session).seed_packets[1].packet_type;
+    assert_eq!(before, SeedType::SeedNone);
+    let mut events = Vec::new();
+    for _ in 0..500 {
+        tick(&mut session, 1.0, &mut events);
+        events.clear();
+    }
+    assert_eq!(
+        board_of(&session).seed_packets[1].packet_type,
+        SeedType::SeedWallnut,
+        "the belt handed out a second wall-nut"
+    );
+}
+/// The whole opening, driven with the real string table: Dave's 2400-2406
+/// pitch, the shovel tutorial that gates the level, his 2410-2415 "we're going
+/// bowling" return, and the belt the level then runs on.
+#[test]
+fn the_whole_opening_plays_through_to_the_bowling_level() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    store.ensure_resolved(pvz_ui::board_hud::IMAGE_SHOVELBANK);
+
+    let mut session = first_time_session();
+    let mut lines: Vec<i32> = Vec::new();
+    let mut events = Vec::new();
+    let mut ticks = 0;
+    while ticks < 4000 && session.scene != Scene::Playing {
+        // Dave's voice box owns the click while it is up
+        if session.crazy_dave.message_index != -1 {
+            lines.push(session.crazy_dave.message_index);
+            session.advance_dave_dialog(store.strings());
+            continue;
+        }
+        // the shovel tutorial owns it otherwise
+        let in_tutorial = session
+            .board
+            .as_ref()
+            .map(|board| {
+                pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state)
+            })
+            .unwrap_or(false);
+        if in_tutorial {
+            let shovel = session
+                .board
+                .as_ref()
+                .and_then(|board| pvz_app::render::shovel_button_rect(&store, board))
+                .map(|rect| ShovelButtonRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                })
+                .unwrap_or_default();
+            session.shovel_button = shovel;
+            let target = session.board.as_ref().and_then(|board| {
+                board
+                    .plants
+                    .iter()
+                    .find(|(_, plant)| !plant.dead && plant.seed_type == SeedType::SeedPeashooter)
+                    .map(|(_, plant)| {
+                        (
+                            board.grid_to_pixel_x(plant.plant_col) + 40,
+                            board.grid_to_pixel_y(plant.plant_col, plant.row),
+                        )
+                    })
+            });
+            let (outcome, effects) = {
+                let board = session.board.as_mut().expect("the board is up");
+                let in_hand = board.cursor_tool.is_some();
+                if !in_hand {
+                    pvz_core::gameplay::board_mouse_down_with_tool(
+                        board,
+                        shovel.x + shovel.width / 2,
+                        shovel.y + shovel.height / 2,
+                        shovel,
+                    )
+                } else if let Some((x, y)) = target {
+                    pvz_core::gameplay::board_mouse_down_with_tool(board, x, y, shovel)
+                } else {
+                    (pvz_core::gameplay::ClickOutcome::Nothing, Vec::new())
+                }
+            };
+            if !effects.is_empty() {
+                // picking the shovel up moves the state to DIG, a dig moves it
+                // to KEEP_DIGGING or COMPLETED -- either way there is work
+                assert_ne!(
+                    outcome,
+                    pvz_core::gameplay::ClickOutcome::Nothing,
+                    "a tutorial click does something"
+                );
+                session.apply_tutorial_effects(&effects);
+                continue;
+            }
+        }
+
+        tick(&mut session, 1.0, &mut events);
+        ticks += 1;
+        let mut start_playing = false;
+        for event in events.drain(..) {
+            match event {
+                SceneEvent::DaveTalk(index) => {
+                    session.start_dave_dialog(index, store.strings());
+                }
+                SceneEvent::StartPlaying => start_playing = true,
+                _ => {}
+            }
+        }
+        if start_playing {
+            apply_exit(&mut session, SceneExit::IntroFinished, &mut events);
+        }
+    }
+
+    assert_eq!(
+        session.scene,
+        Scene::Playing,
+        "the opening reached gameplay in {ticks} ticks"
+    );
+    // the tutorial pitch, then the bowling pitch, in C++ order
+    assert_eq!(&lines[..7], &[2400, 2401, 2402, 2403, 2404, 2405, 2406]);
+    assert!(lines.contains(&2410), "Dave came back with the wall-nut");
+    assert!(lines.contains(&2415), "and finished the bowling pitch");
+    assert_eq!(
+        session
+            .board
+            .as_ref()
+            .unwrap()
+            .count_plant_by_type(SeedType::SeedPeashooter),
+        0,
+        "the lawn was cleared"
+    );
+
+    let board = session.board.as_ref().unwrap();
+    assert!(board.base.show_shovel);
+    assert!(board.challenge.show_bowling_line, "the foul line is up");
+    assert_eq!(board.seed_packets[0].packet_type, SeedType::SeedWallnut);
+}

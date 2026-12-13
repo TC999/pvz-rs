@@ -17,11 +17,11 @@
 //! countdown runs, the entities update, the progress meter follows. The
 //! view-side effects (sounds, particles, reanimations) surface as events.
 
-use crate::board::{Board, CursorPlant, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
+use crate::board::{Board, CursorPlant, CursorTool, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
 use crate::coin::{sun_scale, Coin};
 use crate::enums::{
-    CoinMotion, CoinType, GameMode, GridSquareType, HelmType, PlantingReason, SeedType, ShieldType,
-    ZombieHeight, ZombiePhase, ZombieType,
+    CoinMotion, CoinType, GameMode, GridSquareType, HelmType, MessageStyle, PlantingReason,
+    SeedType, ShieldType, TutorialState, ZombieHeight, ZombiePhase, ZombieType,
 };
 use crate::level_init::{
     is_flag_wave, pick_row_for_new_zombie, rand_range_int, MAX_SUN_MONEY, SUN_COUNTDOWN,
@@ -811,7 +811,12 @@ impl Board {
         {
             return result;
         }
-        if self.is_wallnut_bowling_level() {
+        // ref: 2149-2150 -- a bowling level has no plants to hit-test, except
+        // during the shovel tutorial, which is exactly how the level-5
+        // peashooters get dug up
+        if self.is_wallnut_bowling_level()
+            && !crate::cutscene::Cutscene::is_in_shovel_tutorial(self.base.tutorial_state)
+        {
             return result;
         }
         for (id, plant) in self.plants.iter() {
@@ -859,6 +864,11 @@ impl Board {
             || !(0..MAX_GRID_SIZE_Y as i32).contains(&grid_y)
         {
             return PlantingReason::PlantingNotHere;
+        }
+        // ref: 2695 -> Challenge::CanPlantAt (2196-2201) -- a wall-nut bowling
+        // level only lets the player bowl from the three left-hand columns
+        if self.is_wallnut_bowling_level() && grid_x > 2 {
+            return PlantingReason::PlantingNotPassedLine;
         }
         let on_lawn = self.plants_on_lawn(grid_x, grid_y);
         let square = self.base.grid_square_type[grid_x as usize][grid_y as usize];
@@ -1266,6 +1276,17 @@ pub fn packet_was_planted(board: &mut Board, index: i32) {
     if index < 0 || index >= board.seed_bank.num_packets {
         return;
     }
+    // ref: SeedPacket::WasPlanted (SeedPacket.cpp:872-895) -- a conveyor level
+    // does not recharge: the packet leaves the belt and the queue closes up.
+    // Without this the ten slots filled once and never moved again, so a
+    // bowling level ran out of wall-nuts after the first few plants.
+    if board.has_conveyor_belt_seed_bank() {
+        let mut bank = board.seed_bank;
+        let mut packets = board.seed_packets;
+        bank.remove_seed(&mut packets, index);
+        board.seed_packets = packets;
+        return;
+    }
     let packet = &mut board.seed_packets[index as usize];
     // ref: SeedPacket::WasPlanted -- `mRefreshTime` is the gPlantDefs value
     // (750 for the peashooter), and `mRefreshCounter` counts logic ticks, so
@@ -1302,6 +1323,199 @@ pub enum ClickOutcome {
     CollectedCoin,
     /// a plant was put back / the cursor cleared
     Dropped,
+    /// the shovel left its plate (CURSOR_TYPE_SHOVEL is now in hand)
+    PickedUpTool,
+    /// the shovel dug a plant up
+    Dug { col: i32, row: i32 },
+}
+
+// =====================================================================
+// The shovel and its tutorial (Board.cpp:3969-4024, 4257-4271, 5570-5629)
+// =====================================================================
+
+/// The shovel button's rect, in screen space.
+/// // ref: Board::GetShovelButtonRect (1278-1286)
+///
+/// The core cannot read IMAGE_SHOVELBANK's size, so the shell fills the rect
+/// in from the asset store; the tutorial arrow's offset from it (5602-5604) is
+/// the rule this type owns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShovelButtonRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl ShovelButtonRect {
+    /// ref: 5602-5604 -- the arrow sits over the middle of the plate
+    pub fn arrow_position(&self) -> (i32, i32) {
+        (self.x + self.width / 2 - 25, self.y + self.height - 65)
+    }
+}
+
+/// What a tutorial-state change asks the shell to do.
+///
+/// // ref: Board::SetTutorialState (5570-5629) -- the C++ writes the advice,
+/// moves the tutorial arrow and, for the completed shovel tutorial, rewinds
+/// the cut scene.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TutorialEffect {
+    /// ref: DisplayAdvice -- the advice line at the bottom of the lawn
+    Advice {
+        label: &'static str,
+        style: MessageStyle,
+    },
+    /// ref: ClearAdvice
+    ClearAdvice,
+    /// ref: TutorialArrowShow (3969-3974) -- a PARTICLE_SEED_PACKET_PICK at
+    /// the button, which is what the flashing arrow in the original is
+    ShowArrow { x: i32, y: i32 },
+    /// ref: TutorialArrowRemove (3976-3980)
+    RemoveArrow,
+    /// ref: 5620-5621 -- the shovel tutorial is over: the intro rewinds and
+    /// Dave's bowling pitch is re-armed
+    RewindCutscene { time: i32, dave_dialog_start: i32 },
+}
+
+/// ref: Board::SetTutorialState (5570-5629) -- set the state and report the
+/// advice/arrow/cut-scene writes that go with it.
+pub fn set_tutorial_state(
+    board: &mut Board,
+    state: TutorialState,
+    shovel: ShovelButtonRect,
+) -> Vec<TutorialEffect> {
+    use TutorialState::*;
+    let mut effects = Vec::new();
+    // ref: 5572 -- DisplayAdvice first, then the state write at 5628
+    match state {
+        // ref: 5591-5597
+        TutorialSlotMachinePull => effects.push(TutorialEffect::Advice {
+            label: "[ADVICE_SLOT_MACHINE_PULL]",
+            style: MessageStyle::MessageStyleSlotMachine,
+        }),
+        TutorialSlotMachineCompleted => effects.push(TutorialEffect::ClearAdvice),
+        // ref: 5599-5607 -- "click on the shovel", with the arrow over it
+        TutorialShovelPickup => {
+            effects.push(TutorialEffect::Advice {
+                label: "[ADVICE_CLICK_SHOVEL]",
+                style: MessageStyle::MessageStyleHintStay,
+            });
+            let (x, y) = shovel.arrow_position();
+            effects.push(TutorialEffect::ShowArrow { x, y });
+        }
+        // ref: 5609-5612
+        TutorialShovelDig => {
+            effects.push(TutorialEffect::Advice {
+                label: "[ADVICE_CLICK_PLANT]",
+                style: MessageStyle::MessageStyleHintStay,
+            });
+            effects.push(TutorialEffect::RemoveArrow);
+        }
+        // ref: 5614-5616
+        TutorialShovelKeepDigging => {
+            effects.push(TutorialEffect::Advice {
+                label: "[ADVICE_KEEP_DIGGING]",
+                style: MessageStyle::MessageStyleHintStay,
+            });
+        }
+        // ref: 5618-5622 -- the lawn is clear: rewind the intro so Dave can
+        // come back with the wall-nut
+        TutorialShovelCompleted => {
+            effects.push(TutorialEffect::ClearAdvice);
+            effects.push(TutorialEffect::RewindCutscene {
+                time: 1500,
+                dave_dialog_start: 2410,
+            });
+        }
+        _ => {}
+    }
+    board.base.tutorial_state = state;
+    effects
+}
+
+/// ref: Board::PickUpTool (4257-4271) -- the shovel leaves its plate.
+pub fn pick_up_tool(
+    board: &mut Board,
+    tool: CursorTool,
+    shovel: ShovelButtonRect,
+) -> Vec<TutorialEffect> {
+    let mut effects = Vec::new();
+    if tool == CursorTool::Shovel {
+        // ref: 4265-4268 -- the first pickup is what the tutorial waits for
+        if board.base.tutorial_state == TutorialState::TutorialShovelPickup {
+            effects.extend(set_tutorial_state(
+                board,
+                TutorialState::TutorialShovelDig,
+                shovel,
+            ));
+        }
+        board.cursor_tool = Some(CursorTool::Shovel);
+        board.cursor_plant = None;
+        // ref: 4270 PlayFoley(FOLEY_SHOVEL)
+        board.pending_sounds.push("FOLEY_SHOVEL");
+    }
+    effects
+}
+
+/// The plant a shovel click would dig up.
+/// // ref: GetTopPlantAt (2208-2249) with TOPPLANT_DIGGING_ORDER
+fn top_plant_for_digging(board: &Board, grid_x: i32, grid_y: i32) -> Option<usize> {
+    let on_lawn = board.plants_on_lawn(grid_x, grid_y);
+    // ref: 2225-2227 -- the normal plant first, then whatever it grows in
+    on_lawn.normal_plant.or(on_lawn.under_plant)
+}
+
+/// ref: Board::MouseDownWithTool (3982-4024) -- the shovel half: dig the plant
+/// under the pointer up and advance the tutorial.
+pub fn mouse_down_with_tool(
+    board: &mut Board,
+    x: i32,
+    y: i32,
+    shovel: ShovelButtonRect,
+) -> (ClickOutcome, Vec<TutorialEffect>) {
+    let mut effects = Vec::new();
+    // ref: 3984-3988 -- nothing is in hand
+    if board.cursor_tool.is_none() {
+        return (ClickOutcome::Nothing, effects);
+    }
+    let grid_x = board.pixel_to_grid_x(x);
+    let grid_y = board.pixel_to_grid_y(x, y);
+    let Some(index) = top_plant_for_digging(board, grid_x, grid_y) else {
+        // ref: 4005-4006 -- an empty square drops the tool back
+        board.cursor_tool = None;
+        board.cursor_plant = None;
+        board.pending_sounds.push("FOLEY_DROP");
+        return (ClickOutcome::Dropped, effects);
+    };
+    // ref: 4007-4011 -- the shovel takes the plant out
+    if let Some(plant) = board.plants.get_at_mut(index as u32) {
+        plant.die();
+    }
+    board.base.plants_shoveled = board.base.plants_shoveled.wrapping_add(1);
+    board.pending_sounds.push("FOLEY_USE_SHOVEL");
+    // ref: 4017-4020 -- the tutorial watches for the last peashooter
+    if matches!(
+        board.base.tutorial_state,
+        TutorialState::TutorialShovelDig | TutorialState::TutorialShovelKeepDigging
+    ) {
+        let next = if board.count_plant_by_type(SeedType::SeedPeashooter) == 0 {
+            TutorialState::TutorialShovelCompleted
+        } else {
+            TutorialState::TutorialShovelKeepDigging
+        };
+        effects.extend(set_tutorial_state(board, next, shovel));
+    }
+    // ref: 4023 ClearCursor
+    board.cursor_tool = None;
+    board.cursor_plant = None;
+    (
+        ClickOutcome::Dug {
+            col: grid_x,
+            row: grid_y,
+        },
+        effects,
+    )
 }
 
 /// ref: Board::MouseDown (4363-4460) -- a coin pick-up, a packet pick-up or a
@@ -1338,6 +1552,35 @@ pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
         }
     }
     ClickOutcome::Nothing
+}
+
+/// A board click with the tool half of `mCursorObject` considered.
+///
+/// // ref: Board::MouseDown (4363-4460) -- the C++ hit-tests the shovel plate
+/// (4128-4140) and, with the tool in hand, digs through `MouseDownWithTool`
+/// (3982-4024) before any of the packet logic runs. The rect comes from the
+/// shell because its size is `IMAGE_SHOVELBANK`'s.
+pub fn board_mouse_down_with_tool(
+    board: &mut Board,
+    x: i32,
+    y: i32,
+    shovel: ShovelButtonRect,
+) -> (ClickOutcome, Vec<TutorialEffect>) {
+    // ref: 4136-4140 -- the shovel plate takes the click
+    if board.base.show_shovel
+        && x >= shovel.x
+        && x < shovel.x + shovel.width
+        && y >= shovel.y
+        && y < shovel.y + shovel.height
+    {
+        let effects = pick_up_tool(board, CursorTool::Shovel, shovel);
+        return (ClickOutcome::PickedUpTool, effects);
+    }
+    // ref: 4420-4460 -- a tool in hand digs instead of planting
+    if board.cursor_tool.is_some() {
+        return mouse_down_with_tool(board, x, y, shovel);
+    }
+    (board_mouse_down(board, x, y), Vec::new())
 }
 
 /// ref: the coin hit test of Board::MouseDown

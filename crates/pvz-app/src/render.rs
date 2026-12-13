@@ -277,6 +277,11 @@ fn board_scene_images() -> Vec<&'static str> {
         pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT_BACKDROP,
         pvz_ui::draw_packet::IMAGE_SEEDS,
         pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+        // ref: Board::DrawShovel (6855-6881) -- the shovel plate and the shovel
+        pvz_ui::board_hud::IMAGE_SHOVELBANK,
+        pvz_ui::board_hud::IMAGE_SHOVEL,
+        // ref: Challenge::DrawBackdrop (2153-2156) -- the wall-nut bowling line
+        pvz_ui::board_hud::IMAGE_WALLNUT_BOWLINGSTRIPE,
         // ref: Coin::Draw (Coin.cpp:799-1004) -- the money drops and the level
         // awards are static image cels, not reanimations. A reward that never
         // registered its art would come up invisible, and an invisible reward
@@ -546,6 +551,8 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     }
     // the intro's screen-space reanimations register their art the same way
     preload_cutscene_reanims(session, store);
+    // Dave's reanimation is the one the draw path used to load too late
+    preload_crazy_dave(session, store);
     // the seed packets' plant portraits are reanimations too: loading one
     // registers its art, so it has to happen before the copy below or the
     // packet draws an empty card
@@ -1722,6 +1729,26 @@ fn draw_board(
         push_image_at(store, list, canvas, id, -BOARD_OFFSET + board_x, 0);
     }
 
+    // ref: Board::DrawBackdrop (5919) -> Challenge::DrawBackdrop (2137-2156) --
+    // the wall-nut bowling foul line is painted over the lawn, under the
+    // entities. Adventure 1-5 is a bowling level, so the original shows this
+    // stripe from the moment the board is on screen.
+    if session
+        .board
+        .as_ref()
+        .map(|board| board.challenge.show_bowling_line)
+        .unwrap_or(false)
+    {
+        push_image_at(
+            store,
+            list,
+            canvas,
+            pvz_ui::board_hud::IMAGE_WALLNUT_BOWLINGSTRIPE,
+            pvz_ui::board_hud::BOWLING_STRIPE_X + board_x,
+            pvz_ui::board_hud::BOWLING_STRIPE_Y,
+        );
+    }
+
     // ref: Board::Draw -- DrawGameObjects paints the entities over the
     // backdrop, under the HUD
     draw_board_entities(session, store, list, canvas);
@@ -2193,10 +2220,7 @@ pub fn apply_zombie_layers(
         Z::ZombieDoor => {
             // ref: DropShield + DetachShield (8844-8847) -- the door zombie
             // drops back to its ordinary arms once the door is gone
-            setup_door_arms(
-                reanim,
-                zombie.shield_type == ShieldType::ShieldtypeDoor,
-            );
+            setup_door_arms(reanim, zombie.shield_type == ShieldType::ShieldtypeDoor);
         }
         Z::ZombieNewspaper => {
             reanim.assign_render_group_to_prefix("Zombie_paper_paper", RENDER_GROUP_HIDDEN);
@@ -2590,7 +2614,8 @@ fn draw_particles(
     }
 }
 
-fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {    let counter = board.base.board_fade_out_counter;
+fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {
+    let counter = board.base.board_fade_out_counter;
     if counter < 0 {
         return;
     }
@@ -3216,6 +3241,44 @@ fn preload_seed_portraits(session: &AppSession, store: &mut AssetStore) {
     }
 }
 
+/// Load Crazy Dave, his bubble art and his two fonts before the
+/// sprite table is copied.
+/// // ref: `LawnApp::DrawCrazyDave` (2885-2938)
+///
+/// The draw path used to touch all three lazily *during* the frame, but the
+/// render list's sprite table is a snapshot taken before the scene draws:
+/// the reanimation registered its image ids after the copy, so every track
+/// resolved to nothing and Dave came up invisible apart from the few mouth
+/// cels `crazy_dave::scene_images` happened to resolve up front.
+fn preload_crazy_dave(session: &AppSession, store: &mut AssetStore) {
+    if !session.crazy_dave.is_on_screen() {
+        return;
+    }
+    for id in pvz_ui::crazy_dave::scene_images() {
+        store.ensure_resolved(id);
+    }
+    // ref: 2909-2933 -- the bubble text and the "click to continue" caption
+    for font in [
+        pvz_ui::crazy_dave::FONT_BRIANNETOD16,
+        pvz_ui::crazy_dave::FONT_PICO129,
+    ] {
+        store.ensure_font_decoded(font);
+    }
+    let Some(path) =
+        pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave)
+    else {
+        return;
+    };
+    let anim = session.crazy_dave.anim;
+    let loop_type = match anim.loop_type {
+        pvz_ui::crazy_dave::DaveLoop::Loop => pvz_reanim::ReanimLoopType::Loop,
+        pvz_ui::crazy_dave::DaveLoop::PlayOnceAndHold => {
+            pvz_reanim::ReanimLoopType::PlayOnceAndHold
+        }
+    };
+    let _ = store.reanim_mut_with(path, anim.name, loop_type, anim.rate);
+}
+
 /// Load the intro's screen-space reanimations before the sprite table is
 /// copied, so the ids they name have an index inside the list.
 /// // ref: CutScene.cpp:1202-1224 / 1306-1314
@@ -3552,6 +3615,36 @@ fn draw_seed_bank_ui(
         board.is_slot_machine_level(),
         board.has_conveyor_belt_seed_bank(),
     );
+
+    // ref: Board::Draw (7190) -- DrawShovel runs right after the seed bank, on
+    // the same bottom-UI layer. The plate is pinned to the bank's resting
+    // position, so it is drawn in screen space like the bank itself.
+    if board.base.show_shovel {
+        if let Some(rect) = shovel_button_rect(store, board) {
+            pvz_ui::board_hud::draw_shovel(&mut rc, rect);
+        }
+    }
+}
+
+/// The shovel plate's screen rect.
+/// // ref: `Board::GetShovelButtonRect` (Board.cpp:1278-1286)
+///
+/// Both the draw path and the click/tutorial path need it, and its size is
+/// `IMAGE_SHOVELBANK`'s, so the rule lives here next to the art it reads.
+pub fn shovel_button_rect(
+    store: &AssetStore,
+    board: &pvz_core::board::Board,
+) -> Option<pvz_core::rect::Rect> {
+    let (bank_w, bank_h) = store
+        .size_of(pvz_ui::board_hud::IMAGE_SHOVELBANK)
+        .map(|(w, h)| (w as i32, h as i32))?;
+    Some(pvz_ui::board_hud::shovel_button_rect(
+        pvz_core::seed_bank::SeedBank::extra_width(board.seed_bank.num_packets),
+        bank_w,
+        bank_h,
+        board.is_slot_machine_level(),
+        board.is_squirrel_level(),
+    ))
 }
 
 /// ref: PvzpAnimateCurve(0, 1000, sodPosition, 0, maxWidth, CURVE_LINEAR)
