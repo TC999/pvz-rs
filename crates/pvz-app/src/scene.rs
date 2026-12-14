@@ -870,6 +870,9 @@ impl AppSession {
         if self.game_mode == GameMode::GamemodeIntro {
             let tick_board = self.board.as_mut().expect("the intro board is up");
             load_intro_board(tick_board);
+            // ref: 1840-1845 -- mPreUpdatingBoard = true, then 100
+            // mBoard->Update() so the garden and the horde are already settled
+            // when the film's first frame is drawn.
             for _ in 0..100 {
                 tick_board.update(true);
             }
@@ -1673,6 +1676,20 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             if cutscene.cutscene_time >= intro_end && !cutscene.seed_choosing {
                 events.push(SceneEvent::StartPlaying);
             }
+            // ref: Board::Update (5693-5805) -- the entity arrays tick under the
+            // intro as well: the preview zombies on the street walk, the
+            // tutorial plants breathe, a projectile already in flight lands.
+            // The C++ folds this into the same Board::Update as the cut scene,
+            // with UpdateGame's wave clock gated on SCENE_PLAYING (5651-5654);
+            // the port's own update folds the clock in, hence the save/restore.
+            if let Some(board) = session.board.as_mut() {
+                let counter = board.base.main_counter;
+                board.update(false);
+                board.base.main_counter = counter;
+                for sound in board.pending_sounds.drain(..) {
+                    events.push(SceneEvent::Sound(sound));
+                }
+            }
         }
         Scene::Playing => {
             // ref: Board::Update (5712-5718) -- a paused board only ticks the
@@ -2156,6 +2173,24 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
             }
             // ref: 2259-2262 -- PreNewGame(GAMEMODE_ADVENTURE, false)
             IntroEvent::StartAdventure => rebuild = true,
+        }
+    }
+    // ref: Board::Update (5693-5805) -- the C++ ticks the whole board every
+    // frame, the cinematic included: the pool lawn's plants keep swaying and
+    // the horde keeps walking under the pan. The port pre-updated the board
+    // 100 ticks when it was built and then froze it, so the garden behind the
+    // film was a still frame for the whole 1389 ticks.
+    if !rebuild {
+        if let Some(board) = session.board.as_mut() {
+            // ref: 5651 -- ShouldRunUpsellBoard() is true for GAMEMODE_INTRO
+            // (2312-2315), so the C++ runs the whole UpdateGame on the film's
+            // board, counter included; the port's own update already advances
+            // the counter.
+            board.update(false);
+            // ref: LoadIntroBoard (1793) -- mMuteSoundsForCutscene swallows the
+            // garden's foley while the film runs; the port drops it instead of
+            // replaying it all when the level starts.
+            board.pending_sounds.clear();
         }
     }
     if rebuild {

@@ -135,11 +135,13 @@ pub fn update_intro(cutscene_time: &mut i32, events: &mut Vec<IntroEvent>) {
 
 /// ref: 2234 -- the board's own x while the intro pans.
 ///
-/// The C++ moves the board by `-AnimateCurve(...)`, i.e. from +100 to -100.
+/// The C++ runs `mBoard->Move(-PvzpAnimateCurve(5890, 11890, t, -100, 100))`
+/// on *every* intro tick, not only inside the pan window. Outside the window
+/// the curve clamps to its endpoints, so the board already sits at +100 from
+/// the first film tick and stays at -100 after the pan: the old guard that
+/// returned 0 before `TimeIntro_PanRightStart` left the board 100 px off and
+/// made the first pan frame jump.
 pub fn intro_board_x(cutscene_time: i32) -> i32 {
-    if cutscene_time <= TIME_INTRO_PAN_RIGHT_START {
-        return 0;
-    }
     let pan = animate_curve(
         TIME_INTRO_PAN_RIGHT_START,
         TIME_INTRO_PAN_RIGHT_END,
@@ -178,12 +180,18 @@ impl IntroDraw {
         // ref: 2267-2271
         let black_screen = t <= TIME_INTRO_PAN_RIGHT_START || t > TIME_INTRO_FADE_OUT_END;
 
-        // ref: 2274-2290 -- `anAlpha` fades in over 300 ticks after the
-        // presents marker and fades out 300 ticks before the pan right starts
+        // ref: 2274-2290 -- the alpha is
+        //   `t < aTimePanRightStart - 600 ? AnimateCurve(PresentsFadeIn,
+        //   PresentsFadeIn + 300, t, 0, 255) : AnimateCurve(panStart - 600,
+        //   panStart - 300, t, 255, 0)`
+        // with `aTimePanRightStart = TimeIntro_PanRightStart - PresentsFadeIn`.
+        // The fade therefore ends 300 ticks *before* the line disappears, not
+        // at the same tick: the old window (panEnd - 300, panEnd) stretched
+        // the fade to the very end and left the text half-lit for 300 ticks.
         let presents_start = TIME_INTRO_PRESENTS_FADE_IN;
         let presents_fade_out_end = TIME_INTRO_PAN_RIGHT_START - TIME_INTRO_PRESENTS_FADE_IN;
         let presents_alpha = if t > presents_start && t <= presents_fade_out_end {
-            if t < presents_fade_out_end - 300 {
+            if t < presents_fade_out_end - 600 {
                 animate_curve(
                     presents_start,
                     presents_start + 300,
@@ -194,8 +202,8 @@ impl IntroDraw {
                 )
             } else {
                 animate_curve(
+                    presents_fade_out_end - 600,
                     presents_fade_out_end - 300,
-                    presents_fade_out_end,
                     t,
                     255,
                     0,

@@ -2079,13 +2079,23 @@ fn draw_intro_over(
         return;
     };
     let draw = pvz_core::cutscene::IntroDraw::at(cutscene.cutscene_time);
+    // ref: 2234 / 2267 -- the board is drawn inside its own `Translate(mX, mY)`
+    // frame and `DrawIntro` cancels that back out with `-mBoard->mX`, so every
+    // piece of the film pans with the lawn underneath it. Painting at a fixed
+    // (0, 0) left the black screen, the presents line and the logo standing
+    // still while the pan slid the garden along behind them.
+    let (offset_x, offset_y) = session
+        .board
+        .as_ref()
+        .map(|board| (board.offset_x as f32, board.offset_y as f32))
+        .unwrap_or((0.0, 0.0));
     // ref: 2244-2252 -- the flash is `PARTICLE_SCREEN_FLASH`, so it is drawn by
     // the particle pass (`draw_particles`) from `particles/ScreenFlash.xml`;
     // nothing is painted here. The old stand-in full-screen wash is gone: it
     // outlived the real system by construction.
-    // ref: 2267-2271 -- `SetColor(Black); FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT)`
+    // ref: 2267-2271 -- `SetColor(Black); FillRect(-mX, -mY, BOARD_WIDTH, BOARD_HEIGHT)`
     if draw.black_screen {
-        push_solid_screen(list, canvas, 0.0, 0.0, 0.0, 1.0);
+        push_solid_screen(list, canvas, offset_x, offset_y, 0.0, 0.0, 0.0, 1.0);
     }
     // ref: 2274-2290 -- the presents line, centred at (400, 310) in
     // FONT_BRIANNETOD32
@@ -2106,8 +2116,9 @@ fn draw_intro_over(
             &canvas,
             INTRO_PRESENTS_FONT,
             &text,
-            400.0,
-            310.0,
+            // ref: 2284 -- `BOARD_WIDTH / 2 - mBoard->mX`, `310 - mBoard->mY`
+            pvz_core::constants::BOARD_WIDTH as f32 * 0.5 - offset_x,
+            310.0 - offset_y,
             [1.0, 1.0, 1.0],
             alpha,
         );
@@ -2117,33 +2128,45 @@ fn draw_intro_over(
     if draw.show_logo {
         let [scale_x, scale_y] = draw.logo_scale;
         if let Some(sprite) = store.sprite_of(pvz_ui::title::IMAGE_PVZ_LOGO) {
-            let (w, _h) = {
-                let s = &list.sprites[sprite as usize];
-                (s.width as f32, s.height as f32)
-            };
-            let center_x = canvas.width * 0.5;
-            let center_y = canvas.height * 0.5;
-            // the plate {aOffsetX - W*aCenter, aOffsetY - 75*aScale, W*aScale, 150*aScale}
+            // ref: 2296-2298 -- `aOffsetX = BOARD_WIDTH / 2 - mBoard->mX`,
+            // `aOffsetY = BOARD_HEIGHT / 2 - mBoard->mY`, and the dark plate is
+            // `Rect(aOffsetX - BOARD_WIDTH*aCenter, aOffsetY - 75*aScale,
+            // BOARD_WIDTH*aScale, 150*aScale)` with `aCenter = aScale * 0.5`:
+            // the plate is one board wide, *not* one logo-image wide.
+            let center_x = pvz_core::constants::BOARD_WIDTH as f32 * 0.5 - offset_x;
+            let center_y = pvz_core::constants::BOARD_HEIGHT as f32 * 0.5 - offset_y;
+            let half_w = pvz_core::constants::BOARD_WIDTH as f32 * scale_x * 0.5;
+            let half_h = 75.0 * scale_y;
             push_solid_quad(
                 list,
                 &canvas,
                 [
-                    (center_x - w * scale_x * 0.5, center_y - 75.0 * scale_y),
-                    (center_x + w * scale_x * 0.5, center_y - 75.0 * scale_y),
-                    (center_x + w * scale_x * 0.5, center_y + 75.0 * scale_y),
-                    (center_x - w * scale_x * 0.5, center_y + 75.0 * scale_y),
+                    (center_x - half_w, center_y - half_h),
+                    (center_x + half_w, center_y - half_h),
+                    (center_x + half_w, center_y + half_h),
+                    (center_x - half_w, center_y + half_h),
                 ],
                 0.0,
                 0.0,
                 0.0,
                 128.0 / 255.0,
             );
-            pvz_render::push_image_cel_center_scaled(
+            // ref: 2302 -- PvzpDrawImageScaledF(g, IMAGE_PVZ_LOGO,
+            // aOffsetX - w*aCenter, aOffsetY - h*aCenter, aScale, aScale): the
+            // image is drawn from that top-left corner, so it ends up centred
+            // on (aOffsetX, aOffsetY). push_image_cel_center_scaled anchors on
+            // the *unscaled* centre, which put the logo a half image down and
+            // to the right of the screen centre.
+            let (w, h) = {
+                let s = &list.sprites[sprite as usize];
+                (s.width as f32, s.height as f32)
+            };
+            pvz_render::push_image_cel_scaled(
                 list,
                 sprite,
                 &canvas,
-                center_x,
-                center_y,
+                center_x - w * scale_x * 0.5,
+                center_y - h * scale_y * 0.5,
                 0,
                 scale_x,
                 scale_y,
@@ -2154,18 +2177,47 @@ fn draw_intro_over(
     }
     // ref: 2305-2309
     if draw.fade_alpha > 0 {
-        push_solid_screen(list, canvas, 0.0, 0.0, 0.0, draw.fade_alpha as f32 / 255.0);
+        // ref: 2305-2309 -- `FillRect(-mX, -mY, BOARD_WIDTH, BOARD_HEIGHT)`
+        push_solid_screen(
+            list,
+            canvas,
+            offset_x,
+            offset_y,
+            0.0,
+            0.0,
+            0.0,
+            draw.fade_alpha as f32 / 255.0,
+        );
     }
 }
 
-/// A full-screen colour fill. // ref: `g->SetColor + FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT)`
-fn push_solid_screen(list: &mut RenderList, canvas: Canvas, r: f32, g: f32, b: f32, alpha: f32) {
-    let w = canvas.width;
-    let h = canvas.height;
+/// A full-screen colour fill, shifted by the board's own pan.
+///
+/// ref: `g->SetColor + FillRect(-mBoard->mX, -mBoard->mY, BOARD_WIDTH,
+/// BOARD_HEIGHT)` -- the rect is painted inside the board's translated frame,
+/// so an un-panned fill has to start at the negated offset to stay full-screen.
+#[allow(clippy::too_many_arguments)]
+fn push_solid_screen(
+    list: &mut RenderList,
+    canvas: Canvas,
+    offset_x: f32,
+    offset_y: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    alpha: f32,
+) {
+    let w = pvz_core::constants::BOARD_WIDTH as f32;
+    let h = pvz_core::constants::BOARD_HEIGHT as f32;
     push_solid_quad(
         list,
         &canvas,
-        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)],
+        [
+            (-offset_x, -offset_y),
+            (-offset_x + w, -offset_y),
+            (-offset_x + w, -offset_y + h),
+            (-offset_x, -offset_y + h),
+        ],
         r,
         g,
         b,
@@ -2204,10 +2256,14 @@ fn push_solid_quad(
     list.push_solid(quad, alpha, [r, g, b]);
 }
 
-/// Text centred on a canvas point in the given font.
+/// Text centred on a canvas x, with `baseline_y` as its *baseline*.
 ///
-/// ref: `PvzpDrawString(..., DS_ALIGN_CENTER)` -- the glyph pen walks the
-/// font's own advance table and the line is shifted back by half its width.
+/// ref: `PvzpDrawString(..., DS_ALIGN_CENTER)` -- the justification only
+/// shifts x by half the string width (`PvzpCommon.cpp:402-405`); the y passed
+/// through to `ImageFont::DrawString` is the baseline, since the glyph image
+/// lands at `theY - (ascent - offsets)` (`ImageFont.cpp:1497`). The port used
+/// to treat the y as a text centre, which lifted the "PopCap Games presents"
+/// line half a line-height off the original.
 #[allow(clippy::too_many_arguments)]
 fn draw_centered_text(
     store: &AssetStore,
@@ -2216,7 +2272,7 @@ fn draw_centered_text(
     font_id: &str,
     text: &str,
     center_x: f32,
-    center_y: f32,
+    baseline_y: f32,
     tint: [f32; 3],
     alpha: f32,
 ) {
@@ -2231,7 +2287,7 @@ fn draw_centered_text(
     };
     let width: f32 = text.chars().map(|ch| data_width(font, ch)).sum();
     let mut pen = center_x - width * 0.5;
-    let baseline = center_y + layer.ascent as f32 * 0.5;
+    let baseline = baseline_y;
     for ch in text.chars() {
         let Some(data) = layer.chars.get(&ch) else {
             pen += data_width(font, ch);

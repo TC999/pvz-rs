@@ -1383,6 +1383,17 @@ fn the_intro_draw_pans_the_board_and_fades_it_in_and_out() {
     assert_eq!(IntroDraw::at(TIME_INTRO_PRESENTS_FADE_IN).presents_alpha, 0);
     assert_eq!(IntroDraw::at(TIME_INTRO_PRESENTS_FADE_IN + 300).presents_alpha, 255);
     assert_eq!(IntroDraw::at(TIME_INTRO_LOGO_START - 10).presents_alpha, 0);
+    // ref: 2277-2279 -- the fade runs (panStart - 600, panStart - 300) =
+    // (4290, 4590), i.e. it is fully gone 300 ticks before the line stops
+    // being drawn at 4890
+    let fade_start = TIME_INTRO_PAN_RIGHT_START - TIME_INTRO_PRESENTS_FADE_IN - 600;
+    assert_eq!(IntroDraw::at(fade_start).presents_alpha, 255);
+    assert_eq!(
+        IntroDraw::at(fade_start + 300).presents_alpha,
+        0,
+        "the line is dark by panStart - 300"
+    );
+    assert_eq!(IntroDraw::at(fade_start + 400).presents_alpha, 0);
 
     // ref: 2292-2303 -- the logo zooms from 5x to 1x and then holds
     assert!(!IntroDraw::at(TIME_INTRO_LOGO_START).show_logo);
@@ -1397,12 +1408,21 @@ fn the_intro_draw_pans_the_board_and_fades_it_in_and_out() {
     assert_eq!(IntroDraw::at(TIME_INTRO_FADE_OUT_END).fade_alpha, 255);
     assert_eq!(IntroDraw::at(TIME_INTRO_END_LAST).fade_alpha, 0);
 
-    // ref: 2234 -- the board slides from -0 to the far side and back
-    assert_eq!(intro_board_x(0), 0);
+    // ref: 2234 -- `Move(-AnimateCurve(5890, 11890, t, -100, 100))` runs every
+    // tick, so before the window the clamped curve already holds the board at
+    // +100 (the C++ no longer sits at 0/220 once the film starts either)
+    assert_eq!(intro_board_x(0), 100);
+    assert_eq!(intro_board_x(10), 100);
+    assert_eq!(intro_board_x(TIME_INTRO_PAN_RIGHT_START), 100);
     let mid = intro_board_x((TIME_INTRO_PAN_RIGHT_START + TIME_INTRO_PAN_RIGHT_END) / 2);
     assert!(mid.abs() <= 2, "midway the board is back at 0, got {mid}");
     assert!(
         intro_board_x(TIME_INTRO_PAN_RIGHT_END) < -90,
         "the pan ends far to the left"
+    );
+    assert_eq!(
+        intro_board_x(TIME_INTRO_PAN_RIGHT_END + 10),
+        -100,
+        "and holds past the end of the pan"
     );
 }

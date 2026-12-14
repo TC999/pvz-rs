@@ -1121,3 +1121,83 @@ fn the_continue_box_paints_over_the_saved_lawn() {
         "the box owns three stone plates"
     );
 }
+
+/// The film's screen-space pieces pan with the board.
+///
+/// ref: `CutScene::DrawIntro` (2265-2310) paints inside the board's
+/// `Translate(mX, mY)` frame and cancels it back out with `-mBoard->mX` /
+/// `-mBoard->mY`, so the black screen, the presents line and the logo all
+/// slide with the lawn. The port used to pin them to (0, 0) / the canvas
+/// centre, which left the film standing still while the garden panned.
+#[test]
+fn the_intro_film_pans_with_the_board() {
+    use pvz_core::save::player::PlayerInfo;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut player = PlayerInfo::new();
+    player.name = "Penny".to_string();
+    player.level = 1;
+    let mut session = AppSession::new(Some(player), false, false);
+    session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
+    session.pre_new_game();
+
+    // corners are in NDC; map x back to canvas pixels
+    let to_px = |x: f32| (x + 1.0) * 0.5 * 800.0;
+
+    // ref: 2267-2271 -- the opening black screen is `FillRect(-mX, -mY, ...)`:
+    // it starts at minus the board offset, not at 0
+    session.cutscene.as_mut().unwrap().cutscene_time = 0;
+    let offset = session.board.as_ref().unwrap().offset_x;
+    assert_eq!(
+        offset,
+        pvz_core::cutscene::BOARD_OFFSET,
+        "the intro board starts offset by the house"
+    );
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let min_x = list
+        .batches
+        .iter()
+        .filter(|batch| batch.sprite.is_none())
+        .flat_map(|batch| batch.quads.iter())
+        .map(|quad| {
+            let [a, b, _, _] = quad.quad.corners;
+            to_px(a.0).min(to_px(b.0))
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_x <= -(offset as f32) + 1.0,
+        "the black screen starts at -offset (expected {}, got {min_x})",
+        -(offset as f32)
+    );
+
+    // ref: 2296-2298 -- the logo is centred on `(BOARD_WIDTH/2 - mX,
+    // BOARD_HEIGHT/2 - mY)`; tick 7000 is mid-pan, so the board offset is not 0
+    let t = 7000;
+    session.cutscene.as_mut().unwrap().cutscene_time = t;
+    let offset = pvz_core::cutscene::intro_board_x(t);
+    assert_ne!(offset, 0, "tick {t} is mid-pan");
+    session.board.as_mut().unwrap().offset_x = offset;
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let logo = list
+        .batches
+        .iter()
+        .find(|batch| {
+            batch
+                .sprite
+                .and_then(|index| list.sprites.get(index as usize))
+                .map(|sprite| sprite.id == "IMAGE_PVZ_LOGO")
+                .unwrap_or(false)
+        })
+        .expect("the logo draws");
+    let [a, b, _, _] = logo.quads[0].quad.corners;
+    let (left, right) = (to_px(a.0), to_px(b.0));
+    let centre = (left.min(right) + left.max(right)) * 0.5;
+    let expected = 400.0 - offset as f32;
+    assert!(
+        (centre - expected).abs() < 1.5,
+        "the logo sits at {centre}, not at BOARD_WIDTH/2 - mX = {expected}"
+    );
+}

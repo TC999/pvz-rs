@@ -533,6 +533,43 @@ fn a_fresh_profile_plays_the_intro_then_starts_level_one() {
     );
     assert_eq!(board.base.sun_money, 150);
 }
+
+/// The film's garden is alive.
+///
+/// ref: `Board::Update` (5693-5805) ticks the entity arrays every frame, and
+/// `Board::UpdateGame` only gates the *wave clock* on SCENE_PLAYING (5651);
+/// `Zombie::Update` runs for an off-board zombie even outside SCENE_PLAYING
+/// (4318, `!IsOnBoard()`). The port pre-updated the intro board 100 ticks when
+/// it was built and then froze it, so the horde stood still for the film.
+#[test]
+fn the_intro_film_keeps_the_garden_walking() {
+    let mut s = session();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+    for _ in 0..451 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    assert_eq!(s.game_mode, pvz_core::enums::GameMode::GamemodeIntro);
+
+    let first_zombie_x = |session: &AppSession| {
+        let board = session.board.as_ref().expect("the intro board is up");
+        (0..board.zombies.max_used_count())
+            .filter_map(|index| board.zombies.get_at(index as u32))
+            .find(|zombie| !zombie.dead)
+            .map(|zombie| zombie.pos_x)
+            .expect("the film's horde is on the lawn")
+    };
+    let start = first_zombie_x(&s);
+    for _ in 0..100 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    let now = first_zombie_x(&s);
+    assert!(
+        now < start,
+        "the horde walks during the film (x {start} -> {now})"
+    );
+}
 // =====================================================================
 // The award-screen story interludes (AwardScreen::StartButtonPressed)
 // =====================================================================

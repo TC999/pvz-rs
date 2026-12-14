@@ -222,10 +222,15 @@ fn the_intro_previews_the_zombies_and_clears_them() {
         !previews.is_empty(),
         "the intro placed the street preview zombies"
     );
-    // ref: PlaceAZombie (141-142) -- they stand on the street, right of the lawn
+    // ref: PlaceAZombie (141-142) -- they stand on the street, right of the
+    // lawn. They also *walk* there: Zombie::Update treats an off-board zombie
+    // as do-update (4318, `!IsOnBoard()`), so by tick 400 the horde has
+    // already eaten into the margin it was placed with. The old assertion this
+    // replaces demanded x > 800, which only held because the port used to
+    // freeze the board for the whole intro.
     for (_, zombie) in &previews {
         assert!(
-            zombie.pos_x > 800.0,
+            zombie.pos_x > 600.0,
             "a preview zombie stands at x={} on the street",
             zombie.pos_x
         );
