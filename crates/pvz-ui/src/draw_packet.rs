@@ -200,16 +200,34 @@ pub fn draw_seed_packet(
         // ref: SeedPacket.cpp:554 -- the recharge shade redraws at Color(64,64,64),
         // darker than the 128 base so its progress is visible.
         let shade_tint = [0.25, 0.25, 0.25];
-        canvas.draw_image_cel_clipped(IMAGE_SEEDS, x as i32, y as i32, background, clip, shade_tint);
+        canvas.draw_image_cel_clipped(
+            IMAGE_SEEDS,
+            x as i32,
+            y as i32,
+            background,
+            clip,
+            shade_tint,
+        );
         if let Some(cel) = packet_plants_cel(resolved) {
-            canvas.draw_image_cel_clipped(IMAGE_PACKET_PLANTS, x as i32, y as i32, cel, clip, shade_tint);
+            canvas.draw_image_cel_clipped(
+                IMAGE_PACKET_PLANTS,
+                x as i32,
+                y as i32,
+                cel,
+                clip,
+                shade_tint,
+            );
         } else if draws_portrait {
+            // ref: 558-561 -- the portrait is redrawn inside the same clip, so
+            // the part below the shade stays bright. The canvas' portrait hook
+            // has no clip, so the port darkens the whole portrait instead; the
+            // card's own shade still carries the remaining percentage.
             canvas.draw_seed_portrait(
                 resolved,
                 x + offset_x,
                 y + offset_y,
                 portrait_scale * scale,
-                tint,
+                shade_tint,
             );
         }
     }
@@ -387,6 +405,81 @@ mod tests {
                 .all(|(image, _)| image != IMAGE_PACKET_PLANTS),
             "the packet must not paint a IMAGE_PACKET_PLANTS cel: {:?}",
             rec.cels.borrow()
+        );
+    }
+
+    /// The recharge shade is a *height*, one that follows what is left.
+    // ref: SeedPacket.cpp:550-552 -- aDarknessHeight = 68 * aPercentDark + 2
+    #[test]
+    fn the_recharge_shade_height_follows_the_remaining_percentage() {
+        use crate::widget::Canvas;
+        use pvz_core::rect::Rect;
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Recorder {
+            clips: RefCell<Vec<Rect>>,
+        }
+        impl Canvas for Recorder {
+            fn fill_rect(&mut self, _r: Rect, _c: u32) {}
+            fn draw_text(&mut self, _t: &str, _x: i32, _y: i32, _c: u32) {}
+            fn text_width(&self, t: &str) -> i32 {
+                t.chars().count() as i32 * 4
+            }
+            fn draw_image_cel_clipped(
+                &mut self,
+                _image: &str,
+                _x: i32,
+                _y: i32,
+                _cel: i32,
+                clip: Rect,
+                _tint: [f32; 3],
+            ) {
+                self.clips.borrow_mut().push(clip);
+            }
+        }
+        let shade_height = |percent: f32| {
+            let mut rec = Recorder::default();
+            draw_seed_packet(
+                &mut rec,
+                10.0,
+                20.0,
+                SeedType::SeedPeashooter,
+                SeedType::SeedNone,
+                percent,
+                255,
+                true,
+                1.0,
+            );
+            let clips = rec.clips.borrow();
+            assert!(!clips.is_empty(), "a recharging card paints its shade");
+            let clip = clips[0];
+            assert_eq!(clip.x, 10, "the shade is anchored to the card");
+            assert_eq!(clip.y, 20);
+            assert_eq!(clip.width, SEED_PACKET_WIDTH);
+            clip.height
+        };
+
+        // a card that just started recharging is fully covered
+        assert_eq!(shade_height(1.0), 70, "68 + 2");
+        // half of the recharge left: half a card of shade
+        assert_eq!(shade_height(0.5), 36);
+        // and nothing once the card is ready
+        let mut ready = Recorder::default();
+        draw_seed_packet(
+            &mut ready,
+            10.0,
+            20.0,
+            SeedType::SeedPeashooter,
+            SeedType::SeedNone,
+            0.0,
+            255,
+            true,
+            1.0,
+        );
+        assert!(
+            ready.clips.borrow().is_empty(),
+            "a ready card is never shaded"
         );
     }
 }

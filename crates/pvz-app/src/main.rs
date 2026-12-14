@@ -497,6 +497,12 @@ impl App {
         if self.scene.scene == pvz_app::scene::Scene::SeedChoosing && self.scene.chooser.is_some() {
             pvz_app::scene::tick_chooser_tooltip(&mut self.scene, &self.assets);
         }
+        // ref: Board::UpdateToolTip (Board.cpp:3195-3561) -- the in-level seed
+        // bank shows the same box the chooser does: the plant's name under the
+        // card, plus the reason the card cannot be used right now
+        if self.scene.scene == pvz_app::scene::Scene::Playing {
+            pvz_app::scene::tick_board_tooltip(&mut self.scene, &self.assets);
+        }
         // ref: ImitaterDialog::Update (80-85) -- CalcSize with the real fonts,
         // then ShowToolTip, every frame the box is up
         if self.scene.scene == pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Imitater)

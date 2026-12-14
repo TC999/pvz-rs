@@ -456,6 +456,8 @@ fn a_land_plant_needs_a_lily_pad_in_the_pool() {
 fn a_packet_pick_up_follows_the_click() {
     // ref: Board::MouseDown (4460) + SeedPacket::CanPickUp
     let mut board = lawn(6);
+    // ref: CanPickUp (711-715) -- the card has to be affordable first
+    board.base.sun_money = 100;
     board.seed_bank.num_packets = 2;
     board.seed_packets[0].set_packet_type(
         SeedType::SeedPeashooter,
@@ -471,6 +473,102 @@ fn a_packet_pick_up_follows_the_click() {
     assert_eq!(outcome, ClickOutcome::PickedUp { packet: 0 });
     assert_eq!(board.seed_type_in_cursor(), SeedType::SeedPeashooter);
     assert!(!board.seed_packets[0].active);
+}
+
+#[test]
+fn the_packet_tooltip_names_the_card_and_its_blocker() {
+    // ref: Board::UpdateToolTip (3349-3561) -- the box under the card
+    let mut board = lawn(6);
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].packet_type = SeedType::SeedPeashooter;
+    board.seed_packets[0].active = true;
+    board.seed_packets[0].x = 85;
+    board.seed_packets[0].y = 8;
+    board.seed_bank.x = 10;
+    board.base.sun_money = 500;
+
+    let tip =
+        pvz_core::gameplay::seed_packet_tip(&board, 95, 13).expect("a card under the pointer");
+    assert_eq!(tip.label_key, "[PEASHOOTER]");
+    assert_eq!(
+        tip.warning_key, "",
+        "a ready, affordable card has no warning"
+    );
+    assert_eq!(tip.packet_x, 95);
+    assert_eq!(tip.packet_y, 8);
+
+    // ref: 3498-3501 -- the card is dark because the wallet is empty
+    board.base.sun_money = 0;
+    let tip = pvz_core::gameplay::seed_packet_tip(&board, 95, 13).expect("still a card there");
+    assert_eq!(tip.warning_key, "[NOT_ENOUGH_SUN]");
+
+    // ref: 3494-3497 -- a card that is still recharging waits
+    board.seed_packets[0].active = false;
+    board.seed_packets[0].refreshing = true;
+    board.seed_packets[0].refresh_time = 750;
+    let tip = pvz_core::gameplay::seed_packet_tip(&board, 95, 13).expect("still a card there");
+    assert_eq!(tip.warning_key, "[WAITING_FOR_SEED]");
+
+    // nothing under the pointer, nothing to show
+    assert!(pvz_core::gameplay::seed_packet_tip(&board, 400, 400).is_none());
+}
+
+#[test]
+fn a_card_the_player_cannot_afford_stays_in_the_bank() {
+    // ref: SeedPacket::CanPickUp (711-715) -- a 100-sun card with 50 in the
+    // wallet does not leave the bank. The port used to lift it anyway and only
+    // the planting click refused it.
+    let mut board = lawn(6);
+    board.base.sun_money = 50;
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].set_packet_type(
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+        false,
+        false,
+    );
+    board.seed_packets[0].x = 85;
+    board.seed_packets[0].y = 8;
+    board.seed_bank.x = 10;
+
+    let outcome = board_mouse_down(&mut board, 85 + 10 + 5, 8 + 5);
+    assert_eq!(outcome, ClickOutcome::Nothing);
+    assert!(
+        board.cursor_plant.is_none(),
+        "nothing may follow the pointer"
+    );
+    assert!(board.seed_packets[0].active, "the card is still charged");
+    assert!(!board.packet_can_pick_up(0));
+    // ref: 764-765 -- the original answers with the buzzer and the red sun
+    // counter, so the player learns why the card did not move
+    assert!(board.pending_sounds.contains(&"SOUND_BUZZER"));
+    assert_eq!(board.base.out_of_money_counter, 70);
+}
+
+#[test]
+fn an_upgrade_card_needs_its_base_plant_on_the_lawn() {
+    // ref: SeedPacket::CanPickUp (717-720) + Board::PlantingRequirementsMet
+    // (9276-9290) -- a gatling pea is not even liftable without a repeater
+    let mut board = lawn(6);
+    board.base.sun_money = 500;
+    board.seed_bank.num_packets = 1;
+    board.seed_packets[0].packet_type = SeedType::SeedGatlingpea;
+    board.seed_packets[0].active = true;
+    board.seed_packets[0].x = 85;
+    board.seed_packets[0].y = 8;
+    board.seed_bank.x = 10;
+
+    let outcome = board_mouse_down(&mut board, 85 + 10 + 5, 8 + 5);
+    assert_eq!(outcome, ClickOutcome::Nothing);
+    assert!(!board.planting_requirements_met(SeedType::SeedGatlingpea));
+    // ref: 773-775 -- the missing base plant gets the buzzer, not the sun flash
+    assert!(board.pending_sounds.contains(&"SOUND_BUZZER"));
+    assert_eq!(board.base.out_of_money_counter, 0);
+
+    add_plant(&mut board, 2, 2, SeedType::SeedRepeater, SeedType::SeedNone);
+    assert!(board.planting_requirements_met(SeedType::SeedGatlingpea));
+    let outcome = board_mouse_down(&mut board, 85 + 10 + 5, 8 + 5);
+    assert_eq!(outcome, ClickOutcome::PickedUp { packet: 0 });
 }
 
 #[test]

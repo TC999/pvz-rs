@@ -1251,3 +1251,138 @@ fn the_intro_film_stays_pinned_while_the_board_pans() {
         "the lawn begins at -BOARD_OFFSET + mX, got {lawn_x}"
     );
 }
+
+/// Hovering a charged card prints the plant's name under the seed bank.
+/// // ref: Board::UpdateToolTip (3349-3561) -- the port had no board-level
+/// tooltip at all, so a card told the player nothing on hover.
+#[test]
+fn hovering_a_banked_card_shows_its_tooltip() {
+    use pvz_core::enums::SeedType;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+
+    // one charged, affordable peashooter in the first slot
+    let (card_x, card_y, packet_y) = {
+        let board = session.board.as_mut().unwrap();
+        board.seed_bank.num_packets = 1;
+        board.seed_packets[0].packet_type = SeedType::SeedPeashooter;
+        board.seed_packets[0].imitater_type = SeedType::SeedNone;
+        board.seed_packets[0].active = true;
+        board.seed_packets[0].x = 85;
+        board.seed_packets[0].y = 8;
+        board.base.sun_money = 500;
+        (
+            85 + board.seed_bank.x + 20,
+            8 + board.seed_bank.y + 20,
+            8 + board.seed_bank.y,
+        )
+    };
+
+    // a frame first: the tooltip fonts decode with it
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    session.pointer = (card_x, card_y);
+    pvz_app::scene::tick_board_tooltip(&mut session, &store);
+    assert!(session.board_tooltip.visible, "the box is up over the card");
+    // ref: Plant::GetNameString -- the label is the plant's name, translated
+    assert_eq!(
+        session.board_tooltip.label,
+        store.strings().translate("[PEASHOOTER]")
+    );
+    // ref: 3559-3560 -- centred on the card, 70 px below the bank
+    assert_eq!(session.board_tooltip.y, packet_y + 70);
+    assert!(session.board_tooltip.warning_text.is_empty());
+
+    let glyphs = |list: &pvz_render::RenderList| -> usize {
+        list.batches
+            .iter()
+            .filter(|batch| {
+                list.batch_sprite(batch)
+                    .is_some_and(|sprite| sprite.id.contains("PICO129"))
+            })
+            .map(|batch| batch.quads.len())
+            .sum()
+    };
+    let with_tip = glyphs(&render::build_frame(&mut session, &mut store, canvas()));
+
+    // off the bank again: the box hides and its glyphs go with it
+    session.pointer = (400, 400);
+    pvz_app::scene::tick_board_tooltip(&mut session, &store);
+    assert!(!session.board_tooltip.visible);
+    let without_tip = glyphs(&render::build_frame(&mut session, &mut store, canvas()));
+    assert!(
+        with_tip > without_tip,
+        "the tooltip must paint its text: {with_tip} vs {without_tip} glyph quads"
+    );
+}
+
+/// A recharging card paints a shade whose height is the cooldown that is left.
+/// // ref: SeedPacket::Draw (SeedPacket.cpp:606-619) + DrawSeedPacket (550-562)
+///
+/// The shade used to cover the whole card for the entire recharge, so the card
+/// never told the player how much of the cooldown remained.
+#[test]
+fn a_recharging_card_paints_its_remaining_cooldown() {
+    use pvz_core::enums::SeedType;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+
+    let mut shade_height = |percent_left: f32| -> f32 {
+        {
+            let board = session.board.as_mut().unwrap();
+            board.seed_bank.num_packets = 1;
+            board.seed_packets[0].packet_type = SeedType::SeedPeashooter;
+            board.seed_packets[0].imitater_type = SeedType::SeedNone;
+            board.seed_packets[0].refresh_time = 750;
+            board.seed_packets[0].refresh_counter = (750.0 * (1.0 - percent_left)) as i32;
+            board.seed_packets[0].refreshing = percent_left > 0.0;
+            board.seed_packets[0].active = percent_left <= 0.0;
+            board.seed_packets[0].x = 85;
+            board.seed_packets[0].y = 8;
+        }
+        let list = render::build_frame(&mut session, &mut store, canvas());
+        let to_py = |y: f32| (1.0 - y) * 0.5 * 600.0;
+        let quads: Vec<_> = list
+            .batches
+            .iter()
+            .filter(|batch| {
+                list.batch_sprite(batch)
+                    .is_some_and(|sprite| sprite.id == "IMAGE_SEEDS")
+            })
+            .flat_map(|batch| batch.quads.iter())
+            // ref: 554 -- the shade redraws the card at Color(64,64,64)
+            .filter(|quad| (quad.tint[0] - 0.25).abs() < 1e-6)
+            .collect();
+        if quads.is_empty() {
+            return 0.0;
+        }
+        let corners = quads[0].quad.corners;
+        (to_py(corners[3].1) - to_py(corners[0].1)).abs()
+    };
+
+    // ref: 550-552 -- 68 * percent + 2, so a full card is 70 px and half is 36
+    let full = shade_height(1.0);
+    let half = shade_height(0.5);
+    let ready = shade_height(0.0);
+    assert!((full - 70.0).abs() < 1.5, "a fresh cooldown, got {full}");
+    assert!(
+        (half - 36.0).abs() < 1.5,
+        "half the cooldown left, got {half}"
+    );
+    assert_eq!(ready, 0.0, "a ready card is not shaded");
+}

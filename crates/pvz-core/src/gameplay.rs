@@ -994,6 +994,97 @@ impl Board {
         }
         PlantingReason::PlantingOk
     }
+
+    /// ref: Board::PlantingRequirementsMet (Board.cpp:9276-9290) -- the
+    /// board-wide prerequisite of an upgrade. CanPlantAt alone only looks at one
+    /// square, so a card whose base plant is nowhere on the lawn still passed
+    /// the packet's CanPickUp check.
+    pub fn planting_requirements_met(&self, seed_type: SeedType) -> bool {
+        match seed_type {
+            SeedType::SeedGatlingpea => self.count_plant_by_type(SeedType::SeedRepeater) > 0,
+            SeedType::SeedTwinsunflower => self.count_plant_by_type(SeedType::SeedSunflower) > 0,
+            SeedType::SeedGloomshroom => self.count_plant_by_type(SeedType::SeedFumeshroom) > 0,
+            SeedType::SeedCattail => self.count_empty_pots_or_lilies(SeedType::SeedLilypad) > 0,
+            SeedType::SeedWintermelon => self.count_plant_by_type(SeedType::SeedMelonpult) > 0,
+            SeedType::SeedGoldMagnet => self.count_plant_by_type(SeedType::SeedMagnetshroom) > 0,
+            SeedType::SeedSpikerock => self.count_plant_by_type(SeedType::SeedSpikeweed) > 0,
+            SeedType::SeedCobcannon => self.has_valid_cobcannon_spot(),
+            _ => true,
+        }
+    }
+
+    /// ref: Board::CountEmptyPotsOrLilies (Board.cpp:2279-2292) -- how many of
+    /// the given seed type (a lily pad or a flower pot) still have their normal
+    /// slot free.
+    pub fn count_empty_pots_or_lilies(&self, seed_type: SeedType) -> i32 {
+        let mut count = 0;
+        for (_, plant) in self.plants.iter() {
+            if plant.dead || plant.seed_type != seed_type {
+                continue;
+            }
+            // ref: GetTopPlantAt(..., TOPPLANT_ONLY_NORMAL_POSITION)
+            if self
+                .plants_on_lawn(plant.plant_col, plant.row)
+                .normal_plant
+                .is_none()
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// ref: Board::IsValidCobCannonSpotHelper (Board.cpp:2294-2305)
+    fn cobcannon_spot_helper(&self, grid_x: i32, grid_y: i32) -> bool {
+        let on_lawn = self.plants_on_lawn(grid_x, grid_y);
+        if on_lawn.pumpkin_plant.is_some() {
+            return false;
+        }
+        on_lawn
+            .normal_plant
+            .and_then(|index| self.plants.get_at(index as u32))
+            .map(|plant| {
+                let seed = if plant.seed_type == SeedType::SeedImitater
+                    && plant.imitater_type != SeedType::SeedNone
+                {
+                    plant.imitater_type
+                } else {
+                    plant.seed_type
+                };
+                seed == SeedType::SeedKernelpult
+            })
+            .unwrap_or(false)
+    }
+
+    /// ref: Board::IsValidCobCannonSpot (Board.cpp:2307-2313)
+    fn is_valid_cobcannon_spot(&self, grid_x: i32, grid_y: i32) -> bool {
+        if !self.cobcannon_spot_helper(grid_x, grid_y)
+            || !self.cobcannon_spot_helper(grid_x + 1, grid_y)
+        {
+            return false;
+        }
+        let pot = |x: i32| {
+            self.plants_on_lawn(x, grid_y)
+                .under_plant
+                .and_then(|index| self.plants.get_at(index as u32))
+                .map(|plant| plant.seed_type == SeedType::SeedFlowerpot)
+                .unwrap_or(false)
+        };
+        pot(grid_x) == pot(grid_x + 1)
+    }
+
+    /// ref: Board::HasValidCobCannonSpot (Board.cpp:2315-2327)
+    pub fn has_valid_cobcannon_spot(&self) -> bool {
+        for (_, plant) in self.plants.iter() {
+            if plant.dead || plant.seed_type != SeedType::SeedKernelpult {
+                continue;
+            }
+            if self.is_valid_cobcannon_spot(plant.plant_col, plant.row) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// ref: Plant::IsUpgradableTo (Plant.cpp)
@@ -1179,16 +1270,41 @@ impl Board {
         }
     }
 
-    /// ref: SeedPacket::CanPickUp (686-...) -- the packet is charged.
+    /// ref: SeedPacket::CanPickUp (SeedPacket.cpp:686-724) -- the packet is
+    /// charged, affordable and legal on this level.
+    ///
+    /// The sun check is the one the port used to miss: without it a card the
+    /// player could not pay for still left the bank and followed the pointer,
+    /// and only the planting click refused it. The original buzzes (MouseDown's
+    /// own copy of these checks, 749-771) and never lifts the card.
     pub fn packet_can_pick_up(&self, index: i32) -> bool {
         if index < 0 || index >= self.seed_bank.num_packets {
             return false;
         }
         let packet = &self.seed_packets[index as usize];
-        if packet.packet_type == SeedType::SeedNone || !packet.active {
+        if self.base.paused || packet.packet_type == SeedType::SeedNone {
             return false;
         }
-        !self.is_slot_machine_level()
+        let use_seed_type = if packet.packet_type == SeedType::SeedImitater
+            && packet.imitater_type != SeedType::SeedNone
+        {
+            packet.imitater_type
+        } else {
+            packet.packet_type
+        };
+        if self.is_slot_machine_level() {
+            return false;
+        }
+        if !packet.active {
+            return false;
+        }
+        // ref: 711-715 -- a conveyor level needs no sun
+        let cost = self.current_plant_cost(packet.packet_type, packet.imitater_type);
+        if !self.can_take_sun_money(cost) && !self.has_conveyor_belt_seed_bank() {
+            return false;
+        }
+        // ref: 717-720 -- an upgrade needs its base plant already on the lawn
+        self.planting_requirements_met(use_seed_type)
     }
 
     /// ref: Board::RefreshSeedPacketFromCursor (1995-2007) -- put the seed back.
@@ -1631,6 +1747,18 @@ pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
             });
             return ClickOutcome::PickedUp { packet: index };
         }
+        // ref: 749-771 -- a card that refuses the click answers with the buzzer,
+        // and an unaffordable one also flashes the sun counter red so the
+        // player can see why nothing happened
+        board.pending_sounds.push("SOUND_BUZZER");
+        let packet = &board.seed_packets[index as usize];
+        let cost = board.current_plant_cost(packet.packet_type, packet.imitater_type);
+        let unpaid = packet.active
+            && !board.has_conveyor_belt_seed_bank()
+            && !board.can_take_sun_money(cost);
+        if unpaid {
+            board.base.out_of_money_counter = OUT_OF_MONEY_COUNTER;
+        }
     }
     ClickOutcome::Nothing
 }
@@ -1680,8 +1808,123 @@ fn coin_at(board: &Board, x: i32, y: i32) -> Option<usize> {
     None
 }
 
+/// What the in-level seed packet tooltip shows.
+/// // ref: Board::UpdateToolTip (Board.cpp:3282-3561), the seed-packet branch
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedPacketTip {
+    /// index into the board's packet array
+    pub packet_index: i32,
+    /// the resolved seed (an Imitater reports its mimic)
+    pub use_seed_type: SeedType,
+    /// the localized label key: the plant name, or the hand-written key the
+    /// original uses for zombie seeds and the special challenge buttons
+    pub label_key: String,
+    /// what SetWarningText gets: "" when the card is ready, affordable and
+    /// legal on this level
+    pub warning_key: &'static str,
+    /// the card's absolute top-left, so the caller can centre the box over it
+    /// the way the original does (3359-3360)
+    pub packet_x: i32,
+    pub packet_y: i32,
+}
+
+/// ref: Board::UpdateToolTip (3349-3561) -- the tooltip facts for the packet
+/// under the pointer, or None when no card is there.
+pub fn seed_packet_tip(board: &Board, x: i32, y: i32) -> Option<SeedPacketTip> {
+    let index = packet_at(board, x, y)?;
+    let packet = &board.seed_packets[index as usize];
+    let use_seed_type = if packet.packet_type == SeedType::SeedImitater
+        && packet.imitater_type != SeedType::SeedNone
+    {
+        packet.imitater_type
+    } else {
+        packet.packet_type
+    };
+
+    // ref: 3478-3520 -- the warning ladder, in the original's order
+    let cost = board.current_plant_cost(packet.packet_type, packet.imitater_type);
+    let beghouled = matches!(
+        board.game_mode,
+        GameMode::GamemodeChallengeBeghouled | GameMode::GamemodeChallengeBeghouledTwist
+    );
+    let warning_key = if !packet.active && beghouled {
+        if use_seed_type == SeedType::SeedBeghouledButtonCrater {
+            "[BEGHOULED_NO_CRATERS]"
+        } else {
+            "[BEGHOULED_SEED_ALREADY_PURCHASED]"
+        }
+    } else if !packet.active {
+        "[WAITING_FOR_SEED]"
+    } else if !board.can_take_sun_money(cost)
+        && !board.has_conveyor_belt_seed_bank()
+        && !board.is_slot_machine_level()
+    {
+        "[NOT_ENOUGH_SUN]"
+    } else if !board.planting_requirements_met(use_seed_type) {
+        match use_seed_type {
+            SeedType::SeedGatlingpea => "[REQUIRES_REPEATER]",
+            SeedType::SeedWintermelon => "[REQUIRES_MELONPULT]",
+            SeedType::SeedTwinsunflower => "[REQUIRES_SUNFLOWER]",
+            SeedType::SeedSpikerock => "[REQUIRES_SPIKEWEED]",
+            SeedType::SeedCobcannon => "[REQUIRES_KERNELPULTS]",
+            SeedType::SeedGoldMagnet => "[REQUIRES_MAGNETSHROOM]",
+            SeedType::SeedGloomshroom => "[REQUIRES_FUMESHROOM]",
+            SeedType::SeedCattail => "[REQUIRES_LILY_PAD]",
+            _ => "",
+        }
+    } else {
+        ""
+    };
+
+    Some(SeedPacketTip {
+        packet_index: index,
+        use_seed_type,
+        label_key: seed_label_key(use_seed_type),
+        warning_key,
+        packet_x: packet.x + board.seed_bank.x + packet.offset_x,
+        packet_y: packet.y + board.seed_bank.y,
+    })
+}
+
+/// The label the tooltip prints for a seed.
+/// // ref: the aUseSeedType ladder of Board::UpdateToolTip (3374-3476)
+fn seed_label_key(seed: SeedType) -> String {
+    use SeedType::*;
+    let key = match seed {
+        SeedBeghouledButtonShuffle => "[BEGHOULED_SHUFFLE_TOOLTIP]",
+        SeedBeghouledButtonCrater => "[BEGHOULED_CRATER_TOOLTIP]",
+        SeedSlotMachineSun => "[SLOT_MACHINE_SUN_TOOLTIP]",
+        SeedSlotMachineDiamond => "[SLOT_MACHINE_DIAMOND_TOOLTIP]",
+        SeedZombiquariumSnorkle => "[ZOMBIQUARIUM_SNORKEL_TOOLTIP]",
+        SeedZombiquariumTrophy => "[ZOMBIQUARIUM_TROPHY_TOOLTIP]",
+        SeedZombieNormal => "[ZOMBIE]",
+        SeedZombieTrafficCone => "[CONEHEAD_ZOMBIE]",
+        SeedZombiePolevaulter => "[POLE_VAULTING_ZOMBIE]",
+        SeedZombiePail => "[BUCKETHEAD_ZOMBIE]",
+        SeedZombieLadder => "[LADDER_ZOMBIE]",
+        SeedZombieDigger => "[DIGGER_ZOMBIE]",
+        SeedZombieBungee => "[BUNGEE_ZOMBIE]",
+        SeedZombieFootball => "[FOOTBALL_ZOMBIE]",
+        SeedZombieBalloon => "[BALLOON_ZOMBIE]",
+        SeedZombieScreenDoor => "[SCREEN_DOOR_ZOMBIE]",
+        SeedZomboni => "[ZOMBONI]",
+        SeedZombiePogo => "[POGO_ZOMBIE]",
+        SeedZombieDancer => "[DANCING_ZOMBIE]",
+        SeedZombieGargantuar => "[GARGANTUAR]",
+        SeedZombieImp => "[IMP]",
+        // ref: 3474-3476 -- everything else is the plant's own name
+        other => {
+            return match crate::plant_table::plant_def(other) {
+                Some(def) => format!("[{}]", def.name),
+                None => "[UNKNOWN]".to_string(),
+            }
+        }
+    };
+    key.to_string()
+}
+
 /// ref: the packet hit test of Board::MouseDown (SeedPacket::CanPickUp)
-fn packet_at(board: &Board, x: i32, y: i32) -> Option<i32> {
+pub fn packet_at(board: &Board, x: i32, y: i32) -> Option<i32> {
     for index in 0..board.seed_bank.num_packets {
         if index >= board.seed_packets.len() as i32 {
             break;

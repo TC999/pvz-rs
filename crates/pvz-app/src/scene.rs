@@ -251,6 +251,11 @@ pub struct AppSession {
     /// The board's advice line (MessageWidget): the current bottom/middle
     /// hint. The board's update drives it; the render layer draws it.
     pub message: pvz_core::message::Message,
+    /// ref: Board::mToolTip -- the box that follows the pointer over the seed
+    /// bank. The original keeps it on the board and fills it from
+    /// Board::UpdateToolTip; the port fills it here, because the text has to be
+    /// translated and measured with the decoded fonts.
+    pub board_tooltip: pvz_ui::tooltip::ToolTipWidget,
     /// ref: `mStartingGame` -- a mode door was pressed and the selector is
     /// running its countdown (the zombie hand rises, the adventure button
     /// flickers) before the board builds.
@@ -417,6 +422,12 @@ impl AppSession {
             award_interlude: false,
             cutscene_reanims: Vec::new(),
             message: pvz_core::message::Message::none(),
+            // ref: Board::Board (Board.cpp:184) -- mToolTip starts hidden
+            board_tooltip: {
+                let mut tooltip = pvz_ui::tooltip::ToolTipWidget::new();
+                tooltip.visible = false;
+                tooltip
+            },
             // ref: GameSelector.cpp:285 -- mStartingGame = false
             starting_game: false,
             // ref: GameSelector.cpp:286 -- mStartingGameCounter = 0
@@ -2193,6 +2204,58 @@ pub fn tick_chooser_tooltip(session: &mut AppSession, store: &crate::assets::Ass
         &tooltip_of,
         &translate,
     );
+}
+
+/// The tooltip that follows the pointer over the in-level seed bank.
+/// // ref: `Board::UpdateToolTip` (Board.cpp:3295-3561)
+///
+/// The original keeps `mToolTip` on the board and fills it from its own update;
+/// the port fills it here because every string has to be translated and the
+/// box has to be measured with the decoded fonts. It draws no title -- the
+/// label is the plant's name and the warning is what blocks using the card.
+pub fn tick_board_tooltip(session: &mut AppSession, store: &crate::assets::AssetStore) {
+    let metrics: &dyn pvz_ui::tooltip::FontMetrics = store;
+    // ref: ToolTipWidget::Update -- the warning line's flash counter
+    session.board_tooltip.update();
+    // ref: 3197 + CanInteractWithBoardButtons (4561-4578) -- a box, a paused
+    // board or a tool in hand all hide the tooltip
+    let dialog_open = session.dialog.is_some()
+        || session.continue_dialog.is_some()
+        || session.user_dialog.is_some()
+        || session.new_user_dialog.is_some();
+    let board_ready = session
+        .board
+        .as_ref()
+        .map(|board| {
+            !board.base.paused && !board.is_plant_in_cursor() && board.cursor_tool.is_none()
+        })
+        .unwrap_or(false);
+    if session.scene != Scene::Playing || dialog_open || !board_ready {
+        session.board_tooltip.visible = false;
+        return;
+    }
+    let Some(board) = session.board.as_ref() else {
+        session.board_tooltip.visible = false;
+        return;
+    };
+    let (x, y) = session.pointer;
+    let Some(tip) = pvz_core::gameplay::seed_packet_tip(board, x, y) else {
+        session.board_tooltip.visible = false;
+        return;
+    };
+    let translate = |key: &str| store.strings().translate(key);
+    let tooltip = &mut session.board_tooltip;
+    // ref: 3282-3284 -- the board's packet tooltip carries no title
+    tooltip.set_title("", metrics);
+    tooltip.set_label(&translate(&tip.label_key), metrics);
+    tooltip.set_warning_text(&translate(tip.warning_key), metrics);
+    tooltip.center = false;
+    tooltip.min_left = 0;
+    tooltip.max_bottom = pvz_core::constants::BOARD_HEIGHT;
+    // ref: 3559-3560 -- centred over the card, 70 px below the bank
+    tooltip.x = (pvz_core::constants::SEED_PACKET_WIDTH - tooltip.width) / 2 + tip.packet_x;
+    tooltip.y = tip.packet_y + 70;
+    tooltip.visible = true;
 }
 
 /// One tick of `CutScene::UpdateIntro` (CutScene.cpp:2232-2263).

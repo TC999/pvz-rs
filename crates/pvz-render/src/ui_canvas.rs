@@ -348,30 +348,42 @@ impl Canvas for RenderCanvas<'_> {
             return;
         };
         // the clipped cel: take the cel's own size, intersect with the clip
-        let Some((width, height)) = (self.sizes)(image) else {
-            return;
-        };
         let Some(sprite_ref) = self.list.sprites.get(sprite as usize) else {
             return;
         };
         let (cel_w, cel_h) = sprite_ref.cel_size();
-        let _ = (width, height);
+        if cel_w <= 0.0 || cel_h <= 0.0 {
+            return;
+        }
         let cols = sprite_ref.cols as i32;
         let col = cel.rem_euclid(cols.max(1));
         let row = cel.div_euclid(cols.max(1));
         let src_x = col as f32 * cel_w;
         let src_y = row as f32 * cel_h;
-        let visible_w = (clip.width as f32).min(cel_w);
-        if visible_w <= 0.0 {
+        // The clip rect is absolute, so intersect it with the cel's own rect
+        // **on both axes**: the recharge shade is a height (Sexy::ClipRect with
+        // SEED_PACKET_WIDTH x aDarknessHeight, SeedPacket.cpp:552-556). Taking
+        // only the width kept the shade at full card height for the whole
+        // recharge, so the packet never showed how much cooldown was left.
+        let left = (clip.x - x).max(0) as f32;
+        let top = (clip.y - y).max(0) as f32;
+        let right = ((clip.x + clip.width - x) as f32).min(cel_w);
+        let bottom = ((clip.y + clip.height - y) as f32).min(cel_h);
+        if right <= left || bottom <= top {
             return;
         }
         push_image_rect(
             self.list,
             sprite,
             &self.canvas,
-            x as f32,
-            y as f32,
-            [src_x as i32, src_y as i32, visible_w as i32, cel_h as i32],
+            x as f32 + left,
+            y as f32 + top,
+            [
+                (src_x + left) as i32,
+                (src_y + top) as i32,
+                (right - left) as i32,
+                (bottom - top) as i32,
+            ],
             tint,
             1.0,
         );
@@ -743,6 +755,38 @@ mod tests {
         // the left 100 px are clipped away, so u starts at 100/800
         assert!((uv.u0 - 0.125).abs() < 1e-6);
         assert!((uv.u1 - 0.375).abs() < 1e-6);
+    }
+
+    /// The clip's height has to shrink the quad too, not only its width.
+    // ref: SeedPacket.cpp:550-562 -- the recharge shade is a height
+    #[test]
+    fn a_clipped_cel_honours_the_clip_height() {
+        let mut list = RenderList::new();
+        list.add_sprite(Sprite::new("IMAGE_SEEDS", 50, 630).with_grid(9, 1));
+        let canvas = Projection::new(800, 600);
+        let sprite_of = |id: &str| (id == "IMAGE_SEEDS").then_some(0u32);
+        let sizes = |_: &str| Some((50, 630));
+        let fonts = |_: &str| None;
+        let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
+        // a 20 px band over the top of the card at (10, 20)
+        rc.draw_image_cel_clipped(
+            "IMAGE_SEEDS",
+            10,
+            20,
+            2,
+            Rect::new(10, 20, 50, 20),
+            [0.25, 0.25, 0.25],
+        );
+        assert_eq!(list.quad_count(), 1);
+        let quad = list.batches[0].quads[0].quad;
+        // corners are BL, BR, TR, TL; the band stops 20 px below the card top
+        let bottom = canvas.to_ndc(10.0, 40.0);
+        let top = canvas.to_ndc(60.0, 20.0);
+        assert!((quad.corners[0].1 - bottom[1]).abs() < 1e-6, "BL");
+        assert!((quad.corners[2].1 - top[1]).abs() < 1e-6, "TR");
+        // cel 2 starts 140 px down the 630 px strip; the band samples its top 20
+        assert!((quad.uv.v0 - 140.0 / 630.0).abs() < 1e-6);
+        assert!((quad.uv.v1 - 160.0 / 630.0).abs() < 1e-6);
     }
 
     #[test]

@@ -425,6 +425,13 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         // ref: CutScene::DrawIntro (2274-2290) -- the presents line
         store.ensure_font_decoded(INTRO_PRESENTS_FONT);
     }
+    if session.scene == Scene::Playing {
+        // ref: Board::Draw (7433) -- the seed-bank tooltip paints with the
+        // tooltip fonts, so their atlases have to be decoded before the sprite
+        // table below is snapshotted
+        store.ensure_font_decoded(pvz_ui::tooltip::FONT_TITLE);
+        store.ensure_font_decoded(pvz_ui::tooltip::FONT_BODY);
+    }
     if matches!(session.scene, Scene::SeedChoosing)
         || matches!(session.scene, Scene::Overlay(OverlayKind::Imitater))
         || chooser_behind_options
@@ -670,6 +677,9 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 // thing the board paints, over its planting preview
                 draw_cursor_preview(session, store, &mut list, canvas);
                 draw_cursor(session, store, &mut list, canvas);
+                // ref: Board::Draw (7433) -- mToolTip->Draw comes after the
+                // cursor, so the box is never hidden by the seed in hand
+                draw_board_tooltip(session, store, &mut list, canvas);
             }
         }
         Scene::SeedChoosing => {
@@ -4214,6 +4224,30 @@ fn draw_seed_bank_ui(
             pvz_ui::board_hud::draw_shovel(&mut rc, rect);
         }
     }
+}
+
+/// The hover tooltip over the in-level seed bank.
+/// // ref: `Board::Draw` (Board.cpp:7433) -- `mToolTip->Draw(g)` is the last
+/// thing the board paints, after the cursor object
+fn draw_board_tooltip(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    if !session.board_tooltip.visible || session.board_tooltip.label.is_empty() {
+        return;
+    }
+    // the box is measured with these two fonts; an undecoded one emits no
+    // glyph quads, which is how the box would come out empty
+    store.ensure_font_decoded(pvz_ui::tooltip::FONT_TITLE);
+    store.ensure_font_decoded(pvz_ui::tooltip::FONT_BODY);
+    let assets: &AssetStore = store;
+    let sprite_of = |id: &str| assets.sprite_of(id);
+    let sizes = |id: &str| assets.size_of(id);
+    let fonts = |id: &str| assets.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    session.board_tooltip.draw(&mut rc, assets);
 }
 
 /// The planting preview under the pointer.
