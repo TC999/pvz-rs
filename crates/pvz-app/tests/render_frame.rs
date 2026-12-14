@@ -1386,3 +1386,58 @@ fn a_recharging_card_paints_its_remaining_cooldown() {
     );
     assert_eq!(ready, 0.0, "a ready card is not shaded");
 }
+
+/// A charged card the wallet cannot pay for is still drawn greyed.
+/// // ref: SeedPacket::Draw (SeedPacket.cpp:646-680) -- grayness 128 when
+/// CanTakeSunMoney fails, even with no recharge shade left.
+#[test]
+fn an_unaffordable_ready_card_is_drawn_greyed() {
+    use pvz_core::enums::SeedType;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+
+    let grey_quads = |session: &mut AppSession, store: &mut AssetStore, sun: i32| -> usize {
+        {
+            let board = session.board.as_mut().unwrap();
+            board.seed_bank.num_packets = 1;
+            board.seed_packets[0].packet_type = SeedType::SeedPeashooter; // 100 sun
+            board.seed_packets[0].imitater_type = SeedType::SeedNone;
+            board.seed_packets[0].active = true;
+            board.seed_packets[0].refreshing = false;
+            board.seed_packets[0].refresh_time = 0;
+            board.seed_packets[0].refresh_counter = 0;
+            board.seed_packets[0].x = 85;
+            board.seed_packets[0].y = 8;
+            board.base.sun_money = sun;
+        }
+        let list = render::build_frame(session, store, canvas());
+        let grey = 128.0 / 255.0;
+        list.batches
+            .iter()
+            .filter(|batch| {
+                list.batch_sprite(batch)
+                    .is_some_and(|sprite| sprite.id == "IMAGE_SEEDS")
+            })
+            .flat_map(|batch| batch.quads.iter())
+            .filter(|quad| (quad.tint[0] - grey).abs() < 1e-3)
+            .count()
+    };
+
+    assert_eq!(
+        grey_quads(&mut session, &mut store, 500),
+        0,
+        "affordable: full colour"
+    );
+    assert!(
+        grey_quads(&mut session, &mut store, 50) > 0,
+        "50 sun for a 100-sun card: the card must be greyed even though it is ready"
+    );
+}

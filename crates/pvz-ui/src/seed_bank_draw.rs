@@ -13,6 +13,7 @@
 use crate::draw_packet::draw_seed_packet;
 use crate::widget::Canvas;
 use pvz_core::enums::SeedType;
+use pvz_core::plant_table::plant_cost;
 use pvz_core::seed_bank::{SeedBank, SeedPacket};
 
 /// The images the bank drawing names. // ref: the Sexy::IMAGE_* globals
@@ -37,6 +38,7 @@ pub fn draw_seed_bank(
     bank: &SeedBank,
     packets: &[SeedPacket],
     sun_money: i32,
+    sun_being_collected: i32,
     out_of_money_counter: i32,
     darken_active: bool,
     slot_machine: bool,
@@ -65,23 +67,43 @@ pub fn draw_seed_bank(
     // The C++ hides the whole strip only before the cutscene preloads
     // (931-934); darken_active tints the *packets*, never the plate, so the
     // strip stays on screen through the whole intro.
-    // ref: 960-968 -- one packet per slot
+    // ref: 960-968 -- one packet per slot. The C++ widget owns mBoard and
+    // reads the sun wallet itself (SeedPacket::Draw 646-680); the port passes it
+    // in, which is why `sun_money` exists even for the conveyor bank.
+    let can_afford = |packet: &SeedPacket| {
+        if packet.packet_type == SeedType::SeedNone {
+            return true;
+        }
+        let cost = plant_cost(packet.packet_type, packet.imitater_type, false).unwrap_or(0);
+        // ref: Board::CanTakeSunMoney (8484-8487) -- the sun already in flight
+        // counts, which is why the card brightens as the sun is clicked, not
+        // when it lands
+        cost <= sun_money + sun_being_collected
+    };
     for packet in packets.iter().take(bank.num_packets as usize) {
         if packet.packet_type == SeedType::SeedNone {
             continue;
         }
-        let grayness = if darken_active {
-            bank.cut_scene_darken
-        } else {
-            255
-        };
-        // ref: 606-619 -- the recharge shade fraction
-        let percent_dark = if packet.active {
+        // ref: 606-619 + 652-656 -- the recharge shade fraction. The intro drops
+        // the shade entirely and greys the whole card with mCutSceneDarken.
+        let percent_dark = if darken_active || packet.active {
             0.0
         } else if packet.refresh_time == 0 {
             1.0
         } else {
             (packet.refresh_time - packet.refresh_counter) as f32 / packet.refresh_time as f32
+        };
+        // ref: 652-680 -- the draw-time grayness. A cut scene or a recharging
+        // card greys the card, and a charged card the wallet cannot pay for is
+        // greyed too: 128 over an *empty* shade. Without that branch a card
+        // kept its full colour after the cooldown ended even though the player
+        // had no sun for it, so the only cue left was the click's buzzer.
+        let grayness = if darken_active {
+            bank.cut_scene_darken
+        } else if packet.active && !can_afford(packet) && !conveyor {
+            128
+        } else {
+            255
         };
         let x = packet.x + packet.offset_x;
         draw_seed_packet(
@@ -126,6 +148,7 @@ mod tests {
         pub texts: Vec<(String, i32, i32, u32)>,
         pub fonts: Vec<Option<String>>,
         pub images: Vec<String>,
+        pub cels: Vec<(String, i32, [f32; 3])>,
     }
 
     impl Canvas for Recorder {
@@ -141,6 +164,18 @@ mod tests {
         }
         fn draw_image_rect(&mut self, image: &str, _x: i32, _y: i32, _src: Rect) {
             self.images.push(image.to_string());
+        }
+        fn draw_image_cel_scaled(
+            &mut self,
+            image: &str,
+            _x: f32,
+            _y: f32,
+            cel: i32,
+            _sx: f32,
+            _sy: f32,
+            tint: [f32; 3],
+        ) {
+            self.cels.push((image.to_string(), cel, tint));
         }
         fn set_font(&mut self, font: Option<&str>) {
             self.fonts.push(font.map(|f| f.to_string()));
@@ -173,6 +208,7 @@ mod tests {
             &[packet],
             250,
             0,
+            0,
             false,
             false,
             false,
@@ -191,13 +227,61 @@ mod tests {
     #[test]
     fn the_out_of_money_flash_uses_red() {
         let mut rec = Recorder::default();
-        draw_seed_bank(&mut rec, &bank_with(0), &[], 0, 5, false, false, false);
+        draw_seed_bank(&mut rec, &bank_with(0), &[], 0, 0, 5, false, false, false);
         assert_eq!(rec.texts[0].3, 0xFF_FF_00_00);
 
         // off the flash window it goes back to black
         let mut rec2 = Recorder::default();
-        draw_seed_bank(&mut rec2, &bank_with(0), &[], 0, 15, false, false, false);
+        draw_seed_bank(&mut rec2, &bank_with(0), &[], 0, 0, 15, false, false, false);
         assert_eq!(rec2.texts[0].3, 0xFF_00_00_00);
+    }
+
+    #[test]
+    fn an_unaffordable_ready_card_is_greyed_until_the_sun_arrives() {
+        // ref: SeedPacket::Draw (646-680) -- a *charged* card the wallet cannot
+        // pay for still takes grayness 128, over an empty shade. Missing this
+        // branch left the card at full colour the moment its cooldown ended,
+        // even though the player had no sun for it.
+        let packet = SeedPacket {
+            packet_type: SeedType::SeedPeashooter, // 100 sun
+            active: true,
+            x: 85,
+            y: 8,
+            ..SeedPacket::default()
+        };
+
+        let card_tint = |sun: i32, collected: i32| -> [f32; 3] {
+            let mut rec = Recorder::default();
+            draw_seed_bank(
+                &mut rec,
+                &bank_with(1),
+                &[packet],
+                sun,
+                collected,
+                0,
+                false,
+                false,
+                false,
+            );
+            rec.cels
+                .iter()
+                .find(|(image, cel, _)| image == "IMAGE_SEEDS" && *cel == 2)
+                .map(|(_, _, tint)| *tint)
+                .expect("the card background is drawn")
+        };
+
+        let grey = 128.0 / 255.0;
+        for channel in card_tint(50, 0) {
+            assert!(
+                (channel - grey).abs() < 1e-4,
+                "50 sun < 100: the card is grey"
+            );
+        }
+        // ref: Board::CanTakeSunMoney -- the sun already in flight counts, so the
+        // card brightens as the sun is clicked, not when it lands
+        assert_eq!(card_tint(50, 50), [1.0, 1.0, 1.0]);
+        // and with enough sun the card is at full colour
+        assert_eq!(card_tint(100, 0), [1.0, 1.0, 1.0]);
     }
 
     #[test]
@@ -207,7 +291,7 @@ mod tests {
         // the darken kept the strip off screen for the entire intro and for the
         // seed chooser, which sits over it.
         let mut rec = Recorder::default();
-        draw_seed_bank(&mut rec, &bank_with(0), &[], 100, 0, true, false, false);
+        draw_seed_bank(&mut rec, &bank_with(0), &[], 100, 0, 0, true, false, false);
         assert!(rec.images.contains(&IMAGE_SEEDBANK.to_string()));
         assert_eq!(rec.texts.len(), 1, "the sun counter still paints");
     }

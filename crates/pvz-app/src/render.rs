@@ -4210,6 +4210,9 @@ fn draw_seed_bank_ui(
         &bank,
         &packets,
         board.base.sun_money,
+        // ref: Board::CanTakeSunMoney (8484-8487) -- sun in flight counts,
+        // so an unaffordable card brightens the moment the sun is clicked
+        board.count_sun_being_collected(),
         board.base.out_of_money_counter,
         darken_active,
         board.is_slot_machine_level(),
