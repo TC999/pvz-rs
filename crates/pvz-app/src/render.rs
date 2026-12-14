@@ -1898,11 +1898,14 @@ fn draw_board(
         .unwrap_or(0);
     // ref: Board::DrawBackdrop (5868-5890) -- the tutorial levels paint the
     // unsodded lawn and roll the sod over it; levels 2/3 and 4 use the other
-    // two art combinations
+    // two art combinations. The condition is `IsFirstTimeAdventureMode()`,
+    // i.e. *adventure mode* plus an unfinished profile: GAMEMODE_INTRO is not
+    // an adventure mode, so the opening cinematic must paint its own pool
+    // backdrop instead of the 1-1 dirt strip.
     let first_time = session
         .board
         .as_ref()
-        .map(|board| board.first_time_adventure)
+        .map(|board| board.is_first_time_adventure_mode(board.finished_adventure))
         .unwrap_or(false);
     let sod_position = session
         .board
@@ -2079,23 +2082,20 @@ fn draw_intro_over(
         return;
     };
     let draw = pvz_core::cutscene::IntroDraw::at(cutscene.cutscene_time);
-    // ref: 2234 / 2267 -- the board is drawn inside its own `Translate(mX, mY)`
-    // frame and `DrawIntro` cancels that back out with `-mBoard->mX`, so every
-    // piece of the film pans with the lawn underneath it. Painting at a fixed
-    // (0, 0) left the black screen, the presents line and the logo standing
-    // still while the pan slid the garden along behind them.
-    let (offset_x, offset_y) = session
-        .board
-        .as_ref()
-        .map(|board| (board.offset_x as f32, board.offset_y as f32))
-        .unwrap_or((0.0, 0.0));
+    // ref: 2267 / 2284 / 2297 -- the board is *widget-translated* by its
+    // mX/mY (WidgetManager draws every widget inside `Translate(mX, mY)`), so
+    // `DrawIntro` subtracting `mBoard->mX` puts the film back in screen
+    // space: the black screen, the presents line, the logo and the fade are
+    // pinned to the screen and do NOT pan with the lawn.
     // ref: 2244-2252 -- the flash is `PARTICLE_SCREEN_FLASH`, so it is drawn by
     // the particle pass (`draw_particles`) from `particles/ScreenFlash.xml`;
     // nothing is painted here. The old stand-in full-screen wash is gone: it
     // outlived the real system by construction.
     // ref: 2267-2271 -- `SetColor(Black); FillRect(-mX, -mY, BOARD_WIDTH, BOARD_HEIGHT)`
     if draw.black_screen {
-        push_solid_screen(list, canvas, offset_x, offset_y, 0.0, 0.0, 0.0, 1.0);
+        // ref: 2267-2271 -- `FillRect(-mX, -mY, ...)` inside the translated
+        // frame means the screen-space rect starts at (0, 0)
+        push_solid_screen(list, canvas, 0.0, 0.0, 0.0, 1.0);
     }
     // ref: 2274-2290 -- the presents line, centred at (400, 310) in
     // FONT_BRIANNETOD32
@@ -2116,9 +2116,10 @@ fn draw_intro_over(
             &canvas,
             INTRO_PRESENTS_FONT,
             &text,
-            // ref: 2284 -- `BOARD_WIDTH / 2 - mBoard->mX`, `310 - mBoard->mY`
-            pvz_core::constants::BOARD_WIDTH as f32 * 0.5 - offset_x,
-            310.0 - offset_y,
+            // ref: 2284 -- `BOARD_WIDTH / 2 - mBoard->mX`, `310 - mBoard->mY`;
+            // cancelling the widget translate leaves a fixed screen position
+            pvz_core::constants::BOARD_WIDTH as f32 * 0.5,
+            310.0,
             [1.0, 1.0, 1.0],
             alpha,
         );
@@ -2133,8 +2134,9 @@ fn draw_intro_over(
             // `Rect(aOffsetX - BOARD_WIDTH*aCenter, aOffsetY - 75*aScale,
             // BOARD_WIDTH*aScale, 150*aScale)` with `aCenter = aScale * 0.5`:
             // the plate is one board wide, *not* one logo-image wide.
-            let center_x = pvz_core::constants::BOARD_WIDTH as f32 * 0.5 - offset_x;
-            let center_y = pvz_core::constants::BOARD_HEIGHT as f32 * 0.5 - offset_y;
+            // cancelling the widget translate leaves the logo at screen centre
+            let center_x = pvz_core::constants::BOARD_WIDTH as f32 * 0.5;
+            let center_y = pvz_core::constants::BOARD_HEIGHT as f32 * 0.5;
             let half_w = pvz_core::constants::BOARD_WIDTH as f32 * scale_x * 0.5;
             let half_h = 75.0 * scale_y;
             push_solid_quad(
@@ -2181,8 +2183,6 @@ fn draw_intro_over(
         push_solid_screen(
             list,
             canvas,
-            offset_x,
-            offset_y,
             0.0,
             0.0,
             0.0,
@@ -2191,33 +2191,19 @@ fn draw_intro_over(
     }
 }
 
-/// A full-screen colour fill, shifted by the board's own pan.
+/// A full-screen colour fill.
 ///
 /// ref: `g->SetColor + FillRect(-mBoard->mX, -mBoard->mY, BOARD_WIDTH,
-/// BOARD_HEIGHT)` -- the rect is painted inside the board's translated frame,
-/// so an un-panned fill has to start at the negated offset to stay full-screen.
-#[allow(clippy::too_many_arguments)]
-fn push_solid_screen(
-    list: &mut RenderList,
-    canvas: Canvas,
-    offset_x: f32,
-    offset_y: f32,
-    r: f32,
-    g: f32,
-    b: f32,
-    alpha: f32,
-) {
+/// BOARD_HEIGHT)` -- the board's widget frame is already translated by
+/// (mX, mY) and DrawIntro subtracts it back out, so the screen-space rect
+/// starts at (0, 0) and covers the whole 800x600 board.
+fn push_solid_screen(list: &mut RenderList, canvas: Canvas, r: f32, g: f32, b: f32, alpha: f32) {
     let w = pvz_core::constants::BOARD_WIDTH as f32;
     let h = pvz_core::constants::BOARD_HEIGHT as f32;
     push_solid_quad(
         list,
         &canvas,
-        [
-            (-offset_x, -offset_y),
-            (-offset_x + w, -offset_y),
-            (-offset_x + w, -offset_y + h),
-            (-offset_x, -offset_y + h),
-        ],
+        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)],
         r,
         g,
         b,

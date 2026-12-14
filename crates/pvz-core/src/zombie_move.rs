@@ -15,6 +15,15 @@ use crate::zombie::Zombie;
 pub const CHILLED_SPEED_FACTOR: f32 = 0.4;
 
 impl Zombie {
+    /// ref: Zombie::IsOnBoard (Zombie.cpp:4284-4293) -- the intro's street
+    /// props and the UI zombies are not on the board, so `UpdatePlaying`
+    /// (and its walking/position update) never runs for them; only the
+    /// reanimation plays.
+    pub fn is_on_board(&self) -> bool {
+        self.from_wave != crate::level_end::ZOMBIE_WAVE_CUTSCENE
+            && self.from_wave != crate::level_end::ZOMBIE_WAVE_UI
+    }
+
     /// ref: IsImmobilizied (6584-6587) — ice-trapped or buttered
     pub fn is_immobilized(&self) -> bool {
         self.ice_trap_counter > 0 || self.buttered_counter > 0
@@ -272,8 +281,12 @@ impl Zombie {
                 self.update_death_fade();
             }
             _ => {
-                // ref: 4338-4369 -- the live zombie
-                self.update_playing(board);
+                // ref: 4354-4357 -- only an on-board zombie runs UpdatePlaying;
+                // the cut scene's street props (ZOMBIE_WAVE_CUTSCENE/UI) are
+                // off-board, so they play their reanim but never walk
+                if self.is_on_board() {
+                    self.update_playing(board);
+                }
             }
         }
     }

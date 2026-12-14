@@ -939,15 +939,39 @@ fn the_intro_cinematic_draws_the_pool_lawn_and_the_film() {
             .filter_map(|batch| list.batch_sprite(batch).map(|s| s.id.clone()))
             .collect();
         match time {
-            0 => assert!(
-                !ids.iter().any(|id| id == "IMAGE_BACKGROUND3"),
-                "{what}: the screen starts black, nothing of the lawn (got {ids:?})"
-            ),
-            3000 => assert!(
-                ids.iter().any(|id| id == "IMAGE_PLANTSHADOW")
-                    || ids.iter().any(|id| id.starts_with("IMAGE_REANIM_")),
-                "{what}: the garden is on the lawn (got {ids:?})"
-            ),
+            0 => {
+                // ref: 2267-2271 -- the first frame is a full-screen black
+                // fill over the pool lawn (the backdrop is under the fill)
+                let last = list.batches.last().expect("the first frame draws");
+                assert!(last.sprite.is_none(), "{what}: the black screen is on top");
+                let xs: Vec<f32> = last.quads[0]
+                    .quad
+                    .corners
+                    .iter()
+                    .map(|c| (c.0 + 1.0) * 0.5 * 800.0)
+                    .collect();
+                let (x0, x1) = (
+                    xs.iter().cloned().fold(f32::INFINITY, f32::min),
+                    xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+                );
+                assert!(
+                    x0 <= 0.0 && x1 >= 800.0,
+                    "{what}: the fill covers the whole frame (got {x0}..{x1})"
+                );
+            }
+            3000 => {
+                // ref: PickBackground 941-942 -- GAMEMODE_INTRO is a pool
+                // board; the 1-1 tutorial dirt strip must not stand in for it
+                assert!(
+                    ids.iter().any(|id| id == "IMAGE_BACKGROUND3"),
+                    "{what}: the cinematic board is the pool backdrop (got {ids:?})"
+                );
+                assert!(
+                    ids.iter().any(|id| id == "IMAGE_PLANTSHADOW")
+                        || ids.iter().any(|id| id.starts_with("IMAGE_REANIM_")),
+                    "{what}: the garden is on the lawn (got {ids:?})"
+                );
+            }
             5900 | 5950 => assert!(
                 ids.iter().any(|id| id == "IMAGE_PVZ_LOGO"),
                 "{what}: the PVZ logo draws (got {ids:?})"
@@ -1122,15 +1146,16 @@ fn the_continue_box_paints_over_the_saved_lawn() {
     );
 }
 
-/// The film's screen-space pieces pan with the board.
+/// The film stays pinned to the screen while the board pans under it.
 ///
-/// ref: `CutScene::DrawIntro` (2265-2310) paints inside the board's
-/// `Translate(mX, mY)` frame and cancels it back out with `-mBoard->mX` /
-/// `-mBoard->mY`, so the black screen, the presents line and the logo all
-/// slide with the lawn. The port used to pin them to (0, 0) / the canvas
-/// centre, which left the film standing still while the garden panned.
+/// ref: `CutScene::DrawIntro` (2265-2310) runs inside the board widget's
+/// `Translate(mX, mY)` frame and cancels it with `-mBoard->mX`/`-mBoard->mY`,
+/// so the black screen, the presents line, the logo and the fade are in
+/// *screen* space: only the lawn and the things on it move. Painting them with
+/// the board offset (what the port used to do) both slid the film with the pan
+/// and left the black screen starting at -mX, so it never covered the frame.
 #[test]
-fn the_intro_film_pans_with_the_board() {
+fn the_intro_film_stays_pinned_while_the_board_pans() {
     use pvz_core::save::player::PlayerInfo;
 
     let Some(pak) = pak() else {
@@ -1144,37 +1169,43 @@ fn the_intro_film_pans_with_the_board() {
     session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
     session.pre_new_game();
 
-    // corners are in NDC; map x back to canvas pixels
+    // corners are in NDC; map x/y back to canvas pixels
     let to_px = |x: f32| (x + 1.0) * 0.5 * 800.0;
+    let to_py = |y: f32| (1.0 - y) * 0.5 * 600.0;
 
-    // ref: 2267-2271 -- the opening black screen is `FillRect(-mX, -mY, ...)`:
-    // it starts at minus the board offset, not at 0
+    // ref: 2267-2271 -- the opening black screen covers (0, 0, 800, 600)
     session.cutscene.as_mut().unwrap().cutscene_time = 0;
-    let offset = session.board.as_ref().unwrap().offset_x;
     assert_eq!(
-        offset,
+        session.board.as_ref().unwrap().offset_x,
         pvz_core::cutscene::BOARD_OFFSET,
         "the intro board starts offset by the house"
     );
     let list = render::build_frame(&mut session, &mut store, canvas());
-    let min_x = list
+    let black = list
         .batches
         .iter()
         .filter(|batch| batch.sprite.is_none())
         .flat_map(|batch| batch.quads.iter())
-        .map(|quad| {
-            let [a, b, _, _] = quad.quad.corners;
-            to_px(a.0).min(to_px(b.0))
-        })
-        .fold(f32::INFINITY, f32::min);
+        .max_by(|a, b| a.quad.corners[2].1.partial_cmp(&b.quad.corners[2].1).unwrap())
+        .expect("the first frame has a fill");
+    let xs: Vec<f32> = black.quad.corners.iter().map(|c| to_px(c.0)).collect();
+    let ys: Vec<f32> = black.quad.corners.iter().map(|c| to_py(c.1)).collect();
+    let (x0, x1) = (
+        xs.iter().cloned().fold(f32::INFINITY, f32::min),
+        xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+    );
+    let (y0, y1) = (
+        ys.iter().cloned().fold(f32::INFINITY, f32::min),
+        ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+    );
     assert!(
-        min_x <= -(offset as f32) + 1.0,
-        "the black screen starts at -offset (expected {}, got {min_x})",
-        -(offset as f32)
+        x0.abs() < 1.0 && (x1 - 800.0).abs() < 1.0 && y0.abs() < 1.0 && (y1 - 600.0).abs() < 1.0,
+        "the black screen must cover the whole frame, got ({x0}, {y0})..({x1}, {y1})"
     );
 
-    // ref: 2296-2298 -- the logo is centred on `(BOARD_WIDTH/2 - mX,
-    // BOARD_HEIGHT/2 - mY)`; tick 7000 is mid-pan, so the board offset is not 0
+    // ref: 2296-2298 -- the logo is centred on `(400 - mX, 300 - mY)` inside
+    // the translated frame, i.e. on the fixed screen centre; tick 7000 is
+    // mid-pan, so a board-relative placement would show up as a 60 px shift
     let t = 7000;
     session.cutscene.as_mut().unwrap().cutscene_time = t;
     let offset = pvz_core::cutscene::intro_board_x(t);
@@ -1195,9 +1226,28 @@ fn the_intro_film_pans_with_the_board() {
     let [a, b, _, _] = logo.quads[0].quad.corners;
     let (left, right) = (to_px(a.0), to_px(b.0));
     let centre = (left.min(right) + left.max(right)) * 0.5;
-    let expected = 400.0 - offset as f32;
     assert!(
-        (centre - expected).abs() < 1.5,
-        "the logo sits at {centre}, not at BOARD_WIDTH/2 - mX = {expected}"
+        (centre - 400.0).abs() < 1.5,
+        "the logo is pinned to screen centre, got {centre}"
+    );
+
+    // and the lawn under it *is* panned: the pool backdrop sits at -220 + mX
+    let lawn = list
+        .batches
+        .iter()
+        .find(|batch| {
+            batch
+                .sprite
+                .and_then(|index| list.sprites.get(index as usize))
+                .map(|sprite| sprite.id == "IMAGE_BACKGROUND3")
+                .unwrap_or(false)
+        })
+        .expect("the cinematic paints the pool backdrop");
+    let [a, b, _, _] = lawn.quads[0].quad.corners;
+    let (left, right) = (to_px(a.0), to_px(b.0));
+    let lawn_x = left.min(right);
+    assert!(
+        (lawn_x - (-220.0 + offset as f32)).abs() < 2.0,
+        "the lawn begins at -BOARD_OFFSET + mX, got {lawn_x}"
     );
 }

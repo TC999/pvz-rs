@@ -871,10 +871,11 @@ impl AppSession {
             let tick_board = self.board.as_mut().expect("the intro board is up");
             load_intro_board(tick_board);
             // ref: 1840-1845 -- mPreUpdatingBoard = true, then 100
-            // mBoard->Update() so the garden and the horde are already settled
-            // when the film's first frame is drawn.
+            // mBoard->Update(). The game scene is still SCENE_LEVEL_INTRO, so
+            // the board's zombies stand still (Zombie.cpp:4318) and only the
+            // plants, particles and grid items settle.
             for _ in 0..100 {
-                tick_board.update(true);
+                tick_board.update(false);
             }
             self.cutscene_placed_zombies = true;
             self.cutscene_placed_lawn_items = true;

@@ -200,7 +200,7 @@ impl Board {
 
         // ref: 4953-5001 -- UpdateGameObjects: the six entity arrays
         self.update_plants();
-        self.update_zombies();
+        self.update_zombies(scene_playing);
         self.update_projectiles();
         self.update_coins(scene_playing);
         self.update_lawn_mowers(scene_playing);
@@ -244,12 +244,20 @@ impl Board {
     }
 
     /// ref: the zombie loop of UpdateGameObjects (Board.cpp:4962-4967)
-    fn update_zombies(&mut self) {
+    fn update_zombies(&mut self, scene_playing: bool) {
         for index in 0..self.zombies.max_used_count() {
             let Some(mut zombie) = self.zombies.get_at(index).cloned() else {
                 continue;
             };
             if zombie.dead {
+                continue;
+            }
+            // ref: Zombie::Update (4309-4322) -- doUpdate is true in
+            // SCENE_PLAYING, for an off-board zombie (the intro props) and for
+            // the winner walk. Everything else stands still for the intro: the
+            // film's garden and the street preview do not move.
+            let winner = zombie.from_wave == crate::level_end::ZOMBIE_WAVE_WINNER;
+            if !scene_playing && zombie.is_on_board() && !winner {
                 continue;
             }
             zombie.update(self);

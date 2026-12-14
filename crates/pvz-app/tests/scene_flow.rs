@@ -534,15 +534,14 @@ fn a_fresh_profile_plays_the_intro_then_starts_level_one() {
     assert_eq!(board.base.sun_money, 150);
 }
 
-/// The film's garden is alive.
+/// The film's horde stands still.
 ///
-/// ref: `Board::Update` (5693-5805) ticks the entity arrays every frame, and
-/// `Board::UpdateGame` only gates the *wave clock* on SCENE_PLAYING (5651);
-/// `Zombie::Update` runs for an off-board zombie even outside SCENE_PLAYING
-/// (4318, `!IsOnBoard()`). The port pre-updated the intro board 100 ticks when
-/// it was built and then froze it, so the horde stood still for the film.
+/// ref: `Zombie::Update` (4309-4322): `doUpdate` is false during SCENE_LEVEL_INTRO
+/// unless the zombie is off the board. Every zombie on the cinematic board has
+/// `mFromWave == 0` (AddUpsellZombie -> AddZombieInRow(..., 0)), so the whole
+/// garden is a frozen picture while the film runs -- exactly like the C++.
 #[test]
-fn the_intro_film_keeps_the_garden_walking() {
+fn the_intro_film_holds_the_garden_still() {
     let mut s = session();
     apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
     let mut events = Vec::new();
@@ -552,22 +551,23 @@ fn the_intro_film_keeps_the_garden_walking() {
     }
     assert_eq!(s.game_mode, pvz_core::enums::GameMode::GamemodeIntro);
 
-    let first_zombie_x = |session: &AppSession| {
+    let positions = |session: &AppSession| -> Vec<f32> {
         let board = session.board.as_ref().expect("the intro board is up");
         (0..board.zombies.max_used_count())
             .filter_map(|index| board.zombies.get_at(index as u32))
-            .find(|zombie| !zombie.dead)
+            .filter(|zombie| !zombie.dead)
             .map(|zombie| zombie.pos_x)
-            .expect("the film's horde is on the lawn")
+            .collect()
     };
-    let start = first_zombie_x(&s);
+    let start = positions(&s);
+    assert!(!start.is_empty(), "the film's horde is on the lawn");
     for _ in 0..100 {
         tick(&mut s, 1.0, &mut events);
     }
-    let now = first_zombie_x(&s);
-    assert!(
-        now < start,
-        "the horde walks during the film (x {start} -> {now})"
+    assert_eq!(
+        positions(&s),
+        start,
+        "the garden must not move during the film"
     );
 }
 // =====================================================================

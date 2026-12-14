@@ -223,18 +223,29 @@ fn the_intro_previews_the_zombies_and_clears_them() {
         "the intro placed the street preview zombies"
     );
     // ref: PlaceAZombie (141-142) -- they stand on the street, right of the
-    // lawn. They also *walk* there: Zombie::Update treats an off-board zombie
-    // as do-update (4318, `!IsOnBoard()`), so by tick 400 the horde has
-    // already eaten into the margin it was placed with. The old assertion this
-    // replaces demanded x > 800, which only held because the port used to
-    // freeze the board for the whole intro.
-    for (_, zombie) in &previews {
+    // lawn, and they do not walk: an off-board zombie passes the do-update
+    // check (4318, `!IsOnBoard()`), but `UpdatePlaying` -- and with it the
+    // position update -- only runs for an *on-board* zombie (4354).
+    let before: Vec<f32> = previews.iter().map(|(_, z)| z.pos_x).collect();
+    for x in &before {
         assert!(
-            zombie.pos_x > 600.0,
-            "a preview zombie stands at x={} on the street",
-            zombie.pos_x
+            *x > 800.0,
+            "a preview zombie stands at x={x} on the street"
         );
     }
+    for _ in 0..100 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    let after: Vec<f32> = s
+        .board
+        .as_ref()
+        .expect("the board is up")
+        .zombies
+        .iter()
+        .filter(|(_, z)| z.from_wave == -2)
+        .map(|(_, z)| z.pos_x)
+        .collect();
+    assert_eq!(after, before, "the street preview must not walk");
 
     // the intro finishes and the props leave with it
     let mut guard = 0;
