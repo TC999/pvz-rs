@@ -633,7 +633,11 @@ pub fn placement_for(
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
                 x: zombie.pos_x,
-                y: zombie.pos_y,
+                // ref: Zombie::UpdateReanim (5303-5358) -- the body reanimation
+                // is *not* placed on the logical position: it rides the row
+                // anchor, the per-type image nudge and the body lift. Drawing
+                // it on pos_y put every zombie on the row below its own.
+                y: zombie.pos_y + zombie_body_y_offset(zombie),
                 reanim_z_offset: 0,
                 extra_layers: &[],
             })
@@ -729,25 +733,11 @@ pub fn zombie_draw_pos(zombie: &pvz_core::zombie::Zombie) -> ZombieDrawPos {
     let mut offset_y = zombie.pos_y - (zombie.pos_y as i32) as f32;
 
     // ref: 5962-6000 -- the per-type image nudge
+    offset_y += zombie_image_y_nudge(zombie.zombie_type);
     match zombie.zombie_type {
-        ZombieFootball => offset_y -= 16.0,
-        ZombieYeti => offset_y -= 20.0,
-        ZombieCatapult => {
-            offset_x -= 25.0;
-            offset_y -= 18.0;
-        }
-        ZombiePogo => offset_y += 16.0,
-        ZombieBalloon => offset_y += 17.0,
-        ZombiePolevaulter => {
-            offset_x -= 6.0;
-            offset_y -= 11.0;
-        }
-        ZombieZamboni => {
-            offset_x += 68.0;
-            offset_y -= 23.0;
-        }
-        ZombieGargantuar | ZombieRedeyeGargantuar => offset_y -= 8.0,
-        ZombieBobsled => offset_y -= 12.0,
+        ZombieCatapult => offset_x -= 25.0,
+        ZombiePolevaulter => offset_x -= 6.0,
+        ZombieZamboni => offset_x += 68.0,
         _ => {}
     }
 
@@ -770,6 +760,52 @@ pub fn zombie_draw_pos(zombie: &pvz_core::zombie::Zombie) -> ZombieDrawPos {
         image_offset_y: offset_y,
         body_y,
     }
+}
+
+/// The vertical part of the per-type image nudge. // ref: GetDrawPos 5962-5997
+fn zombie_image_y_nudge(zombie_type: pvz_core::enums::ZombieType) -> f32 {
+    use pvz_core::enums::ZombieType::*;
+    match zombie_type {
+        ZombieFootball => -16.0,
+        ZombieYeti => -20.0,
+        ZombieCatapult => -18.0,
+        ZombiePogo => 16.0,
+        ZombieBalloon => 17.0,
+        ZombiePolevaulter => -11.0,
+        ZombieZamboni => -23.0,
+        ZombieGargantuar | ZombieRedeyeGargantuar => -8.0,
+        ZombieBobsled => -12.0,
+        _ => 0.0,
+    }
+}
+
+/// How far a zombie's row anchor sits above `Zombie::pos_y`.
+///
+/// // ref: `Zombie::GetPosYBasedOnRow` (Zombie.cpp:7999-8024) -- the C++ spawns
+/// a zombie at `Board::GetPosYBasedOnRow(mPosX + 40, row) - 30`, then 30 more
+/// for the balloon and 16 for the pogo. The port stores the *board* row line in
+/// `Zombie::pos_y` (the whole gameplay side is written against that, so it is
+/// deliberately left alone here), which means every draw has to take the
+/// difference back off. Without it the body reanimation draws 30 px low and the
+/// zombie visibly stands on the row below its own.
+pub fn zombie_row_y_offset(zombie: &pvz_core::zombie::Zombie) -> f32 {
+    use pvz_core::enums::ZombieType::*;
+    match zombie.zombie_type {
+        ZombieBalloon => -60.0,
+        ZombiePogo => -46.0,
+        _ => -30.0,
+    }
+}
+
+/// Where a zombie's body reanimation origin draws, relative to `pos_y`.
+///
+/// // ref: `Zombie::UpdateReanim` (Zombie.cpp:5303-5358) -- the body reanimation
+/// is positioned at `mImageOffsetY + mBodyY - 28 + 20 + 120 - 120 * scale`,
+/// which at the adventure scale of 1 puts its origin 8 px above `mPosY`, on top
+/// of the per-type image nudge and the body lift.
+pub fn zombie_body_y_offset(zombie: &pvz_core::zombie::Zombie) -> f32 {
+    let draw = zombie_draw_pos(zombie);
+    zombie_row_y_offset(zombie) + zombie_image_y_nudge(zombie.zombie_type) + draw.body_y - 8.0
 }
 
 /// ref: Zombie::IsWalkingBackwards (Zombie.cpp:5074-5107).
@@ -936,10 +972,12 @@ pub fn zombie_shadow_placement(
         }
     }
 
-    // ref: Zombie::BeginDraw -- the offsets are relative to (mX, mY)
+    // ref: Zombie::BeginDraw -- the offsets are relative to (mX, mY). The row
+    // anchor correction has to come along, or the shadow drifts away from the
+    // body once the body rides `zombie_body_y_offset`.
     let m_x = (zombie.pos_x as i32) as f32;
     let m_y = (zombie.pos_y as i32) as f32;
-    let mut abs_y = m_y + y;
+    let mut abs_y = m_y + zombie_row_y_offset(zombie) + y;
     let image = if zombie.in_pool {
         // ref: 9558-9560 -- a zombie in the pool casts the white-water ring
         abs_y += 67.0;
@@ -1388,13 +1426,15 @@ mod tests {
     #[test]
     fn a_walking_zombie_casts_its_shadow_right_and_down() {
         // ref: Zombie.cpp:9499-9508 (the body-reanim branch adds +23) and
-        // 9561 (the +92 puts it near the feet)
+        // 9552 (the +92 puts it near the feet). The row anchor correction is
+        // `Zombie::GetPosYBasedOnRow -30` (7999-8024): the port's pos_y is the
+        // board row line, so the shadow centre is 80 - 30 + 92 = 142.
         let board = lawn_board();
         let z = zombie(0, 700.0);
         let shadow = zombie_shadow_placement(&board, &z).expect("shadow");
         assert_eq!(shadow.image, IMAGE_PLANTSHADOW);
         assert!((shadow.x - 723.0).abs() < 0.01, "x {}", shadow.x);
-        assert!((shadow.y - 172.0).abs() < 0.01, "y {}", shadow.y);
+        assert!((shadow.y - 142.0).abs() < 0.01, "y {}", shadow.y);
         assert_eq!(shadow.scale_x, 1.0);
         assert_eq!(shadow.scale_y, 1.0);
         assert_eq!(shadow.cel, 0);
@@ -1424,8 +1464,9 @@ mod tests {
         z.in_pool = true;
         let shadow = zombie_shadow_placement(&board, &z).expect("shadow");
         assert_eq!(shadow.image, IMAGE_WHITEWATER_SHADOW);
-        // the pool shadow sits at +67, not +92
-        assert!((shadow.y - (80.0 + 67.0)).abs() < 0.01, "y {}", shadow.y);
+        // the pool shadow sits at +67, not +92 (still on the -30 row anchor)
+        let expected = 80.0 - 30.0 + 67.0;
+        assert!((shadow.y - expected).abs() < 0.01, "y {}", shadow.y);
     }
 
     #[test]
@@ -1450,6 +1491,43 @@ mod tests {
         let mut z = zombie(0, 700.0);
         z.altitude = 30.0;
         assert!((zombie_draw_pos(&z).body_y + 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_zombie_body_draws_above_its_board_row() {
+        // ref: Zombie::GetPosYBasedOnRow (7999-8024) spawns a zombie 30 px
+        // above the board's row line, and Zombie::UpdateReanim (5303-5358)
+        // puts the body reanimation another 8 px up. The port's pos_y is the
+        // board row line, so the draw offset is -38 for an ordinary walker.
+        let z = zombie(0, 700.0);
+        let offset = zombie_body_y_offset(&z);
+        assert!((offset + 38.0).abs() < 0.01, "offset {}", offset);
+
+        // the balloon's row anchor is 30 px higher still, its image nudge +17
+        let mut balloon = zombie(0, 700.0);
+        balloon.zombie_type = ZombieType::ZombieBalloon;
+        let offset = zombie_body_y_offset(&balloon);
+        assert!((offset + 51.0).abs() < 0.01, "offset {}", offset);
+
+        // the pogo's row anchor is -16, its image nudge +16: they cancel
+        let mut pogo = zombie(0, 700.0);
+        pogo.zombie_type = ZombieType::ZombiePogo;
+        assert!((zombie_body_y_offset(&pogo) + 38.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_zombie_placement_rides_the_row_anchor() {
+        // the draw list used to place the body straight on pos_y, which put
+        // the feet in the next row down (the body art is ~130 px tall)
+        let mut board = lawn_board();
+        board.zombies.alloc(zombie(0, 700.0)).expect("slot");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Zombie)
+            .expect("zombie item");
+        let place = placement_for(&board, item, 0).expect("placement");
+        assert!((place.y - (80.0 - 38.0)).abs() < 0.01, "y {}", place.y);
     }
 
     #[test]
