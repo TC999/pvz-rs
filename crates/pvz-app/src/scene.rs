@@ -266,6 +266,15 @@ pub struct AppSession {
     pub particles: pvz_particle::ParticleHolder,
     /// the parsed `particles/*.xml` definitions, keyed by lower-cased pak path
     pub particle_defs: std::collections::HashMap<String, pvz_particle::ParticleDefinition>,
+    /// The live systems the board attached to a GameObject handle, as
+    /// `(attachment id, effect, system id)`.
+    ///
+    /// // ref: the `Attachment` database (Attachment.cpp) -- the C++ keeps the
+    /// attachment under `gEffectSystem->mAttachmentHolder`; the port keeps just
+    /// enough of it to honour `AttachmentDetachCrossFadeParticleType`, which is
+    /// what makes the award coin's bounce arrow vanish when the coin is picked
+    /// up (Coin.cpp:1225-1227).
+    pub particle_attachments: Vec<(u32, pvz_particle::ParticleEffect, u32)>,
 }
 
 /// One screen-space reanimation the intro added.
@@ -413,6 +422,7 @@ impl AppSession {
             // ref: GameSelector.cpp:286 -- mStartingGameCounter = 0
             starting_game_counter: 0,
             particles: pvz_particle::ParticleHolder::new(),
+            particle_attachments: Vec::new(),
             particle_defs: std::collections::HashMap::new(),
         }
     }
@@ -733,6 +743,9 @@ impl AppSession {
         // ref: KillBoard (LawnApp.cpp:258-268) -- a new board takes the
         // previous one's chooser with it
         self.chooser = None;
+        // ref: AttachmentDie -- the previous board's attached systems (the award
+        // coin's bounce arrow and glow) die with the objects they hung off
+        self.clear_particle_attachments();
         self.imitater_dialog = None;
         self.options_from_chooser = false;
         // ref: the level -> background map (LawnApp.cpp:2076-2155 maps
@@ -855,6 +868,9 @@ impl AppSession {
         }
         self.board = Some(board);
         self.cutscene = Some(Cutscene::new(durations));
+        // ref: CutScene::StartLevelIntro (890-926) -- the fresh level
+        // announces whose house the player is defending for its first seconds.
+        self.show_house_name();
         // ref: the per-level intro -- `cutscene_placed_*` are per-cutscene
         // one-shots (PlaceStreetZombies / PlaceLawnItems), so a new level has
         // to place its street zombies and lawn items afresh. They were never
@@ -885,6 +901,45 @@ impl AppSession {
         // ref: LawnApp::NewGame (430) / EndLevel (577) -- the result is cleared
         // once the fresh board has recorded it in `mPrevBoardResult`.
         self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
+    }
+
+    /// ref: `CutScene::StartLevelIntro` (890-926) -- the house-name advice.
+    ///
+    /// The C++ picks a localized template, substitutes the profile name into
+    /// `{PLAYER}` and hands it to `DisplayAdvice(..., MESSAGE_STYLE_HOUSE_NAME)`,
+    /// which the widget shows for 250 ticks at the bottom of the lawn. The port
+    /// keeps the untranslated key in the advice line; the draw path translates
+    /// it and substitutes the name, because the session owns no string table.
+    fn show_house_name(&mut self) {
+        use pvz_core::cutscene::HouseName;
+        let Some(board) = self.board.as_ref() else {
+            return;
+        };
+        let Some(cutscene) = self.cutscene.as_ref() else {
+            return;
+        };
+        let key = match pvz_core::cutscene::house_name(board, cutscene.durations.crazy_dave_time) {
+            HouseName::PlayersHouse => "[PLAYERS_HOUSE]",
+            HouseName::PlayersBackyard => "[PLAYERS_BACKYARD]",
+            HouseName::PlayersRoof => "[PLAYERS_ROOF]",
+            // ref: 893-895 / 916-919 -- survival and the challenge modes show
+            // their own name instead of the house
+            HouseName::ChallengeName => {
+                let def = pvz_core::challenge_defs::challenge_index(board.game_mode)
+                    .and_then(pvz_core::challenge_defs::challenge_definition);
+                match def {
+                    Some(def) => def.name,
+                    None => return,
+                }
+            }
+            // ref: 911-914 -- the C++ asserts and leaves the message empty
+            HouseName::None => return,
+        };
+        if key.is_empty() {
+            return;
+        }
+        self.message
+            .set(key, pvz_core::enums::MessageStyle::MessageStyleHouseName);
     }
 
     /// The plain `PreNewGame(mode, false)` -- always a fresh board.
@@ -1042,6 +1097,9 @@ impl AppSession {
             self.delete_saved_game();
             self.board = None;
             self.cutscene = None;
+            // ref: AttachmentDie -- the board's attached particle systems go
+            // with it, exactly like the C++ attachment holder does on KillBoard
+            self.clear_particle_attachments();
             let first_time = !self.has_finished_adventure();
             let award = if first_time && level < 50 {
                 // ref: 1408-1411
@@ -1087,6 +1145,7 @@ impl AppSession {
         events.push(SceneEvent::LeaveBoard);
         self.board = None;
         self.cutscene = None;
+        self.clear_particle_attachments();
         self.close_overlay();
     }
 
@@ -1553,6 +1612,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 min + (session.scene_age * 37) % span
             };
             session.crazy_dave.update(loop_count, &mut rand);
+            // ref: Board::Update (5733) -- mAdvice->Update() runs from the
+            // board's own update, so the level-intro advice (the house name)
+            // keeps counting down behind the pan. The port only ticked the
+            // line while playing, which froze the intro's message on screen.
+            session.message.update();
             let finished = session
                 .player
                 .as_ref()
@@ -2301,15 +2365,56 @@ impl AppSession {
         let Some(board) = self.board.as_mut() else {
             return 0;
         };
-        if board.pending_particles.is_empty() {
+        if board.pending_particles.is_empty() && board.pending_particle_detaches.is_empty() {
             return 0;
         }
         let requests = std::mem::take(&mut board.pending_particles);
+        let detaches = std::mem::take(&mut board.pending_particle_detaches);
         let count = requests.len();
         for request in requests {
-            self.spawn_particle(request.effect, request.x, request.y, request.render_order);
+            let spawned =
+                self.spawn_particle(request.effect, request.x, request.y, request.render_order);
+            // ref: AttachParticle -- remember which system this handle owns
+            if let (Some(attachment), Some(id)) = (request.attachment, spawned) {
+                self.particle_attachments
+                    .push((attachment, request.effect, id));
+            }
+        }
+        for detach in detaches {
+            // ref: AttachmentDetachCrossFadeParticleType (Attachment.cpp:792-843)
+            // -- with no cross-fade name the C++ kills the system outright
+            // (ParticleSystemDie), so the arrow blinks out instead of playing
+            // its remaining loop.
+            let current = std::mem::take(&mut self.particle_attachments);
+            let mut keep = Vec::with_capacity(current.len());
+            for (attachment, effect, id) in current {
+                if attachment == detach.attachment && effect == detach.effect {
+                    self.particles.die_by_id(id);
+                } else {
+                    keep.push((attachment, effect, id));
+                }
+            }
+            self.particle_attachments = keep;
+        }
+        // a system that ended on its own leaves its row behind; drop those so
+        // the list does not grow for the whole level
+        if !self.particle_attachments.is_empty() {
+            let live: Vec<u32> = self.particles.systems().iter().map(|s| s.id).collect();
+            self.particle_attachments
+                .retain(|(_, _, id)| live.contains(id));
         }
         count
+    }
+
+    /// ref: AttachmentDie (Attachment.cpp:884-896) -- every system the board
+    /// attached to a GameObject dies with it. The C++ reaches this through its
+    /// attachment bookkeeping when the board is torn down; the port clears the
+    /// list when the board goes away, so the next level cannot inherit the
+    /// previous one's arrows and glows.
+    pub fn clear_particle_attachments(&mut self) {
+        for (_, _, id) in std::mem::take(&mut self.particle_attachments) {
+            self.particles.die_by_id(id);
+        }
     }
 }
 

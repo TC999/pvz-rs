@@ -8,10 +8,16 @@
 use crate::widget::Canvas;
 use pvz_core::enums::MessageStyle;
 
-/// ref: 378 -- the plain hint font
+/// ref: 378 -- the plain hint font (the C++ only reaches it as the outline
+/// twin's trigger; `GetFont` never returns it)
 pub const FONT_CONTINUUMBOLD14: &str = "FONT_CONTINUUMBOLD14";
 /// ref: 460 -- the outline twin (not drawn until the font is available)
 pub const FONT_CONTINUUMBOLD14OUTLINE: &str = "FONT_CONTINUUMBOLD14OUTLINE";
+/// ref: `MessageWidget::GetFont` (330-351) -- every plain-text style draws
+/// with the big House of Terror face, not the small hint font.
+pub const FONT_HOUSEOFTERROR28: &str = "FONT_HOUSEOFTERROR28";
+/// ref: 353-354 -- the slot machine's own face
+pub const FONT_HOUSEOFTERROR16: &str = "FONT_HOUSEOFTERROR16";
 
 /// ref: BOARD_WIDTH (GameConstants.h) -- the message spans the whole lawn
 pub const BOARD_WIDTH: i32 = 800;
@@ -23,16 +29,25 @@ struct MessageLayout {
     pos_y: i32,
     rect_height: i32,
     color: u32,
+    font: &'static str,
 }
 
 /// ref: the switch in MessageWidget::Draw (383-454)
 fn layout(style: MessageStyle) -> MessageLayout {
     use MessageStyle::*;
+    // ref: GetFont (330-355) -- every style in the draw switch uses the big
+    // House of Terror face except the slot machine's
+    let font = if style == MessageStyleSlotMachine {
+        FONT_HOUSEOFTERROR16
+    } else {
+        FONT_HOUSEOFTERROR28
+    };
     match style {
         MessageStyleTutorialLevel1 | MessageStyleTutorialLevel1Stay => MessageLayout {
             pos_y: 400,
             rect_height: 110,
             color: 0xFF_FD_F5_AD,
+            font,
         },
         MessageStyleTutorialLevel2
         | MessageStyleTutorialLater
@@ -44,42 +59,69 @@ fn layout(style: MessageStyle) -> MessageLayout {
             pos_y: 476,
             rect_height: 100,
             color: 0xFF_FD_F5_AD,
+            font,
         },
         MessageStyleHintLong | MessageStyleHintFast | MessageStyleHintStay => MessageLayout {
             pos_y: 527,
             rect_height: 55,
             color: 0xFF_FD_F5_AD,
+            font,
         },
         MessageStyleBigMiddle | MessageStyleBigMiddleFast => MessageLayout {
             pos_y: 300,
             rect_height: 110,
             color: 0xFF_FD_F5_AD,
+            font,
         },
         MessageStyleHouseName => MessageLayout {
             pos_y: 550,
             rect_height: 0,
             color: 0xFF_FF_FF_FF,
+            font,
         },
         MessageStyleHugeWave => MessageLayout {
             pos_y: 330,
             rect_height: 0,
             color: 0xFF_FF_00_00,
+            font,
+        },
+        MessageStyleZenGardenLong => MessageLayout {
+            pos_y: 514,
+            rect_height: 55,
+            color: 0xFF_FD_F5_AD,
+            font,
+        },
+        MessageStyleSlotMachine => MessageLayout {
+            pos_y: 93,
+            rect_height: 0,
+            color: 0xFF_FA_FA_00,
+            font,
         },
         _ => MessageLayout {
             pos_y: DEFAULT_POS_Y,
             rect_height: 0,
             color: 0xFF_FA_FA_00,
+            font,
         },
     }
 }
 
 /// ref: MessageWidget::Draw (363-521) -- draw a translated message.
-pub fn draw_message(canvas: &mut dyn Canvas, text: &str, style: MessageStyle) {
+///
+/// `remaining` is the widget's countdown: the house-name style fades out over
+/// its last ticks (`aColor.mAlpha = clamp(mDuration * 15, 0, 255)`).
+pub fn draw_message(canvas: &mut dyn Canvas, text: &str, style: MessageStyle, remaining: i32) {
     if text.is_empty() || style == MessageStyle::MessageStyleOff {
         return;
     }
-    let l = layout(style);
-    canvas.set_font(Some(FONT_CONTINUUMBOLD14));
+    let mut l = layout(style);
+    // ref: 426-430 / 471-475 -- MESSAGE_STYLE_HOUSE_NAME sets aFadeOut, so the
+    // line dims as its 250 ticks run out
+    if style == MessageStyle::MessageStyleHouseName {
+        let alpha = (remaining.saturating_mul(15)).clamp(0, 255) as u32;
+        l.color = (l.color & 0x00FF_FFFF) | (alpha << 24);
+    }
+    canvas.set_font(Some(l.font));
     let width = canvas.text_width(text);
 
     if l.rect_height > 0 {
@@ -136,6 +178,7 @@ mod tests {
             &mut rec,
             "Can't plant there",
             MessageStyle::MessageStyleHintFast,
+            500,
         );
         assert!(rec
             .rects
@@ -147,14 +190,19 @@ mod tests {
     #[test]
     fn an_off_message_draws_nothing() {
         let mut rec = Recorder::default();
-        draw_message(&mut rec, "hidden", MessageStyle::MessageStyleOff);
+        draw_message(&mut rec, "hidden", MessageStyle::MessageStyleOff, 0);
         assert!(rec.rects.is_empty() && rec.texts.is_empty());
     }
 
     #[test]
     fn a_big_middle_message_sits_at_300() {
         let mut rec = Recorder::default();
-        draw_message(&mut rec, "A HUGE WAVE", MessageStyle::MessageStyleBigMiddle);
+        draw_message(
+            &mut rec,
+            "A HUGE WAVE",
+            MessageStyle::MessageStyleBigMiddle,
+            750,
+        );
         assert!(rec.rects.iter().any(|(_x, y, _w, _h)| *y == 300 && *y != 0));
     }
 }

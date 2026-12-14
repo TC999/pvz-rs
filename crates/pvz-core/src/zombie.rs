@@ -190,6 +190,12 @@ pub struct Zombie {
     /// counter. -1 means no fade; when > 0 the body fades out over that many
     /// ticks and the zombie is reaped when it reaches 0.
     pub zombie_fade: i32,
+    /// ref: mPhaseCounter (Zombie.cpp:4340-4343) -- a per-phase tick counter
+    /// the live branch counts down. The pole vaulter uses it to measure its
+    /// jump: the C++ reads the jump animation's own clock
+    /// (`UpdateZombiePolevaulter` 1750 / 1765), which the logic layer cannot
+    /// see, so the port counts the same ticks down here.
+    pub phase_counter: i32,
 }
 
 impl Zombie {
@@ -806,6 +812,7 @@ impl Default for Zombie {
             anim_counter: 0,
             frame: 0,
             zombie_fade: -1,
+            phase_counter: 0,
         }
     }
 }
@@ -870,6 +877,7 @@ mod tests {
             frame: 0,
             dropped_loot: false,
             zombie_fade: -1,
+            phase_counter: 0,
         }
     }
 

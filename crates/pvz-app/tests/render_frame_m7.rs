@@ -579,6 +579,7 @@ fn normal_zombie(x: f32, fade: i32) -> pvz_core::zombie::Zombie {
         frame: 0,
         dropped_loot: false,
         zombie_fade: fade,
+        phase_counter: 0,
     }
 }
 

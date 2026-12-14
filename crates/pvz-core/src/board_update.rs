@@ -326,6 +326,9 @@ impl Board {
             if coin.dead {
                 continue;
             }
+            // ref: mAttachmentID -- the coin's own handle, so the bounce arrow
+            // it spawns can be detached when the coin is collected
+            coin.attachment_id = index + 1;
             // ref: Coin::UpdateCollected (Coin.cpp:720-723) -- a collected
             // coin that reaches its counter is scored; the port used to drop
             // the result on the floor, so no sun was ever banked and nothing

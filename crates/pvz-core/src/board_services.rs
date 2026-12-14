@@ -358,6 +358,13 @@ impl ZombieBoard for Board {
     fn pos_y_based_on_row(&self, pos_x: f32, row: i32) -> f32 {
         Board::pos_y_based_on_row(self, pos_x, row)
     }
+
+    fn update_zombie_actions(&mut self, zombie: &mut crate::zombie::Zombie) {
+        // ref: 4455-4458 -- UpdateActions' pole vaulter branch
+        if zombie.zombie_type == crate::enums::ZombieType::ZombiePolevaulter {
+            crate::gameplay::update_zombie_polevaulter(self, zombie);
+        }
+    }
 }
 
 // =====================================================================
@@ -515,6 +522,21 @@ impl CoinBoard for Board {
         render_order: i32,
     ) {
         Board::add_particle(self, effect, x, y, render_order);
+    }
+
+    fn add_attached_particle(
+        &mut self,
+        attachment: u32,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    ) {
+        Board::add_attached_particle(self, attachment, effect, x, y, render_order);
+    }
+
+    fn detach_attached_particles(&mut self, attachment: u32, effect: crate::enums::ParticleEffect) {
+        Board::detach_particle_type(self, attachment, effect);
     }
 
     fn is_first_coin_of_night_lesson(&self) -> bool {

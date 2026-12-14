@@ -141,7 +141,20 @@ impl Zombie {
             self.anim_counter -= cycle;
         }
         self.frame = self.anim_counter / self.anim_ticks_per_frame.max(1);
-        if !(matches!(self.frame, 0..=2 | 6..=8)) {
+        // ref: 4175-4197 -- the frame gate is only the fallback for a zombie
+        // whose reanimation cannot report its ground speed. The action phases
+        // listed there (the vault, the dolphin jump, the digger's tunnel) move
+        // on every tick; the pole vaulter's whole jump distance is spread over
+        // its jump animation, so gating it on the walk frames would leave it
+        // short of the plant it vaults.
+        let action_phase = matches!(
+            self.zombie_phase,
+            ZombiePhase::PhasePolevaulterInVault
+                | ZombiePhase::PhaseDolphinInJump
+                | ZombiePhase::PhaseDiggerTunneling
+                | ZombiePhase::PhaseSnorkelIntoPool
+        );
+        if !action_phase && !(matches!(self.frame, 0..=2 | 6..=8)) {
             return self.pos_x;
         }
 
@@ -294,6 +307,12 @@ impl Zombie {
     /// ref: Zombie::UpdatePlaying (Zombie.cpp:4576-4700) -- the live zombie's
     /// per-tick work.
     pub fn update_playing(&mut self, board: &mut dyn ZombieBoard) {
+        // ref: 4340-4343 -- the phase counter ticks down while the zombie is
+        // not frozen. It is what times the pole vaulter's jump (the C++ reads
+        // the jump animation's clock instead; see `phase_counter`).
+        if self.phase_counter > 0 && !self.is_immobilized() {
+            self.phase_counter -= 1;
+        }
         // ref: 4610-4618 -- the ice trap releases when its counter runs out
         if self.ice_trap_counter > 0 {
             self.ice_trap_counter -= 1;
@@ -318,9 +337,9 @@ impl Zombie {
         // the zombie is not frozen in place
         if !self.is_immobilized() {
             // ref: 4644 -- UpdateActions (4428-4478): the per-height and
-            // per-type movement branches (pool, high ground, falling,
-            // chimney, pole vaulter, bungee, pogo). Not ported yet, so the
-            // walking/position update below is what moves.
+            // per-type branches. The pole vaulter's vault is the one ported so
+            // far; it runs before the position update, exactly like the C++.
+            board.update_zombie_actions(self);
             self.update_zombie_position(board.pos_y_based_on_row(self.pos_x, self.row));
         }
     }
@@ -347,6 +366,11 @@ impl Zombie {
 pub trait ZombieBoard {
     /// ref: Board::GetPosYBasedOnRow (Board.cpp:8863-8877)
     fn pos_y_based_on_row(&self, pos_x: f32, row: i32) -> f32;
+    /// ref: UpdateActions (Zombie.cpp:4428-4478) -- the per-type action branch,
+    /// which the C++ runs before the position update. The pole vaulter's jump
+    /// is the only one ported so far; a board without plants (the tests) keeps
+    /// the default no-op.
+    fn update_zombie_actions(&mut self, _zombie: &mut Zombie) {}
 }
 
 #[cfg(test)]
@@ -403,6 +427,7 @@ mod tests {
             frame: 0,
             dropped_loot: false,
             zombie_fade: -1,
+            phase_counter: 0,
         }
     }
 

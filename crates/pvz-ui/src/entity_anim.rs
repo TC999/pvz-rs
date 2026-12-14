@@ -116,6 +116,27 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
         return BodyAnimation::new(layer, BodyLoop::Loop, rate);
     }
 
+    // ref: ZombieInitialize (377-397) + UpdateZombiePolevaulter (1707-1795) --
+    // the pole vaulter runs with its pole (`anim_run`); `anim_walk` has the
+    // pole's tracks keyed to alpha 0, which is why a walking pole vaulter drew
+    // an empty-handed zombie. The jump is a one-shot at 24 fps, and the
+    // post-vault walk is the ordinary layer again.
+    if zombie.zombie_type == ZombieType::ZombiePolevaulter {
+        match zombie.zombie_phase {
+            ZombiePhase::PhasePolevaulterPreVault => {
+                return BodyAnimation {
+                    layer: "anim_run",
+                    loop_type: BodyLoop::Loop,
+                    rate: if frozen { Some(0.0) } else { None },
+                };
+            }
+            ZombiePhase::PhasePolevaulterInVault => {
+                return BodyAnimation::new("anim_jump", BodyLoop::PlayOnceAndHold, 24.0);
+            }
+            _ => {}
+        }
+    }
+
     // ref: StartWalkAnim (6762-6765) -- swimmers play `anim_swim` while the
     // pool swallow phases keep the walk layer
     let swimming = zombie.in_pool
@@ -710,6 +731,7 @@ mod tests {
             anim_counter: 0,
             frame: 0,
             zombie_fade: -1,
+            phase_counter: 0,
         }
     }
 
@@ -775,6 +797,27 @@ mod tests {
         let mut z = zombie(ZombieType::ZombieNormal);
         z.buttered_counter = 100;
         assert_eq!(zombie_body_animation(&z).rate, Some(0.0));
+    }
+
+    #[test]
+    fn the_pole_vaulter_runs_with_its_pole_then_jumps() {
+        // ref: ZombieInitialize 377-397 -- the carried-pole loop is anim_run
+        let mut z = zombie(ZombieType::ZombiePolevaulter);
+        z.zombie_phase = ZombiePhase::PhasePolevaulterPreVault;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_run");
+        assert_eq!(anim.loop_type, BodyLoop::Loop);
+
+        // ref: UpdateZombiePolevaulter 1725-1726 -- the jump plays once at 24
+        z.zombie_phase = ZombiePhase::PhasePolevaulterInVault;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_jump");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(24.0));
+
+        // ref: 1785 -- StartWalkAnim(0) puts the ordinary walk back
+        z.zombie_phase = ZombiePhase::PhasePolevaulterPostVault;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_walk");
     }
 
     #[test]

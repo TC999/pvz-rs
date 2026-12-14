@@ -468,6 +468,7 @@ pub fn initialize_zombie(
         frame: 0,
         dropped_loot: false,
         zombie_fade: -1,
+        phase_counter: 0,
     };
 
     // ref: 233-236 -- a flag wave spawns its zombies a little further in
@@ -1929,6 +1930,98 @@ pub fn zombie_eating(
 
     eat_plant(board, zombie_index, plant_index, events);
     Some(plant_index)
+}
+
+/// ref: `UpdateZombiePolevaulter` (Zombie.cpp:1707-1795) -- the vault.
+///
+/// The C++ lands the zombie off the jump animation's own clock (`mAnimTime`
+/// in the tall-nut window, `mLoopCount` for the landing). The logic layer has
+/// no reanimation, so the port counts `POLEVAULTER_JUMP_TICKS` down in
+/// `phase_counter`: `anim_jump` spans 43 frames at 24 fps, i.e. 43 / 24 * 100
+/// ticks, which is exactly the `aAnimDuration` the C++ derives (1729).
+pub const POLEVAULTER_JUMP_TICKS: i32 = 179;
+
+/// ref: `UpdateZombiePolevaulter` (1707-1795) -- one tick of the vault.
+///
+/// The ladder branch (1714-1723) is not ported: the port has no ladder grid
+/// item yet, so a plant with a ladder on it is simply vaulted.
+pub fn update_zombie_polevaulter(board: &mut Board, zombie: &mut Zombie) {
+    use ZombieHeight::HeightZombieNormal;
+    use ZombiePhase::{
+        PhasePolevaulterInVault, PhasePolevaulterPostVault, PhasePolevaulterPreVault,
+    };
+
+    if zombie.zombie_phase == PhasePolevaulterPreVault
+        && zombie.has_head
+        && zombie.zombie_height == HeightZombieNormal
+    {
+        // ref: 1711-1737 -- something in vaulting range: jump over it
+        let Some(plant_index) = find_plant_target(board, zombie) else {
+            return;
+        };
+        let Some(plant) = board.plants.get_at(plant_index as u32) else {
+            return;
+        };
+        // ref: 1725-1726 -- the jump animation, then the speed that spreads
+        // the landing distance over its length
+        zombie.zombie_phase = PhasePolevaulterInVault;
+        let jump_distance = zombie.pos_x - plant.x as f32 - 80.0;
+        zombie.vel_x = jump_distance / POLEVAULTER_JUMP_TICKS as f32;
+        // ref: 1736 -- the pole is dropped as the jump starts
+        zombie.has_object = false;
+        zombie.is_eating = false;
+        zombie.phase_counter = POLEVAULTER_JUMP_TICKS;
+        return;
+    }
+
+    if zombie.zombie_phase != PhasePolevaulterInVault {
+        return;
+    }
+
+    // ref: 1750-1762 -- a tall-nut met 60% into the jump stops it dead
+    let elapsed = POLEVAULTER_JUMP_TICKS - zombie.phase_counter;
+    let in_bonk_window =
+        elapsed * 10 >= POLEVAULTER_JUMP_TICKS * 6 && elapsed * 10 <= POLEVAULTER_JUMP_TICKS * 7;
+    if in_bonk_window {
+        if let Some(plant_index) = find_plant_target(board, zombie) {
+            let tall = board
+                .plants
+                .get_at(plant_index as u32)
+                .map(|plant| plant.seed_type == SeedType::SeedTallnut)
+                .unwrap_or(false);
+            if tall {
+                // ref: 1753-1761 -- the bonk: the zombie drops at the wall and
+                // the jump ends. The C++ then puts it into HEIGHT_FALLING and
+                // lets UpdateZombieFalling drop it; that update is not ported,
+                // so the port lands it here instead of leaving it in mid-air.
+                let plant_x = board
+                    .plants
+                    .get_at(plant_index as u32)
+                    .map(|plant| plant.x as f32)
+                    .unwrap_or(zombie.pos_x);
+                zombie.pos_x = plant_x;
+                zombie.pos_y -= 30.0;
+                zombie.zombie_phase = PhasePolevaulterPostVault;
+                zombie.zombie_attack_rect = Rect::new(50, 0, 20, 115);
+                zombie.phase_counter = 0;
+                // ref: 1785 -- StartWalkAnim(0). The C++ derives a walking
+                // zombie's speed from the `_ground` track, so the jump speed it
+                // left in mVelX never mattered; the port drives the walk with
+                // `vel_x`, so it picks the type's ordinary speed again here.
+                pick_random_speed(board, zombie);
+                return;
+            }
+        }
+    }
+
+    // ref: 1765-1786 -- the animation's first full loop lands the zombie
+    if zombie.phase_counter <= 0 {
+        zombie.pos_x -= 150.0;
+        zombie.zombie_phase = PhasePolevaulterPostVault;
+        zombie.zombie_attack_rect = Rect::new(50, 0, 20, 115);
+        // ref: 1785 -- StartWalkAnim(0); see the tall-nut branch above
+        pick_random_speed(board, zombie);
+    }
 }
 
 /// ref: Zombie::FindPlantTarget (6422-6441) -- the first plant of the row

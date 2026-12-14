@@ -170,6 +170,7 @@ fn snapshot_zombie(pos_x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie
         anim_counter: 0,
         frame: 0,
         zombie_fade: -1,
+        phase_counter: 0,
     }
 }
 
@@ -259,6 +260,13 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
         // a level board whose wave counter is part-way, so the snapshot shows
         // the progress meter filling inside its trough
         "board_meter" => {
+            // a named profile, so the intro's "{PLAYER}'s House" advice has a
+            // name to substitute (CutScene.cpp:922)
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.name = "Dave".into();
+            player.level = 1;
+            session.player = Some(player);
+            session.level = 1;
             session.scene = Scene::Playing;
             session.pre_new_game();
             session.scene = Scene::Playing;
@@ -391,6 +399,7 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
                     dropped_loot: false,
                     // mid-fade so the alpha dims the corpse a little
                     zombie_fade: 5,
+                    phase_counter: 0,
                 };
                 let _ = board.zombies.alloc(z);
                 // a pea in flight, so the snapshot shows the static sprite draw
@@ -446,6 +455,45 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
                     plant.state = pvz_core::plant::PlantState::Ready;
                     plant.shooting_counter = 30;
                 }
+            }
+        }
+        // a pole vaulter mid-jump: the pole is gone and the jump pose plays
+        // (ref: UpdateZombiePolevaulter 1725-1736, DropPole 3478-3486)
+        "board_vault" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 1;
+                let mut vault = snapshot_zombie(300.0, 3, 380.0);
+                vault.zombie_type = pvz_core::enums::ZombieType::ZombiePolevaulter;
+                vault.zombie_phase = pvz_core::enums::ZombiePhase::PhasePolevaulterInVault;
+                vault.has_object = false;
+                vault.zombie_attack_rect = pvz_core::rect::Rect::new(50, 0, 20, 115);
+                let _ = board.zombies.alloc(vault);
+            }
+        }
+        // the two carried-object zombies: the flag zombie's flag reanimation
+        // (ref: Zombie.cpp:581-597) and the pole vaulter's pole (a body track).
+        "board_carried" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background1Day;
+                board.base.level = 1;
+                use pvz_core::enums::ZombieType;
+                let mut flag = snapshot_zombie(180.0, 1, 180.0);
+                flag.zombie_type = ZombieType::ZombieFlag;
+                flag.has_object = true;
+                let _ = board.zombies.alloc(flag);
+                let mut vault = snapshot_zombie(300.0, 3, 380.0);
+                vault.zombie_type = ZombieType::ZombiePolevaulter;
+                vault.zombie_phase = pvz_core::enums::ZombiePhase::PhasePolevaulterPreVault;
+                vault.has_object = true;
+                vault.zombie_attack_rect = pvz_core::rect::Rect::new(-29, 0, 70, 115);
+                let _ = board.zombies.alloc(vault);
             }
         }
         // the damage visuals: the three traffic-cone stages, a dropped cone, a

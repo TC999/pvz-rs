@@ -39,6 +39,12 @@ pub struct Coin {
     pub times_dropped: i32,
     /// ref: GameObject::mRenderOrder (Coin.cpp:65)
     pub render_order: i32,
+    /// ref: GameObject::mAttachmentID -- the handle the bounce arrow is attached
+    /// to (Coin.cpp:562). The board fills it in when it drives the coin.
+    pub attachment_id: u32,
+    /// whether the pickup arrow was detached (the C++ detaches every collected
+    /// tick; the port only has to do it once)
+    pub arrow_detached: bool,
 }
 
 impl Default for Coin {
@@ -69,6 +75,8 @@ impl Default for Coin {
             times_dropped: 0,
             // ref: Coin.cpp:65 -- the coin bank layer until it drops
             render_order: 600001,
+            attachment_id: 0,
+            arrow_detached: false,
         }
     }
 }
@@ -108,6 +116,25 @@ pub trait CoinBoard {
         y: f32,
         render_order: i32,
     );
+    /// ref: `AttachParticle(mAttachmentID, aParticle, ...)` (Coin.cpp:562-563)
+    /// -- the bounce arrow hangs off the coin's attachment. The default spawns
+    /// it unattached, which is what a board without attachments does.
+    fn add_attached_particle(
+        &mut self,
+        attachment: u32,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    ) {
+        let _ = attachment;
+        self.add_particle(effect, x, y, render_order);
+    }
+    /// ref: `AttachmentDetachCrossFadeParticleType` (Coin.cpp:1225-1227) --
+    /// kill the arrow the coin was showing once it is picked up.
+    fn detach_attached_particles(&mut self, attachment: u32, effect: crate::enums::ParticleEffect) {
+        let _ = (attachment, effect);
+    }
     /// ref: `CoinGetsBouncyArrow`'s tutorial arm (Coin.cpp:1484-1490) -- the
     /// first silver/gold coin of the first-time 1-5 lesson gets an arrow.
     fn is_first_coin_of_night_lesson(&self) -> bool;
@@ -162,6 +189,7 @@ impl Coin {
         self.has_bouncy_arrow = false;
         self.hit_ground = false;
         self.times_dropped = 0;
+        self.arrow_detached = false;
     }
 
     /// ref: Coin::IsSun (Coin.cpp:423)
@@ -314,7 +342,9 @@ impl Coin {
             // arrow particle where the coin landed
             if self.needs_bouncy_arrow && !self.has_bouncy_arrow {
                 let (x, y, effect) = self.bouncy_arrow();
-                board.add_particle(effect, x, y, 0);
+                // ref: 562-563 -- AttachParticle ties the arrow to the coin, so
+                // collecting the coin can kill it
+                board.add_attached_particle(self.attachment_id, effect, x, y, 0);
             }
             self.has_bouncy_arrow = true;
             self.hit_ground = true;
@@ -391,6 +421,24 @@ impl Coin {
         if self.is_level_award() {
             // ref: 1158-1224 -- a picked-up award coin starts the level fade.
             board.on_level_award_collected();
+            // ref: 1225-1227 -- the pickup arrow, the seed-packet swirl and the
+            // coin arrow all detach the moment the award is collected. The C++
+            // calls this every collected tick; the port does it once.
+            if !self.arrow_detached {
+                board.detach_attached_particles(
+                    self.attachment_id,
+                    crate::enums::ParticleEffect::ParticleSeedPacket,
+                );
+                board.detach_attached_particles(
+                    self.attachment_id,
+                    crate::enums::ParticleEffect::ParticleAwardPickupArrow,
+                );
+                board.detach_attached_particles(
+                    self.attachment_id,
+                    crate::enums::ParticleEffect::ParticleCoinPickupArrow,
+                );
+                self.arrow_detached = true;
+            }
             // zoom/flight animation // ref: lines 659-665
             self.scale = animate_curve_f32(
                 0,

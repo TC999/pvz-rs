@@ -187,6 +187,14 @@ pub struct Board {
     /// here -- the same split as `pending_sounds`. A runtime-only field: it is
     /// drained every tick and never serialized.
     pub pending_particles: Vec<ParticleRequest>,
+    /// The `AttachmentDetachCrossFadeParticleType` calls the logic performed.
+    ///
+    /// // ref: Coin.cpp:1225-1227 -- collecting a level award detaches the
+    /// bounce arrow the coin was showing. The C++ kills the system through the
+    /// attachment; the port records the request and the shell, which owns the
+    /// live systems, drops the matching one. A runtime-only field like
+    /// `pending_particles`.
+    pub pending_particle_detaches: Vec<ParticleDetach>,
 }
 
 /// One `AddPvzpParticle` the logic performed.
@@ -200,6 +208,21 @@ pub struct ParticleRequest {
     pub x: f32,
     pub y: f32,
     pub render_order: i32,
+    /// ref: `AttachParticle`'s parent `mAttachmentID` -- the shell ties the
+    /// system to this handle so a matching detach can kill it, the way the
+    /// C++ attachment owns the system it spawned.
+    pub attachment: Option<u32>,
+}
+
+/// One `AttachmentDetachCrossFadeParticleType` the logic performed.
+///
+/// // ref: `Attachment.cpp:792-843` -- a detach kills every particle system of
+/// the given effect that hangs off one attachment. The port carries the pair
+/// because the systems themselves live in `pvz-particle`, outside the core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticleDetach {
+    pub attachment: u32,
+    pub effect: crate::enums::ParticleEffect,
 }
 
 /// ref: the tool half of `mCursorObject->mCursorType` -- the shovel the
@@ -271,6 +294,7 @@ impl Board {
             pending_level_end_events: Vec::new(),
             pending_sounds: Vec::new(),
             pending_particles: Vec::new(),
+            pending_particle_detaches: Vec::new(),
         }
     }
 
@@ -308,7 +332,34 @@ impl Board {
             x,
             y,
             render_order,
+            attachment: None,
         });
+    }
+
+    /// ref: `AttachParticle` (Attachment.cpp) -- a system that hangs off one
+    /// `mAttachmentID`, so a later detach can find and kill it.
+    pub fn add_attached_particle(
+        &mut self,
+        attachment: u32,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+    ) {
+        self.pending_particles.push(ParticleRequest {
+            effect,
+            x,
+            y,
+            render_order,
+            attachment: Some(attachment),
+        });
+    }
+
+    /// ref: `AttachmentDetachCrossFadeParticleType` (Attachment.cpp:792-843) --
+    /// queue the kill of every system of this effect on this attachment.
+    pub fn detach_particle_type(&mut self, attachment: u32, effect: crate::enums::ParticleEffect) {
+        self.pending_particle_detaches
+            .push(ParticleDetach { attachment, effect });
     }
 
     /// ref: Board::PixelToGridX (8782-8798)

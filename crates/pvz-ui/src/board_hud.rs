@@ -365,15 +365,42 @@ pub const IMAGE_WALLNUT_BOWLINGSTRIPE: &str = "IMAGE_WALLNUT_BOWLINGSTRIPE";
 pub const BOWLING_STRIPE_X: i32 = 268;
 pub const BOWLING_STRIPE_Y: i32 = 77;
 
+/// The line the level label shows. // ref: DrawLevel (6632-6665)
+///
+/// `translate` is the C++'s `PvzpStringTranslate`: the C++ builds the adventure
+/// line as `PvzpStringTranslate("[LEVEL]") + " " + GetStageString(mLevel)`, so
+/// the marker never reaches the screen (it used to read "[LEVEL] 1-1"). Every
+/// other mode shows its own challenge name instead.
+///
+/// The survival mode's flag tally and the endless modes' streak suffix
+/// (6642-6664) are not ported: they need `Pluralize` and the board's survival
+/// stage, which the HUD's fact table does not carry yet.
+pub fn level_label_text(
+    level: i32,
+    game_mode: GameMode,
+    translate: &dyn Fn(&str) -> String,
+) -> String {
+    // ref: 6635-6637 -- the adventure stage string ("Level 1-1")
+    if game_mode == GameMode::GamemodeAdventure {
+        return format!("{} {}", translate("[LEVEL]"), stage_string(level));
+    }
+    // ref: 6639-6641 -- the challenge name
+    pvz_core::challenge_defs::challenge_index(game_mode)
+        .and_then(pvz_core::challenge_defs::challenge_definition)
+        .map(|def| translate(def.name))
+        .unwrap_or_default()
+}
+
 /// Draw the level label. // ref: DrawLevel (6632-6678)
-pub fn draw_level_label(canvas: &mut dyn Canvas, level: i32, has_meter: bool) {
-    // ref: 6635-6637 -- the adventure stage string ("[LEVEL] 1-1")
-    let text = format!("[LEVEL] {}", stage_string(level));
+pub fn draw_level_label(canvas: &mut dyn Canvas, text: &str, has_meter: bool) {
+    if text.is_empty() {
+        return;
+    }
     // ref: 6667-6672 -- right-aligned at (780, 595), or (593, 595) with a meter
     let (x, y) = if has_meter { (593, 595) } else { (780, 595) };
     canvas.set_font(Some(FONT_HOUSEOFTERROR16));
-    let w = canvas.text_width(&text);
-    canvas.draw_text(&text, x - w, y, LEVEL_COLOR);
+    let w = canvas.text_width(text);
+    canvas.draw_text(text, x - w, y, LEVEL_COLOR);
     canvas.set_font(None);
 }
 
@@ -634,14 +661,32 @@ mod tests {
     #[test]
     fn the_level_label_right_aligns_at_the_meter_position() {
         let mut rec = Recorder::default();
-        draw_level_label(&mut rec, 12, true);
-        let text = rec
+        // the vanilla table translates [LEVEL] to "Level"
+        let translate = |key: &str| {
+            if key == "[LEVEL]" {
+                "Level".to_string()
+            } else {
+                key.to_string()
+            }
+        };
+        let text = level_label_text(12, GameMode::GamemodeAdventure, &translate);
+        assert_eq!(text, "Level 2-2", "the marker is translated");
+        draw_level_label(&mut rec, &text, true);
+        let drawn = rec
             .texts
             .iter()
-            .find(|(t, _, _)| t.contains("[LEVEL]"))
+            .find(|(t, _, _)| t.contains("Level"))
             .expect("the level label draws");
-        assert!(text.1 < 700, "right-aligned at 593 minus its width");
-        assert!(text.0.contains("2-2"), "level 12 renders as 2-2");
+        assert!(drawn.1 < 700, "right-aligned at 593 minus its width");
+        assert!(drawn.0.contains("2-2"), "level 12 renders as 2-2");
+    }
+
+    #[test]
+    fn a_challenge_board_labels_its_mode_name() {
+        // ref: 6639-6641 -- the non-adventure line is the challenge name
+        let translate = |key: &str| key.to_string();
+        let text = level_label_text(1, GameMode::GamemodeChallengeWallnutBowling, &translate);
+        assert_eq!(text, "[WALL_NUT_BOWLING]");
     }
 
     #[test]

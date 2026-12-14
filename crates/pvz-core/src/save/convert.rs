@@ -157,6 +157,7 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         dropped_loot: tail.dropped_loot,
         // ref: mZombieFade (Zombie.cpp:4380-4386) -- the death fade counter
         zombie_fade: tail.zombie_fade,
+phase_counter: 0,
     }
 }
 
@@ -299,6 +300,9 @@ pub fn coin_from_tail(tail: &CoinTail, object: &GameObject) -> Coin {
         times_dropped: tail.times_dropped,
         // ref: mRenderOrder is a GameObject base field
         render_order: object.render_order,
+        // runtime-only: the board stamps the handle when it drives the coin
+        attachment_id: 0,
+        arrow_detached: false,
     }
 }
 

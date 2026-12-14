@@ -427,6 +427,7 @@ fn test_zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
         frame: 0,
         dropped_loot: false,
         zombie_fade: -1,
+        phase_counter: 0,
     }
 }
 

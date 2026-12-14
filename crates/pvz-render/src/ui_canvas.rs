@@ -216,35 +216,57 @@ impl Canvas for RenderCanvas<'_> {
         let Some(font) = (self.fonts)(&font_name) else {
             return;
         };
-        let Some(layer) = font.layers.first() else {
+        if font.layers.is_empty() {
             return;
-        };
+        }
         let (r, g, b, a) = unpack_argb(color);
-        let tint = [r, g, b];
-        let image = layer.image.clone();
-        let mut pen_x = x;
-        for ch in text.chars() {
-            let Some(data) = layer.chars.get(&ch) else {
-                continue;
+        // ref: ImageFont::DrawStringEx (1431-1600) -- every active layer paints
+        // its own glyph run, sorted by mBaseOrder (stable, so the file order
+        // breaks ties). The shipped HouseofTerror fonts carry an Outline layer
+        // plus a Main layer: painting only the first one gave the HUD's level
+        // label an outline-only, hollow look. A layer has no colour of its own;
+        // its tint is (color * mColorMult / 255) + mColorAdd, clamped.
+        let mut layers: Vec<&pvz_asset::font::FontLayer> = font.layers.iter().collect();
+        layers.sort_by_key(|layer| layer.base_order);
+        for layer in layers {
+            let mult = layer.color_mult;
+            let add = layer.color_add;
+            // (value * 255) * mult / 255 + add, kept in 0..=255 then back to
+            // the 0..=1 the quad wants
+            let channel = |value: f32, mult: u8, add: u8| -> f32 {
+                ((value * 255.0 * mult as f32 / 255.0) + add as f32).min(255.0) / 255.0
             };
-            // ref: ImageFont.cpp:1500-1502 -- the glyph origin is
-            // (pen + layerOffset.x + charOffset.x,
-            //  baseline - ascent + layerOffset.y + charOffset.y).
-            // The shipped fonts define no layer offset, so only the character's
-            // own offset applies.
-            if let Some(rect) = data.image_rect {
-                let glyph_x = pen_x + data.offset[0];
-                let glyph_y = y - layer.ascent + data.offset[1];
-                self.image_quad(
-                    &image,
-                    glyph_x,
-                    glyph_y,
-                    Some(Rect::new(rect[0], rect[1], rect[2], rect[3])),
-                    tint,
-                    a,
-                );
+            let tint = [
+                channel(r, mult[0], add[0]),
+                channel(g, mult[1], add[1]),
+                channel(b, mult[2], add[2]),
+            ];
+            let alpha = channel(a, mult[3], add[3]);
+            let image = layer.image.clone();
+            let mut pen_x = x;
+            for ch in text.chars() {
+                let Some(data) = layer.chars.get(&ch) else {
+                    continue;
+                };
+                // ref: ImageFont.cpp:1500-1502 -- the glyph origin is
+                // (pen + layerOffset.x + charOffset.x,
+                //  baseline - ascent + layerOffset.y + charOffset.y).
+                // The shipped fonts define no layer offset, so only the
+                // character's own offset applies.
+                if let Some(rect) = data.image_rect {
+                    let glyph_x = pen_x + data.offset[0];
+                    let glyph_y = y - layer.ascent + data.offset[1];
+                    self.image_quad(
+                        &image,
+                        glyph_x,
+                        glyph_y,
+                        Some(Rect::new(rect[0], rect[1], rect[2], rect[3])),
+                        tint,
+                        alpha,
+                    );
+                }
+                pen_x += data.width;
             }
-            pen_x += data.width;
         }
     }
 

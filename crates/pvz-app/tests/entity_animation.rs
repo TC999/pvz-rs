@@ -91,6 +91,7 @@ fn zombie(pos_x: f32, row: i32) -> Zombie {
         anim_counter: 0,
         frame: 0,
         zombie_fade: -1,
+        phase_counter: 0,
     }
 }
 

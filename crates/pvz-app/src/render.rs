@@ -1442,6 +1442,24 @@ fn draw_selector_doors(
     }
 }
 
+/// The text one advice line shows.
+///
+/// // ref: MessageWidget::Draw (363-521) + CutScene.cpp:922 -- the label is a
+/// localization key while the widget is up, so it is translated at draw time;
+/// the house-name styles then substitute the profile name into `{PLAYER}`,
+/// exactly like `PvzpReplaceString(aHouseMessage, "{PLAYER}", mName)`.
+pub fn advice_text(
+    label: &str,
+    style: pvz_core::enums::MessageStyle,
+    player_name: &str,
+    translate: &dyn Fn(&str) -> String,
+) -> String {
+    let text = translate(label);
+    if style == pvz_core::enums::MessageStyle::MessageStyleHouseName {
+        return text.replace("{PLAYER}", player_name);
+    }
+    text
+}
 /// The board HUD: the wave progress meter and the level label.
 /// // ref: Board::DrawProgressMeter + DrawLevel (Board.cpp:6527-6678)
 fn draw_board_hud(
@@ -1467,6 +1485,9 @@ fn draw_board_hud(
     store.ensure_font_decoded(pvz_ui::board_hud::FONT_MENU_BUTTON);
     store.ensure_font_decoded(pvz_ui::dialog::FONT_BUTTON_HILITE);
     store.ensure_font_decoded(pvz_ui::message::FONT_CONTINUUMBOLD14);
+    // ref: MessageWidget::GetFont (330-355) -- the advice line's real faces
+    store.ensure_font_decoded(pvz_ui::message::FONT_HOUSEOFTERROR28);
+    store.ensure_font_decoded(pvz_ui::message::FONT_HOUSEOFTERROR16);
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
@@ -1507,11 +1528,29 @@ fn draw_board_hud(
     }
     // ref: MessageWidget::Draw (363-521) -- the advice line at the bottom.
     if session.message.is_being_displayed() {
-        let text = store.strings().translate(session.message.label);
-        pvz_ui::message::draw_message(&mut rc, &text, session.message.style);
+        let translate = |key: &str| store.strings().translate(key);
+        let name = session
+            .player
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or("");
+        let text = advice_text(
+            session.message.label,
+            session.message.style,
+            name,
+            &translate,
+        );
+        pvz_ui::message::draw_message(
+            &mut rc,
+            &text,
+            session.message.style,
+            session.message.duration,
+        );
     }
     let level = session.board.as_ref().map(|b| b.base.level).unwrap_or(1);
-    pvz_ui::board_hud::draw_level_label(&mut rc, level, has_meter);
+    let translate_level = |key: &str| store.strings().translate(key);
+    let label = pvz_ui::board_hud::level_label_text(level, game_mode, &translate_level);
+    pvz_ui::board_hud::draw_level_label(&mut rc, &label, has_meter);
 
     // ref: Board.cpp:6732 / 7132 -- the menu button draws with the HUD layer
     // whenever it is not flagged no-draw (the cut scene clears that flag when
@@ -2561,6 +2600,20 @@ pub fn apply_zombie_layers(
         Z::ZombieDuckyTube => {
             reanim.assign_render_group_to_prefix("Zombie_duckytube", RENDER_GROUP_NORMAL);
         }
+        Z::ZombiePolevaulter => {
+            // ref: DropPole (Zombie.cpp:3478-3486) -- once the pole is used the
+            // inner arm, the hand and the pole itself disappear (the C++ hides
+            // them when the vault starts, 1736 sets mHasObject = false)
+            if !zombie.has_object {
+                for prefix in [
+                    "Zombie_polevaulter_innerarm",
+                    "Zombie_polevaulter_innerhand",
+                    "Zombie_polevaulter_pole",
+                ] {
+                    reanim.assign_render_group_to_prefix(prefix, RENDER_GROUP_HIDDEN);
+                }
+            }
+        }
         _ => {}
     }
 
@@ -3319,6 +3372,56 @@ fn draw_board_entities(
         // stem's current transform, not sit at the entity's placement. Drawing
         // the head at the same transform as the body is why the pea shooter's
         // stem swung while its head hung motionless in the air.
+        // ref: Zombie.cpp:581-597 -- the flag zombie's flag is a reanimation of
+        // its own (`REANIM_FLAG`), playing "Zombie_flag" in a loop at 15 fps and
+        // attached to the body's `Zombie_flaghand` track. Showing just that
+        // track (what the port did) leaves the hand holding nothing.
+        if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
+            let is_flag = board
+                .zombies
+                .get_at(item.index)
+                .is_some_and(|z| z.zombie_type == pvz_core::enums::ZombieType::ZombieFlag);
+            if is_flag {
+                if let Some(flag_path) = pvz_core::reanim_defs::reanim_file(
+                    pvz_core::reanim_defs::ReanimationType::ReanimFlag,
+                ) {
+                    let flag_tag = format!("zombie:{}:flag", item.index);
+                    let overlay = track_attach_overlay(store, path, &body_tag, "Zombie_flaghand")
+                        .unwrap_or(placement_overlay);
+                    if let Some(flag) = store.reanim_instance(
+                        flag_path,
+                        &flag_tag,
+                        "Zombie_flag",
+                        pvz_reanim::ReanimLoopType::Loop,
+                        15.0,
+                    ) {
+                        // ref: AttachReanim (Zombie.cpp:591) -- the flag rides
+                        // the hand track
+                        flag.overlay_matrix = overlay;
+                        // ref: AttachmentPropogateColor -- the flag takes the
+                        // body's colour, so a dying flag zombie fades with it
+                        let color = board
+                            .zombies
+                            .get_at(item.index)
+                            .map(pvz_ui::entity_anim::zombie_color)
+                            .unwrap_or(pvz_ui::entity_anim::EntityColor::WHITE);
+                        flag.color_override = color.color;
+                        flag.extra_additive_color = color.extra_additive;
+                        flag.enable_extra_additive_draw = color.enable_extra_additive;
+                        let commands = flag.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+                        let sprite_of = |id: &str| store.sprite_of(id);
+                        pvz_render::build_reanim_list(
+                            list,
+                            &commands,
+                            &sprite_of,
+                            &canvas,
+                            pvz_render::DrawMode::Normal,
+                        );
+                    }
+                }
+            }
+        }
+
         for layer in place.extra_layers {
             let head_tag = format!("plant:{}:head:{}", item.index, layer);
             // ref: Plant.cpp:742-851 -- a shooting pea swaps its head layer to
@@ -3365,12 +3468,29 @@ fn head_attach_overlay(
     body_tag: &str,
     layer: &str,
 ) -> Option<pvz_reanim::Matrix3> {
+    if let Some(track) = pvz_ui::entity_draw::plant_head_attach_track(layer) {
+        if let Some(overlay) = track_attach_overlay(store, path, body_tag, track) {
+            return Some(overlay);
+        }
+    }
+    track_attach_overlay(store, path, body_tag, "anim_stem")
+        .or_else(|| track_attach_overlay(store, path, body_tag, "anim_idle"))
+}
+
+/// The matrix one body track hands to an attachment.
+///
+/// // ref: `AttachToAnotherReanimation` + `GetAttachmentOverlayMatrix`
+/// (Reanimator.cpp:1021-1034) -- an attached reanimation draws under the
+/// track's current pose instead of the entity's own placement.
+fn track_attach_overlay(
+    store: &mut AssetStore,
+    path: &str,
+    body_tag: &str,
+    track: &str,
+) -> Option<pvz_reanim::Matrix3> {
     let body = store.reanim_instance_by_key(&format!("{}#{}", path, body_tag))?;
-    let track = pvz_ui::entity_draw::plant_head_attach_track(layer)
-        .and_then(|name| body.find_track_index(name))
-        .or_else(|| body.find_track_index("anim_stem"))
-        .or_else(|| body.find_track_index("anim_idle"))?;
-    Some(body.attachment_overlay_matrix(track))
+    let index = body.find_track_index(track)?;
+    Some(body.attachment_overlay_matrix(index))
 }
 
 /// Decode everything the current overlay screen draws with.
@@ -3927,6 +4047,22 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
         // ref: Plant.cpp:165-167 / Zombie.cpp:905
         if store.reanim_get_mut(path).is_none() {
             store.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0);
+        }
+    }
+    // ref: Zombie.cpp:587-591 -- a flag zombie's flag is a separate
+    // reanimation; its definition has to be loaded before the sprite table is
+    // copied or the first frames draw a hand holding nothing
+    let has_flag = board
+        .zombies
+        .iter()
+        .any(|(_, zombie)| zombie.zombie_type == pvz_core::enums::ZombieType::ZombieFlag);
+    if has_flag {
+        if let Some(path) =
+            pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimFlag)
+        {
+            if store.reanim_get_mut(path).is_none() {
+                store.reanim_mut_with(path, "Zombie_flag", pvz_reanim::ReanimLoopType::Loop, 15.0);
+            }
         }
     }
     // ref: Zombie::DrawShadow / Projectile::DrawShadow -- the ground shadows

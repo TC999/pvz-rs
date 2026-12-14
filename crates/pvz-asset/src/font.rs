@@ -43,7 +43,7 @@ pub struct CharData {
 }
 
 /// One font layer. // ref: class FontLayer (subset)
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FontLayer {
     pub name: String,
     /// Image path from LayerSetImage.
@@ -52,10 +52,39 @@ pub struct FontLayer {
     pub ascent_padding: i32,
     pub line_spacing_offset: i32,
     pub point_size: i32,
+    /// ref: `FontLayer::mColorMult` (ImageFont.cpp:115) -- the layer's tint
+    /// multiplier, white unless LayerSetColorMult overrides it.
+    pub color_mult: [u8; 4],
+    /// ref: `FontLayer::mColorAdd` (ImageFont.cpp:116) -- the tint addend,
+    /// black unless LayerSetColorAdd overrides it.
+    pub color_add: [u8; 4],
+    /// ref: `FontLayer::mBaseOrder` (ImageFont.cpp:118) -- the order the layer's
+    /// glyphs sort at inside a string (the outline layer paints under the main
+    /// one).
+    pub base_order: i32,
     /// Per-character metrics keyed by char.
     pub chars: HashMap<char, CharData>,
     /// Fallback height = max(rect.h + offset.y). // ref: LayerSetImageMap tail
     pub default_height: i32,
+}
+
+impl Default for FontLayer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            image: String::new(),
+            ascent: 0,
+            ascent_padding: 0,
+            line_spacing_offset: 0,
+            point_size: 0,
+            // ref: FontLayer ctor (ImageFont.cpp:115-118)
+            color_mult: [255, 255, 255, 255],
+            color_add: [0, 0, 0, 0],
+            base_order: 0,
+            chars: HashMap::new(),
+            default_height: 0,
+        }
+    }
 }
 
 /// Parsed font definition.
@@ -303,6 +332,34 @@ fn val_to_str(v: &Val) -> Option<String> {
     }
 }
 
+/// ref: `FontData::GetColorFromDataElement` (ImageFont.cpp:223-246) -- a
+/// four-element list is a 0..1 factor per channel, a bare integer is ARGB.
+fn val_to_color(v: &Val) -> Option<[u8; 4]> {
+    match v {
+        Val::List(inner) if inner.len() == 4 => {
+            let mut out = [0u8; 4];
+            for (slot, item) in out.iter_mut().zip(inner.iter()) {
+                let Val::Int(raw) = item else {
+                    return None;
+                };
+                // C++: (int)(aFactorVector[i] * 255)
+                *slot = ((*raw as f32) * 255.0).clamp(0.0, 255.0) as u8;
+            }
+            Some(out)
+        }
+        Val::Int(argb) => {
+            let v = *argb as u32;
+            Some([
+                ((v >> 16) & 0xFF) as u8,
+                ((v >> 8) & 0xFF) as u8,
+                (v & 0xFF) as u8,
+                ((v >> 24) & 0xFF) as u8,
+            ])
+        }
+        _ => None,
+    }
+}
+
 fn vals_to_ints(label: &str, vals: &[Val]) -> Result<Vec<i32>, FontParseError> {
     vals.iter()
         .map(|v| match v {
@@ -465,6 +522,32 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
                     }
                 }
                 p.next();
+            }
+            // ref: LayerSetColorMult / LayerSetColorAdd (ImageFont.cpp:625-656)
+            "LAYERSETCOLORMULT" | "LAYERSETCOLORADD" => {
+                let mult = cmd_u == "LAYERSETCOLORMULT";
+                p.next(); // layer name
+                let value = p.parse_arg(0)?;
+                p.skip_semi();
+                if let Some(li) = cur_layer {
+                    if let Some(color) = value.as_ref().and_then(val_to_color) {
+                        if mult {
+                            font.layers[li].color_mult = color;
+                        } else {
+                            font.layers[li].color_add = color;
+                        }
+                    }
+                }
+            }
+            // ref: LayerSetBaseOrder (ImageFont.cpp:933-944)
+            "LAYERSETBASEORDER" => {
+                p.next(); // layer name
+                if let Some(Tok::Int(v)) = p.next() {
+                    if let Some(li) = cur_layer {
+                        font.layers[li].base_order = v;
+                    }
+                }
+                p.next(); // ';'
             }
             "LAYERSETCHARWIDTHS" => {
                 p.next(); // layer name

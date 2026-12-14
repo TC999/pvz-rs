@@ -1155,6 +1155,7 @@ mod tests {
             frame: 0,
             dropped_loot: false,
             zombie_fade: -1,
+            phase_counter: 0,
         }
     }
 

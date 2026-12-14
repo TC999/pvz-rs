@@ -1172,6 +1172,7 @@ fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         anim_counter: tail.anim_counter,
         frame: tail.frame,
         zombie_fade: tail.zombie_fade,
+phase_counter: 0,
     }
 }
 
