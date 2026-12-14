@@ -9,7 +9,7 @@ name = "pvz_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "pvz-portable"
+name = "pvz-rs"
 path = "src/main.rs"
 
 [dependencies]
