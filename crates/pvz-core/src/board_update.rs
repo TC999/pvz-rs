@@ -192,6 +192,14 @@ impl Board {
     /// Only the game-object step is ported so far; the other steps are
     /// named in the comments so the remaining gaps stay visible.
     pub fn update(&mut self, scene_playing: bool) {
+        // ref: LawnApp::UpdateFrames (LawnApp.cpp:1584-1588) -- every frame
+        // starts by reaping the entities that marked themselves dead. The C++
+        // calls ProcessDeleteQueue before the widget update; the port folds it
+        // into the board tick, which is the only per-tick driver the core has.
+        // Without this the slot-maps never recycle: after 1024 peas the
+        // projectile array was full and every shooter silently stopped firing.
+        self.process_delete_queue();
+
         // ref: 5700 -- the board's own tick counter
         self.base.main_counter = self.base.main_counter.wrapping_add(1);
 
@@ -204,6 +212,71 @@ impl Board {
         self.update_projectiles();
         self.update_coins(scene_playing);
         self.update_lawn_mowers(scene_playing);
+    }
+
+    /// ref: Board::ProcessDeleteQueue (Board.cpp:8489-8547) -- free every
+    /// dead plant, zombie, projectile, coin, mower and grid item.
+    ///
+    /// The C++ walks each DataArray once and frees what has `mDead` set. This
+    /// is the only place those slots return to the free list, so skipping it
+    /// lets the arrays fill up: the projectile pool (1024) was the first to
+    /// run out, which is why every peashooter went silent after the first flag
+    /// wave or so -- roughly a thousand peas into the level.
+    pub fn process_delete_queue(&mut self) {
+        let dead_plants: Vec<_> = self
+            .plants
+            .iter()
+            .filter(|(_, p)| p.dead)
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_plants {
+            self.plants.free(id);
+        }
+        let dead_zombies: Vec<_> = self
+            .zombies
+            .iter()
+            .filter(|(_, z)| z.dead)
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_zombies {
+            self.zombies.free(id);
+        }
+        let dead_projectiles: Vec<_> = self
+            .projectiles
+            .iter()
+            .filter(|(_, p)| p.dead)
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_projectiles {
+            self.projectiles.free(id);
+        }
+        let dead_coins: Vec<_> = self
+            .coins
+            .iter()
+            .filter(|(_, c)| c.dead)
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_coins {
+            self.coins.free(id);
+        }
+        let dead_mowers: Vec<_> = self
+            .lawn_mowers
+            .iter()
+            .filter(|(_, m)| m.dead)
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_mowers {
+            self.lawn_mowers.free(id);
+        }
+        let dead_grid_items: Vec<_> = self
+            .grid_items
+            .iter()
+            .filter(|(_, g)| g.dead)
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_grid_items {
+            self.grid_items.free(id);
+        }
     }
 
     /// ref: UpdateGridItems (Board.cpp:9250-9270)

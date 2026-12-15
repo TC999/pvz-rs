@@ -189,21 +189,22 @@ fn a_plant_does_not_shoot_at_a_zombie_in_another_row() {
 }
 
 #[test]
-fn a_dead_zombie_is_not_updated() {
+fn a_dead_zombie_is_reaped_instead_of_updated() {
     let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
     let mut corpse = zombie(700.0, 0);
     corpse.dead = true;
     let _ = board.zombies.alloc(corpse);
 
-    for _ in 0..50 {
-        board.update(true);
-    }
+    // ref: Board::ProcessDeleteQueue (Board.cpp:8489) -- a dead entity is
+    // freed before the arrays are walked, so it neither moves nor stays in
+    // its slot for the rest of the level.
+    board.update(true);
 
-    assert_eq!(
-        board.zombies.get_at(0).expect("the zombie is there").pos_x,
-        700.0,
-        "a dead zombie stays where it fell"
+    assert!(
+        board.zombies.get_at(0).is_none(),
+        "a dead zombie is freed by the delete queue"
     );
+    assert_eq!(board.zombies.len(), 0);
 }
 
 #[test]
@@ -432,8 +433,45 @@ fn a_chomper_swallows_a_zombie_in_its_jaws() {
     for _ in 0..20 {
         board.update(true);
     }
+    // ProcessDeleteQueue frees the swallowed zombie on the tick after it dies,
+    // so an empty slot is just as much proof as the dead flag.
     assert!(
-        board.zombies.get_at(0).expect("the zombie is there").dead,
+        board.zombies.get_at(0).map(|z| z.dead).unwrap_or(true),
         "the jaws close and the zombie is swallowed whole"
     );
+}
+#[test]
+fn the_projectile_pool_recycles_dead_peas() {
+    // ref: Board::ProcessDeleteQueue (Board.cpp:8509-8517) -- dead projectiles
+    // are freed every frame. Without it the 1024-slot pool filled up after
+    // roughly the first flag wave and every shooter silently stopped firing.
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let mut target = zombie(700.0, 0);
+    target.body_health = 1_000_000;
+    target.body_max_health = 1_000_000;
+    target.vel_x = 0.0;
+    let _ = board.zombies.alloc(target);
+    let _ = board.plants.alloc(peashooter(0, 0));
+
+    for _ in 0..1024 {
+        let mut pea = pvz_core::projectile::Projectile::new(
+            pvz_core::enums::ProjectileType::ProjectilePea,
+            pvz_core::enums::ProjectileMotion::MotionStraight,
+            0,
+            0.0,
+            0.0,
+        );
+        pea.dead = true;
+        board.add_projectile(pea).expect("the pool has room");
+    }
+    assert_eq!(board.projectiles.len(), 1024);
+
+    board.update(true);
+
+    assert_eq!(
+        board.projectiles.len(),
+        1,
+        "the 1024 dead peas were reaped and the peashooter fired a fresh one"
+    );
+    assert!(board.projectiles.iter().all(|(_, pea)| !pea.dead));
 }
