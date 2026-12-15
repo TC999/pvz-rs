@@ -3,6 +3,7 @@
 //! Asset loading: `.pak` virtual filesystem, properties XML, definitions.
 
 pub mod catalog;
+pub mod decode;
 pub mod filter;
 pub mod font;
 mod pak;
@@ -12,6 +13,7 @@ pub mod resources;
 pub mod strings;
 
 pub use catalog::{decode_rgba, ImageCatalog, ImageEntry};
+pub use decode::decode_text;
 pub use font::{FontParseError, ImageFontDef};
 pub use pak::{
     alpha_image_candidates, probe_image_path, ImageSource, PakCollection, PakError, PakInterface,

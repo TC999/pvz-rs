@@ -134,46 +134,79 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, FontParseError> {
     let mut toks = Vec::new();
     let b: Vec<char> = src.chars().collect();
     let mut i = 0usize;
+    let mut at_line_start = true;
     while i < b.len() {
         let c = b[i];
-        if c.is_whitespace() {
+        if c == '\n' {
+            at_line_start = true;
+            i += 1;
+        } else if c == ' ' || c == '\t' || c == '\r' {
+            i += 1;
+        } else if at_line_start && c == '#' {
+            // ref: DescParser::LoadDescriptor (510-511) -- '#' at the start of
+            // a line comments the rest of the line out.
+            while i < b.len() && b[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '\u{feff}' {
+            // UTF-8 BOM; load_font_from_bytes strips it, parse_font callers
+            // (tests, direct text) may still pass it through.
             i += 1;
         } else if c == ';' {
+            at_line_start = false;
             toks.push(Tok::Semi);
             i += 1;
         } else if c == '(' {
+            at_line_start = false;
             toks.push(Tok::Open);
             i += 1;
         } else if c == ')' {
+            at_line_start = false;
             toks.push(Tok::Close);
             i += 1;
         } else if c == ',' {
+            at_line_start = false;
             toks.push(Tok::Comma);
             i += 1;
         } else if c == '\'' || c == '"' {
+            at_line_start = false;
             // quoted literal: 'X' or "X" (the file writes the quote characters
-            // themselves as "'" and '"')
+            // themselves as "'" and '"').
+            // ref: DescParser::ParseToList (336-351) -- a backslash makes the
+            // next character literal (the shipped Chinese fonts write the quote
+            // glyphs as '\"' and '\''), and the quote toggles quoting so the
+            // quote characters never enter the value.
             let quote = c;
             i += 1;
-            let start = i;
-            while i < b.len() && b[i] != quote {
-                i += 1;
-            }
-            if i >= b.len() {
-                return Err(FontParseError::BadToken("unterminated literal".into()));
-            }
-            toks.push(Tok::Char(b[start..i].iter().collect()));
-            i += 1; // closing quote
-                    // a stray empty literal '' means the quote char itself
-            let last = toks.len().checked_sub(1);
-            if quote == '\'' {
-                if let Some(li) = last {
-                    if matches!(&toks[li], Tok::Char(s) if s.is_empty()) {
-                        toks[li] = Tok::Char("\'".into());
+            let mut value = String::new();
+            let mut closed = false;
+            while i < b.len() {
+                let ch = b[i];
+                if ch == '\\' {
+                    i += 1;
+                    if i < b.len() {
+                        value.push(b[i]);
+                        i += 1;
                     }
+                } else if ch == quote {
+                    i += 1;
+                    closed = true;
+                    break;
+                } else {
+                    value.push(ch);
+                    i += 1;
                 }
             }
+            if !closed {
+                return Err(FontParseError::BadToken("unterminated literal".into()));
+            }
+            // a stray empty literal '' means the quote char itself
+            if quote == '\'' && value.is_empty() {
+                value.push('\'');
+            }
+            toks.push(Tok::Char(value));
         } else if c == '-' || c.is_ascii_digit() {
+            at_line_start = false;
             let start = i;
             i += 1;
             while i < b.len() && b[i].is_ascii_digit() {
@@ -184,6 +217,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, FontParseError> {
                 s.parse().map_err(|_| FontParseError::BadToken(s.clone()))?,
             ));
         } else {
+            at_line_start = false;
             let start = i;
             while i < b.len()
                 && (b[i].is_alphanumeric() || b[i] == '_' || b[i] == '.' || b[i] == '!')
@@ -658,20 +692,15 @@ pub fn parse_font(src: &str) -> Result<ImageFontDef, FontParseError> {
 
 /// Parse a font definition from a byte slice (e.g. pak entry).
 ///
-/// Font files are byte-oriented: the C++ parser reads raw `char`s and char
-/// literals may contain Latin-1 high bytes (e.g. accented letters). If the
-/// buffer is valid UTF-8 it is used as-is; otherwise every byte is decoded as
-/// the corresponding Latin-1 code point so each byte stays one `char`,
-/// matching the C++ single-byte behavior.
+/// ref: FontData::Load -> DescParser::LoadDescriptor (447-461) reads the
+/// descriptor with `ReadUTF8StringFromFile`, which decodes through
+/// `Buffer::ToUTF8String`: UTF-8 BOM stripping, UTF-16LE/BE conversion and a
+/// Windows-1252 fallback. The Chinese data files start with a UTF-8 BOM and
+/// spell escaped quote glyphs as `'\"' / `'\''`; both have to be handled or
+/// the whole font fails to parse and the UI draws no text at all.
 pub fn load_font_from_bytes(bytes: &[u8]) -> Result<ImageFontDef, FontParseError> {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return parse_font(s);
-    }
-    let mut text = String::with_capacity(bytes.len());
-    for &b in bytes {
-        // Latin-1: byte value == Unicode code point
-        text.push(b as char);
-    }
+    let text = crate::decode::decode_text(bytes)
+        .ok_or_else(|| FontParseError::BadToken("invalid text encoding".into()))?;
     parse_font(&text)
 }
 
@@ -734,6 +763,44 @@ SetDefaultPointSize  16;"#;
 
         assert_eq!(f.string_width("ABC"), 11 + 13 + 10);
         assert_eq!(f.string_width("A C"), 11 + 5 + 10);
+    }
+
+    /// The Chinese game fonts start with a UTF-8 BOM and write the quote glyphs
+    /// as backslash escapes. Before these were handled the whole descriptor
+    /// failed to parse and every font fell back to drawing nothing.
+    #[test]
+    fn parses_bom_and_escaped_quote_glyphs() {
+        let src = "\u{feff}Define CharList ( 'A', '\\\"', '\\'', '\\\\' );\n\
+Define WidthList ( 10, 12, 6, 8 );\n\
+CreateLayer Main;\n\
+LayerSetImage Main 'Brianne';\n\
+LayerSetAscent Main 14;\n\
+LayerSetCharWidths Main CharList WidthList;\n";
+        let f = parse_font(src).unwrap();
+        let main = f.layer("Main").unwrap();
+        assert_eq!(main.chars.get(&'A').unwrap().width, 10);
+        assert_eq!(main.chars.get(&'"').unwrap().width, 12, "escaped double quote");
+        assert_eq!(main.chars.get(&'\'').unwrap().width, 6, "escaped apostrophe");
+        assert_eq!(main.chars.get(&'\\').unwrap().width, 8, "escaped backslash");
+    }
+
+    #[test]
+    fn parses_utf8_bom_bytes_and_utf16_descriptors() {
+        let src = "\u{feff}CreateLayer Main;\nLayerSetAscent Main 9;\n";
+        let with_bom = {
+            let mut b = vec![0xEF, 0xBB, 0xBF];
+            b.extend_from_slice(src.as_bytes().strip_prefix("\u{feff}".as_bytes()).unwrap());
+            b
+        };
+        assert_eq!(load_font_from_bytes(&with_bom).unwrap().layer("Main").unwrap().ascent, 9);
+
+        // UTF-16LE with BOM
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "CreateLayer Main;".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let f = load_font_from_bytes(&utf16).unwrap();
+        assert_eq!(f.layers.len(), 1);
     }
 
     #[test]

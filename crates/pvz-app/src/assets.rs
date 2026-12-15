@@ -159,7 +159,14 @@ impl AssetStore {
             tracing::warn!("no properties/LawnStrings.txt; screen text stays as keys");
             return;
         };
-        let text = String::from_utf8_lossy(&bytes);
+        // ref: SexyAppBase::ReadUTF8StringFromFile (1486-1492) -- the C++
+        // decodes through Buffer::ToUTF8String, so a UTF-16LE Chinese table
+        // (with BOM) becomes UTF-8 instead of NUL-laden mojibake. Without this
+        // every key lookup misses and the whole UI draws no text.
+        let Some(text) = pvz_asset::decode_text(&bytes) else {
+            tracing::warn!("properties/LawnStrings.txt has an invalid text encoding");
+            return;
+        };
         if !self.strings.load_file(&text) {
             tracing::warn!("properties/LawnStrings.txt did not parse cleanly");
         }

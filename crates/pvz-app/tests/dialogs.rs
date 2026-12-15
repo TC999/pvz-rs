@@ -97,9 +97,13 @@ fn the_quit_window_clicks_where_it_is_painted() {
 
     // the label pair: [QUIT_BUTTON] / CANCEL, not OK / CANCEL
     let dialog = &s.dialog.as_ref().unwrap().dialog;
+    // localized pack: compare against the table, not the English wording
     assert_eq!(
         label_pair(dialog),
-        ("Quit".to_string(), "CANCEL".to_string())
+        (
+            store.strings().translate("[QUIT_BUTTON]"),
+            "CANCEL".to_string()
+        )
     );
 
     assert_eq!(click_plate(&mut s, &store, true), DialogResult::Yes);
@@ -119,7 +123,10 @@ fn the_leave_window_clicks_where_it_is_painted() {
     let dialog = &s.dialog.as_ref().unwrap().dialog;
     assert_eq!(
         label_pair(dialog),
-        ("LEAVE".to_string(), "CANCEL".to_string())
+        (
+            store.strings().translate("[LEAVE_BUTTON]"),
+            store.strings().translate("[DIALOG_BUTTON_CANCEL]")
+        )
     );
 
     assert_eq!(click_plate(&mut s, &store, true), DialogResult::Yes);
@@ -148,7 +155,10 @@ fn the_restart_window_clicks_where_it_is_painted() {
     let dialog = &s.dialog.as_ref().unwrap().dialog;
     assert_eq!(
         label_pair(dialog),
-        ("RESTART".to_string(), "CANCEL".to_string())
+        (
+            store.strings().translate("[RESTART_LABEL]"),
+            store.strings().translate("[DIALOG_BUTTON_CANCEL]")
+        )
     );
 
     assert_eq!(click_plate(&mut s, &store, true), DialogResult::Yes);
@@ -236,6 +246,8 @@ fn every_restart_key_and_both_labels_resolve() {
             assert!(!value.contains("Missing"), "{key} resolves, got {value}");
         }
     }
-    assert_eq!(t.translate("[RESTART_LABEL]"), "RESTART");
-    assert_eq!(t.translate("[DIALOG_BUTTON_CANCEL]"), "CANCEL");
+    let restart = t.translate("[RESTART_LABEL]");
+    let cancel = t.translate("[DIALOG_BUTTON_CANCEL]");
+    assert!(!restart.is_empty() && !restart.contains("Missing"), "restart label: {restart:?}");
+    assert!(!cancel.is_empty() && !cancel.contains("Missing"), "cancel label: {cancel:?}");
 }

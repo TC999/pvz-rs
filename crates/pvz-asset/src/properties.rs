@@ -436,7 +436,9 @@ mod tests {
         )
         .expect("properties/default.xml");
         let props = parse_properties(xml.as_bytes()).expect("parse");
-        assert_eq!(props.get_string("DIALOG_BUTTON_OK", ""), "OK");
+        // the resource folder may be an English or a localized pack, so only
+        // the presence of the key and a non-empty value are language-neutral
+        assert!(!props.get_string("DIALOG_BUTTON_OK", "").is_empty());
         assert!(props.strings.contains_key("LOCALE"));
     }
 }

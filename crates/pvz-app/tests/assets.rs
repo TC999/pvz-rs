@@ -102,8 +102,11 @@ fn the_bitmap_fonts_parse_and_point_at_their_glyph_images() {
 
     let font = store.font("FONT_BRIANNETOD16").expect("BrianneTod16");
     let layer = font.layers.first().expect("a layer");
-    assert_eq!(layer.ascent, 19);
-    assert_eq!(layer.point_size, 16);
+    // localized packs ship different metrics for the same font id (the Chinese
+    // BrianneTod16 is 15/12 rather than the English 19/16), so only the parse
+    // outcome is pinned here
+    assert!(layer.ascent > 0);
+    assert!(layer.point_size > 0);
     assert!(layer.chars.contains_key(&'A'));
     // the glyph image was re-pointed at a registered sprite
     assert!(store.sprite_of(&layer.image).is_some());
@@ -140,6 +143,40 @@ fn a_gif_backed_font_atlas_decodes() {
 
     // the packet cost font shares the path and must work the same way
     assert!(store.ensure_font_decoded("FONT_PICO129"));
+}
+
+/// The localized pak stores `properties/LawnStrings.txt` as UTF-16LE and the
+/// font descriptors start with a UTF-8 BOM plus backslash-escaped quote
+/// glyphs. Decoding the table through `Buffer::ToUTF8String` semantics and
+/// handling the escapes is what keeps the Chinese UI from drawing nothing.
+#[test]
+fn the_string_table_and_fonts_survive_the_chinese_data_encoding() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let store = AssetStore::open(Some(&pak));
+
+    // The table has to resolve keys, not become mojibake: without the UTF-16
+    // decode every lookup misses and the screens draw `<Missing ...>`.
+    assert!(
+        store.strings().len() > 100,
+        "string table entries: {}",
+        store.strings().len()
+    );
+    let label = store.strings().translate("[CLICK_TO_START]");
+    assert!(
+        !label.starts_with('<') && !label.contains('\0'),
+        "the string table decoded: {label:?}"
+    );
+
+    // The BOM + escaped-quote descriptors must parse and keep the glyphs.
+    let font = store
+        .font("FONT_HOUSEOFTERROR28")
+        .expect("the main font parses");
+    assert!(
+        font.layers.iter().any(|layer| !layer.chars.is_empty()),
+        "the font carries glyph metrics"
+    );
 }
 
 /// The back-to-main confirmation uses the LEAVE_GAME keys, which the pak

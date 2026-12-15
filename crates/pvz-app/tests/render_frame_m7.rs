@@ -371,9 +371,16 @@ fn the_options_ok_button_draws_its_label() {
     ] {
         assert!(store.font(font).is_some(), "{font} must be registered");
     }
-    // and the key the panel labels itself with must resolve to real text
-    assert_eq!(store.strings().translate("[DIALOG_BUTTON_OK]"), "OK");
-    assert_eq!(store.strings().translate("[BACK_TO_GAME]"), "Back To Game");
+    // and the key the panel labels itself with must resolve to real text;
+    // the wording follows the active localization, so compare by "not a
+    // missing-key marker" rather than pinning the English strings
+    for key in ["[DIALOG_BUTTON_OK]", "[BACK_TO_GAME]"] {
+        let value = store.strings().translate(key);
+        assert!(
+            !value.is_empty() && !value.contains("Missing") && value != key,
+            "{key} must resolve, got {value:?}"
+        );
+    }
     // the four labels are localized too
     for key in [
         "[OPTIONS_MUSIC_LABEL]",
