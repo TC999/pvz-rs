@@ -21,10 +21,9 @@ use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::seed_chooser::ChooserContext;
 use pvz_ui::selector::SelectorButton;
 use pvz_ui::store::StoreContext;
-use pvz_ui::widget::draw_tree;
 
 use crate::assets::AssetStore;
-use crate::scene::{AppSession, OverlayKind, Scene};
+use crate::scene::{AppSession, CutsceneReanim, OverlayKind, Scene};
 
 /// ref: GameConstants.h:31 -- the board sits 220 px right of the canvas origin.
 pub const BOARD_OFFSET: i32 = 220;
@@ -604,7 +603,8 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         // registered before the sprite table is copied too
         preload_level_award_seed(session, store);
     }
-    // the intro's screen-space reanimations register their art the same way
+    // the intro's screen-space reanimations (and the title bar's sprouts)
+    // register their art the same way
     preload_cutscene_reanims(session, store);
     // Dave's reanimation is the one the draw path used to load too late
     preload_crazy_dave(session, store);
@@ -654,11 +654,22 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // 3. draw the scene
     match session.scene {
         Scene::Title => {
+            // ref: TitleScreen::Draw (85-210) then the effect system (206-209)
+            // then the child button widget's own Draw -- the sprouts sit over
+            // the bar and under the label, so the three paint in that order.
+            let sprite_of = |id: &str| store.sprite_of(id);
+            let sizes = |id: &str| store.size_of(id);
+            let fonts = |id: &str| store.font(id);
+            {
+                let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
+                session.title.draw_with(&mut rc, (0, 0), false);
+            }
+            draw_title_reanims(session, store, &mut list, canvas);
             let sprite_of = |id: &str| store.sprite_of(id);
             let sizes = |id: &str| store.size_of(id);
             let fonts = |id: &str| store.font(id);
             let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
-            draw_tree(&session.title, &mut rc, (0, 0));
+            session.title.draw_label(&mut rc, (0, 0));
         }
         Scene::Selector => draw_selector(session, store, &mut list, canvas),
         Scene::LevelIntro | Scene::Playing => {
@@ -2229,14 +2240,7 @@ fn draw_intro_over(
     // ref: 2305-2309
     if draw.fade_alpha > 0 {
         // ref: 2305-2309 -- `FillRect(-mX, -mY, BOARD_WIDTH, BOARD_HEIGHT)`
-        push_solid_screen(
-            list,
-            canvas,
-            0.0,
-            0.0,
-            0.0,
-            draw.fade_alpha as f32 / 255.0,
-        );
+        push_solid_screen(list, canvas, 0.0, 0.0, 0.0, draw.fade_alpha as f32 / 255.0);
     }
 }
 
@@ -3886,7 +3890,11 @@ fn preload_crazy_dave(session: &AppSession, store: &mut AssetStore) {
 /// copied, so the ids they name have an index inside the list.
 /// // ref: CutScene.cpp:1202-1224 / 1306-1314
 fn preload_cutscene_reanims(session: &AppSession, store: &mut AssetStore) {
-    for entry in &session.cutscene_reanims {
+    for entry in session
+        .cutscene_reanims
+        .iter()
+        .chain(session.title_reanims.iter())
+    {
         if store.reanim_get_mut(entry.path).is_none() {
             // // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- the cut
             // scene adds these with a bare `AddReanimation`, so they play their
@@ -3897,27 +3905,41 @@ fn preload_cutscene_reanims(session: &AppSession, store: &mut AssetStore) {
     }
 }
 
-/// The intro's screen-space reanimations (the sod roll and the Ready-Set-Plant
-/// banner). // ref: CutScene.cpp:1202-1224 / 1306-1314
-fn draw_cutscene_reanims(
-    session: &AppSession,
+/// Draw one list of screen-space reanimation instances.
+///
+/// Each entry carries its own playback phase and scale because the asset store
+/// keeps a single `Reanimation` per pak path: the loading bar's five sprouts
+/// share `LoadBar_sprout.reanim` but are born many ticks apart, so the store's
+/// instance is re-aimed at the entry's phase right before it emits commands.
+///
+/// // ref: `Reanimation::OverrideScale` -- the C++ writes the scale straight
+/// into the overlay matrix (m00/m11) and leaves the translation (m02/m12), which
+/// is what the port's `Matrix3::translation` + m00/m11 fields reproduce.
+fn draw_reanim_entries(
+    entries: &[CutsceneReanim],
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
 ) {
-    if session.cutscene_reanims.is_empty() {
-        return;
-    }
-    for entry in &session.cutscene_reanims {
+    for entry in entries {
         // the borrow of the reanimation ends before the sprite table is read
         let commands = {
-            // // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- the sod
-            // roll plays its whole definition; the cap's travel across the lawn
-            // is the animation, not a moving overlay.
+            // // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- a bare
+            // AddReanimation plays the whole definition, so every track runs
+            // over the definition's full frame span.
             let Some(reanim) = store.reanim_whole(entry.path) else {
                 continue;
             };
-            reanim.overlay_matrix = pvz_reanim::Matrix3::translation(entry.x, entry.y);
+            let mut overlay = pvz_reanim::Matrix3::translation(entry.x, entry.y);
+            overlay.m00 = entry.scale_x;
+            overlay.m11 = entry.scale_y;
+            reanim.overlay_matrix = overlay;
+            reanim.anim_time = entry.anim_time;
+            if entry.loop_once_and_hold {
+                // ref: 466 -- the sprouts hold their last frame instead of
+                // looping, so anim_time 1.0 stays on the final pose
+                reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+            }
             reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
         };
         let sprite_of = |id: &str| store.sprite_of(id);
@@ -3929,6 +3951,29 @@ fn draw_cutscene_reanims(
             pvz_render::DrawMode::Normal,
         );
     }
+}
+
+/// The intro's screen-space reanimations (the sod roll and the Ready-Set-Plant
+/// banner). // ref: CutScene.cpp:1202-1224 / 1306-1314
+fn draw_cutscene_reanims(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    draw_reanim_entries(&session.cutscene_reanims, store, list, canvas);
+}
+
+/// The title screen's loading-bar sprouts and zombie head.
+/// // ref: TitleScreen.cpp:206-209 -- `mEffectSystem` draws its reanimation
+/// list over the dirt/grass bar and under the start label.
+fn draw_title_reanims(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    draw_reanim_entries(&session.title_reanims, store, list, canvas);
 }
 
 /// Crazy Dave and his speech bubble.

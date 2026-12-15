@@ -559,13 +559,9 @@ impl App {
         }
         // ref: LawnApp::UpdateReanimations (LawnApp.cpp:2630-2665) -- the
         // screen-space reanimations the cut scene added (the sod roll, the
-        // Ready-Set-Plant banner) advance on the same tick.
-        for entry in self.scene.cutscene_reanims.iter_mut() {
-            if let Some(reanim) = self.assets.reanim_get_mut(entry.path) {
-                reanim.update();
-            }
-            entry.age = entry.age.saturating_add(1);
-        }
+        // Ready-Set-Plant banner) advance on the same tick, and the title bar's
+        // sprouts (TitleScreen.cpp:453-492) ride the same list machinery.
+        pvz_app::scene::advance_screen_reanims(&mut self.scene, &mut self.assets);
         // The title screen must not advance on its own: the C++ waits for the
         // player to press start (TitleScreen.cpp:531-537). `tick` reports
         // `StartPlaying` only once a cutscene is running, so the title never
@@ -775,9 +771,29 @@ impl App {
     }
 
     /// The keys the scene itself handles. // ref: GameSelector::KeyDown (969-1049)
-    fn scene_key(&mut self, key: &winit::keyboard::Key) {
+    fn scene_key(&mut self, event: &winit::event::KeyEvent) {
         use winit::keyboard::{Key, NamedKey};
+        let key = &event.logical_key;
         match self.scene.scene {
+            // ref: TitleScreen::KeyDown (TitleScreen.cpp:540-552) -- a key with
+            // loading done starts the game (SOUND_BUTTONCLICK + LoadingCompleted);
+            // with the cheat keys + a profile on, the key is remembered for the
+            // quick-load ladder.
+            pvz_app::scene::Scene::Title => {
+                let code = key_code(event);
+                // the key may arrive before the first tick syncs the flag
+                self.scene.title.cheat_keys_enabled =
+                    self.scene.cheat_keys && self.scene.player.is_some();
+                let action = self.scene.title.key_down(code);
+                if action == pvz_ui::title::TitleAction::Start {
+                    self.audio.play("SOUND_BUTTONCLICK");
+                    pvz_app::scene::apply_exit(
+                        &mut self.scene,
+                        pvz_app::scene::SceneExit::TitleDone,
+                        &mut Vec::new(),
+                    );
+                }
+            }
             pvz_app::scene::Scene::Selector => {
                 if matches!(key, Key::Named(NamedKey::Escape)) {
                     // ref: 971-975 -- escape asks before quitting
@@ -1933,6 +1949,8 @@ impl App {
         // routing table.
         if self.scene.scene == pvz_app::scene::Scene::Title {
             if let pvz_ui::title::TitleAction::Start = self.scene.title.click() {
+                // ref: TitleScreen::MouseDown (531-537) -> PlaySample(SOUND_BUTTONCLICK)
+                self.audio.play("SOUND_BUTTONCLICK");
                 pvz_app::scene::apply_exit(
                     &mut self.scene,
                     pvz_app::scene::SceneExit::TitleDone,
@@ -2061,6 +2079,8 @@ impl ApplicationHandler for App {
                     }
                     pvz_app::scene::Scene::Title => {
                         if let pvz_ui::title::TitleAction::Start = self.scene.title.click() {
+                            // ref: TitleScreen::MouseDown (531-537)
+                            self.audio.play("SOUND_BUTTONCLICK");
                             pvz_app::scene::apply_exit(
                                 &mut self.scene,
                                 pvz_app::scene::SceneExit::TitleDone,
@@ -2238,6 +2258,15 @@ impl ApplicationHandler for App {
                 } else {
                     self.scene.selector_hover = None;
                 }
+                // ref: TitleScreen.cpp:63 + HyperlinkWidget::Draw (54-57) --
+                // mStartButton->mIsOver lights the label orange
+                if self.scene.scene == pvz_app::scene::Scene::Title {
+                    let (mx, my) = self.canvas_mouse();
+                    let over = pvz_ui::widget::rect_contains(self.scene.title.button, mx, my);
+                    self.scene.title.set_hover(over);
+                } else {
+                    self.scene.title.set_hover(false);
+                }
                 // ref: WidgetManager::mLastMouseX/mLastMouseY -- the award
                 // screen's buttons hit-test against the live pointer
                 self.scene.pointer = self.canvas_mouse();
@@ -2303,7 +2332,7 @@ impl ApplicationHandler for App {
                 if self.key_pressed(&event) {
                     return;
                 }
-                self.scene_key(&event.logical_key);
+                self.scene_key(&event);
             }
             WindowEvent::Resized(size) => {
                 let Some(state) = self.window_state.as_mut() else {

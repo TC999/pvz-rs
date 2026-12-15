@@ -23,7 +23,7 @@ use pvz_core::enums::{ChallengePage, GameMode, SeedType};
 use pvz_core::save::player::PlayerInfo;
 use pvz_ui::seed_chooser::{ChooserContext, SeedChooserScreen};
 use pvz_ui::selector::{AppFacts, SelectorButton, SelectorState};
-use pvz_ui::title::TitleScreen;
+use pvz_ui::title::{sprout_layout, QuickLoadDestination, SproutLayout, TitleAction, TitleScreen};
 
 /// The top-level scenes, mirroring GameScenes (LawnApp.h) for the M5 subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +248,15 @@ pub struct AppSession {
     /// They are one-shot screen-space animations the board does not own, so the
     /// session keeps them the way `LawnApp::AddReanimation` keeps its list.
     pub cutscene_reanims: Vec<CutsceneReanim>,
+    /// the title screen's own reanimations: the loading bar's sprouts and the
+    /// zombie head. The C++ adds them through `mApp->AddReanimation` and the
+    /// effect system draws them over the bar (TitleScreen.cpp:206-209); the
+    /// port keeps them beside the intro's screen-space list and the title draw
+    /// branch renders them the same way.
+    pub title_reanims: Vec<CutsceneReanim>,
+    /// ref: `MusicTitleScreenInit` runs once, on the first-draw transition
+    /// (TitleScreen.cpp:228); the flag keeps the music event one-shot.
+    pub title_music_started: bool,
     /// The board's advice line (MessageWidget): the current bottom/middle
     /// hint. The board's update drives it; the render layer draws it.
     pub message: pvz_core::message::Message,
@@ -294,6 +303,21 @@ pub struct CutsceneReanim {
     /// how many logic ticks it has been alive (the shell advances the
     /// reanimation and drops it once it holds its last frame)
     pub age: i32,
+    /// ref: `Reanimation::OverrideScale` -- the title bar's flipped/stretched
+    /// sprouts need it; 1.0 / 1.0 everywhere else
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// this instance's own playback position 0..=1. The store keeps one
+    /// `Reanimation` per *path*, so instances born at different ticks need
+    /// their own phase; the shell writes it into the shared instance before
+    /// each draw/advance.
+    pub anim_time: f32,
+    /// ref: `mAnimRate = 18` -- the loading-bar sprouts; 0 keeps the
+    /// definition's own rate (the sod roll and the banner do)
+    pub anim_rate: f32,
+    /// ref: `REANIM_PLAY_ONCE_AND_HOLD` for the sprouts; the sod roll and the
+    /// banner play their whole definition on the default loop
+    pub loop_once_and_hold: bool,
 }
 
 /// A message box the scene machine is holding open.
@@ -421,6 +445,8 @@ impl AppSession {
             almanac_returns_to_options: false,
             award_interlude: false,
             cutscene_reanims: Vec::new(),
+            title_reanims: Vec::new(),
+            title_music_started: false,
             message: pvz_core::message::Message::none(),
             // ref: Board::Board (Board.cpp:184) -- mToolTip starts hidden
             board_tooltip: {
@@ -1524,6 +1550,153 @@ use pvz_core::enums::BackgroundType;
 // The tick + transition machine
 // =====================================================================
 
+/// Add the title bar's sprout (or zombie head) the moment its trigger crossed.
+///
+/// // ref: TitleScreen.cpp:453-492 -- `AddReanimation(REANIM_LOADBAR_SPROUT)`
+/// at the absolute `aTriggerPoint[i] + 225`, y=511, `mAnimRate = 18`,
+/// `REANIM_PLAY_ONCE_AND_HOLD`; the mirrored pair (1/3) flips, the middle one
+/// (2) rides 5 px higher and stretches 1.1x1.3, the zombie head (4) pulls 20 px
+/// left and adds the groan sample. Every one plays the flower pop.
+fn spawn_title_sprout(session: &mut AppSession, index: usize, events: &mut Vec<SceneEvent>) {
+    // the C++ position is absolute (trigger + 225), so the bar's own x plays
+    // no part in it
+    let layout: SproutLayout = sprout_layout(index);
+    let path = if layout.zombiehead {
+        pvz_core::reanim_defs::reanim_file(
+            pvz_core::reanim_defs::ReanimationType::ReanimLoadbarZombiehead,
+        )
+    } else {
+        pvz_core::reanim_defs::reanim_file(
+            pvz_core::reanim_defs::ReanimationType::ReanimLoadbarSprout,
+        )
+    };
+    let Some(path) = path else {
+        return;
+    };
+    session.title_reanims.push(CutsceneReanim {
+        path,
+        x: layout.x,
+        y: layout.y,
+        age: 0,
+        scale_x: if layout.flip_x { -1.0 } else { 1.0 },
+        scale_y: if layout.stretch { 1.3 } else { 1.0 },
+        anim_time: 0.0,
+        anim_rate: 18.0,
+        loop_once_and_hold: true,
+    });
+    // the stretch also widens 1.1x; the scale fields carry one factor per axis
+    if layout.stretch {
+        if let Some(entry) = session.title_reanims.last_mut() {
+            entry.scale_x = 1.1;
+        }
+    }
+    events.push(SceneEvent::Sound("SOUND_LOADINGBAR_FLOWER"));
+    if layout.zombie_sound {
+        // ref: 484-486 -- the zombie head groans along with the flower pop
+        events.push(SceneEvent::Sound("SOUND_LOADINGBAR_ZOMBIE"));
+    }
+}
+
+/// Advance every screen-space reanimation one logic tick.
+///
+/// // ref: LawnApp::UpdateReanimations (LawnApp.cpp:2630-2665) -- the C++ walks
+/// `mEffectSystem->mReanimationHolder->mReanimations` and calls `Update()` on
+/// each. The port has two such lists (the cut scene's sod roll / banner and the
+/// title bar's sprouts); both advance here so the shell and the offline
+/// snapshot tool drive them identically.
+///
+/// Each entry keeps its own playback phase: the asset store holds one
+/// `Reanimation` per pak path, and the five loading-bar sprouts share
+/// `reanim/LoadBar_sprout.reanim` while being born many ticks apart. Writing
+/// the entry's phase into the shared instance, updating, and reading it back is
+/// what keeps them independent.
+pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::assets::AssetStore) {
+    for entry in session
+        .cutscene_reanims
+        .iter_mut()
+        .chain(session.title_reanims.iter_mut())
+    {
+        // Load on demand: the C++ loads the definition inside AddReanimation
+        // (ReanimationInitialize, Reanimator.cpp:397-421), which is what makes
+        // the very first Update advance the phase. `reanim_get_mut` only sees
+        // already-loaded instances, so a sprout born this tick would sit frozen
+        // on frame 0 -- and frame 0 of `LoadBar_sprout.reanim` has every track
+        // marked invisible (`<f>-1</f>`), so nothing would draw at all.
+        if let Some(reanim) = assets.reanim_whole(entry.path) {
+            // ref: TitleScreen.cpp:465 -- `mAnimRate = 18.0`; 0 keeps the
+            // definition's own rate (the sod roll and the banner do)
+            if entry.anim_rate > 0.0 {
+                reanim.anim_rate = entry.anim_rate;
+            }
+            // ref: 466 -- `REANIM_PLAY_ONCE_AND_HOLD`
+            if entry.loop_once_and_hold {
+                reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+            }
+            reanim.anim_time = entry.anim_time;
+            reanim.update();
+            entry.anim_time = reanim.anim_time;
+        }
+        entry.age = entry.age.saturating_add(1);
+    }
+}
+
+/// Route a quick-load key the way the C++ ladder does.
+///
+/// // ref: TitleScreen.cpp:391-438 -- Z fast-loads the zen garden, M is the
+/// plain LoadingCompleted, S/C/P add ShowChallengeScreen, U/I are PreNewGame
+/// calls, R shows the credits (the port has no credits screen yet -- recorded
+/// as a gap), and T fast-loads adventure. Every route that is not FastLoad
+/// goes through LoadingCompleted first.
+fn apply_title_quick_load(
+    session: &mut AppSession,
+    destination: QuickLoadDestination,
+    events: &mut Vec<SceneEvent>,
+) {
+    match destination {
+        QuickLoadDestination::Menu => {
+            apply_exit(session, SceneExit::TitleDone, events);
+        }
+        QuickLoadDestination::Survival => {
+            apply_exit(session, SceneExit::TitleDone, events);
+            session.open_challenge(ChallengePage::ChallengePageSurvival);
+        }
+        QuickLoadDestination::Challenge => {
+            apply_exit(session, SceneExit::TitleDone, events);
+            session.open_challenge(ChallengePage::ChallengePageChallenge);
+        }
+        QuickLoadDestination::Puzzle => {
+            apply_exit(session, SceneExit::TitleDone, events);
+            session.open_challenge(ChallengePage::ChallengePagePuzzle);
+        }
+        QuickLoadDestination::Credits => {
+            // ref: 429-434 -- ShowCreditScreen; the port has no credits scene,
+            // so the LoadingCompleted half still runs (the selector shows).
+            tracing::debug!("quick-load credits: no credits screen in the port yet");
+            apply_exit(session, SceneExit::TitleDone, events);
+        }
+        QuickLoadDestination::ZenGarden => {
+            // ref: 391-393 -- FastLoad(GAMEMODE_CHALLENGE_ZEN_GARDEN)
+            session.game_mode = GameMode::GamemodeChallengeZenGarden;
+            session.pre_new_game();
+        }
+        QuickLoadDestination::Adventure => {
+            // ref: 435-438 -- FastLoad(GAMEMODE_ADVENTURE) behind the cheat keys
+            session.game_mode = GameMode::GamemodeAdventure;
+            session.pre_new_game();
+        }
+        QuickLoadDestination::Upsell => {
+            // ref: 411-416 -- PreNewGame(GAMEMODE_UPSELL, false)
+            session.game_mode = GameMode::GamemodeUpsell;
+            session.pre_new_game();
+        }
+        QuickLoadDestination::Intro => {
+            // ref: 417-422 -- PreNewGame(GAMEMODE_INTRO, false)
+            session.game_mode = GameMode::GamemodeIntro;
+            session.pre_new_game();
+        }
+    }
+}
+
 /// One tick of the scene machine. `loading_progress` feeds the title bar
 /// (the asset thread's progress, 0..1; 1 = done). Events the shell applies
 /// come back in the list.
@@ -1537,13 +1710,32 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
     let mut gameplay_events: Vec<pvz_core::gameplay::GameEvent> = Vec::new();
     match session.scene {
         Scene::Title => {
-            // ref: TitleScreen::Update -- the logo sequence + loading bar
+            // ref: TitleScreen::Update -- the logo sequence + loading bar. The
+            // loading-thread completion is noticed *inside* the screen's own
+            // update (TitleScreen.cpp:386-443), so the shell no longer calls
+            // finish_loading here.
             session.title.mark_drawn();
+            // ref: TitleScreen::KeyDown (548-551) -- the quick-load keys need
+            // `mCheatKeys && mPlayerInfo`; the shell owns both facts.
+            session.title.cheat_keys_enabled = session.cheat_keys && session.player.is_some();
             for action in session.title.update(loading_progress) {
-                let _ = action;
+                match action {
+                    TitleAction::Sprout { index } => {
+                        spawn_title_sprout(session, index, events);
+                    }
+                    TitleAction::QuickLoad(destination) => {
+                        apply_title_quick_load(session, destination, events);
+                    }
+                    TitleAction::None | TitleAction::Start => {}
+                }
             }
-            if loading_progress >= 1.0 {
-                session.title.finish_loading();
+            // ref: TitleScreen.cpp:228 -- the first-draw transition starts the
+            // title music (MusicTitleScreenInit: load mainmusic, play the title
+            // theme). The shell's music router degrades to a no-op when the pak
+            // carries no decodable MAINMUSIC track (MO3 needs libopenmpt).
+            if !session.title_music_started {
+                session.title_music_started = true;
+                events.push(SceneEvent::MusicChange("MAIN_MUSIC"));
             }
         }
         Scene::Selector => {
@@ -1681,6 +1873,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                         x: offset_x,
                         y,
                         age: 0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        anim_time: 0.0,
+                        anim_rate: 0.0,
+                        loop_once_and_hold: false,
                     });
                 }
                 events.push(SceneEvent::SodRollStarted);
@@ -1695,6 +1892,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     x: 400.0,
                     y: 324.0,
                     age: 0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    anim_time: 0.0,
+                    anim_rate: 0.0,
+                    loop_once_and_hold: false,
                 });
                 events.push(SceneEvent::ReadySetPlant);
             }
@@ -2486,6 +2688,9 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
     match exit {
         SceneExit::None => {}
         SceneExit::TitleDone => {
+            // ref: LawnApp::LoadingCompleted (1726-1734) -- the title widget is
+            // removed (and later deleted), taking its sprouts with it
+            session.title_reanims.clear();
             session.scene = Scene::Selector;
             session.scene_age = 0;
             session.sync_selector();

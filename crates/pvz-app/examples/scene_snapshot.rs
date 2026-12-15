@@ -31,7 +31,7 @@ fn main() {
 
     let mut store = AssetStore::open(Some(Path::new(&pak)));
     let mut session = AppSession::new(None, false, false);
-    apply_scene(&mut session, &store, &which);
+    apply_scene(&mut session, &mut store, &which);
 
     // let a scene's reanimation settle before the snapshot: the selector's
     // backdrop plays anim_open once and holds, so its last frame is the one the
@@ -175,7 +175,7 @@ fn snapshot_zombie(pos_x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie
 }
 
 /// Put the session into the requested scene.
-fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
+fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
     match which {
         "title" => {
             session.scene = Scene::Title;
@@ -202,6 +202,30 @@ fn apply_scene(session: &mut AppSession, store: &AssetStore, which: &str) {
             title.finish_loading();
             for _ in 0..600 {
                 title.update(1.0);
+            }
+        }
+        // the full bar *through the scene machine*, so the five loading-bar
+        // sprouts are actually spawned: they come from `scene::tick`, which is
+        // what turns `TitleAction::Sprout` into reanimation instances.
+        "title_sprouts" => {
+            session.scene = Scene::Title;
+            session.title.mark_drawn();
+            session.title.loader_screen_loaded = true;
+            let mut events = Vec::new();
+            for _ in 0..3000 {
+                pvz_app::scene::tick(session, 1.0, &mut events);
+                if session.title.bar.is_full() {
+                    break;
+                }
+            }
+            // The sprouts play once and hold, so the settled picture is their
+            // final frame: ~130 ticks at anim_rate 18 over a 22-frame
+            // definition. The snapshot has no App shell, so it advances the
+            // screen-space list itself -- the same call the shell's logic tick
+            // makes.
+            for _ in 0..140 {
+                pvz_app::scene::tick(session, 1.0, &mut events);
+                pvz_app::scene::advance_screen_reanims(session, store);
             }
         }
         "title_logo" => {

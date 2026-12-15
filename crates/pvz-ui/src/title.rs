@@ -12,6 +12,17 @@
 //! Loading progress is **passed in** rather than read from a loading thread, so
 //! the whole state machine is deterministic. The C++ reads
 //! `mApp->GetLoadingThreadProgress()`; the caller does that and forwards it.
+//!
+//! Three pieces of `TitleScreen::Update` reach outside the screen and are
+//! therefore reported rather than performed:
+//!
+//! - the five bar triggers add one reanimation each and play a sample
+//!   (`TitleAction::Sprout`, placement from [`sprout_layout`]),
+//! - the loading thread's completion is noticed *inside* `Update` and either
+//!   shows the start button or routes a remembered cheat key
+//!   (`TitleAction::QuickLoad`),
+//! - `MusicTitleScreenInit` on the first-draw transition, which the shell
+//!   starts once.
 
 use crate::event::{MouseButton, Outcome, UiEvent};
 use crate::widget::{Canvas, Widget};
@@ -38,6 +49,19 @@ pub const BAR_START_Y: i32 = 650;
 /// ref: the sprout trigger fractions (TitleScreen.cpp:445-451)
 pub const BAR_TRIGGER_POINTS: [f32; 5] = [0.11, 0.32, 0.54, 0.72, 0.91];
 
+/// The x the C++ adds to every sprout trigger.
+///
+/// // ref: TitleScreen.cpp:462 -- `float aPosX = aTriggerPoint[i] + 225.0f`.
+/// This is a plain absolute screen offset, **not** an offset from the button
+/// rect: the C++ derives the trigger from `mTotalBarWidth` alone and never
+/// adds `mStartButton->mX`. On the shipped 800 px layout the dirt strip spans
+/// 239..560, so the five triggers land at 259.5 / 325.5 / 394.6 / 451.1 /
+/// 510.7 -- all on the grass, which is what the player sees.
+pub const SPROUT_BASE_X: f32 = 225.0;
+
+/// The y every sprout trigger sits at. // ref: TitleScreen.cpp:463
+pub const SPROUT_BASE_Y: f32 = 511.0;
+
 /// The dirt strip's offset from the button rect, and its shipped size.
 ///
 /// // ref: TitleScreen.cpp:176-180 -- `aGrassY = mStartButton->mY - 17`, then
@@ -58,9 +82,33 @@ pub const IMAGE_PARTNER_LOGO: &str = "IMAGE_PARTNER_LOGO";
 pub const IMAGE_LOADBAR_DIRT: &str = "IMAGE_LOADBAR_DIRT";
 pub const IMAGE_LOADBAR_GRASS: &str = "IMAGE_LOADBAR_GRASS";
 pub const IMAGE_REANIM_SODROLLCAP: &str = "IMAGE_REANIM_SODROLLCAP";
+/// ref: DrawToPreload (TitleScreen.cpp:80-83) -- the off-screen shadow paint
+pub const IMAGE_PLANTSHADOW: &str = "IMAGE_PLANTSHADOW";
 
 /// ref: the start button's font (TitleScreen.cpp:300)
 pub const FONT_START_BUTTON: &str = "FONT_BRIANNETOD16";
+
+/// The hyperlink label's rest colour. // ref: mColor (TitleScreen.cpp:62)
+pub const BUTTON_COLOR: u32 = 0xFF_DA_B8_21;
+/// The hyperlink label's hover colour. // ref: mOverColor (TitleScreen.cpp:63)
+pub const BUTTON_OVER_COLOR: u32 = 0xFF_FA_5A_0F;
+
+/// The quick-load keys and where each one routes.
+///
+/// // ref: TitleScreen::Update's `mQuickLoadKey` ladder (TitleScreen.cpp:391-438)
+/// -- keys are scanned while `mCheatKeys && mPlayerInfo` hold (KeyDown,
+/// TitleScreen.cpp:548-551), remembered, and consumed the frame the loading
+/// thread completes. Z = 0x5A is KEYCODE_ASCIIEND; the rest are the ASCII
+/// codes the ladder compares against.
+pub const QUICK_LOAD_ZEN: u32 = 0x5A;
+pub const QUICK_LOAD_MENU: u32 = 0x4D; // 'M'
+pub const QUICK_LOAD_SURVIVAL: u32 = 0x53; // 'S'
+pub const QUICK_LOAD_CHALLENGE: u32 = 0x43; // 'C'
+pub const QUICK_LOAD_UPSELL: u32 = 0x55; // 'U'
+pub const QUICK_LOAD_INTRO: u32 = 0x49; // 'I'
+pub const QUICK_LOAD_PUZZLE: u32 = 0x50; // 'P'
+pub const QUICK_LOAD_CREDITS: u32 = 0x52; // 'R'
+pub const QUICK_LOAD_ADVENTURE: u32 = 0x54; // 'T', gated on mCheatKeys
 
 /// What the screen wants the application to do after an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +119,83 @@ pub enum TitleAction {
     Start,
     /// a load-bar sprout reached its trigger and should spawn
     Sprout { index: usize },
+    /// a remembered quick-load key fired the moment the loading thread
+    /// finished. The caller routes the destination the way the C++ ladder does.
+    /// // ref: TitleScreen.cpp:386-438
+    QuickLoad(QuickLoadDestination),
+}
+
+/// Where the quick-load ladder routes. // ref: TitleScreen.cpp:391-438
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickLoadDestination {
+    /// ref: 0x5A -- FastLoad(GAMEMODE_CHALLENGE_ZEN_GARDEN)
+    ZenGarden,
+    /// ref: 0x4D -- LoadingCompleted (the selector)
+    Menu,
+    /// ref: 0x53 -- LoadingCompleted + the survival page
+    Survival,
+    /// ref: 0x43 -- LoadingCompleted + the mini-game page
+    Challenge,
+    /// ref: 0x55 -- PreNewGame(GAMEMODE_UPSELL)
+    Upsell,
+    /// ref: 0x49 -- PreNewGame(GAMEMODE_INTRO)
+    Intro,
+    /// ref: 0x50 -- LoadingCompleted + the puzzle page
+    Puzzle,
+    /// ref: 0x52 -- ShowCreditScreen
+    Credits,
+    /// ref: 0x54 (mCheatKeys only) -- FastLoad(GAMEMODE_ADVENTURE)
+    Adventure,
+}
+
+/// One sprout trigger's placement along the loading bar.
+///
+/// // ref: TitleScreen.cpp:457-491 -- the trigger index picks the reanimation
+/// and the position is `aTriggerPoint[i] + 225`, y fixed at 511. Those are
+/// **absolute screen** coordinates: `aTriggerPoint` is derived from
+/// `mTotalBarWidth` alone, never from `mStartButton->mX`, so the sprout lands
+/// on the grass strip (which starts at x=243 on an 800 px screen) rather than
+/// sliding with the button. The middle sprouts are flipped/rescaled while the
+/// fifth becomes the zombie head.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SproutLayout {
+    /// screen x of the reanimation (offset and pull-left already applied)
+    pub x: f32,
+    /// screen y of the reanimation (the stretch rides 5 px higher)
+    pub y: f32,
+    /// REANIM_LOADBAR_SPROUT, except index 4 = REANIM_LOADBAR_ZOMBIEHEAD
+    pub zombiehead: bool,
+    /// the mirrored pair (indexes 1 and 3) flips horizontally
+    pub flip_x: bool,
+    /// the middle sprout (index 2) stretches 1.1 x 1.3
+    pub stretch: bool,
+    /// a flower sound always plays; the zombie head adds the groan
+    pub zombie_sound: bool,
+}
+
+/// The C++ placement for one trigger index.
+///
+/// // ref: TitleScreen.cpp:462-480 (position) + 468-480 (the per-index tweaks)
+///
+/// The x is absolute: the C++ computes `aTriggerPoint[i] + 225.0f` where the
+/// trigger is `mTotalBarWidth * fraction`, and 225 is the fixed distance from
+/// the screen origin to the grass strip's left edge on the shipped 800 px
+/// layout (the bar is drawn at `mStartButton->mX`, which the C++ centres on the
+/// dirt image, landing at 243 - 18 = 225 in that space). Adding the button's x
+/// on top of that double-counts the centring and pushes every sprout off the
+/// right end of the grass.
+pub fn sprout_layout(index: usize) -> SproutLayout {
+    let fraction = BAR_TRIGGER_POINTS.get(index).copied().unwrap_or(0.0);
+    let pos_x = TOTAL_BAR_WIDTH * fraction + SPROUT_BASE_X;
+    let pos_y = SPROUT_BASE_Y;
+    SproutLayout {
+        x: if index == 4 { pos_x - 20.0 } else { pos_x },
+        y: if index == 2 { pos_y - 5.0 } else { pos_y },
+        zombiehead: index == 4,
+        flip_x: index == 1 || index == 3,
+        stretch: index == 2,
+        zombie_sound: index == 4,
+    }
 }
 
 /// The springy progress bar. // ref: TitleScreen.cpp:340-384
@@ -254,6 +379,16 @@ pub struct TitleScreen {
     pub button_label: String,
     pub button_visible: bool,
     pub button_enabled: bool,
+    /// ref: `mStartButton->mIsOver` -- the pointer rests on the button, so the
+    /// label paints `mOverColor` instead of `mColor`
+    pub button_over: bool,
+    /// ref: mQuickLoadKey -- the cheat key remembered from KeyDown, 0 = none
+    /// (the C++ uses KEYCODE_UNKNOWN, KeyCodes.h:36)
+    pub quick_load_key: u32,
+    /// ref: `mApp->mCheatKeys && mApp->mPlayerInfo` -- KeyDown only remembers a
+    /// quick-load key while both hold; the adventure quick-load additionally
+    /// checks it in the ladder (TitleScreen.cpp:435).
+    pub cheat_keys_enabled: bool,
     /// Measured image sizes, so the port can centre the logos and size the bar
     /// the way the C++ reads `IMAGE_*->mWidth/mHeight`. The app fills these in
     /// once the catalog is loaded; the defaults keep the headless tests honest.
@@ -285,6 +420,10 @@ impl TitleScreen {
             button_label: "[LOADING]".to_string(),
             button_visible: false,
             button_enabled: false,
+            button_over: false,
+            // ref: KeyCodes.h:36 -- KEYCODE_UNKNOWN
+            quick_load_key: 0,
+            cheat_keys_enabled: false,
             // ref: the sizes the C++ reads off the loaded images; the real
             // numbers arrive from the image catalog at startup
             popcap_logo_size: (0, 0),
@@ -372,10 +511,21 @@ impl TitleScreen {
         }
 
         // ref: the first-draw transition kicks off loading and the logo
+        // (TitleScreen.cpp:226-242 -- MusicTitleScreenInit + StartLoadingThread
+        // ride the same transition; the caller reads the flag and starts them)
         if self.title_state == TitleState::WaitingForFirstDraw {
             self.title_state = TitleState::PopcapLogo;
             self.state_duration = if self.display_partner_logo { 150 } else { 200 };
             self.state_counter = self.state_duration;
+        }
+
+        // ref: TitleScreen.cpp:244-249 -- a quick-load key jumps straight to the
+        // screen stage, whatever logo is playing; the counter starts at 100 so
+        // the button drop-in still runs.
+        if self.quick_load_key != 0 && self.title_state != TitleState::Screen {
+            self.title_state = TitleState::Screen;
+            self.state_duration = 0;
+            self.state_counter = 100;
         }
 
         self.title_age += 1;
@@ -412,6 +562,12 @@ impl TitleScreen {
         if self.need_to_init {
             self.need_to_init = false;
             self.bar.calibrate(progress, self.title_age);
+            // ref: TitleScreen.cpp:301 -- `Resize((mWidth - IMAGE_LOADBAR_DIRT->
+            // mWidth) / 2, 650, mTotalBarWidth, 50)`: the bar is centred by the
+            // *dirt image's* width, not by its own 314 px, so the label's strip
+            // sits dead centre.
+            let dirt_w = self.dirt_size().0;
+            self.button.x = (self.bounds.width - dirt_w) / 2;
             self.button.y = BAR_START_Y;
             self.button_visible = true;
         }
@@ -420,6 +576,35 @@ impl TitleScreen {
 
         if self.state_counter > 0 {
             return actions;
+        }
+
+        // ref: TitleScreen.cpp:386-443 -- the loading thread's completion is
+        // noticed *inside* Update: the flag flips, the button re-enables, and a
+        // remembered quick-load key routes the app right away instead of ever
+        // showing the start button.
+        if !self.loading_complete && progress >= 1.0 {
+            self.loading_complete = true;
+            self.button_enabled = true;
+            let key = self.quick_load_key;
+            self.quick_load_key = 0;
+            let cheat = self.cheat_keys_enabled;
+            let action = match key {
+                QUICK_LOAD_ZEN => Some(QuickLoadDestination::ZenGarden),
+                QUICK_LOAD_MENU => Some(QuickLoadDestination::Menu),
+                QUICK_LOAD_SURVIVAL => Some(QuickLoadDestination::Survival),
+                QUICK_LOAD_CHALLENGE => Some(QuickLoadDestination::Challenge),
+                QUICK_LOAD_UPSELL => Some(QuickLoadDestination::Upsell),
+                QUICK_LOAD_INTRO => Some(QuickLoadDestination::Intro),
+                QUICK_LOAD_PUZZLE => Some(QuickLoadDestination::Puzzle),
+                QUICK_LOAD_CREDITS => Some(QuickLoadDestination::Credits),
+                QUICK_LOAD_ADVENTURE if cheat => Some(QuickLoadDestination::Adventure),
+                _ => None,
+            };
+            match action {
+                Some(destination) => actions.push(TitleAction::QuickLoad(destination)),
+                // ref: 441 -- no quick-load key: the start button becomes visible
+                None => self.button_visible = true,
+            }
         }
 
         for index in self.bar.update(progress, self.loading_complete) {
@@ -443,12 +628,51 @@ impl TitleScreen {
     }
 
     /// Pressing anywhere once loading is done starts the game.
-    /// // ref: TitleScreen::MouseDown (TitleScreen.cpp:531-537)
+    /// // ref: TitleScreen::MouseDown (TitleScreen.cpp:531-537) -- the click
+    /// itself plays SOUND_BUTTONCLICK; the caller does that.
     pub fn click(&mut self) -> TitleAction {
         if self.loading_complete {
             TitleAction::Start
         } else {
             TitleAction::None
+        }
+    }
+
+    /// Remember a pressed key while the screen is up.
+    ///
+    /// // ref: TitleScreen::KeyDown (TitleScreen.cpp:540-552) -- a key press
+    /// with loading done starts the game (the caller reads the returned action
+    /// and plays the click sample); with the cheat keys on it is *also*
+    /// remembered for the quick-load ladder.
+    pub fn key_down(&mut self, key: u32) -> TitleAction {
+        // ref: 548-551 -- the completion check runs *first* and the key is
+        // still remembered afterwards; the C++ has no early return here.
+        let start = self.loading_complete;
+        if self.cheat_keys_enabled {
+            self.quick_load_key = key;
+        }
+        if start {
+            TitleAction::Start
+        } else {
+            TitleAction::None
+        }
+    }
+
+    /// Track whether the pointer rests on the start button.
+    ///
+    /// // ref: `mStartButton->mIsOver` -- the widget manager maintains it; the
+    /// port takes the point from the shell's mouse-move path.
+    pub fn set_hover(&mut self, over: bool) {
+        self.button_over = over;
+    }
+
+    /// The label colour: the hover variant while the pointer is over the
+    /// button. // ref: HyperlinkWidget::Draw (HyperlinkWidget.cpp:54-57)
+    pub fn label_color(&self) -> u32 {
+        if self.button_over {
+            BUTTON_OVER_COLOR
+        } else {
+            BUTTON_COLOR
         }
     }
 
@@ -460,6 +684,17 @@ impl TitleScreen {
     /// button label. The same order is kept here, and the images are named by
     /// resource id so the app resolves them.
     pub fn draw(&self, canvas: &mut dyn Canvas, origin: (i32, i32)) {
+        self.draw_with(canvas, origin, true);
+    }
+
+    /// Draw everything except (optionally) the hyperlink label.
+    ///
+    /// The C++ keeps `mStartButton` as a *child widget*: `TitleScreen::Draw`
+    /// paints the backdrop, the logo and the bar, the effect system paints the
+    /// sprouts over the bar (206-209), and the widget manager paints the button
+    /// last. The app's draw path needs the same order, so it draws the backdrop
+    /// here, the sprouts itself, then calls [`Self::draw_label`].
+    pub fn draw_with(&self, canvas: &mut dyn Canvas, origin: (i32, i32), draw_label: bool) {
         let full = Rect::new(origin.0, origin.1, self.bounds.width, self.bounds.height);
         // ref: 89-126 -- the logo stages paint only black plus the fading logo
         if self.title_state == TitleState::WaitingForFirstDraw {
@@ -479,12 +714,30 @@ impl TitleScreen {
         }
         if self.title_state == TitleState::PartnerLogo {
             canvas.fill_rect(full, 0xFF_00_00_00);
+            // ref: TitleScreen.cpp:133-146 -- the PopCap logo lingers *under*
+            // the partner logo: during the last 35 counters the partner fades
+            // in while the PopCap logo fades back out on top of the same black.
+            let partner_alpha = self.partner_logo_alpha();
+            // ref: 135-140 -- the under-layer runs only in the fade-in head
+            // (counter >= duration-35), where the C++ paints the PopCap logo at
+            // 255-anAlpha under the arriving partner logo; the fade-out tail
+            // paints the partner alone.
+            if self.state_counter >= self.state_duration - 35 {
+                let popcap_under = 1.0 - partner_alpha;
+                canvas.draw_image_tinted(
+                    IMAGE_POPCAP_LOGO,
+                    origin.0 + (self.bounds.width - self.popcap_logo_size.0) / 2,
+                    origin.1 + (self.bounds.height - self.popcap_logo_size.1) / 2,
+                    [1.0, 1.0, 1.0],
+                    popcap_under,
+                );
+            }
             canvas.draw_image_tinted(
                 IMAGE_PARTNER_LOGO,
                 origin.0 + (self.bounds.width - self.partner_logo_size.0) / 2,
                 origin.1 + (self.bounds.height - self.partner_logo_size.1) / 2,
                 [1.0, 1.0, 1.0],
-                self.partner_logo_alpha(),
+                partner_alpha,
             );
             return;
         }
@@ -517,6 +770,13 @@ impl TitleScreen {
         );
         if self.bar.width >= self.bar.total_width {
             canvas.draw_image(IMAGE_LOADBAR_GRASS, origin.0 + grass_x, origin.1 + grass_y);
+            if self.loading_complete {
+                // ref: TitleScreen.cpp:80-83 + 186-189 -- DrawToPreload paints
+                // the plant shadow just off-screen (x=1000) so its texture is
+                // resident before the first board frame needs it.
+                let _ = canvas.image_cel_size(IMAGE_PLANTSHADOW);
+                canvas.draw_image(IMAGE_PLANTSHADOW, origin.0 + 1000, origin.1);
+            }
         } else if self.bar.width > 0.0 {
             let clip = Rect::new(
                 origin.0 + grass_x,
@@ -554,22 +814,31 @@ impl TitleScreen {
             );
         }
 
-        if self.button_visible {
-            // ref: HyperlinkWidget::Draw (HyperlinkWidget.cpp:51-60) -- centred
-            // on the dirt strip, not pinned to its top-left corner
-            canvas.set_font(Some(FONT_START_BUTTON));
-            let text_width = canvas.text_width(&self.button_label);
-            let ascent = canvas.font_ascent();
-            let line_height = canvas.font_line_height();
-            let (label_x, label_y) = self.label_position(text_width, ascent, line_height);
-            canvas.draw_text(
-                &self.button_label,
-                origin.0 + label_x,
-                origin.1 + label_y,
-                0xFF_DA_B8_21,
-            );
-            canvas.set_font(None);
+        if draw_label {
+            self.draw_label(canvas, origin);
         }
+    }
+
+    /// The start button's label. The C++ draws it from the child widget, after
+    /// the effect system has painted the loading-bar sprouts.
+    /// // ref: HyperlinkWidget::Draw (HyperlinkWidget.cpp:43-64)
+    pub fn draw_label(&self, canvas: &mut dyn Canvas, origin: (i32, i32)) {
+        if !self.button_visible {
+            return;
+        }
+        // ref: 51-60 -- centred on the dirt strip, not pinned to its top-left
+        canvas.set_font(Some(FONT_START_BUTTON));
+        let text_width = canvas.text_width(&self.button_label);
+        let ascent = canvas.font_ascent();
+        let line_height = canvas.font_line_height();
+        let (label_x, label_y) = self.label_position(text_width, ascent, line_height);
+        canvas.draw_text(
+            &self.button_label,
+            origin.0 + label_x,
+            origin.1 + label_y,
+            self.label_color(),
+        );
+        canvas.set_font(None);
     }
 
     /// The popcap logo fade. // ref: TitleScreen.cpp:108-119
@@ -649,6 +918,16 @@ impl Widget for TitleScreen {
                 ..
             } => {
                 if self.click() == TitleAction::Start {
+                    Outcome::Consumed
+                } else {
+                    Outcome::Ignored
+                }
+            }
+            UiEvent::KeyDown { key, .. } => {
+                // ref: TitleScreen::KeyDown (TitleScreen.cpp:540-552) -- a key
+                // with loading done starts the game; a cheat key is remembered
+                // for the quick-load ladder either way.
+                if self.key_down(*key) == TitleAction::Start {
                     Outcome::Consumed
                 } else {
                     Outcome::Ignored

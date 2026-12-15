@@ -338,3 +338,324 @@ fn dirt_size_uses_the_measured_image_or_the_shipped_default() {
     fresh.set_image_sizes((1, 1), (1, 1), (1, 1), (0, 0), (0, 0), (0, 0));
     assert_eq!(fresh.dirt_size(), LOADBAR_DIRT_SHIPPED);
 }
+
+// ---------------------------------------------------------------------------
+// The quick-load ladder (TitleScreen.cpp:391-438)
+// ---------------------------------------------------------------------------
+
+/// `key_down` only remembers a key while the cheat keys are on, and the first
+/// completion tick reports the destination instead of ever showing the button.
+#[test]
+fn quick_load_key_routes_the_frame_loading_completes() {
+    let mut s = screen();
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    s.cheat_keys_enabled = true;
+    s.quick_load_key = pvz_ui::title::QUICK_LOAD_ZEN;
+
+    // burn the logo stage and the drop-in
+    for _ in 0..400 {
+        s.update(0.3);
+    }
+    assert_eq!(s.click(), TitleAction::None);
+
+    // the completion tick: the ladder fires instead of the start button
+    let actions = s.update(1.0);
+    assert_eq!(
+        actions,
+        vec![TitleAction::QuickLoad(
+            pvz_ui::title::QuickLoadDestination::ZenGarden
+        )]
+    );
+    // the button was already visible from the need_to_init resize
+    // (TitleScreen.cpp:302); the ladder branch simply never re-shows it
+    assert!(s.button_visible);
+}
+
+#[test]
+fn a_plain_player_sees_the_button_when_loading_completes() {
+    let mut s = screen();
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    for _ in 0..400 {
+        s.update(0.3);
+    }
+    // ref: 302 -- the button shows its [LOADING] label from the resize on
+    assert!(s.button_visible);
+    assert_eq!(s.button_label, "[LOADING]");
+    let actions = s.update(1.0);
+    // the sprouts fired while the bar filled; the completion tick reports none
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, TitleAction::QuickLoad(_))),
+        "a plain player gets no quick-load route"
+    );
+    assert!(s.button_visible);
+    // the bar still has to finish filling before the label switches
+    for _ in 0..2000 {
+        if s.button_label == "[CLICK_TO_START]" {
+            break;
+        }
+        s.update(1.0);
+    }
+    assert!(s.bar.is_full());
+    assert_eq!(s.button_label, "[CLICK_TO_START]");
+}
+
+#[test]
+fn key_down_ignores_keys_without_the_cheat_flag() {
+    // ref: TitleScreen.cpp:548-551 -- `mCheatKeys && mPlayerInfo` gate
+    let mut s = screen();
+    s.mark_drawn();
+    assert_eq!(s.key_down(pvz_ui::title::QUICK_LOAD_ZEN), TitleAction::None);
+    assert_eq!(s.quick_load_key, 0, "no cheat keys, no memory");
+
+    s.cheat_keys_enabled = true;
+    assert_eq!(
+        s.key_down(pvz_ui::title::QUICK_LOAD_INTRO),
+        TitleAction::None
+    );
+    assert_eq!(s.quick_load_key, pvz_ui::title::QUICK_LOAD_INTRO);
+}
+
+#[test]
+fn key_down_starts_the_game_once_loading_is_done() {
+    // ref: TitleScreen.cpp:542-547 -- any key acts like the click
+    let mut s = screen();
+    s.mark_drawn();
+    s.finish_loading();
+    assert_eq!(s.key_down(0x20), TitleAction::Start);
+}
+
+#[test]
+fn the_adventure_quick_load_needs_the_cheat_flag_in_the_ladder() {
+    // ref: 435 -- the T route checks mCheatKeys a second time
+    let mut s = screen();
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    s.cheat_keys_enabled = false;
+    s.quick_load_key = pvz_ui::title::QUICK_LOAD_ADVENTURE;
+    for _ in 0..400 {
+        s.update(0.3);
+    }
+    let actions = s.update(1.0);
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, TitleAction::QuickLoad(_))),
+        "no cheat keys, no adventure route"
+    );
+    assert!(s.button_visible);
+    assert_eq!(s.button_label, "[CLICK_TO_START]");
+}
+
+// ---------------------------------------------------------------------------
+// The sprout placements (TitleScreen.cpp:457-491)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sprout_layout_matches_the_cpp_offsets() {
+    let first = pvz_ui::title::sprout_layout(0);
+    // ref: 462 -- aTriggerPoint[0] + 225 = 314*0.11 + 225 = 259.54. The value is
+    // absolute: the C++ never adds mStartButton->mX.
+    assert!((first.x - 259.54).abs() < 0.1, "first.x {}", first.x);
+    assert!((first.y - 511.0).abs() < 0.001);
+    assert!(!first.zombiehead);
+    assert!(!first.flip_x);
+
+    let mirrored = pvz_ui::title::sprout_layout(1);
+    assert!(mirrored.flip_x, "indexes 1 and 3 are the flipped pair");
+
+    let middle = pvz_ui::title::sprout_layout(2);
+    assert!(middle.stretch);
+    assert!(
+        (middle.y - 506.0).abs() < 0.001,
+        "the middle sprout rides 5 up"
+    );
+
+    let head = pvz_ui::title::sprout_layout(4);
+    assert!(head.zombiehead);
+    assert!(head.zombie_sound, "the head adds the groan");
+    // ref: 479 -- SetPosition(aPosX - 20, aPosY): the head pulls 20 px left
+    let head_expected = 314.0 * 0.91 + 225.0 - 20.0;
+    assert!(
+        (head.x - head_expected).abs() < 0.1,
+        "head.x {} vs {head_expected}",
+        head.x
+    );
+
+    // The whole ladder has to land on the grass strip, which the shipped
+    // 800 px layout draws from x=243 with a 314 px width: a sprout that slid
+    // with the button (the old behaviour) pushed the head past x=800 and off
+    // the strip entirely.
+    for index in 0..5 {
+        let layout = pvz_ui::title::sprout_layout(index);
+        assert!(
+            layout.x >= 243.0 && layout.x <= 243.0 + 314.0,
+            "sprout {index} at {} is off the grass",
+            layout.x
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The hover colour (HyperlinkWidget.cpp:54-57)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_label_turns_orange_while_hovered() {
+    let mut s = screen_with_bar();
+    assert_eq!(s.label_color(), pvz_ui::title::BUTTON_COLOR);
+    s.set_hover(true);
+    assert_eq!(s.label_color(), pvz_ui::title::BUTTON_OVER_COLOR);
+}
+
+/// The drawn label uses the hover colour when the pointer is over the button.
+#[test]
+fn draw_paints_the_hover_colour() {
+    #[derive(Debug, Default)]
+    struct ColourRecorder {
+        colours: Vec<(String, u32)>,
+    }
+    impl Canvas for ColourRecorder {
+        fn fill_rect(&mut self, _rect: Rect, _color: u32) {}
+        fn draw_text(&mut self, text: &str, _x: i32, _y: i32, color: u32) {
+            self.colours.push((text.to_string(), color));
+        }
+        fn text_width(&self, text: &str) -> i32 {
+            text.chars().count() as i32 * 8
+        }
+        fn font_ascent(&self) -> i32 {
+            19
+        }
+        fn font_line_height(&self) -> i32 {
+            23
+        }
+    }
+
+    let mut s = screen_with_bar();
+    s.set_hover(true);
+    let mut canvas = ColourRecorder::default();
+    s.draw(&mut canvas, (0, 0));
+    let (_, colour) = canvas
+        .colours
+        .iter()
+        .find(|(t, _)| t == &s.button_label)
+        .expect("the label is drawn");
+    assert_eq!(*colour, pvz_ui::title::BUTTON_OVER_COLOR);
+}
+
+/// The bar's full frame preloads the plant shadow off-screen.
+/// // ref: TitleScreen.cpp:80-83 + 186-189
+#[test]
+fn the_full_bar_preloads_the_plant_shadow_off_screen() {
+    #[derive(Debug, Default)]
+    struct ImageRecorder {
+        images: Vec<(String, i32, i32)>,
+    }
+    impl Canvas for ImageRecorder {
+        fn fill_rect(&mut self, _rect: Rect, _color: u32) {}
+        fn draw_text(&mut self, _text: &str, _x: i32, _y: i32, _color: u32) {}
+        fn text_width(&self, _text: &str) -> i32 {
+            0
+        }
+        fn draw_image(&mut self, image: &str, x: i32, y: i32) {
+            self.images.push((image.to_string(), x, y));
+        }
+    }
+
+    let mut s = screen();
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    s.finish_loading();
+    for _ in 0..2000 {
+        s.update(1.0);
+    }
+    let mut canvas = ImageRecorder::default();
+    s.draw(&mut canvas, (0, 0));
+    assert!(
+        canvas
+            .images
+            .iter()
+            .any(|(id, x, _)| id == pvz_ui::title::IMAGE_PLANTSHADOW && *x == 1000),
+        "the preload shadow lands at x=1000: {:?}",
+        canvas.images
+    );
+}
+
+/// The partner stage paints the PopCap logo fading out underneath.
+/// // ref: TitleScreen.cpp:133-146
+#[test]
+fn the_partner_stage_fades_the_popcap_logo_underneath() {
+    #[derive(Debug, Default)]
+    struct TintRecorder {
+        tints: Vec<(String, f32)>,
+    }
+    impl Canvas for TintRecorder {
+        fn fill_rect(&mut self, _rect: Rect, _color: u32) {}
+        fn draw_text(&mut self, _text: &str, _x: i32, _y: i32, _color: u32) {}
+        fn text_width(&self, _text: &str) -> i32 {
+            0
+        }
+        fn draw_image_tinted(
+            &mut self,
+            image: &str,
+            _x: i32,
+            _y: i32,
+            _tint: [f32; 3],
+            alpha: f32,
+        ) {
+            self.tints.push((image.to_string(), alpha));
+        }
+    }
+
+    let mut s = TitleScreen::new(Rect::new(0, 0, 800, 600), true);
+    s.mark_drawn();
+    // walk into the partner stage: Popcap lasts 150 with the partner logo set;
+    // the stage flips on the tick where its counter drains
+    for _ in 0..151 {
+        s.update(0.0);
+    }
+    assert_eq!(s.title_state, TitleState::PartnerLogo);
+    // the first ticks of the partner stage are the fade-in head
+    // (counter >= duration-35), so the under-layer paints here
+    s.update(0.0);
+    let mut canvas = TintRecorder::default();
+    s.draw(&mut canvas, (0, 0));
+    let popcap = canvas
+        .tints
+        .iter()
+        .find(|(id, _)| id == pvz_ui::title::IMAGE_POPCAP_LOGO)
+        .expect("the popcap under-layer is painted");
+    assert!(
+        popcap.1 > 0.0 && popcap.1 < 1.0,
+        "the under-layer is mid-fade: {}",
+        popcap.1
+    );
+    let partner = canvas
+        .tints
+        .iter()
+        .find(|(id, _)| id == pvz_ui::title::IMAGE_PARTNER_LOGO)
+        .expect("the partner logo is painted");
+    assert!((popcap.1 + partner.1 - 1.0).abs() < 0.02, "they cross-fade");
+}
+
+/// The button is centred by the dirt image's width once the loader screen is in.
+/// // ref: TitleScreen.cpp:301
+#[test]
+fn the_button_centres_on_the_dirt_width() {
+    let mut s = TitleScreen::new(Rect::new(0, 0, 800, 600), false);
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    s.set_image_sizes((1, 1), (1, 1), (1, 1), (321, 53), (314, 33), (73, 71));
+    // burn the logo stage so the screen state reaches the need_to_init branch
+    for _ in 0..400 {
+        s.update(0.3);
+    }
+    assert_eq!(s.button.x, (800 - 321) / 2, "dirt width centring");
+    // and the label still straddles the strip
+    let (dirt_w, _) = s.dirt_size();
+    let (x, _) = s.label_position(88, 19, 23);
+    assert_eq!(x + 44, s.button.x + dirt_w / 2);
+}
