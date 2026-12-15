@@ -58,7 +58,11 @@ fn the_title_screen_draws_its_backdrop_logo_bar_and_label() {
     assert!(ids.contains(&"IMAGE_PVZ_LOGO"));
     assert!(ids.contains(&"IMAGE_LOADBAR_DIRT"));
     assert!(ids.contains(&"IMAGE_LOADBAR_GRASS"));
-    // 14 characters in "[CLICK_TO_START]" -- one glyph quad each
+    // one glyph quad per character of the *translated* label: the state stores
+    // the `[KEY]` marker and the draw path resolves it
+    // (ref: TitleScreen.cpp:299 / 351, PvzpStringTranslate)
+    let label = store.strings().translate(&session.title.button_label);
+    assert!(!label.starts_with('['), "no raw marker on screen: {label}");
     let glyph_quads: usize = list
         .batches
         .iter()
@@ -68,7 +72,12 @@ fn the_title_screen_draws_its_backdrop_logo_bar_and_label() {
         })
         .map(|batch| batch.quads.len())
         .sum();
-    assert_eq!(glyph_quads, "[CLICK_TO_START]".chars().count());
+    // some glyphs (the space, and any character the bitmap font lacks) emit no
+    // quad, so the count is a lower bound rather than an exact match
+    assert!(
+        glyph_quads > 0 && glyph_quads <= label.chars().count(),
+        "{glyph_quads} glyphs for {label:?}"
+    );
 
     // every textured batch has a texture the app can upload; a solid batch needs
     // none (ref: Graphics::FillRect)
@@ -1015,7 +1024,10 @@ fn the_intro_screen_flash_is_a_particle_system_from_the_pak() {
             dir: None,
         };
         let loaded = session.load_particle_definitions(&source);
-        assert!(loaded > 50, "the pak ships the whole effect table, got {loaded}");
+        assert!(
+            loaded > 50,
+            "the pak ships the whole effect table, got {loaded}"
+        );
     }
     session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
     session.pre_new_game();
@@ -1032,7 +1044,11 @@ fn the_intro_screen_flash_is_a_particle_system_from_the_pak() {
         !session.particles.is_empty(),
         "TimeIntro_LogoEnd spawns PARTICLE_SCREEN_FLASH"
     );
-    assert_eq!(session.particles.particle_count(), 1, "one full-screen particle");
+    assert_eq!(
+        session.particles.particle_count(),
+        1,
+        "one full-screen particle"
+    );
 
     // it draws as a full-screen tinted fill
     let list = render::build_frame(&mut session, &mut store, canvas());
@@ -1047,7 +1063,10 @@ fn the_intro_screen_flash_is_a_particle_system_from_the_pak() {
         session.update_particles();
         guard += 1;
     }
-    assert!(session.particles.is_empty(), "the flash system dies on schedule");
+    assert!(
+        session.particles.is_empty(),
+        "the flash system dies on schedule"
+    );
     assert!(guard < 100, "SystemDuration 50 ends it, took {guard} ticks");
 }
 
@@ -1084,7 +1103,11 @@ fn planting_a_seed_spawns_the_dirt_particle_system() {
         pvz_core::enums::SeedType::SeedPeashooter,
         pvz_core::enums::SeedType::SeedNone,
     );
-    assert_eq!(board.pending_particles.len(), 1, "planting queues one effect");
+    assert_eq!(
+        board.pending_particles.len(),
+        1,
+        "planting queues one effect"
+    );
 
     assert_eq!(session.drain_particle_requests(), 1);
     assert!(!session.particles.is_empty(), "the dirt system is live");
@@ -1186,7 +1209,12 @@ fn the_intro_film_stays_pinned_while_the_board_pans() {
         .iter()
         .filter(|batch| batch.sprite.is_none())
         .flat_map(|batch| batch.quads.iter())
-        .max_by(|a, b| a.quad.corners[2].1.partial_cmp(&b.quad.corners[2].1).unwrap())
+        .max_by(|a, b| {
+            a.quad.corners[2]
+                .1
+                .partial_cmp(&b.quad.corners[2].1)
+                .unwrap()
+        })
         .expect("the first frame has a fill");
     let xs: Vec<f32> = black.quad.corners.iter().map(|c| to_px(c.0)).collect();
     let ys: Vec<f32> = black.quad.corners.iter().map(|c| to_py(c.1)).collect();

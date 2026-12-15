@@ -657,6 +657,14 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             // ref: TitleScreen::Draw (85-210) then the effect system (206-209)
             // then the child button widget's own Draw -- the sprouts sit over
             // the bar and under the label, so the three paint in that order.
+            // ref: TitleScreen.cpp:299 / 351 -- the label is stored as its
+            // `[KEY]` marker and reaches the screen translated, so `[LOADING]`
+            // reads "读取中…" and `[CLICK_TO_START]` "点击开始！" with the shipped
+            // table. `draw_label_localized` takes the lookup; the app owns the
+            // `StringTable` (the scene machine is headless).
+            // the label text is resolved before the mutable borrow of the store
+            // the reanimation pass needs
+            let label = store.strings().translate(&session.title.button_label);
             let sprite_of = |id: &str| store.sprite_of(id);
             let sizes = |id: &str| store.size_of(id);
             let fonts = |id: &str| store.font(id);
@@ -669,7 +677,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             let sizes = |id: &str| store.size_of(id);
             let fonts = |id: &str| store.font(id);
             let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
-            session.title.draw_label(&mut rc, (0, 0));
+            session.title.draw_label_text(&mut rc, (0, 0), &label);
         }
         Scene::Selector => draw_selector(session, store, &mut list, canvas),
         Scene::LevelIntro | Scene::Playing => {

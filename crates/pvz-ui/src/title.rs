@@ -687,6 +687,22 @@ impl TitleScreen {
         self.draw_with(canvas, origin, true);
     }
 
+    /// The same, with the localization lookup the C++ gets from
+    /// `PvzpStringTranslate`.
+    ///
+    /// The button label is stored as its `[KEY]` marker (the C++ keeps
+    /// `mStartButton->mLabel = PvzpStringTranslate("[LOADING]")` from the moment
+    /// it is set, TitleScreen.cpp:299 / 351), so the text on screen is the
+    /// translated one and the key never reaches the player.
+    pub fn draw_localized(
+        &self,
+        canvas: &mut dyn Canvas,
+        origin: (i32, i32),
+        translate: &dyn Fn(&str) -> String,
+    ) {
+        self.draw_with_localized(canvas, origin, true, translate);
+    }
+
     /// Draw everything except (optionally) the hyperlink label.
     ///
     /// The C++ keeps `mStartButton` as a *child widget*: `TitleScreen::Draw`
@@ -695,6 +711,17 @@ impl TitleScreen {
     /// last. The app's draw path needs the same order, so it draws the backdrop
     /// here, the sprouts itself, then calls [`Self::draw_label`].
     pub fn draw_with(&self, canvas: &mut dyn Canvas, origin: (i32, i32), draw_label: bool) {
+        self.draw_with_localized(canvas, origin, draw_label, &|text| text.to_string());
+    }
+
+    /// [`Self::draw_with`] with a localization lookup for the button label.
+    pub fn draw_with_localized(
+        &self,
+        canvas: &mut dyn Canvas,
+        origin: (i32, i32),
+        draw_label: bool,
+        translate: &dyn Fn(&str) -> String,
+    ) {
         let full = Rect::new(origin.0, origin.1, self.bounds.width, self.bounds.height);
         // ref: 89-126 -- the logo stages paint only black plus the fading logo
         if self.title_state == TitleState::WaitingForFirstDraw {
@@ -815,7 +842,7 @@ impl TitleScreen {
         }
 
         if draw_label {
-            self.draw_label(canvas, origin);
+            self.draw_label_localized(canvas, origin, translate);
         }
     }
 
@@ -823,17 +850,40 @@ impl TitleScreen {
     /// the effect system has painted the loading-bar sprouts.
     /// // ref: HyperlinkWidget::Draw (HyperlinkWidget.cpp:43-64)
     pub fn draw_label(&self, canvas: &mut dyn Canvas, origin: (i32, i32)) {
+        self.draw_label_localized(canvas, origin, &|text| text.to_string());
+    }
+
+    /// [`Self::draw_label`] with the localization lookup applied.
+    pub fn draw_label_localized(
+        &self,
+        canvas: &mut dyn Canvas,
+        origin: (i32, i32),
+        translate: &dyn Fn(&str) -> String,
+    ) {
+        // ref: TitleScreen.cpp:299 / 351 -- the C++ stores the *translated*
+        // string on the button, so `[LOADING]` reaches the screen as its
+        // localized text ("读取中…" in the shipped Chinese table) and never as
+        // the raw marker.
+        let label = translate(&self.button_label);
+        self.draw_label_text(canvas, origin, &label);
+    }
+
+    /// [`Self::draw_label`] with the text already resolved.
+    ///
+    /// The app resolves the label before the mutable borrow its reanimation
+    /// pass needs, so the two cannot overlap.
+    pub fn draw_label_text(&self, canvas: &mut dyn Canvas, origin: (i32, i32), label: &str) {
         if !self.button_visible {
             return;
         }
         // ref: 51-60 -- centred on the dirt strip, not pinned to its top-left
         canvas.set_font(Some(FONT_START_BUTTON));
-        let text_width = canvas.text_width(&self.button_label);
+        let text_width = canvas.text_width(label);
         let ascent = canvas.font_ascent();
         let line_height = canvas.font_line_height();
         let (label_x, label_y) = self.label_position(text_width, ascent, line_height);
         canvas.draw_text(
-            &self.button_label,
+            label,
             origin.0 + label_x,
             origin.1 + label_y,
             self.label_color(),

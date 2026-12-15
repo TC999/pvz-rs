@@ -659,3 +659,116 @@ fn the_button_centres_on_the_dirt_width() {
     let (x, _) = s.label_position(88, 19, 23);
     assert_eq!(x + 44, s.button.x + dirt_w / 2);
 }
+
+// ---------------------------------------------------------------------------
+// The button label is a localization key, not the text on screen
+// ---------------------------------------------------------------------------
+
+/// The label reaches the canvas translated, never as its `[KEY]` marker.
+/// // ref: TitleScreen.cpp:299 / 351 -- the C++ stores
+/// `mStartButton->mLabel = PvzpStringTranslate("[LOADING]")`
+#[test]
+fn the_button_label_is_translated_when_drawn() {
+    #[derive(Debug, Default)]
+    struct TextRecorder {
+        drawn: Vec<String>,
+    }
+    impl Canvas for TextRecorder {
+        fn fill_rect(&mut self, _rect: Rect, _color: u32) {}
+        fn draw_text(&mut self, text: &str, _x: i32, _y: i32, _color: u32) {
+            self.drawn.push(text.to_string());
+        }
+        fn text_width(&self, text: &str) -> i32 {
+            text.chars().count() as i32 * 8
+        }
+        fn font_ascent(&self) -> i32 {
+            19
+        }
+        fn font_line_height(&self) -> i32 {
+            23
+        }
+    }
+
+    let s = screen_with_bar();
+    let mut canvas = TextRecorder::default();
+    let translate = |key: &str| match key {
+        "[LOADING]" => "读取中…".to_string(),
+        "[CLICK_TO_START]" => "点击开始！".to_string(),
+        other => other.to_string(),
+    };
+    s.draw_label_localized(&mut canvas, (0, 0), &translate);
+
+    assert_eq!(canvas.drawn.len(), 1, "one label line");
+    // screen_with_bar leaves the bar part-full, so the label is still the
+    // loading marker -- translated, not raw
+    assert_eq!(
+        canvas.drawn[0], "读取中…",
+        "the key must not reach the screen"
+    );
+    assert!(
+        !canvas.drawn[0].starts_with('['),
+        "no raw marker: {}",
+        canvas.drawn[0]
+    );
+}
+
+/// `[LOADING]` translates the same way before the bar fills.
+#[test]
+fn the_loading_label_is_translated_too() {
+    #[derive(Debug, Default)]
+    struct TextRecorder {
+        drawn: Vec<String>,
+    }
+    impl Canvas for TextRecorder {
+        fn fill_rect(&mut self, _rect: Rect, _color: u32) {}
+        fn draw_text(&mut self, text: &str, _x: i32, _y: i32, _color: u32) {
+            self.drawn.push(text.to_string());
+        }
+        fn text_width(&self, text: &str) -> i32 {
+            text.chars().count() as i32 * 8
+        }
+        fn font_ascent(&self) -> i32 {
+            19
+        }
+        fn font_line_height(&self) -> i32 {
+            23
+        }
+    }
+
+    let mut s = screen();
+    s.mark_drawn();
+    s.loader_screen_loaded = true;
+    for _ in 0..400 {
+        s.update(0.3);
+    }
+    assert_eq!(
+        s.button_label, "[LOADING]",
+        "the state still stores the key"
+    );
+
+    let mut canvas = TextRecorder::default();
+    let translate = |key: &str| match key {
+        "[LOADING]" => "读取中…".to_string(),
+        other => other.to_string(),
+    };
+    s.draw_label_localized(&mut canvas, (0, 0), &translate);
+    assert_eq!(canvas.drawn, vec!["读取中…".to_string()]);
+}
+
+/// A lookup that does not know the key still resolves it to *something* --
+/// the title screen never paints the raw `[KEY]` marker either way.
+///
+/// The real table reports a hole as `<Missing KEY>`
+/// (PvzpStringListFind, PvzpStringFile.cpp:162-175); this asserts the screen
+/// passes whatever the lookup returns straight through, which is what keeps the
+/// marker off the canvas even when a translation is missing.
+#[test]
+fn an_unknown_key_still_never_shows_the_marker() {
+    let s = screen_with_bar();
+    let translate = |key: &str| format!("<Missing {}>", key.trim_matches(['[', ']']));
+    let mut canvas = BarRecorder::default();
+    s.draw_label_localized(&mut canvas, (0, 0), &translate);
+    let (text, _, _) = canvas.ops.first().expect("the label is drawn");
+    assert_eq!(text, "<Missing LOADING>");
+    assert!(!text.contains('['), "no raw marker: {text}");
+}
