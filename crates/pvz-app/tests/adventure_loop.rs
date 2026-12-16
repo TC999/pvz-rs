@@ -80,8 +80,12 @@ fn the_level_starts_with_its_seed_packets() {
 
 #[test]
 fn the_first_zombie_arrives_on_the_countdown() {
-    // ref: ZOMBIE_COUNTDOWN_FIRST_WAVE (1800) -- the wave timer runs at 100 Hz
+    // ref: ZOMBIE_COUNTDOWN_FIRST_WAVE (1800) -- the wave timer runs at 100 Hz.
+    // The first-time 1-1 tutorial holds the wave clock until its two
+    // peashooters are planted; this test is about the clock itself, so start
+    // from a board where the lesson is already over.
     let mut s = into_playing(1);
+    s.board.as_mut().unwrap().base.tutorial_state = pvz_core::enums::TutorialState::TutorialOff;
     assert_eq!(s.board.as_ref().unwrap().zombies.size(), 0);
     let mut ticks = 0;
     while s.board.as_ref().unwrap().zombies.size() == 0 && ticks < 4000 {
@@ -93,6 +97,30 @@ fn the_first_zombie_arrives_on_the_countdown() {
     assert!(
         (1790..=1810).contains(&ticks),
         "the first zombie arrived at tick {ticks}, expected ~1800"
+    );
+}
+
+#[test]
+fn level_two_opens_with_the_sunflower_hint_and_swaps_after_its_pause() {
+    // ref: 5682-5687 (start) + 5492-5500 (the 500 tick pause shows the second
+    // line). This is the shell half: the core's timer effects reach the message.
+    let mut s = into_playing(2);
+    assert_eq!(
+        s.message.label, "[ADVICE_PLANT_SUNFLOWER1]",
+        "1-2 opens with the sunflower lesson"
+    );
+    let mut ticks = 0;
+    while s.message.label != "[ADVICE_PLANT_SUNFLOWER2]" && ticks < 700 {
+        tick(&mut s, 1.0, &mut Vec::new());
+        ticks += 1;
+    }
+    assert_eq!(
+        s.message.label, "[ADVICE_PLANT_SUNFLOWER2]",
+        "the second line replaces the first"
+    );
+    assert!(
+        (495..=505).contains(&ticks),
+        "the swap follows the 500 tick tutorial timer, got {ticks}"
     );
 }
 
@@ -119,6 +147,9 @@ fn the_wave_counter_climbs_to_the_level_total() {
     // wave counter, so the zombies are cleared as they arrive: that is the
     // same board the C++ would see with a working defence.
     let mut s = into_playing(1);
+    // ref: 5249-5253 -- skip the 1-1 peashooter lesson that would freeze the
+    // wave clock; this test is about the wave counter.
+    s.board.as_mut().unwrap().base.tutorial_state = pvz_core::enums::TutorialState::TutorialOff;
     let total = s.board.as_ref().unwrap().base.num_waves;
     let mut ticks = 0;
     let mut seen = 0;
@@ -228,10 +259,7 @@ fn the_intro_previews_the_zombies_and_clears_them() {
     // position update -- only runs for an *on-board* zombie (4354).
     let before: Vec<f32> = previews.iter().map(|(_, z)| z.pos_x).collect();
     for x in &before {
-        assert!(
-            *x > 800.0,
-            "a preview zombie stands at x={x} on the street"
-        );
+        assert!(*x > 800.0, "a preview zombie stands at x={x} on the street");
     }
     for _ in 0..100 {
         tick(&mut s, 1.0, &mut events);
@@ -409,6 +437,9 @@ fn a_lost_level_opens_the_game_over_box() {
     // ref: Board::ZombiesWon (5049-5115) + GameOverDialog -- a zombie that
     // reaches the house runs the lost cut scene, which ends on the box
     let mut s = into_playing(1);
+    // ref: 5249-5253 -- an undefended 1-1 still has to get past the peashooter
+    // lesson before its zombies arrive.
+    s.board.as_mut().unwrap().base.tutorial_state = pvz_core::enums::TutorialState::TutorialOff;
     let (ticks, over) = play_undefended_until_over(&mut s, 20000);
     assert!(over, "the level ended within {ticks} ticks");
     assert_eq!(s.scene, Scene::ZombiesWon);
@@ -481,6 +512,8 @@ fn winning_a_level_advances_the_profile_and_shows_the_award() {
     // ref: CheckForGameEnd (1396-1435) -- an ordinary adventure level shows
     // AWARD_FORLEVEL and the profile's level moves on
     let mut s = into_playing(1);
+    // ref: 5249-5253 -- finish the 1-1 peashooter lesson so its waves can run
+    s.board.as_mut().unwrap().base.tutorial_state = pvz_core::enums::TutorialState::TutorialOff;
     // a first-time level: CheckForGameEnd shows AWARD_FORLEVEL (1408-1411)
     let mut fresh = pvz_core::save::player::PlayerInfo::new();
     fresh.name = "Dave".into();

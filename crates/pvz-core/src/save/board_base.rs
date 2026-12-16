@@ -474,7 +474,10 @@ impl Default for BoardBase {
             total_spawned_waves: 0,
             tutorial_state: TutorialState::TutorialOff,
             tutorial_particle_id: 0,
-            tutorial_timer: 0,
+            // ref: Board::Board (Board.cpp:190) -- the tutorial clock starts at -1
+            // (idle), which is what keeps the second hint of a lesson from firing on
+            // the very first update.
+            tutorial_timer: -1,
             last_bungee_wave: 0,
             zombie_health_to_next_wave: 0,
             zombie_health_wave_start: 0,

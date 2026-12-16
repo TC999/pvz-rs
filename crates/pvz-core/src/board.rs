@@ -153,6 +153,13 @@ pub struct Board {
     /// ref: `mPlayerInfo->mPurchases[STORE_ITEM_PACKET_UPGRADE]` -- the loot
     /// roll needs it to pick a diamond over a gold coin (Board.cpp:9123).
     pub packet_upgrades: i32,
+    /// ref: gShownMoreSunTutorial (Board.cpp:70) -- the "plant more sunflowers"
+    /// lesson fires once per profile. The C++ keeps it in a file-scope flag and
+    /// clears it in `BoardInitForPlayer` when the selector opens (240-243); the
+    /// port keeps it on the board and starts every new board at false, which is
+    /// the same per-level reset because a level always builds a fresh board.
+    /// Runtime-only: never part of the save.
+    pub shown_more_sun_tutorial: bool,
     /// ref: mCursorObject -- the type of the plant the cursor is carrying and
     /// the bank slot it came from (`mType`/`mSeedBankIndex`/`mImitaterType`).
     /// `None` means the cursor is empty (`CURSOR_TYPE_NORMAL`).
@@ -287,6 +294,7 @@ impl Board {
             first_time_adventure: true,
             finished_adventure: false,
             packet_upgrades: 0,
+            shown_more_sun_tutorial: false,
             cursor_plant: None,
             cursor_tool: None,
             offset_x: 0,

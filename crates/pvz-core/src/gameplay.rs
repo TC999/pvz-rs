@@ -20,8 +20,8 @@
 use crate::board::{Board, CursorPlant, CursorTool, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
 use crate::coin::{sun_scale, Coin};
 use crate::enums::{
-    CoinMotion, CoinType, GameMode, GridSquareType, HelmType, MessageStyle, PlantingReason,
-    SeedType, ShieldType, TutorialState, ZombieHeight, ZombiePhase, ZombieType,
+    AdviceType, CoinMotion, CoinType, GameMode, GridSquareType, HelmType, MessageStyle,
+    PlantingReason, SeedType, ShieldType, TutorialState, ZombieHeight, ZombiePhase, ZombieType,
 };
 use crate::level_init::{
     is_flag_wave, pick_row_for_new_zombie, rand_range_int, MAX_SUN_MONEY, SUN_COUNTDOWN,
@@ -90,6 +90,18 @@ pub fn update_sun_spawning(board: &mut Board, scene_playing: bool) -> bool {
         || board.is_scary_potter_level()
         || board.is_squirrel_level()
         || board.has_conveyor_belt_seed_bank()
+        || board.base.tutorial_state == TutorialState::TutorialSlotMachinePull
+    {
+        return false;
+    }
+
+    // ref: 5196-5202 -- the first level holds the sky sun while it teaches the
+    // peashooter, but lets them fall again once the first plant is down
+    if matches!(
+        board.base.tutorial_state,
+        TutorialState::TutorialLevel1PickUpPeashooter
+            | TutorialState::TutorialLevel1PlantPeashooter
+    ) && board.plants.size() == 0
     {
         return false;
     }
@@ -235,6 +247,18 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
         if board.base.final_wave_sound_counter == 0 {
             events.push(GameEvent::FinalWave);
         }
+    }
+
+    // ref: 5249-5253 -- the first level keeps its zombie clock frozen through
+    // the peashooter lesson, and the slot machine while its reels spin
+    if matches!(
+        board.base.tutorial_state,
+        TutorialState::TutorialLevel1PickUpPeashooter
+            | TutorialState::TutorialLevel1PlantPeashooter
+            | TutorialState::TutorialLevel1RefreshPeashooter
+            | TutorialState::TutorialSlotMachinePull
+    ) {
+        return;
     }
 
     // ref: 5255-5256 -- the award stops the waves
@@ -780,6 +804,15 @@ impl Board {
         }
         count
     }
+
+    /// ref: Board::CountSunFlowers (Board.cpp:2249-2262) -- every live plant
+    /// whose seed type makes sun (sunflower, twin sunflower, sun-shroom).
+    pub fn count_sun_flowers(&self) -> i32 {
+        self.plants
+            .iter()
+            .filter(|(_, plant)| !plant.dead && crate::plant_table::makes_sun(plant.seed_type))
+            .count() as i32
+    }
 }
 
 /// ref: LawnApp::IsSurvivalEndless -- the endless stages only.
@@ -1318,18 +1351,18 @@ impl Board {
     }
 }
 
-/// ref: `SeedPacket::FlashIfReady` (SeedPacket.cpp:109-118) -- a packet that
-/// just became clickable blinks once so the player notices it.
+/// ref: `SeedPacket::FlashIfReady` (SeedPacket.cpp:109-132) -- a packet that
+/// just became clickable blinks once so the player notices it, and a card that
+/// comes off recharge can hand the seed tutorial the next step.
 ///
 /// The C++ flashes on three occasions: the board's first tick
 /// (`mMainCounter == 0`), when a recharge completes (Update, 172-181), and when
-/// a packet is activated after planting (885-888). The tutorial-state bookkeeping
-/// at 120-131 is not modelled yet, so only the particle is emitted here.
-fn flash_packet_if_ready(board: &mut Board, index: usize) {
+/// a packet is activated after planting (885-888).
+fn flash_packet_if_ready(board: &mut Board, index: usize) -> Vec<TutorialEffect> {
     let bank_x = board.seed_bank.x;
     let bank_y = board.seed_bank.y;
     let Some(packet) = board.seed_packets.get(index) else {
-        return;
+        return Vec::new();
     };
     // ref: 686-724 -- `CanPickUp`: the packet is charged, the mode is not the
     // slot machine, and the player can pay for it
@@ -1339,7 +1372,7 @@ fn flash_packet_if_ready(board: &mut Board, index: usize) {
         || board.is_slot_machine_level()
         || board.has_conveyor_belt_seed_bank()
     {
-        return;
+        return Vec::new();
     }
     let use_seed = if packet.packet_type == SeedType::SeedImitater
         && packet.imitater_type != SeedType::SeedNone
@@ -1348,12 +1381,13 @@ fn flash_packet_if_ready(board: &mut Board, index: usize) {
     } else {
         packet.packet_type
     };
+    let packet_type = packet.packet_type;
     let cost = board.current_plant_cost(packet.packet_type, packet.imitater_type);
     if !board.can_take_sun_money(cost) {
-        return;
+        return Vec::new();
     }
     if plant_def(use_seed).is_none() {
-        return;
+        return Vec::new();
     }
     let x = packet.x as f32 + bank_x as f32;
     let y = packet.y as f32 + bank_y as f32;
@@ -1365,10 +1399,36 @@ fn flash_packet_if_ready(board: &mut Board, index: usize) {
         y,
         order,
     );
+    // ref: 120-131 -- a sunflower card coming off recharge lets the tutorial
+    // ask for it again. The C++ reads the packet the flash belongs to.
+    let next = match board.base.tutorial_state {
+        TutorialState::TutorialLevel1RefreshPeashooter => {
+            Some(TutorialState::TutorialLevel1PickUpPeashooter)
+        }
+        TutorialState::TutorialLevel2RefreshSunflower if packet_type == SeedType::SeedSunflower => {
+            Some(TutorialState::TutorialLevel2PickUpSunflower)
+        }
+        TutorialState::TutorialMoresunRefreshSunflower
+            if packet_type == SeedType::SeedSunflower =>
+        {
+            Some(TutorialState::TutorialMoresunPickUpSunflower)
+        }
+        _ => None,
+    };
+    match next {
+        // The arrow-position argument only matters for the shovel states, and
+        // none of these transitions is one; the seed-packet arrow derives from
+        // the bank below.
+        Some(next) => set_tutorial_state(board, next, ShovelButtonRect::default()),
+        None => Vec::new(),
+    }
 }
 
 /// ref: SeedPacket::Update (SeedPacket.cpp:606-...) -- the recharge tick.
-pub fn update_seed_packets(board: &mut Board) {
+///
+/// Returns the tutorial writes the newly ready cards trigger.
+pub fn update_seed_packets(board: &mut Board) -> Vec<TutorialEffect> {
+    let mut effects = Vec::new();
     let packets = board.seed_bank.num_packets.max(0) as usize;
     for index in 0..packets.min(board.seed_packets.len()) {
         let packet = &mut board.seed_packets[index];
@@ -1381,15 +1441,16 @@ pub fn update_seed_packets(board: &mut Board) {
             packet.active = true;
             packet.refresh_counter = 0;
             // ref: 180 -- a packet that just finished recharging blinks
-            flash_packet_if_ready(board, index);
+            effects.extend(flash_packet_if_ready(board, index));
         }
     }
     // ref: 167-170 -- the board's very first tick blinks every ready packet
     if board.base.main_counter == 0 {
         for index in 0..packets.min(board.seed_packets.len()) {
-            flash_packet_if_ready(board, index);
+            effects.extend(flash_packet_if_ready(board, index));
         }
     }
+    effects
 }
 
 /// ref: SeedPacket::WasPlanted (SeedPacket.cpp) -- start the recharge.
@@ -1499,8 +1560,67 @@ pub enum TutorialEffect {
     RewindCutscene { time: i32, dave_dialog_start: i32 },
 }
 
-/// ref: Board::SetTutorialState (5570-5629) -- set the state and report the
+/// ref: Board::DisplayAdvice (Board.cpp:1918-1930) -- the board's advice writer.
+///
+/// A named advice fires only once (the C++ records it in `mHelpDisplayed`), while
+/// `ADVICE_NONE` always replaces the current line; either way the board remembers
+/// which advice is showing so `ClearAdvice` can test it. The port keeps that
+/// bookkeeping in the core and reports the label/style as an effect, since the
+/// message widget itself lives in the shell.
+fn display_advice(
+    board: &mut Board,
+    label: &'static str,
+    style: MessageStyle,
+    advice_type: AdviceType,
+) -> Option<TutorialEffect> {
+    if advice_type != AdviceType::AdviceNone {
+        let index = advice_type as usize;
+        if board
+            .base
+            .help_displayed
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        if let Some(shown) = board.base.help_displayed.get_mut(index) {
+            *shown = true;
+        }
+    }
+    board.base.help_index = advice_type;
+    Some(TutorialEffect::Advice { label, style })
+}
+
+/// ref: Board::ClearAdvice (Board.cpp:1947-1954) -- clear the line when the
+/// caller names its own advice, or always for `ADVICE_NONE`.
+fn clear_advice(board: &mut Board, advice_type: AdviceType) -> Option<TutorialEffect> {
+    if advice_type == AdviceType::AdviceNone || advice_type == board.base.help_index {
+        board.base.help_index = AdviceType::AdviceNone;
+        Some(TutorialEffect::ClearAdvice)
+    } else {
+        None
+    }
+}
+
+/// Where the tutorial's flashing arrow points for a seed packet in the bank.
+/// // ref: 5535-5537 / 5573 -- mSeedBank->mX + mSeedPackets[i].mX, same for Y
+fn seed_packet_arrow_position(board: &Board, index: usize) -> (i32, i32) {
+    let bank_x = board.seed_bank.x;
+    let bank_y = board.seed_bank.y;
+    match board.seed_packets.get(index) {
+        Some(packet) => (bank_x + packet.x, bank_y + packet.y),
+        None => (bank_x, bank_y),
+    }
+}
+
+/// ref: Board::SetTutorialState (5528-5629) -- set the state and report the
 /// advice/arrow/cut-scene writes that go with it.
+///
+/// This is the text half of the tutorial: the first two adventure levels teach
+/// the peashooter and the sunflower through the advice line, and levels 3-4/6-7
+/// add the "more sunflowers" reminder. The shovel and slot-machine states are
+/// kept here too because they share the state field and timer.
 pub fn set_tutorial_state(
     board: &mut Board,
     state: TutorialState,
@@ -1508,42 +1628,132 @@ pub fn set_tutorial_state(
 ) -> Vec<TutorialEffect> {
     use TutorialState::*;
     let mut effects = Vec::new();
-    // ref: 5572 -- DisplayAdvice first, then the state write at 5628
+    // ref: 5530-5626 -- the advice/arrow writes first, then the state write at 5628
     match state {
+        // ref: 5532-5545 -- 1-1: ask for the packet; once a plant is down, the
+        // next hint waits out the timer
+        TutorialLevel1PickUpPeashooter => {
+            if board.plants.size() == 0 {
+                let (x, y) = seed_packet_arrow_position(board, 0);
+                effects.push(TutorialEffect::ShowArrow { x, y });
+                effects.extend(display_advice(
+                    board,
+                    "[ADVICE_CLICK_SEED_PACKET]",
+                    MessageStyle::MessageStyleTutorialLevel1Stay,
+                    AdviceType::AdviceNone,
+                ));
+            } else {
+                effects.extend(display_advice(
+                    board,
+                    "[ADVICE_ENOUGH_SUN]",
+                    MessageStyle::MessageStyleTutorialLevel1Stay,
+                    AdviceType::AdviceNone,
+                ));
+                board.base.tutorial_timer = 400;
+            }
+        }
+        // ref: 5547-5558 -- the packet is in hand: point at the lawn, or just
+        // clear the old hint when a plant is already down
+        TutorialLevel1PlantPeashooter => {
+            board.base.tutorial_timer = -1;
+            effects.push(TutorialEffect::RemoveArrow);
+            if board.plants.size() == 0 {
+                effects.extend(display_advice(
+                    board,
+                    "[ADVICE_CLICK_ON_GRASS]",
+                    MessageStyle::MessageStyleTutorialLevel1Stay,
+                    AdviceType::AdviceNone,
+                ));
+            } else {
+                effects.extend(clear_advice(board, AdviceType::AdviceNone));
+            }
+        }
+        // ref: 5560-5563 -- "nice plant", and make the next sky sun come soon
+        TutorialLevel1RefreshPeashooter => {
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_PLANTED_PEASHOOTER]",
+                MessageStyle::MessageStyleTutorialLevel1Stay,
+                AdviceType::AdviceNone,
+            ));
+            board.base.sun_countdown = 400;
+        }
+        // ref: 5565-5569 -- two peashooters are enough: bring the first zombie
+        TutorialLevel1Completed => {
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_ZOMBIE_ONSLAUGHT]",
+                MessageStyle::MessageStyleTutorialLevel1,
+                AdviceType::AdviceNone,
+            ));
+            board.base.zombie_countdown = 99;
+            board.base.zombie_countdown_start = 99;
+        }
+        // ref: 5571-5574 -- the sunflower packet is the second card
+        TutorialLevel2PickUpSunflower | TutorialMoresunPickUpSunflower => {
+            let (x, y) = seed_packet_arrow_position(board, 1);
+            effects.push(TutorialEffect::ShowArrow { x, y });
+        }
+        // ref: 5576-5581 -- a sunflower is in hand: the arrow goes away
+        TutorialLevel2PlantSunflower
+        | TutorialLevel2RefreshSunflower
+        | TutorialMoresunPlantSunflower
+        | TutorialMoresunRefreshSunflower => {
+            effects.push(TutorialEffect::RemoveArrow);
+        }
+        // ref: 5583-5589 -- three sunflowers on the first wave: hold the zombies
+        TutorialLevel2Completed => {
+            if board.base.current_wave == 0 {
+                board.base.zombie_countdown = 999;
+                board.base.zombie_countdown_start = 999;
+            }
+        }
         // ref: 5591-5597
-        TutorialSlotMachinePull => effects.push(TutorialEffect::Advice {
-            label: "[ADVICE_SLOT_MACHINE_PULL]",
-            style: MessageStyle::MessageStyleSlotMachine,
-        }),
-        TutorialSlotMachineCompleted => effects.push(TutorialEffect::ClearAdvice),
+        TutorialSlotMachinePull => {
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_SLOT_MACHINE_PULL]",
+                MessageStyle::MessageStyleSlotMachine,
+                AdviceType::AdviceSlotMachinePull,
+            ));
+        }
+        TutorialSlotMachineCompleted => {
+            effects.extend(clear_advice(board, AdviceType::AdviceSlotMachinePull));
+        }
         // ref: 5599-5607 -- "click on the shovel", with the arrow over it
         TutorialShovelPickup => {
-            effects.push(TutorialEffect::Advice {
-                label: "[ADVICE_CLICK_SHOVEL]",
-                style: MessageStyle::MessageStyleHintStay,
-            });
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_CLICK_SHOVEL]",
+                MessageStyle::MessageStyleHintStay,
+                AdviceType::AdviceNone,
+            ));
             let (x, y) = shovel.arrow_position();
             effects.push(TutorialEffect::ShowArrow { x, y });
         }
         // ref: 5609-5612
         TutorialShovelDig => {
-            effects.push(TutorialEffect::Advice {
-                label: "[ADVICE_CLICK_PLANT]",
-                style: MessageStyle::MessageStyleHintStay,
-            });
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_CLICK_PLANT]",
+                MessageStyle::MessageStyleHintStay,
+                AdviceType::AdviceNone,
+            ));
             effects.push(TutorialEffect::RemoveArrow);
         }
         // ref: 5614-5616
         TutorialShovelKeepDigging => {
-            effects.push(TutorialEffect::Advice {
-                label: "[ADVICE_KEEP_DIGGING]",
-                style: MessageStyle::MessageStyleHintStay,
-            });
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_KEEP_DIGGING]",
+                MessageStyle::MessageStyleHintStay,
+                AdviceType::AdviceNone,
+            ));
         }
         // ref: 5618-5622 -- the lawn is clear: rewind the intro so Dave can
         // come back with the wall-nut
         TutorialShovelCompleted => {
-            effects.push(TutorialEffect::ClearAdvice);
+            effects.extend(clear_advice(board, AdviceType::AdviceNone));
             effects.push(TutorialEffect::RewindCutscene {
                 time: 1500,
                 dave_dialog_start: 2410,
@@ -1552,6 +1762,141 @@ pub fn set_tutorial_state(
         _ => {}
     }
     board.base.tutorial_state = state;
+    effects
+}
+
+/// ref: Board::UpdateGame's first playing tick (Board.cpp:5676-5688) -- the
+/// first-time tutorials start here rather than in the cut scene, because the
+/// advice and the arrow only appear once the lawn is interactive.
+///
+/// The shell calls this when the intro hands over to play; in the C++ the same
+/// block sits behind `mMainCounter == 1 && IsFirstTimeAdventureMode()`.
+pub fn start_playing_tutorial(board: &mut Board, shovel: ShovelButtonRect) -> Vec<TutorialEffect> {
+    let mut effects = Vec::new();
+    if !board.is_first_time_adventure_mode(board.finished_adventure) {
+        return effects;
+    }
+    match board.base.level {
+        1 => {
+            effects.extend(set_tutorial_state(
+                board,
+                TutorialState::TutorialLevel1PickUpPeashooter,
+                shovel,
+            ));
+        }
+        2 => {
+            effects.extend(set_tutorial_state(
+                board,
+                TutorialState::TutorialLevel2PickUpSunflower,
+                shovel,
+            ));
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_PLANT_SUNFLOWER1]",
+                MessageStyle::MessageStyleTutorialLevel2,
+                AdviceType::AdviceNone,
+            ));
+            board.base.tutorial_timer = 500;
+        }
+        _ => {}
+    }
+    effects
+}
+
+/// ref: Board::UpdateTutorial (Board.cpp:5481-5526) -- the tutorial's timed text.
+///
+/// Runs once per playing tick after the game's main counter has advanced. The
+/// timer drives the second line of each lesson, and the last block starts the
+/// "more sunflowers" reminder on a first-time run through levels 3-4/6-7.
+pub fn update_tutorial(board: &mut Board, shovel: ShovelButtonRect) -> Vec<TutorialEffect> {
+    use TutorialState::*;
+    let mut effects = Vec::new();
+    // ref: 5483-5484 -- the one-shot countdown
+    if board.base.tutorial_timer > 0 {
+        board.base.tutorial_timer -= 1;
+    }
+    let state = board.base.tutorial_state;
+    // ref: 5486-5491 -- 1-1 asks for the peashooter again after the pause
+    if state == TutorialLevel1PickUpPeashooter && board.base.tutorial_timer == 0 {
+        effects.extend(display_advice(
+            board,
+            "[ADVICE_CLICK_PEASHOOTER]",
+            MessageStyle::MessageStyleTutorialLevel1Stay,
+            AdviceType::AdviceNone,
+        ));
+        let (x, y) = seed_packet_arrow_position(board, 0);
+        effects.push(TutorialEffect::ShowArrow { x, y });
+        board.base.tutorial_timer = -1;
+    } else if matches!(
+        state,
+        TutorialLevel2PickUpSunflower
+            | TutorialLevel2PlantSunflower
+            | TutorialLevel2RefreshSunflower
+    ) {
+        // ref: 5492-5505 -- 1-2: the sunflower lesson, then a reminder as the
+        // first wave is about to arrive
+        if board.base.tutorial_timer == 0 {
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_PLANT_SUNFLOWER2]",
+                MessageStyle::MessageStyleTutorialLevel2,
+                AdviceType::AdviceNone,
+            ));
+            board.base.tutorial_timer = -1;
+        } else if board.base.zombie_countdown == 750 && board.base.current_wave == 0 {
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_PLANT_SUNFLOWER3]",
+                MessageStyle::MessageStyleTutorialLevel2,
+                AdviceType::AdviceNone,
+            ));
+        }
+    } else if matches!(
+        state,
+        TutorialMoresunPickUpSunflower
+            | TutorialMoresunPlantSunflower
+            | TutorialMoresunRefreshSunflower
+    ) {
+        // ref: 5506-5515 -- the "more sunflowers" reminder is a one-shot named
+        // advice: DisplayAdvice records it in mHelpDisplayed so planting the
+        // third sunflower does not replay the line.
+        if board.base.tutorial_timer == 0 {
+            effects.extend(display_advice(
+                board,
+                "[ADVICE_PLANT_SUNFLOWER5]",
+                MessageStyle::MessageStyleTutorialLater,
+                AdviceType::AdvicePlantSunflower5,
+            ));
+            board.base.tutorial_timer = -1;
+        }
+    }
+
+    // ref: 5517-5525 -- first-time levels 3-4 and 6-7 nudge the player once,
+    // once the fifth wave is up and they still have fewer than three sunflowers
+    if board.is_first_time_adventure_mode(board.finished_adventure)
+        && board.base.level >= 3
+        && board.base.level != 5
+        && board.base.level <= 7
+        && board.base.tutorial_state == TutorialOff
+        && board.base.current_wave >= 5
+        && !board.shown_more_sun_tutorial
+        && board.packet_can_pick_up(1)
+        && board.count_plant_by_type(SeedType::SeedSunflower) < 3
+    {
+        effects.extend(display_advice(
+            board,
+            "[ADVICE_PLANT_SUNFLOWER4]",
+            MessageStyle::MessageStyleTutorialLaterStay,
+            AdviceType::AdviceNone,
+        ));
+        board.shown_more_sun_tutorial = true;
+        effects.extend(set_tutorial_state(
+            board,
+            TutorialMoresunPickUpSunflower,
+            shovel,
+        ));
+        board.base.tutorial_timer = 500;
+    }
     effects
 }
 
@@ -1603,10 +1948,10 @@ pub fn mouse_down_with_tool(
     let grid_x = board.pixel_to_grid_x(x);
     let grid_y = board.pixel_to_grid_y(x, y);
     let Some(index) = top_plant_for_digging(board, grid_x, grid_y) else {
-        // ref: 4005-4006 -- an empty square drops the tool back
-        board.cursor_tool = None;
-        board.cursor_plant = None;
+        // ref: 4005-4006 -- an empty square drops the tool back; the
+        // ClearCursor at 4023 then hands the lesson back to "click the shovel"
         board.pending_sounds.push("FOLEY_DROP");
+        effects.extend(clear_cursor(board, shovel));
         return (ClickOutcome::Dropped, effects);
     };
     // ref: 4007-4011 -- the shovel takes the plant out
@@ -1628,8 +1973,7 @@ pub fn mouse_down_with_tool(
         effects.extend(set_tutorial_state(board, next, shovel));
     }
     // ref: 4023 ClearCursor
-    board.cursor_tool = None;
-    board.cursor_plant = None;
+    effects.extend(clear_cursor(board, shovel));
     (
         ClickOutcome::Dug {
             col: grid_x,
@@ -1694,30 +2038,89 @@ pub fn cursor_kind(
     CursorKind::Arrow
 }
 
+/// ref: Board::ClearCursor (Board.cpp:4497-4559) -- drop whatever the cursor
+/// holds and report the tutorial hand-backs that follow.
+///
+/// The C++ also clears the planting-warning advice and the challenge cursor;
+/// the shell owns those labels today, so this port keeps the tutorial half and
+/// the two cursor fields. Every caller that clears the cursor in the original
+/// gets the same tutorial rewinds through this helper.
+pub fn clear_cursor(board: &mut Board, shovel: ShovelButtonRect) -> Vec<TutorialEffect> {
+    board.cursor_plant = None;
+    board.cursor_tool = None;
+    use TutorialState::*;
+    // ref: 4529-4558 -- the lesson steps that go back a step when the hand empties
+    let next = match board.base.tutorial_state {
+        TutorialLevel1PlantPeashooter => Some(TutorialLevel1PickUpPeashooter),
+        TutorialLevel2PlantSunflower | TutorialLevel2RefreshSunflower => {
+            Some(if board.packet_can_pick_up(1) {
+                TutorialLevel2PickUpSunflower
+            } else {
+                TutorialLevel2RefreshSunflower
+            })
+        }
+        TutorialMoresunPlantSunflower | TutorialMoresunRefreshSunflower => {
+            Some(if board.packet_can_pick_up(1) {
+                TutorialMoresunPickUpSunflower
+            } else {
+                TutorialMoresunRefreshSunflower
+            })
+        }
+        TutorialShovelDig => Some(TutorialShovelPickup),
+        _ => None,
+    };
+    match next {
+        Some(next) => set_tutorial_state(board, next, shovel),
+        None => Vec::new(),
+    }
+}
+
 /// ref: Board::MouseDownWithPlant (3587-3592) + MouseDownWithTool (3984-3988)
 /// -- a right click puts whatever the cursor holds back.
 ///
 /// A seed returns to its packet still charged (`RefreshSeedPacketFromCursor`);
-/// a tool simply leaves the hand. Both play FOLEY_DROP.
-pub fn cancel_cursor(board: &mut Board) -> ClickOutcome {
+/// a tool leaves the hand through `ClearCursor`. Both clear the hand, which is
+/// what can step the tutorial back a line, and both play FOLEY_DROP.
+pub fn cancel_cursor_with_effects(
+    board: &mut Board,
+    shovel: ShovelButtonRect,
+) -> (ClickOutcome, Vec<TutorialEffect>) {
+    let mut effects = Vec::new();
     let mut dropped = false;
     if board.cursor_plant.is_some() {
+        // ref: 2001-2006 -- the packet becomes usable again, then ClearCursor
         board.refresh_seed_packet_from_cursor();
+        effects.extend(clear_cursor(board, shovel));
         dropped = true;
     }
     if board.cursor_tool.is_some() {
-        board.cursor_tool = None;
+        // ref: 3984-3988 -> ClearCursor (4519-4558)
+        effects.extend(clear_cursor(board, shovel));
         dropped = true;
     }
     if !dropped {
-        return ClickOutcome::Nothing;
+        return (ClickOutcome::Nothing, effects);
     }
     board.pending_sounds.push("FOLEY_DROP");
-    ClickOutcome::Dropped
+    (ClickOutcome::Dropped, effects)
+}
+
+/// ref: the right-click clear, outcome-only entry point used by tests and
+/// callers that do not drive tutorial effects.
+pub fn cancel_cursor(board: &mut Board) -> ClickOutcome {
+    cancel_cursor_with_effects(board, ShovelButtonRect::default()).0
 }
 /// ref: Board::MouseDown (4363-4460) -- a coin pick-up, a packet pick-up or a
-/// planting.
-pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
+/// planting, with the tutorial writes the packet click and the planting make.
+///
+/// `shovel` only feeds the shovel-tutorial arrow position; the seed-packet
+/// arrows are derived from the bank.
+pub fn board_mouse_down_with_effects(
+    board: &mut Board,
+    x: i32,
+    y: i32,
+    shovel: ShovelButtonRect,
+) -> (ClickOutcome, Vec<TutorialEffect>) {
     // ref: 4420-4440 -- a coin under the pointer starts its flight
     if let Some(index) = coin_at(board, x, y) {
         if let Some(coin) = board.coins.get_at_mut(index as u32) {
@@ -1725,14 +2128,14 @@ pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
                 coin.is_being_collected = true;
                 coin.collect_x = coin.pos_x;
                 coin.collect_y = coin.pos_y;
-                return ClickOutcome::CollectedCoin;
+                return (ClickOutcome::CollectedCoin, Vec::new());
             }
         }
     }
 
     // ref: 4451 -- the seed in hand gets planted
     if board.cursor_plant.is_some() {
-        return mouse_down_with_plant(board, x, y);
+        return mouse_down_with_plant_with_effects(board, x, y, shovel);
     }
 
     // ref: 4460 -- a packet in the bank is picked up
@@ -1740,12 +2143,39 @@ pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
         if board.packet_can_pick_up(index) {
             let packet = &mut board.seed_packets[index as usize];
             packet.active = false;
+            let packet_type = packet.packet_type;
+            let imitater_type = packet.imitater_type;
             board.cursor_plant = Some(CursorPlant {
-                seed_type: packet.packet_type,
-                imitater_type: packet.imitater_type,
+                seed_type: packet_type,
+                imitater_type,
                 seed_bank_index: index,
             });
-            return ClickOutcome::PickedUp { packet: index };
+            // ref: SeedPacket::MouseDown (837-866) -- lifting the card advances
+            // the lesson held by that card
+            use TutorialState::*;
+            let next = match board.base.tutorial_state {
+                TutorialLevel1PickUpPeashooter => Some(TutorialLevel1PlantPeashooter),
+                TutorialLevel2PickUpSunflower => Some(if packet_type == SeedType::SeedSunflower {
+                    TutorialLevel2PlantSunflower
+                } else {
+                    TutorialLevel2RefreshSunflower
+                }),
+                TutorialMoresunPickUpSunflower => Some(if packet_type == SeedType::SeedSunflower {
+                    TutorialMoresunPlantSunflower
+                } else {
+                    TutorialMoresunRefreshSunflower
+                }),
+                // ref: 863-866 -- whichever whack-a-zombie seed step is waiting
+                TutorialWhackAZombiePickSeed | TutorialWhackAZombieBeforePickSeed => {
+                    Some(TutorialWhackAZombieCompleted)
+                }
+                _ => None,
+            };
+            let effects = match next {
+                Some(next) => set_tutorial_state(board, next, shovel),
+                None => Vec::new(),
+            };
+            return (ClickOutcome::PickedUp { packet: index }, effects);
         }
         // ref: 749-771 -- a card that refuses the click answers with the buzzer,
         // and an unaffordable one also flashes the sun counter red so the
@@ -1760,7 +2190,13 @@ pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
             board.base.out_of_money_counter = OUT_OF_MONEY_COUNTER;
         }
     }
-    ClickOutcome::Nothing
+    (ClickOutcome::Nothing, Vec::new())
+}
+
+/// ref: Board::MouseDown (4363-4460) -- outcome-only entry point for callers
+/// that do not drive tutorial effects.
+pub fn board_mouse_down(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
+    board_mouse_down_with_effects(board, x, y, ShovelButtonRect::default()).0
 }
 
 /// A board click with the tool half of `mCursorObject` considered.
@@ -1789,7 +2225,7 @@ pub fn board_mouse_down_with_tool(
     if board.cursor_tool.is_some() {
         return mouse_down_with_tool(board, x, y, shovel);
     }
-    (board_mouse_down(board, x, y), Vec::new())
+    board_mouse_down_with_effects(board, x, y, shovel)
 }
 
 /// ref: the coin hit test of Board::MouseDown
@@ -1946,14 +2382,23 @@ pub fn packet_at(board: &Board, x: i32, y: i32) -> Option<i32> {
     None
 }
 
-/// ref: Board::MouseDownWithPlant (3585-3864) -- the planting itself.
-pub fn mouse_down_with_plant(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
+/// ref: Board::MouseDownWithPlant (3585-3950) -- the planting itself, with the
+/// tutorial writes the planting and the following ClearCursor make.
+pub fn mouse_down_with_plant_with_effects(
+    board: &mut Board,
+    x: i32,
+    y: i32,
+    shovel: ShovelButtonRect,
+) -> (ClickOutcome, Vec<TutorialEffect>) {
+    let mut effects = Vec::new();
     let Some(cursor) = board.cursor_plant else {
-        return ClickOutcome::Nothing;
+        return (ClickOutcome::Nothing, effects);
     };
     let planting_seed = board.seed_type_in_cursor();
 
-    // ref: 3601-3609 -- the square under the pointer
+    // ref: 3601-3609 -- the square under the pointer. A click off the lawn
+    // puts the packet back through RefreshSeedPacketFromCursor, whose own
+    // ClearCursor (2006) steps the lesson back if it was waiting for a plant.
     let grid_x = board.pixel_to_grid_x(x);
     let grid_y = board.pixel_to_grid_y(x, y);
     if grid_x < 0
@@ -1962,19 +2407,21 @@ pub fn mouse_down_with_plant(board: &mut Board, x: i32, y: i32) -> ClickOutcome 
         || grid_y >= MAX_GRID_SIZE_Y as i32
     {
         board.refresh_seed_packet_from_cursor();
-        return ClickOutcome::Dropped;
+        effects.extend(clear_cursor(board, shovel));
+        board.pending_sounds.push("FOLEY_DROP");
+        return (ClickOutcome::Dropped, effects);
     }
 
     // ref: 3611-3612 -- the lawn rules
     if board.can_plant_at(grid_x, grid_y, planting_seed) != PlantingReason::PlantingOk {
-        return ClickOutcome::NotHere;
+        return (ClickOutcome::NotHere, effects);
     }
 
     // ref: 3774-3780 -- pay for the seed
     if !board.has_conveyor_belt_seed_bank() {
         let cost = board.current_plant_cost(planting_seed, cursor.imitater_type);
         if !board.take_sun_money(cost) {
-            return ClickOutcome::NotEnoughSun;
+            return (ClickOutcome::NotEnoughSun, effects);
         }
     }
 
@@ -1990,16 +2437,109 @@ pub fn mouse_down_with_plant(board: &mut Board, x: i32, y: i32) -> ClickOutcome 
         cursor.imitater_type,
     );
     packet_was_planted(board, cursor.seed_bank_index);
-    board.cursor_plant = None;
+    // ref: 3894-3942 -- the lesson follows the plant that just landed
+    effects.extend(planting_tutorial_effects(board, planting_seed, shovel));
     // ref: 3944-3947 -- the wall-nut leaves the player's hand with the bowling
     // sound on a bowling board
     if board.is_wallnut_bowling_level() {
         board.pending_sounds.push("SOUND_BOWLING");
     }
-    ClickOutcome::Planted {
-        col: grid_x,
-        row: grid_y,
+    // ref: 3949 ClearCursor
+    effects.extend(clear_cursor(board, shovel));
+    (
+        ClickOutcome::Planted {
+            col: grid_x,
+            row: grid_y,
+        },
+        effects,
+    )
+}
+
+/// ref: Board::MouseDownWithPlant (3585-3864) -- outcome-only entry point for
+/// callers that do not drive tutorial effects.
+pub fn mouse_down_with_plant(board: &mut Board, x: i32, y: i32) -> ClickOutcome {
+    mouse_down_with_plant_with_effects(board, x, y, ShovelButtonRect::default()).0
+}
+
+/// ref: MouseDownWithPlant (3894-3942) -- the seed-tutorial branches that run
+/// after a plant lands and before ClearCursor.
+fn planting_tutorial_effects(
+    board: &mut Board,
+    planting_seed: SeedType,
+    shovel: ShovelButtonRect,
+) -> Vec<TutorialEffect> {
+    use TutorialState::*;
+    let mut effects = Vec::new();
+    match board.base.tutorial_state {
+        // ref: 3894-3897 -- the second peashooter completes the lesson
+        TutorialLevel1PlantPeashooter => {
+            let next = if board.plants.size() >= 2 {
+                TutorialLevel1Completed
+            } else {
+                TutorialLevel1RefreshPeashooter
+            };
+            effects.extend(set_tutorial_state(board, next, shovel));
+        }
+        // ref: 3898-3925 -- 1-2 counts sunflowers and waits for the next card
+        TutorialLevel2PlantSunflower => {
+            let sunflowers = board.count_sun_flowers();
+            if planting_seed == SeedType::SeedSunflower && sunflowers == 2 {
+                effects.extend(display_advice(
+                    board,
+                    "[ADVICE_MORE_SUNFLOWERS]",
+                    MessageStyle::MessageStyleTutorialLevel2,
+                    AdviceType::AdviceNone,
+                ));
+                let next = if board.packet_can_pick_up(1) {
+                    TutorialLevel2PickUpSunflower
+                } else {
+                    TutorialLevel2RefreshSunflower
+                };
+                effects.extend(set_tutorial_state(board, next, shovel));
+            } else if sunflowers >= 3 {
+                effects.extend(set_tutorial_state(board, TutorialLevel2Completed, shovel));
+            } else if board.packet_can_pick_up(1) {
+                effects.extend(set_tutorial_state(
+                    board,
+                    TutorialLevel2PickUpSunflower,
+                    shovel,
+                ));
+            } else {
+                effects.extend(set_tutorial_state(
+                    board,
+                    TutorialLevel2RefreshSunflower,
+                    shovel,
+                ));
+            }
+        }
+        // ref: 3926-3942 -- the level 3-4/6-7 reminder ends at three sunflowers
+        TutorialMoresunPlantSunflower => {
+            if board.count_sun_flowers() >= 3 {
+                effects.extend(set_tutorial_state(board, TutorialMoresunCompleted, shovel));
+                effects.extend(display_advice(
+                    board,
+                    "[ADVICE_PLANT_SUNFLOWER5]",
+                    MessageStyle::MessageStyleTutorialLater,
+                    AdviceType::AdvicePlantSunflower5,
+                ));
+                board.base.tutorial_timer = -1;
+            } else if board.packet_can_pick_up(1) {
+                effects.extend(set_tutorial_state(
+                    board,
+                    TutorialMoresunPickUpSunflower,
+                    shovel,
+                ));
+            } else {
+                effects.extend(set_tutorial_state(
+                    board,
+                    TutorialMoresunRefreshSunflower,
+                    shovel,
+                ));
+            }
+        }
+        _ => {}
     }
+    effects
 }
 
 /// ref: 3789-3830 -- the plants the new seed replaces.

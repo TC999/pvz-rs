@@ -1042,27 +1042,15 @@ impl AppSession {
                 board.base.show_shovel = true;
             }
         }
-        // ref: Board.cpp:5676-5688 -- on the very first playthrough the first
-        // two levels open with a tutorial hint at the bottom of the lawn.
-        if self.game_mode == GameMode::GamemodeAdventure && !self.has_finished_adventure() {
-            let level = self
-                .board
-                .as_ref()
-                .map(|b| b.base.level)
-                .unwrap_or(self.level);
-            use pvz_core::enums::MessageStyle;
-            if level == 1 {
-                self.message.set(
-                    "[ADVICE_CLICK_SEED_PACKET]",
-                    MessageStyle::MessageStyleTutorialLevel1Stay,
-                );
-            } else if level == 2 {
-                self.message.set(
-                    "[ADVICE_PLANT_SUNFLOWER1]",
-                    MessageStyle::MessageStyleTutorialLevel2,
-                );
-            }
+        // ref: Board.cpp:5676-5688 -- the tutorial texts and the tutorial arrow
+        // are the core's call (the same block runs on the original's first
+        // playing tick); the shell only applies the resulting advice writes.
+        let shovel = self.shovel_button;
+        let mut effects = Vec::new();
+        if let Some(board) = self.board.as_mut() {
+            effects = pvz_core::gameplay::start_playing_tutorial(board, shovel);
         }
+        self.apply_tutorial_effects(&effects);
     }
 
     /// Whether the profile has already beaten the adventure.
@@ -1993,8 +1981,15 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // ref: Board::Update (Board.cpp:5693-5800) -- the board drives its
             // six entity arrays every tick. This is what makes the zombies
             // walk, the plants fire and the coins fall.
+            let shovel = session.shovel_button;
+            let mut tutorial_effects = Vec::new();
             if let Some(board) = session.board.as_mut() {
                 board.update(true);
+
+                // ref: Board::Update (5734) -- UpdateTutorial runs before the
+                // level clock below, so a hint that fires on the wave/packet
+                // countdown sees the values the previous tick left behind.
+                tutorial_effects.extend(pvz_core::gameplay::update_tutorial(board, shovel));
 
                 // ref: mApp->PlayFoley / PlaySample -- the entity logic (the
                 // cherry bomb's blast, ...) queues its one-shots on the board;
@@ -2031,7 +2026,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 board.base.main_counter = board.base.main_counter.wrapping_add(1);
                 pvz_core::gameplay::update_sun_spawning(board, true);
                 pvz_core::gameplay::update_zombie_spawning(board, &mut gameplay_events);
-                pvz_core::gameplay::update_seed_packets(board);
+                tutorial_effects.extend(pvz_core::gameplay::update_seed_packets(board));
                 // ref: Challenge::Update (1888-1914) -- a conveyor level runs
                 // its belt every playing tick. This is the only place a belt
                 // packet is ever created, so without it the ten bowling slots
@@ -2061,6 +2056,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 // ref: UpdateProgressMeter (5690)
                 pvz_core::gameplay::update_progress_meter(board);
             }
+            session.apply_tutorial_effects(&tutorial_effects);
 
             // ref: the `mApp->PlaySample`/`PlayFoley` calls the gameplay code makes
             // (Board.cpp:5227/5231/5245, Zombie.cpp:7111, Board.cpp:2055) -- the
@@ -4211,10 +4207,15 @@ impl AppSession {
     /// (3984-3988) -- the seed goes back to its packet, the tool leaves the
     /// hand.
     pub fn cancel_cursor(&mut self) -> pvz_core::gameplay::ClickOutcome {
-        let Some(board) = self.board.as_mut() else {
-            return pvz_core::gameplay::ClickOutcome::Nothing;
+        let shovel = self.shovel_button;
+        let (outcome, effects) = {
+            let Some(board) = self.board.as_mut() else {
+                return pvz_core::gameplay::ClickOutcome::Nothing;
+            };
+            pvz_core::gameplay::cancel_cursor_with_effects(board, shovel)
         };
-        pvz_core::gameplay::cancel_cursor(board)
+        self.apply_tutorial_effects(&effects);
+        outcome
     }
 
     /// Turn the tutorial writes into session state: the advice line, the

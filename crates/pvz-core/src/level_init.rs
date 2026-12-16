@@ -1043,6 +1043,9 @@ pub fn init_level(board: &mut Board, facts: &InitLevelFacts) {
             ..Default::default()
         };
     }
+    // ref: InitLevel 1375 -- every level starts with a clean advice history,
+    // which is what lets DisplayAdvice's one-shot hints fire again on a replay.
+    board.base.help_displayed = [false; crate::save::board_base::NUM_ADVICE_TYPES];
     board.base.num_suns_fallen = 0;
     if !board.stage.is_night {
         // ref: 1373 -- RandRangeInt(425, 700)
