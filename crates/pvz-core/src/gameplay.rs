@@ -2123,13 +2123,45 @@ pub fn board_mouse_down_with_effects(
 ) -> (ClickOutcome, Vec<TutorialEffect>) {
     // ref: 4420-4440 -- a coin under the pointer starts its flight
     if let Some(index) = coin_at(board, x, y) {
+        let mut collected_coin = None;
         if let Some(coin) = board.coins.get_at_mut(index as u32) {
             if !coin.is_being_collected && coin.fade_count == 0 {
                 coin.is_being_collected = true;
                 coin.collect_x = coin.pos_x;
                 coin.collect_y = coin.pos_y;
-                return (ClickOutcome::CollectedCoin, Vec::new());
+                collected_coin = Some((coin.is_sun(), coin.coin_type));
             }
+        }
+        if let Some((is_sun, coin_type)) = collected_coin {
+            let mut effects = Vec::new();
+            // ref: Coin::Collect (1266-1277) -- a sun that makes a packet
+            // affordable is what flashes it, and the same FlashIfReady call is
+            // what advances a seed lesson waiting on that packet's recharge.
+            if is_sun && !board.has_conveyor_belt_seed_bank() {
+                let sun = crate::coin::sun_value(coin_type);
+                let packets = board.seed_bank.num_packets.max(0) as usize;
+                for i in 0..packets.min(board.seed_packets.len()) {
+                    let packet_type = board.seed_packets[i].packet_type;
+                    let imitater_type = board.seed_packets[i].imitater_type;
+                    let cost = board.current_plant_cost(packet_type, imitater_type);
+                    let profit = board.base.sun_money + board.count_sun_being_collected() - cost;
+                    if profit >= 0 && profit < sun {
+                        effects.extend(flash_packet_if_ready(board, i));
+                    }
+                }
+            }
+            // ref: Coin::MouseDown (1395-1398) -- the first level acknowledges
+            // the sun click with its own one-shot advice line.
+            if board.is_first_time_adventure_mode(board.finished_adventure) && board.base.level == 1
+            {
+                effects.extend(display_advice(
+                    board,
+                    "[ADVICE_CLICKED_ON_SUN]",
+                    MessageStyle::MessageStyleTutorialLevel1Stay,
+                    AdviceType::AdviceClickedOnSun,
+                ));
+            }
+            return (ClickOutcome::CollectedCoin, effects);
         }
     }
 

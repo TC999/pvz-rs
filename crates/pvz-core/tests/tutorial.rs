@@ -5,7 +5,9 @@
 //! (726-870) and SeedPacket::FlashIfReady (109-132).
 
 use pvz_core::board::{Board, CursorPlant, CursorTool};
-use pvz_core::enums::{BackgroundType, GameMode, MessageStyle, SeedType, TutorialState};
+use pvz_core::enums::{
+    BackgroundType, CoinMotion, CoinType, GameMode, MessageStyle, SeedType, TutorialState,
+};
 use pvz_core::gameplay::{
     add_plant, board_mouse_down_with_effects, cancel_cursor_with_effects, clear_cursor,
     mouse_down_with_plant_with_effects, set_tutorial_state, start_playing_tutorial,
@@ -364,6 +366,47 @@ fn a_recharging_card_hands_the_lesson_back() {
         MessageStyle::MessageStyleTutorialLevel1Stay
     ));
     assert!(has_arrow(&effects));
+}
+
+#[test]
+fn collecting_sun_hands_a_recharged_packet_back_to_the_lesson() {
+    // ref: Coin::Collect 1266-1277 + Coin::MouseDown 1395-1398
+    let mut board = lawn(1);
+    board.base.tutorial_state = TutorialState::TutorialLevel1RefreshPeashooter;
+    // one peashooter planted, the packet just came off recharge, and collecting
+    // this sun is exactly what makes it affordable again
+    add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    );
+    board.base.sun_money = 75;
+    board.seed_packets[0].active = true;
+    board.seed_packets[0].refreshing = false;
+    board
+        .add_coin_at(100, 100, CoinType::CoinSun, CoinMotion::CoinMotionFromSky)
+        .expect("a sun coin");
+
+    let (outcome, effects) =
+        board_mouse_down_with_effects(&mut board, 110, 110, ShovelButtonRect::default());
+    assert_eq!(outcome, pvz_core::gameplay::ClickOutcome::CollectedCoin);
+    assert_eq!(
+        board.base.tutorial_state,
+        TutorialState::TutorialLevel1PickUpPeashooter
+    );
+    assert_eq!(board.base.tutorial_timer, 400);
+    assert!(has_advice(
+        &effects,
+        "[ADVICE_ENOUGH_SUN]",
+        MessageStyle::MessageStyleTutorialLevel1Stay
+    ));
+    assert!(has_advice(
+        &effects,
+        "[ADVICE_CLICKED_ON_SUN]",
+        MessageStyle::MessageStyleTutorialLevel1Stay
+    ));
 }
 
 #[test]
