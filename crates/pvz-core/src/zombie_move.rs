@@ -285,13 +285,6 @@ impl Zombie {
             // ref: 4333-4337 -- the dying zombie still slides to a stop
             ZombiePhase::PhaseZombieDying => {
                 self.update_zombie_walking();
-                // ref: Zombie.cpp:4380-4386 -- once the death animation has
-                // run, the fade counter ticks down and the zombie is reaped
-                // when it reaches zero. The *start* of the fade (setting
-                // `zombie_fade` to 100) is view-driven: the app seeds it when
-                // the `anim_death` reanimation completes a loop. The countdown
-                // and the reap live here, so the logic stays deterministic.
-                self.update_death_fade();
             }
             _ => {
                 // ref: 4354-4357 -- only an on-board zombie runs UpdatePlaying;
@@ -302,6 +295,24 @@ impl Zombie {
                 }
             }
         }
+
+        // ref: Zombie::Update (Zombie.cpp:4371-4387) -- these counters tick
+        // down on every update, whatever the phase:
+        //   - mJustGotShotCounter decrements unconditionally (it may go
+        //     negative; only `> 0` draws the white flash). Missing this made
+        //     a shot zombie stay white forever instead of flashing once.
+        //   - the shield flash/recoil counters stop at zero.
+        //   - the death fade counts down and reaps the zombie at zero. The
+        //     *start* of the fade (setting `zombie_fade` to 100) is view-driven:
+        //     the app seeds it when the `anim_death` reanimation loops.
+        self.just_got_shot_counter -= 1;
+        if self.shield_just_got_shot_counter > 0 {
+            self.shield_just_got_shot_counter -= 1;
+        }
+        if self.shield_recoil_counter > 0 {
+            self.shield_recoil_counter -= 1;
+        }
+        self.update_death_fade();
     }
 
     /// ref: Zombie::UpdatePlaying (Zombie.cpp:4576-4700) -- the live zombie's

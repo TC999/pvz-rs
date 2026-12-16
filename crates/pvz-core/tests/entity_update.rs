@@ -475,3 +475,35 @@ fn the_projectile_pool_recycles_dead_peas() {
     );
     assert!(board.projectiles.iter().all(|(_, pea)| !pea.dead));
 }
+
+#[test]
+fn a_shot_flash_counter_ticks_down_instead_of_sticking() {
+    // ref: Zombie::Update (Zombie.cpp:4371-4379) -- mJustGotShotCounter
+    // decrements every tick (it may go negative), and the shield counters
+    // stop at zero. Without the decrement a hit left the white body flash on
+    // forever instead of flashing once and restoring the normal colour.
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    let mut z = zombie(700.0, 0);
+    z.just_got_shot_counter = 3;
+    z.shield_just_got_shot_counter = 2;
+    z.shield_recoil_counter = 1;
+    let _ = board.zombies.alloc(z);
+
+    board.update(true);
+    let z = board.zombies.get_at(0).expect("still on the board");
+    assert_eq!(z.just_got_shot_counter, 2, "the white flash counts down");
+    assert_eq!(z.shield_just_got_shot_counter, 1);
+    assert_eq!(z.shield_recoil_counter, 0);
+
+    board.update(true);
+    let z = board.zombies.get_at(0).expect("still on the board");
+    assert_eq!(z.just_got_shot_counter, 1);
+    assert_eq!(z.shield_just_got_shot_counter, 0);
+
+    // the body flash gone, the shield counter stays at zero
+    board.update(true);
+    board.update(true);
+    let z = board.zombies.get_at(0).expect("still on the board");
+    assert!(z.just_got_shot_counter <= 0, "the flash has expired");
+    assert_eq!(z.shield_just_got_shot_counter, 0);
+}
