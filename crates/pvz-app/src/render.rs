@@ -4213,15 +4213,20 @@ fn draw_seed_bank_ui(
         } else {
             packet.packet_type
         };
-        if seed == pvz_core::enums::SeedType::SeedNone
-            || pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
-            || !pvz_ui::draw_packet::draws_portrait(seed)
-            || portraits.iter().any(|(s, _)| *s == seed)
-        {
-            continue;
-        }
-        if let Some(commands) = plant_portrait_commands(store, seed) {
-            portraits.push((seed, commands));
+        // ref: 621-630 -- a rolling slot-machine packet also paints the seed
+        // rolling in underneath, so its portrait has to be resolved too.
+        let next_seed = packet.slot_machining_next_seed;
+        for seed in [seed, next_seed] {
+            if seed == pvz_core::enums::SeedType::SeedNone
+                || pvz_ui::draw_packet::packet_plants_cel(seed).is_some()
+                || !pvz_ui::draw_packet::draws_portrait(seed)
+                || portraits.iter().any(|(s, _)| *s == seed)
+            {
+                continue;
+            }
+            if let Some(commands) = plant_portrait_commands(store, seed) {
+                portraits.push((seed, commands));
+            }
         }
     }
     // the draw path's lookups are installed after the portraits resolved: a
@@ -4242,35 +4247,14 @@ fn draw_seed_bank_ui(
     };
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
     rc.portrait = Some(&portrait);
-    let bank = pvz_core::seed_bank::SeedBank {
-        x: board.seed_bank.x,
-        y: board.seed_bank.y,
-        width: board.seed_bank.width,
-        height: board.seed_bank.height,
-        num_packets: board.seed_bank.num_packets,
-        cut_scene_darken: board.seed_bank.cut_scene_darken,
-        conveyor_belt_counter: board.seed_bank.conveyor_belt_counter,
-    };
-    // ref: SeedPacket.cpp:938-991 -- the bank widget translates itself by
-    // `-mBoard->mX` while it draws, so the strip stays pinned to the screen
-    // while the intro pans the lawn underneath it. The port paints the bank in
-    // screen space, which is the same result.
-    // ref: SeedPacket::Draw 652-656 -- during the intro the packets take the
-    // bank's darken value and drop their recharge shade
-    let darken_active = session.scene != Scene::Playing;
-    pvz_ui::seed_bank_draw::draw_seed_bank(
-        &mut rc,
-        &bank,
-        &packets,
-        board.base.sun_money,
-        // ref: Board::CanTakeSunMoney (8484-8487) -- sun in flight counts,
-        // so an unaffordable card brightens the moment the sun is clicked
-        board.count_sun_being_collected(),
-        board.base.out_of_money_counter,
-        darken_active,
-        board.is_slot_machine_level(),
-        board.has_conveyor_belt_seed_bank(),
-    );
+    // ref: SeedBank::Draw (SeedPacket.cpp:929-993) + SeedPacket::Draw
+    // (606-684) read the board (and the app scene) live; handing the board
+    // itself keeps the packet greyness / shade / cost ladder identical.
+    // `scene_is_playing` mirrors mApp->mGameScene == SCENE_PLAYING: outside a
+    // playing scene the packets take the bank's cut-scene darken and drop
+    // their recharge shade.
+    let scene_is_playing = session.scene == Scene::Playing;
+    pvz_ui::seed_bank_draw::draw_seed_bank(&mut rc, board, scene_is_playing);
 
     // ref: Board::Draw (7190) -- DrawShovel runs right after the seed bank, on
     // the same bottom-UI layer. The plate is pinned to the bank's resting

@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use crate::{BlendFactor, DrawMode, RenderList};
+use pvz_core::rect::Rect;
 
 /// The vertex format the shader consumes.
 #[repr(C)]
@@ -127,6 +128,45 @@ pub struct Renderer {
     /// pixel and letting the vertex tint supply the colour gives exactly that
     /// result without a second pipeline.
     white: GpuTexture,
+}
+
+/// Map a canvas-pixel clip to a surface-pixel scissor rect, intersected with
+/// the frame viewport when one is set. `None` means the scissor is empty.
+fn clip_to_scissor(clip: Rect, list: &RenderList) -> Option<(u32, u32, u32, u32)> {
+    let (sx, sy, ox, oy) = match list.viewport {
+        Some([vx, vy, vw, vh]) => (
+            vw / crate::Canvas::GAME_WIDTH,
+            vh / crate::Canvas::GAME_HEIGHT,
+            vx,
+            vy,
+        ),
+        None => (1.0, 1.0, 0.0, 0.0),
+    };
+    let mut x0 = ox + clip.x as f32 * sx;
+    let mut y0 = oy + clip.y as f32 * sy;
+    let mut x1 = ox + (clip.x + clip.width) as f32 * sx;
+    let mut y1 = oy + (clip.y + clip.height) as f32 * sy;
+    if let Some([vx, vy, vw, vh]) = list.viewport {
+        x0 = x0.max(vx);
+        y0 = y0.max(vy);
+        x1 = x1.min(vx + vw);
+        y1 = y1.min(vy + vh);
+    } else {
+        // no viewport recorded: the canvas maps 1:1 onto the target, so keep
+        // the scissor inside the 800x600 canvas to stay valid for the pass
+        x0 = x0.max(0.0);
+        y0 = y0.max(0.0);
+        x1 = x1.min(crate::Canvas::GAME_WIDTH);
+        y1 = y1.min(crate::Canvas::GAME_HEIGHT);
+    }
+    let x = x0.floor().max(0.0) as u32;
+    let y = y0.floor().max(0.0) as u32;
+    let x1 = x1.ceil().max(0.0) as u32;
+    let y1 = y1.ceil().max(0.0) as u32;
+    if x1 <= x || y1 <= y {
+        return None;
+    }
+    Some((x, y, x1 - x, y1 - y))
 }
 
 /// Create a texture, write `rgba` into it and build its bind group.
@@ -424,9 +464,16 @@ impl Renderer {
         // (observed: the title backdrop vanished once the frame grew past two
         // batches). The C++ SWTri built one triangle stream per frame too.
         let mut scratch: Vec<GpuVertex> = Vec::with_capacity(needed);
-        // (batch index, vertex start, vertex count, pipeline, bind group)
-        let mut plan: Vec<(usize, u32, u32, &wgpu::RenderPipeline, &GpuTexture)> = Vec::new();
-        for (index, batch) in list.batches.iter().enumerate() {
+        // one entry per drawable batch
+        struct BatchDraw<'a> {
+            start: u32,
+            count: u32,
+            pipeline: &'a wgpu::RenderPipeline,
+            texture: &'a GpuTexture,
+            clip: Option<Rect>,
+        }
+        let mut plan: Vec<BatchDraw> = Vec::new();
+        for batch in list.batches.iter() {
             // a solid fill samples the 1x1 white texture; a sprite batch needs
             // its texture uploaded or it has nothing to sample
             let texture = match batch.sprite {
@@ -457,17 +504,42 @@ impl Renderer {
                 DrawMode::Normal => &self.pipeline_normal,
                 DrawMode::Additive => &self.pipeline_additive,
             };
-            plan.push((index, start, count, pipeline, texture));
+            plan.push(BatchDraw {
+                start,
+                count,
+                pipeline,
+                texture,
+                clip: batch.clip,
+            });
         }
         if plan.is_empty() {
             return;
         }
         queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&scratch));
         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-        for (_, start, count, pipeline, texture) in plan {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &texture.bind_group, &[]);
-            pass.draw(start..(start + count), 0..1);
+        for draw in plan {
+            // every batch carries the canvas-pixel clip it was pushed under;
+            // the C++ ClipRect becomes a GPU scissor so even rotated
+            // reanimation portrait quads clip exactly
+            match draw.clip {
+                Some(clip) => match clip_to_scissor(clip, list) {
+                    Some((x, y, w, h)) => pass.set_scissor_rect(x, y, w, h),
+                    None => continue,
+                },
+                None => {
+                    if let Some([vx, vy, vw, vh]) = list.viewport {
+                        pass.set_scissor_rect(
+                            vx.max(0.0).round() as u32,
+                            vy.max(0.0).round() as u32,
+                            vw.max(1.0).round() as u32,
+                            vh.max(1.0).round() as u32,
+                        );
+                    }
+                }
+            }
+            pass.set_pipeline(draw.pipeline);
+            pass.set_bind_group(0, &draw.texture.bind_group, &[]);
+            pass.draw(draw.start..(draw.start + draw.count), 0..1);
         }
     }
 }
@@ -489,6 +561,24 @@ mod tests {
     }
 
     #[test]
+    fn a_canvas_clip_maps_to_a_surface_scissor() {
+        let mut list = RenderList::new();
+        list.viewport = Some([0.0, 0.0, 1600.0, 1200.0]);
+        // 2x surface: clip (100, 50, 200, 100) -> scissor (200, 100, 400, 200)
+        assert_eq!(
+            clip_to_scissor(Rect::new(100, 50, 200, 100), &list),
+            Some((200, 100, 400, 200))
+        );
+        // a clip starting above the canvas is clamped to the viewport
+        assert_eq!(
+            clip_to_scissor(Rect::new(-50, -20, 100, 100), &list),
+            Some((0, 0, 100, 160))
+        );
+        // fully outside -> no draw
+        assert_eq!(clip_to_scissor(Rect::new(900, 700, 10, 10), &list), None);
+    }
+
+    #[test]
     fn batch_vertices_apply_the_quad_alpha() {
         let uv = CelUv {
             u0: 0.0,
@@ -500,6 +590,7 @@ mod tests {
         let batch = crate::Batch {
             sprite: Some(0),
             draw_mode: DrawMode::Normal,
+            clip: None,
             quads: vec![
                 crate::BatchedQuad::new(quad, 0.5),
                 crate::BatchedQuad {

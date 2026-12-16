@@ -68,6 +68,15 @@ pub trait Canvas {
     /// // ref: Graphics::DrawImage(image, x, y, srcRect)
     fn draw_image_rect(&mut self, _image: &str, _x: i32, _y: i32, _src: Rect) {}
 
+    /// Set (or clear) the clip rectangle for every later draw on this canvas.
+    ///
+    /// Coordinates are absolute canvas pixels, matching the C++
+    /// `Graphics::ClipRect` / `ClearClipRect` state. The canvas that honours it
+    /// clips every quad it paints, including the reanimation portraits the
+    /// plain draw calls cannot express.
+    /// // ref: Graphics::ClipRect / Graphics::ClearClipRect
+    fn set_clip_rect(&mut self, _clip: Option<Rect>) {}
+
     /// The pixel size of one cel of a sprite sheet.
     /// // ref: Image::GetCelWidth / GetCelHeight -- the loaded image's own
     /// size divided by its resource grid. `None` when the image is not
@@ -159,6 +168,24 @@ pub trait Canvas {
         _scale: f32,
         _tint: [f32; 3],
     ) {
+    }
+
+    /// Draw one plant's seed portrait clipped to `clip` (absolute pixels).
+    ///
+    /// // ref: SeedPacket.cpp:558-561 -- the recharge shade redraws the portrait
+    /// inside the same ClipRect as the card background, so only the part under
+    /// the shade darkens. A canvas without clipping support falls back to the
+    /// unclipped portrait.
+    fn draw_seed_portrait_clipped(
+        &mut self,
+        seed: SeedType,
+        x: f32,
+        y: f32,
+        scale: f32,
+        tint: [f32; 3],
+        _clip: Rect,
+    ) {
+        self.draw_seed_portrait(seed, x, y, scale, tint);
     }
 
     /// Set the font later `draw_text` calls use. `None` = the canvas default.

@@ -766,6 +766,12 @@ impl Board {
         false
     }
 
+    /// ref: Board::PlantUsesAcceleratedPricing (Board.cpp:9371-9374) -- only an
+    /// upgrade bought in survival endless gets more expensive with each copy.
+    pub fn plant_uses_accelerated_pricing(&self, seed_type: SeedType) -> bool {
+        is_upgrade(seed_type) && is_survival_endless_mode(self.game_mode)
+    }
+
     /// ref: Board::GetCurrentPlantCost (9376-9389)
     pub fn current_plant_cost(&self, seed_type: SeedType, imitater_type: SeedType) -> i32 {
         let mut cost = plant_cost(
@@ -778,7 +784,7 @@ impl Board {
         )
         .unwrap_or(0);
         // ref: 9379-9384 -- endless survival charges 50 more per copy on the lawn
-        if is_upgrade(seed_type) && is_survival_endless_mode(self.game_mode) {
+        if self.plant_uses_accelerated_pricing(seed_type) {
             cost += self.count_plant_by_type(seed_type) * 50;
         }
         cost

@@ -13,7 +13,7 @@ use crate::plant_table::{is_upgrade, plant_refresh_time};
 
 /// One slot in the bank. Fields follow the C++ member set the chooser and
 /// the save tail touch. // ref: class SeedPacket (SeedPacket.h:32-62)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SeedPacket {
     /// absolute screen X of the packet (the C++ keeps `mX` on GameObject)
     pub x: i32,
@@ -34,6 +34,12 @@ pub struct SeedPacket {
     pub active: bool,
     /// ref: mTimesUsed
     pub times_used: i32,
+    /// ref: mSlotMachineCountDown -- >0 while the slot-machine card is flipping
+    pub slot_machine_countdown: i32,
+    /// ref: mSlotMachiningNextSeed -- the seed rolling in below the current one
+    pub slot_machining_next_seed: SeedType,
+    /// ref: mSlotMachiningPosition -- 0..1 vertical roll progress
+    pub slot_machining_position: f32,
 }
 
 impl Default for SeedPacket {
@@ -49,6 +55,9 @@ impl Default for SeedPacket {
             refreshing: false,
             active: false,
             times_used: 0,
+            slot_machine_countdown: 0,
+            slot_machining_next_seed: SeedType::SeedNone,
+            slot_machining_position: 0.0,
         }
     }
 }

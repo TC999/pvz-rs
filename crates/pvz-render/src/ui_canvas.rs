@@ -52,6 +52,8 @@ impl<'a> RenderCanvas<'a> {
         sizes: &'a dyn Fn(&str) -> Option<(u32, u32)>,
         fonts: &'a dyn Fn(&str) -> Option<&'a ImageFontDef>,
     ) -> Self {
+        // every RenderCanvas starts unclipped, like a fresh Graphics copy
+        list.clip = None;
         Self {
             list,
             canvas,
@@ -317,6 +319,15 @@ impl Canvas for RenderCanvas<'_> {
             [1.0, 1.0, 1.0],
             crate::DrawMode::Additive,
         );
+    }
+
+    /// ref: Graphics::ClipRect / ClearClipRect -- canvas-pixel clip for all
+    /// later draws. The geometry paths shrink their rects and the GPU pass
+    /// scissors every quad through `RenderList::clip`, so reanimation
+    /// portraits are clipped too.
+    fn set_clip_rect(&mut self, clip: Option<Rect>) {
+        self.clip = clip;
+        self.list.clip = clip;
     }
 
     fn draw_image_cel(&mut self, image: &str, x: i32, y: i32, cel: i32) {
@@ -591,6 +602,28 @@ impl Canvas for RenderCanvas<'_> {
         }
     }
 
+    /// ref: SeedPacket.cpp:558-561 -- the recharge shade redraws the portrait
+    /// inside the card clip. Reanimation quads cannot be shrunk geometrically,
+    /// so they are pushed under the intersection of the active clip and `clip`
+    /// and the GPU pass turns that into a scissor rect.
+    fn draw_seed_portrait_clipped(
+        &mut self,
+        seed: SeedType,
+        x: f32,
+        y: f32,
+        scale: f32,
+        tint: [f32; 3],
+        clip: Rect,
+    ) {
+        let previous = self.list.clip;
+        self.list.clip = Some(match previous {
+            Some(active) => intersect_rect(active, clip),
+            None => clip,
+        });
+        self.draw_seed_portrait(seed, x, y, scale, tint);
+        self.list.clip = previous;
+    }
+
     fn set_font(&mut self, font: Option<&str>) {
         self.font = font.map(|name| name.to_string());
     }
@@ -614,6 +647,15 @@ impl Canvas for RenderCanvas<'_> {
             .map(|layer| layer.default_height)
             .unwrap_or(12)
     }
+}
+
+/// Intersect two canvas-pixel rects (an empty result keeps zero width/height).
+fn intersect_rect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
 }
 
 /// Split 0xAARRGGBB into (r, g, b, a) in 0..=1.
@@ -800,5 +842,25 @@ mod tests {
         rc.clip = Some(Rect::new(2000, 2000, 10, 10));
         rc.draw_image("IMAGE_TITLESCREEN", 0, 0);
         assert_eq!(list.quad_count(), 0);
+    }
+
+    /// `set_clip_rect` tags the quads pushed under it and splits the batch when
+    /// the clip changes, so the GPU can scissor each group exactly.
+    #[test]
+    fn set_clip_rect_tags_quads_and_splits_batches() {
+        let mut list = setup();
+        let canvas = Projection::new(800, 600);
+        let sprite_of = |id: &str| (id == "IMAGE_TITLESCREEN").then_some(1u32);
+        let sizes = |_: &str| Some((800, 600));
+        let fonts = |_: &str| None;
+        let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
+        let clip = Rect::new(0, 0, 100, 100);
+        rc.set_clip_rect(Some(clip));
+        rc.draw_image("IMAGE_TITLESCREEN", 0, 0);
+        rc.set_clip_rect(None);
+        rc.draw_image("IMAGE_TITLESCREEN", 0, 0);
+        assert_eq!(list.batches.len(), 2, "a clip change starts a new batch");
+        assert_eq!(list.batches[0].clip, Some(clip));
+        assert_eq!(list.batches[1].clip, None);
     }
 }

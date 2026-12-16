@@ -1469,3 +1469,67 @@ fn an_unaffordable_ready_card_is_drawn_greyed() {
         "50 sun for a 100-sun card: the card must be greyed even though it is ready"
     );
 }
+
+/// A conveyor bank draws its packets in the belt window: the C++ sets
+/// `ClipRect(90, 0, 501, BOARD_HEIGHT)` (SeedPacket.cpp:950), and the cards
+/// slide in at `bank.x + packet.x + mOffsetX` (942-968).
+#[test]
+fn a_conveyor_bank_clips_its_sliding_cards_to_the_belt() {
+    use pvz_core::constants::BOARD_HEIGHT;
+    use pvz_core::enums::{GameMode, SeedType};
+    use pvz_core::rect::Rect;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.game_mode = GameMode::GamemodeChallengeShovel;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    session.game_mode = GameMode::GamemodeChallengeShovel;
+    {
+        let board = session.board.as_mut().unwrap();
+        board.game_mode = GameMode::GamemodeChallengeShovel;
+        board.seed_bank.num_packets = 1;
+        board.seed_bank.width = 446;
+        board.seed_bank.x = 10;
+        board.seed_bank.y = 0;
+        board.seed_packets[0].packet_type = SeedType::SeedPeashooter;
+        board.seed_packets[0].imitater_type = SeedType::SeedNone;
+        board.seed_packets[0].active = true;
+        board.seed_packets[0].refreshing = false;
+        board.seed_packets[0].refresh_time = 0;
+        board.seed_packets[0].refresh_counter = 0;
+        board.seed_packets[0].x = 91;
+        board.seed_packets[0].y = 8;
+        board.seed_packets[0].offset_x = 200;
+        board.base.sun_money = 500;
+    }
+
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let seeds: Vec<_> = list
+        .batches
+        .iter()
+        .filter(|batch| {
+            list.batch_sprite(batch)
+                .is_some_and(|sprite| sprite.id == "IMAGE_SEEDS")
+        })
+        .collect();
+    assert!(!seeds.is_empty(), "the conveyor card is drawn");
+    assert!(
+        seeds
+            .iter()
+            .any(|batch| { batch.clip == Some(Rect::new(10 + 90, 0, 501, BOARD_HEIGHT)) }),
+        "the belt window becomes the batch scissor"
+    );
+    let to_px = |x: f32| (x + 1.0) * 400.0;
+    let card = seeds
+        .iter()
+        .flat_map(|batch| batch.quads.iter())
+        .find(|quad| (to_px(quad.quad.corners[3].0) - (10 + 91 + 200) as f32).abs() < 0.5)
+        .expect("the card sits at bank.x + packet.x + offset_x");
+    // 50 px card width
+    assert!((to_px(card.quad.corners[1].0) - to_px(card.quad.corners[3].0) - 50.0).abs() < 0.5);
+}

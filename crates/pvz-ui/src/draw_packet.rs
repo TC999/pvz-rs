@@ -135,6 +135,43 @@ pub fn draw_seed_packet(
     draw_cost: bool,
     scale: f32,
 ) {
+    let cost = if draw_cost {
+        plant_cost(seed_type, imitater_type, false)
+    } else {
+        None
+    };
+    draw_seed_packet_with_cost(
+        canvas,
+        x,
+        y,
+        seed_type,
+        imitater_type,
+        percent_dark,
+        grayness,
+        cost,
+        scale,
+    );
+}
+
+/// `DrawSeedPacket` with the cost already resolved by the caller.
+///
+/// The board's seed packets print `Board::GetCurrentPlantCost` (the accelerated
+/// survival-endless pricing included) while the chooser / award / almanac print
+/// `Plant::GetCost`; passing the number in keeps both paths on the one draw.
+/// `None` = `theDrawCost == false` (no cost line at all).
+/// // ref: DrawSeedPacket (SeedPacket.cpp:286-604, cost branch 564-601)
+#[allow(clippy::too_many_arguments)]
+pub fn draw_seed_packet_with_cost(
+    canvas: &mut dyn Canvas,
+    x: f32,
+    y: f32,
+    seed_type: SeedType,
+    imitater_type: SeedType,
+    percent_dark: f32,
+    grayness: i32,
+    cost: Option<i32>,
+    scale: f32,
+) {
     // ref: 288-292 -- the imitater shows the mimicked seed
     let resolved = if seed_type == SeedType::SeedImitater && imitater_type != SeedType::SeedNone {
         imitater_type
@@ -173,10 +210,17 @@ pub fn draw_seed_packet(
     let offset_y = (offset_y + 1.0) * scale;
     let draws_portrait = draws_portrait(resolved);
 
-    // ref: 225-276 -- the oversized plants each own a cel of IMAGE_PACKET_PLANTS.
+    // ref: 225-276 -- the oversized plants each own a cel of IMAGE_PACKET_PLANTS,
+    // but only while the graphics scale is <= 1: a scaled-up packet (the award
+    // screen's 2x card) falls through to the plant portrait too.
     // The port used to draw cel 0 (the potato mine) for *every* seed, which is
     // why the level-1 peashooter packet showed a potato mine.
-    if let Some(cel) = packet_plants_cel(resolved) {
+    let packet_cel = if scale <= 1.0 {
+        packet_plants_cel(resolved)
+    } else {
+        None
+    };
+    if let Some(cel) = packet_cel {
         canvas.draw_image_cel_scaled(IMAGE_PACKET_PLANTS, x, y, cel, scale, scale, tint);
     } else if draws_portrait {
         // ref: 277-283 -- everything else goes through Plant::DrawSeedType,
@@ -208,7 +252,7 @@ pub fn draw_seed_packet(
             clip,
             shade_tint,
         );
-        if let Some(cel) = packet_plants_cel(resolved) {
+        if let Some(cel) = packet_cel {
             canvas.draw_image_cel_clipped(
                 IMAGE_PACKET_PLANTS,
                 x as i32,
@@ -219,35 +263,32 @@ pub fn draw_seed_packet(
             );
         } else if draws_portrait {
             // ref: 558-561 -- the portrait is redrawn inside the same clip, so
-            // the part below the shade stays bright. The canvas' portrait hook
-            // has no clip, so the port darkens the whole portrait instead; the
-            // card's own shade still carries the remaining percentage.
-            canvas.draw_seed_portrait(
+            // the part below the shade stays bright.
+            canvas.draw_seed_portrait_clipped(
                 resolved,
                 x + offset_x,
                 y + offset_y,
                 portrait_scale * scale,
                 shade_tint,
+                clip,
             );
         }
     }
 
     // ref: 564-601 -- the seed cost in the bottom-right of the card
-    if draw_cost {
-        if let Some(cost) = plant_cost(seed_type, imitater_type, false) {
-            let text = cost.to_string();
-            // ref: 583-585 -- FONT_PICO129, right edge at 32, baseline at 54
-            canvas.set_font(Some(FONT_PICO129));
-            let text_x = x as i32 + 32 - canvas.text_width(&text);
-            // ref: 584-585 -- `aTextOffsetY = GetAscent() + 54`, and
-            // `PvzpDrawString` treats that y as the baseline. The port's
-            // `draw_text` also treats y as the baseline (it subtracts the ascent
-            // internally), so it must add the ascent itself -- without it the cost
-            // sat `ascent` pixels too high on the card.
-            let text_y = y as i32 + canvas.font_ascent() + 54;
-            canvas.draw_text(&text, text_x, text_y, 0xFF_00_00_00);
-            canvas.set_font(None);
-        }
+    if let Some(cost) = cost {
+        let text = cost.to_string();
+        // ref: 583-585 -- FONT_PICO129, right edge at 32, baseline at 54
+        canvas.set_font(Some(FONT_PICO129));
+        let text_x = x as i32 + 32 - canvas.text_width(&text);
+        // ref: 584-585 -- `aTextOffsetY = GetAscent() + 54`, and
+        // `PvzpDrawString` treats that y as the baseline. The port's
+        // `draw_text` also treats y as the baseline (it subtracts the ascent
+        // internally), so it must add the ascent itself -- without it the cost
+        // sat `ascent` pixels too high on the card.
+        let text_y = y as i32 + canvas.font_ascent() + 54;
+        canvas.draw_text(&text, text_x, text_y, 0xFF_00_00_00);
+        canvas.set_font(None);
     }
 }
 
@@ -406,6 +447,72 @@ mod tests {
             "the packet must not paint a IMAGE_PACKET_PLANTS cel: {:?}",
             rec.cels.borrow()
         );
+    }
+
+    /// A packet drawn larger than 1x does not take the `IMAGE_PACKET_PLANTS`
+    /// shortcut: `SeedPacketDrawSeed` gates every cel branch on `mScaleX <= 1`.
+    #[test]
+    fn a_scaled_packet_falls_back_to_the_portrait() {
+        use crate::widget::Canvas;
+        use pvz_core::rect::Rect;
+
+        #[derive(Default)]
+        struct R {
+            cels: Vec<(String, i32)>,
+            portraits: Vec<SeedType>,
+        }
+        impl Canvas for R {
+            fn fill_rect(&mut self, _r: Rect, _c: u32) {}
+            fn draw_text(&mut self, _t: &str, _x: i32, _y: i32, _c: u32) {}
+            fn text_width(&self, t: &str) -> i32 {
+                t.chars().count() as i32 * 4
+            }
+            fn draw_image_cel_scaled(
+                &mut self,
+                image: &str,
+                _x: f32,
+                _y: f32,
+                cel: i32,
+                _sx: f32,
+                _sy: f32,
+                _t: [f32; 3],
+            ) {
+                self.cels.push((image.to_string(), cel));
+            }
+            fn draw_seed_portrait(
+                &mut self,
+                seed: SeedType,
+                _x: f32,
+                _y: f32,
+                _scale: f32,
+                _tint: [f32; 3],
+            ) {
+                self.portraits.push(seed);
+            }
+        }
+
+        let mut rec = R::default();
+        // Tall-nut has a packet cel, but at 2x the original draws its portrait
+        draw_seed_packet(
+            &mut rec,
+            0.0,
+            0.0,
+            SeedType::SeedTallnut,
+            SeedType::SeedNone,
+            0.0,
+            255,
+            false,
+            2.0,
+        );
+        assert_eq!(rec.portraits, vec![SeedType::SeedTallnut]);
+        assert!(
+            rec.cels
+                .iter()
+                .all(|(image, _)| image != IMAGE_PACKET_PLANTS),
+            "a 2x packet must not use a IMAGE_PACKET_PLANTS cel"
+        );
+        // the enlarged card background is the larger sheet's cel 0
+        assert!(rec.cels.contains(&(IMAGE_SEEDPACKET_LARGER.to_string(), 0)));
     }
 
     /// The recharge shade is a *height*, one that follows what is left.

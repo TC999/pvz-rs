@@ -749,6 +749,10 @@ impl BoardSave {
             packet.active = tail.active;
             packet.refreshing = tail.refreshing;
             packet.times_used = tail.times_used;
+            packet.slot_machine_countdown = tail.slot_machine_countdown;
+            packet.slot_machining_next_seed =
+                SeedType::try_from(tail.slot_machining_next_seed).unwrap_or(SeedType::SeedNone);
+            packet.slot_machining_position = tail.slot_machining_position;
             if let Some(object) = slot.game_object {
                 packet.x = object.x;
                 packet.y = object.y;
@@ -851,6 +855,9 @@ impl BoardSave {
                 tail.active = packet.active;
                 tail.refreshing = packet.refreshing;
                 tail.times_used = packet.times_used;
+                tail.slot_machine_countdown = packet.slot_machine_countdown;
+                tail.slot_machining_next_seed = packet.slot_machining_next_seed as i32;
+                tail.slot_machining_position = packet.slot_machining_position;
                 EntitySlot {
                     raw_id: 0,
                     game_object: Some(GameObject {

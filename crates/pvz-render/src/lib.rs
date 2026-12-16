@@ -26,6 +26,7 @@ pub mod ui_canvas;
 pub use gpu::Renderer;
 pub use ui_canvas::RenderCanvas;
 
+use pvz_core::rect::Rect;
 use pvz_reanim::Matrix3;
 
 // =====================================================================
@@ -273,6 +274,10 @@ pub struct RenderList {
     /// The GPU pass clamps viewport and scissor to it, so nothing paints into
     /// the letterbox border. None spans the whole surface (offline tests).
     pub viewport: Option<[f32; 4]>,
+    /// Clip rectangle applied to quads appended while it is set, in canvas
+    /// pixels (0..800 x 0..600). Each quad snapshots it into its batch's
+    /// `clip`, so a clip change starts a new batch. // ref: Graphics::mClipRect
+    pub clip: Option<Rect>,
 }
 
 /// One texture's worth of quads. Draw order is preserved inside the batch and
@@ -291,6 +296,10 @@ pub struct Batch {
     /// (`DrawTrianglesTexMixed`), so a batch is cut whenever the mode changes.
     pub draw_mode: DrawMode,
     pub quads: Vec<BatchedQuad>,
+    /// The canvas-pixel clip this batch was pushed under (None = unclipped).
+    /// The GPU pass turns it into a scissor rect; `Batch::clip` must match for
+    /// two quads to share a batch.
+    pub clip: Option<Rect>,
 }
 
 impl RenderList {
@@ -367,14 +376,18 @@ impl RenderList {
             tint,
             whiten,
         };
+        let clip = self.clip;
         match self.batches.last_mut() {
-            Some(batch) if batch.sprite == sprite && batch.draw_mode == draw_mode => {
+            Some(batch)
+                if batch.sprite == sprite && batch.draw_mode == draw_mode && batch.clip == clip =>
+            {
                 batch.quads.push(batched);
             }
             _ => self.batches.push(Batch {
                 sprite,
                 draw_mode,
                 quads: vec![batched],
+                clip,
             }),
         }
     }
