@@ -3828,6 +3828,19 @@ fn plant_portrait_commands(
         };
         commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
     }
+    // ref: ReanimationLawn.cpp:230-235 -- the packet caches the explode-o-nut
+    // portrait colorized red (SetColorizeImages + SetColor(255, 64, 64) feed a
+    // colour override that multiplies every track). Without it the card paints
+    // a plain wall-nut, indistinguishable from its normal cousin.
+    if seed == pvz_core::enums::SeedType::SeedExplodeONut {
+        for command in &mut commands {
+            command.tint = [
+                command.tint[0],
+                command.tint[1] * (64.0 / 255.0),
+                command.tint[2] * (64.0 / 255.0),
+            ];
+        }
+    }
     if commands.is_empty() {
         None
     } else {
