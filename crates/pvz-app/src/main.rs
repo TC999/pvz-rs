@@ -1977,7 +1977,7 @@ impl ApplicationHandler for App {
         // size, so the window itself is freely resizable; 800x600 stays the
         // default so a fresh window opens with the picture filling it.
         let mut attrs = Window::default_attributes()
-            .with_title("PvZ Portable (Rust) - M6")
+            .with_title("Plants vs. Zombies")
             .with_resizable(true)
             .with_inner_size(winit::dpi::LogicalSize::new(
                 CANVAS_W as f64,
