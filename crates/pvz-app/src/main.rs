@@ -301,6 +301,9 @@ impl App {
         if let Some(music) = self.scene.pending_music.take() {
             self.audio.music(music);
         }
+        if let Some(tune) = self.scene.pending_tune.take() {
+            self.audio.play_tune(tune);
+        }
         for sound in std::mem::take(&mut self.scene.pending_sounds) {
             self.audio.play(sound);
         }

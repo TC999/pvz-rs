@@ -496,6 +496,8 @@ impl AudioSystem {
     /// ref: the scene's music cues (WIN/LOSE/STOP).
     pub fn music(&mut self, name: &str) {
         match name {
+            "ZEN_GARDEN" => self.play_tune(MusicTune::ZenGarden),
+            "CHOOSE_YOUR_SEEDS" => self.play_tune(MusicTune::ChooseYourSeeds),
             "MAIN_MUSIC" => self.start_tracker("MAIN_MUSIC", MusicLayer::Main),
             "MAINMUSIC_HIHATS" => self.start_tracker("MAINMUSIC_HIHATS", MusicLayer::Hihats),
             "STOP_MUSIC" => {

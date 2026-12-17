@@ -143,6 +143,8 @@ pub struct AppSession {
     pub pending_user_write: bool,
     /// ref: `MakeSureMusicIsPlaying` / `StopAllMusic` from the intro's script
     pub pending_music: Option<&'static str>,
+    /// a pending MusicTune-driven start (loaded saves / overlay scenes)
+    pub pending_tune: Option<MusicTune>,
     /// ref: `mTutorialParticleID` -- the flashing arrow over the shovel plate.
     /// `TutorialArrowShow` spawns it and `TutorialArrowRemove` kills it, so the
     /// handle has to survive the ticks in between.
@@ -410,6 +412,7 @@ impl AppSession {
             shovel_button: pvz_core::gameplay::ShovelButtonRect::default(),
             pending_user_write: false,
             pending_music: None,
+            pending_tune: None,
             tutorial_arrow: None,
             pending_sounds: Vec::new(),
             selector_hover: None,
@@ -613,6 +616,12 @@ impl AppSession {
         // finishing the level advances from *this* level rather than 1.
         self.level = board.base.level;
         self.board = Some(board);
+        // a loaded save jumps straight into Playing (no StartPlaying event),
+        // so start its music here.
+        match self.board.as_ref().and_then(start_game_music_tune) {
+            Some(tune) => self.pending_tune = Some(tune),
+            None => self.pending_music = Some("STOP_MUSIC"),
+        }
         self.cutscene = None;
         // ref: SceneExit::IntroFinished (1549-1552) -- StartPlaying un-hides the
         // in-level menu button. A resumed game skips the intro transition, so it
