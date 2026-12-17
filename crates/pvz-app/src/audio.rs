@@ -41,7 +41,7 @@ use kira::{
 pub use pvz_audio::foley::FoleyType;
 use pvz_audio::foley::{FoleyParams, FoleyRng, FoleySystem, SoundBackend};
 use pvz_audio::lawn_foley_params;
-use pvz_audio::{Mo3Event, Mo3Player, MusicStateMachine};
+use pvz_audio::{tune_plan, Mo3Event, Mo3Player, MusicFile, MusicStateMachine, MusicTune};
 use pvz_mo3::parse_module;
 
 /// Convert a linear 0..1 volume to kira decibels, silencing below the floor.
@@ -387,8 +387,10 @@ pub struct AudioSystem {
     update_count: u64,
     /// true when a real device is open
     live: bool,
-    /// layered tracker music sessions: main melody + hihats
+    /// layered tracker music sessions: main melody + drums (same file, offset
+    /// order) + hihats
     main_music: Option<Mo3Session>,
+    drums: Option<Mo3Session>,
     hihats: Option<Mo3Session>,
     /// the PvZ burst/drums music state machine (volume routing)
     music_machine: MusicStateMachine,
@@ -410,6 +412,7 @@ impl AudioSystem {
             update_count: 0,
             live,
             main_music: None,
+            drums: None,
             hihats: None,
             music_machine: MusicStateMachine::default(),
             zombies_on_screen: 0,
@@ -438,6 +441,9 @@ impl AudioSystem {
         if let Some(m) = self.main_music.as_mut() {
             m.tick(&mut self.foley.backend);
         }
+        if let Some(d) = self.drums.as_mut() {
+            d.tick(&mut self.foley.backend);
+        }
         if let Some(h) = self.hihats.as_mut() {
             h.tick(&mut self.foley.backend);
         }
@@ -453,7 +459,9 @@ impl AudioSystem {
         if let Some(m) = self.main_music.as_mut() {
             m.set_volume((main_vol * fade_vol).clamp(0.0, 1.0));
         }
-        let _ = drums_vol;
+        if let Some(d) = self.drums.as_mut() {
+            d.set_volume(drums_vol.clamp(0.0, 1.0));
+        }
         let Self { foley, params, .. } = self;
         foley.release_finished_instances(params);
         foley.backend.prune_finished();
@@ -492,6 +500,7 @@ impl AudioSystem {
             "MAINMUSIC_HIHATS" => self.start_tracker("MAINMUSIC_HIHATS", MusicLayer::Hihats),
             "STOP_MUSIC" => {
                 self.main_music = None;
+                self.drums = None;
                 self.hihats = None;
                 self.foley.backend.stop_music();
             }
@@ -522,6 +531,7 @@ impl AudioSystem {
     /// Stop the looping music stream.
     pub fn stop_music(&mut self) {
         self.main_music = None;
+        self.drums = None;
         self.hihats = None;
         self.foley.backend.stop_music();
     }
@@ -542,6 +552,44 @@ impl AudioSystem {
             MusicLayer::Hihats => self.hihats = Some(session),
         }
     }
+
+    /// Start the MO3 music for a tune (files + start orders from tune_plan).
+    /// // ref: Music::PlayMusic (Music.cpp:265-377)
+    pub fn play_tune(&mut self, tune: MusicTune) {
+        let plan = tune_plan(tune, -1, -1);
+        self.music_machine.cur_tune = tune;
+        if let Some(s) =
+            self.load_tracker(music_file_bank_key(plan.main_file), plan.main_start_order)
+        {
+            self.main_music = Some(s);
+        }
+        if let Some(df) = plan.drums_file {
+            if let Some(s) = self.load_tracker(music_file_bank_key(df), plan.drums_start_order) {
+                self.drums = Some(s);
+            }
+        }
+        // hihats: the independent percussion layer of mainmusic_hihats.mo3.
+        if let Some(s) = self.load_tracker("MAINMUSIC_HIHATS", 0) {
+            self.hihats = Some(s);
+        }
+    }
+
+    fn load_tracker(&mut self, key: &str, start_order: i32) -> Option<Mo3Session> {
+        let bytes = self.foley.backend.bank.get(key)?.clone();
+        Mo3Session::load_at(&bytes, start_order.max(0) as usize)
+    }
+}
+
+/// The sound-bank key for a MusicFile. Drums share mainmusic.mo3 (different
+/// order segment); credits music is an OGG. // ref: gMusicFileData (Music.cpp)
+fn music_file_bank_key(f: MusicFile) -> &'static str {
+    match f {
+        MusicFile::MainMusic => "MAIN_MUSIC",
+        MusicFile::Drums => "MAIN_MUSIC",
+        MusicFile::Hihats => "MAINMUSIC_HIHATS",
+        MusicFile::CreditsZombiesOnYourLawn => "ZOMBIES_ON_YOUR_LAWN",
+        MusicFile::None => "",
+    }
 }
 
 /// Which tracker music layer a cue targets.
@@ -561,10 +609,13 @@ struct Mo3Session {
 }
 impl Mo3Session {
     fn load(bytes: &[u8]) -> Option<Self> {
+        Self::load_at(bytes, 0)
+    }
+    fn load_at(bytes: &[u8], start_order: usize) -> Option<Self> {
         let module: &'static pvz_mo3::Module = Box::leak(Box::new(parse_module(bytes).ok()?));
         let n = module.num_channels as usize;
         Some(Mo3Session {
-            player: Mo3Player::new(module),
+            player: Mo3Player::new_at(module, start_order),
             handles: vec![None; n],
             _module: module,
             layer_volume: 1.0,

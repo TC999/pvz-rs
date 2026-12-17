@@ -85,12 +85,17 @@ pub struct Mo3Player<'a> {
 
 impl<'a> Mo3Player<'a> {
     pub fn new(module: &'a Module) -> Self {
+        Self::new_at(module, 0)
+    }
+
+    /// Start from a specific order index (drums / tune segments of one file).
+    pub fn new_at(module: &'a Module, start_order: usize) -> Self {
         let speed = (module.default_speed.max(1)) as u32;
         let tempo = module.default_tempo;
         let n = module.num_channels as usize;
         Mo3Player {
             module,
-            order_index: 0,
+            order_index: start_order.min(module.orders.len().saturating_sub(1)),
             row: 0,
             tick: 0,
             speed,
