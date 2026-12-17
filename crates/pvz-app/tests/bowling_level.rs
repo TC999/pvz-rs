@@ -784,3 +784,144 @@ fn a_right_click_returns_the_shovel() {
         .pending_sounds
         .contains(&"FOLEY_DROP"));
 }
+
+/// The seed bank must not paint over Dave's speech bubble.
+///
+/// // ref: `Board::DrawGameObjects` (6237-6261) -- `RENDER_ITEM_BOTTOM_UI` (the
+/// bank) gets `RENDER_LAYER_UI_BOTTOM + 1` while the level plays, and Dave's
+/// bubble rides `RENDER_ITEM_TOP_UI` = `RENDER_LAYER_UI_TOP`, so the original
+/// always paints the bubble on top. The port painted the bank last
+/// unconditionally, which put the strip across Dave's line during the bowling
+/// level's 2410 "we're going bowling" pitch.
+///
+/// The intro is the other way round: before the level starts the bank's z is
+/// `RENDER_LAYER_ABOVE_UI`, which outranks `RENDER_LAYER_UI_TOP`.
+#[test]
+fn the_seed_bank_never_covers_daves_speech_bubble() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    // the shovel plate's art has to be decoded before `shovel_button_rect` can
+    // answer, exactly like the whole-opening test above
+    store.ensure_resolved(pvz_ui::board_hud::IMAGE_SHOVELBANK);
+    let mut session = first_time_session();
+    // run the opening until the level plays, clicking through Dave and the
+    // shovel tutorial exactly like the whole-opening test
+    let mut events = Vec::new();
+    let mut ticks = 0;
+    while ticks < 4000 && session.scene != Scene::Playing {
+        if session.crazy_dave.message_index != -1 {
+            session.advance_dave_dialog(store.strings());
+            continue;
+        }
+        let in_tutorial = session
+            .board
+            .as_ref()
+            .map(|board| {
+                pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state)
+            })
+            .unwrap_or(false);
+        if in_tutorial {
+            let shovel = session
+                .board
+                .as_ref()
+                .and_then(|board| pvz_app::render::shovel_button_rect(&store, board))
+                .map(|rect| ShovelButtonRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                })
+                .unwrap_or_default();
+            session.shovel_button = shovel;
+            let target = session.board.as_ref().and_then(|board| {
+                board
+                    .plants
+                    .iter()
+                    .find(|(_, plant)| {
+                        !plant.dead && plant.seed_type == SeedType::SeedPeashooter
+                    })
+                    .map(|(_, plant)| {
+                        (
+                            board.grid_to_pixel_x(plant.plant_col) + 40,
+                            board.grid_to_pixel_y(plant.plant_col, plant.row),
+                        )
+                    })
+            });
+            let (_, effects) = {
+                let board = session.board.as_mut().expect("the board is up");
+                if board.cursor_tool.is_none() {
+                    pvz_core::gameplay::board_mouse_down_with_tool(
+                        board,
+                        shovel.x + shovel.width / 2,
+                        shovel.y + shovel.height / 2,
+                        shovel,
+                    )
+                } else if let Some((x, y)) = target {
+                    pvz_core::gameplay::board_mouse_down_with_tool(board, x, y, shovel)
+                } else {
+                    (pvz_core::gameplay::ClickOutcome::Nothing, Vec::new())
+                }
+            };
+            if !effects.is_empty() {
+                session.apply_tutorial_effects(&effects);
+                continue;
+            }
+        }
+        tick(&mut session, 1.0, &mut events);
+        ticks += 1;
+        let start_playing = events
+            .iter()
+            .any(|event| matches!(event, SceneEvent::StartPlaying));
+        for event in events.drain(..) {
+            if let SceneEvent::DaveTalk(index) = event {
+                session.start_dave_dialog(index, store.strings());
+            }
+        }
+        if start_playing {
+            apply_exit(&mut session, SceneExit::IntroFinished, &mut events);
+            events.clear();
+        }
+    }
+    assert_eq!(session.scene, Scene::Playing, "the opening reached gameplay");
+
+    // Dave comes back with his bowling pitch while the level already plays,
+    // which is exactly the frame the bank used to cover.
+    session
+        .crazy_dave
+        .enter(false, &mut |min, max| min + (max - min) / 2);
+    session.crazy_dave.talk_index(2410, "we're going bowling");
+
+    let list = pvz_app::render::build_frame(
+        &mut session,
+        &mut store,
+        pvz_render::Canvas::new(800, 600),
+    );
+    let first_batch = |needle: &str| {
+        list.batches.iter().position(|batch| {
+            batch
+                .sprite
+                .and_then(|index| list.sprites.get(index as usize))
+                .map(|sprite| sprite.id == needle)
+                .unwrap_or(false)
+        })
+    };
+    let bank = first_batch(pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT_BACKDROP)
+        .expect("the bowling belt is on screen");
+    let bubble = list
+        .batches
+        .iter()
+        .position(|batch| {
+            batch
+                .sprite
+                .and_then(|index| list.sprites.get(index as usize))
+                .map(|sprite| sprite.id.starts_with("IMAGE_STORE_SPEECHBUBBLE"))
+                .unwrap_or(false)
+        })
+        .expect("Dave's bubble is up");
+    assert!(
+        bubble > bank,
+        "the bubble paints over the belt (bank batch {bank}, bubble batch {bubble})"
+    );
+}

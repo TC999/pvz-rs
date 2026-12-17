@@ -2115,15 +2115,89 @@ fn draw_board(
     // overlays, so they take no board offset.
     draw_cutscene_reanims(session, store, list, canvas);
 
-    // ref: Board.cpp:7419 -- mApp->DrawCrazyDave rides the bottom-UI layer,
-    // above the entities and below the seed bank
-    draw_crazy_dave_over(session, store, list, canvas);
+    // The last three screen layers paint in z order, not in a fixed sequence.
+    //
+    // // ref: `Board::DrawGameObjects` (6237-6261) -- the seed bank rides
+    // `RENDER_ITEM_BOTTOM_UI`, whose z is *live*: `RENDER_LAYER_ABOVE_UI`
+    // (800000) during the intro, but `RENDER_LAYER_UI_BOTTOM + 1` (100001) once
+    // the level is playing (or the seed chooser is behind us, or the shovel
+    // tutorial is running, or `ADVICE_CLICK_TO_CONTINUE` is up). Dave's speech
+    // bubble rides `RENDER_ITEM_TOP_UI` = `RENDER_LAYER_UI_TOP` (700000) and
+    // the particle systems sit at `RENDER_LAYER_PARTICLE` (307000).
+    //
+    // Painting the bank last unconditionally is what put the strip *over*
+    // Dave's bubble: in the bowling level's 2410 "we're going bowling" pitch
+    // the level is already playing, so the bank's z drops to 100001 and the
+    // original draws Dave on top. The port drew the bank over his line.
+    let bank_z = session
+        .board
+        .as_ref()
+        .map(|board| bottom_ui_z(session, board))
+        .unwrap_or_else(|| {
+            pvz_core::board::Board::make_render_order(
+                pvz_core::enums::RenderLayer::RenderLayerAboveUi,
+                0,
+                0,
+            )
+        });
+    let mut layers = [
+        (
+            pvz_core::enums::RenderLayer::RenderLayerParticle as i32,
+            BoardScreenLayer::Particles,
+        ),
+        (bank_z, BoardScreenLayer::SeedBank),
+        (
+            pvz_core::enums::RenderLayer::RenderLayerUiTop as i32,
+            BoardScreenLayer::CrazyDave,
+        ),
+    ];
+    layers.sort_by_key(|(z, _)| *z);
+    for (_, layer) in layers {
+        match layer {
+            // ref: Board::DrawGameObjects (6176-6204) -- the particle systems
+            // sit in the sorted render list, above the entities
+            BoardScreenLayer::Particles => draw_particles(session, store, list, canvas, board_x),
+            BoardScreenLayer::SeedBank => draw_seed_bank_ui(session, store, list, canvas),
+            // ref: Board.cpp:7411-7423 -- mApp->DrawCrazyDave runs from
+            // DrawUITop, i.e. RENDER_LAYER_UI_TOP
+            BoardScreenLayer::CrazyDave => draw_crazy_dave_over(session, store, list, canvas),
+        }
+    }
+}
 
-    // ref: Board::DrawGameObjects (6176-6204) -- the particle systems sit in the
-    // sorted render list, above the entities
-    draw_particles(session, store, list, canvas, board_x);
+/// The three board-space screen layers whose order is not fixed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoardScreenLayer {
+    Particles,
+    SeedBank,
+    CrazyDave,
+}
 
-    draw_seed_bank_ui(session, store, list, canvas);
+/// The live z of `RENDER_ITEM_BOTTOM_UI` -- the seed bank's layer.
+///
+/// // ref: `Board::DrawGameObjects` (6237-6256) -- `aZPos` is recomputed every
+/// frame: a time stop lifts the bottom UI above everything, a playing level
+/// (and the post-chooser / shovel-tutorial / click-to-continue states) keeps it
+/// at `RENDER_LAYER_UI_BOTTOM + 1`, and the intro otherwise floats it up to
+/// `RENDER_LAYER_ABOVE_UI`.
+fn bottom_ui_z(session: &AppSession, board: &pvz_core::board::Board) -> i32 {
+    use pvz_core::enums::{AdviceType, RenderLayer};
+    let playing = matches!(session.scene, Scene::Playing | Scene::ZombiesWon);
+    let after_seed_chooser = session
+        .cutscene
+        .as_ref()
+        .map(|cutscene| cutscene.is_after_seed_chooser())
+        .unwrap_or(false);
+    let in_shovel_tutorial =
+        pvz_core::cutscene::Cutscene::is_in_shovel_tutorial(board.base.tutorial_state);
+    let click_to_continue = board.base.help_index == AdviceType::AdviceClickToContinue;
+    if board.base.time_stop_counter > 0 {
+        pvz_core::board::Board::make_render_order(RenderLayer::RenderLayerAboveUi, 0, 0)
+    } else if playing || after_seed_chooser || in_shovel_tutorial || click_to_continue {
+        pvz_core::board::Board::make_render_order(RenderLayer::RenderLayerUiBottom, 0, 1)
+    } else {
+        pvz_core::board::Board::make_render_order(RenderLayer::RenderLayerAboveUi, 0, 0)
+    }
 }
 
 /// ref: CutScene.cpp:2283 -- the string the intro prints over the logo
