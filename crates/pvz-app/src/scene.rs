@@ -1942,6 +1942,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 + d.ready_set_plant_time;
             if cutscene.cutscene_time >= intro_end && !cutscene.seed_choosing {
                 events.push(SceneEvent::StartPlaying);
+                if let Some(board) = session.board.as_ref() {
+                    match start_game_music_tune(board) {
+                        Some(tune) => events.push(SceneEvent::Tune(tune)),
+                        None => events.push(SceneEvent::MusicChange("STOP_MUSIC")),
+                    }
+                }
             }
             // ref: Board::Update (5693-5805) -- the entity arrays tick under the
             // intro as well: the preview zombies on the street walk, the
@@ -4809,4 +4815,61 @@ impl pvz_ui::store::StoreContext for AppSession {
             }
         }
     }
+}
+
+/// Pick the music tune for a board, mirroring Music::StartGameMusic
+/// (Music.cpp:591-622). None means "stop all music" (stormy night).
+fn start_game_music_tune(board: &Board) -> Option<MusicTune> {
+    use pvz_core::enums::GameMode;
+    let mode = board.game_mode;
+    let level = board.level();
+    let stage = board.stage;
+    let adventure = mode == GameMode::GamemodeAdventure;
+    let final_boss = mode == GameMode::GamemodeChallengeFinalBoss || (adventure && level == 50);
+    let wallnut_bowling = mode == GameMode::GamemodeChallengeWallnutBowling
+        || mode == GameMode::GamemodeChallengeWallnutBowling2
+        || (adventure && level == 5);
+    let whack = mode == GameMode::GamemodeChallengeWhackAZombie || (adventure && level == 15);
+    let little = mode == GameMode::GamemodeChallengeLittleTrouble || (adventure && level == 25);
+    let bungee = mode == GameMode::GamemodeChallengeBungeeBlitz || (adventure && level == 45);
+    let stormy = mode == GameMode::GamemodeChallengeStormyNight || (adventure && level == 40);
+    let scary = (mode as i32 >= GameMode::GamemodeScaryPotter1 as i32
+        && mode as i32 <= GameMode::GamemodeScaryPotterEndless as i32)
+        || (adventure && level == 35);
+    let izombie = mode as i32 >= GameMode::GamemodePuzzleIZombie1 as i32
+        && mode as i32 <= GameMode::GamemodePuzzleIZombieEndless as i32;
+
+    if mode == GameMode::GamemodeChallengeZenGarden || mode == GameMode::GamemodeTreeOfWisdom {
+        return Some(MusicTune::ZenGarden);
+    }
+    if final_boss {
+        return Some(MusicTune::FinalBossBrainiacManiac);
+    }
+    if wallnut_bowling || whack || little || bungee || mode == GameMode::GamemodeChallengeSpeed {
+        return Some(MusicTune::MinigameLoonboon);
+    }
+    if (adventure && (level == 10 || level == 20 || level == 30))
+        || mode == GameMode::GamemodeChallengeColumn
+    {
+        return Some(MusicTune::Conveyer);
+    }
+    if stormy {
+        return None; // StopAllMusic
+    }
+    if scary || izombie {
+        return Some(MusicTune::PuzzleCerebrawl);
+    }
+    if stage.is_night {
+        if stage.has_pool {
+            return Some(MusicTune::FogRigorMormist);
+        }
+        return Some(MusicTune::NightMoongrains);
+    }
+    if stage.has_6_rows() {
+        return Some(MusicTune::PoolWateryGraves);
+    }
+    if stage.has_roof {
+        return Some(MusicTune::RoofGrazeTheRoof);
+    }
+    Some(MusicTune::DayGrasswalk)
 }
