@@ -17,6 +17,7 @@
 //! The main.rs wiring lands with the render batch; until then this module is
 //! dead code on purpose (the scene machine is fully tested headlessly).
 
+use pvz_audio::MusicTune;
 use pvz_core::board::Board;
 use pvz_core::cutscene::{compute_durations, Cutscene, IntroFacts};
 use pvz_core::enums::{ChallengePage, GameMode, SeedType};
@@ -1723,7 +1724,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // carries no decodable MAINMUSIC track (MO3 needs libopenmpt).
             if !session.title_music_started {
                 session.title_music_started = true;
-                events.push(SceneEvent::MusicChange("MAIN_MUSIC"));
+                events.push(SceneEvent::Tune(MusicTune::TitleCrazyDaveMainTheme));
             }
         }
         Scene::Selector => {
@@ -2788,6 +2789,8 @@ pub enum SceneEvent {
     StartPlaying,
     /// a music change (IntroMusic / MakeSureMusicIsPlaying)
     MusicChange(&'static str),
+    /// a track-based music change: start the tune's multi-layer music
+    Tune(MusicTune),
     /// ref: mApp->WriteCurrentUserConfig()
     PersistProfile,
     /// a one-shot sound the level end / win fanfare plays

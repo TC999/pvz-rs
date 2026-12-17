@@ -274,6 +274,7 @@ impl App {
             match event {
                 SceneEvent::Sound(name) => self.audio.play(name),
                 SceneEvent::MusicChange(name) => self.audio.music(name),
+                SceneEvent::Tune(tune) => self.audio.play_tune(*tune),
                 // ref: CutScene.cpp:1202-1224 -- FOLEY_DIGGER while the sod rolls
                 SceneEvent::SodRollStarted => self.audio.play("FOLEY_DIGGER"),
                 SceneEvent::SodRollEnded => {
