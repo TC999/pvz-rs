@@ -365,13 +365,13 @@ fn roll_ticks(board: &mut Board, ticks: usize) {
 #[test]
 fn a_bowled_wallnut_rolls_to_the_right() {
     // ref: 2363-2375 -- the ball walks right at the `_ground` track's velocity
-    // (≈0.61 px/tick, see BOWLING_ROLL_SPEED) until it leaves the lawn
+    // (≈2.81 px/tick, see BOWLING_ROLL_SPEED) until it leaves the lawn
     let (mut board, index) = bowling_board_with_plant(SeedType::SeedWallnut, 2);
     let start = board.plants.get_at(index as u32).unwrap().x;
     roll_ticks(&mut board, 100);
     let now = board.plants.get_at(index as u32).unwrap().x;
     assert!(
-        (55..=70).contains(&(now - start)),
+        (250..=320).contains(&(now - start)),
         "100 ticks moved the ball {} px",
         now - start
     );

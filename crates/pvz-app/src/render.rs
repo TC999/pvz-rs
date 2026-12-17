@@ -3434,10 +3434,27 @@ fn draw_board_entities(
                 (anim, speed)
             }
             pvz_ui::entity_draw::RenderItemKind::Plant => {
+                // ref: Plant.cpp:172-179 -- on a bowling board the wall-nut
+                // family plays its `_ground` roll track from the moment it
+                // lands, so the roll is picked by the board flag rather than by
+                // the plant state (which stays NOTREADY until a first hit).
+                let bowling = board.is_wallnut_bowling_level();
                 let anim = board
                     .plants
                     .get_at(item.index)
-                    .map(pvz_ui::entity_anim::plant_body_animation)
+                    .and_then(|p| {
+                        if bowling {
+                            pvz_ui::entity_anim::bowling_ground_animation(p)
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        board
+                            .plants
+                            .get_at(item.index)
+                            .map(pvz_ui::entity_anim::plant_body_animation)
+                    })
                     .unwrap_or_else(idle_body_animation);
                 (anim, 0.0)
             }

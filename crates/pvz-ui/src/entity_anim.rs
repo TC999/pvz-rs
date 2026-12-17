@@ -244,6 +244,24 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
     BodyAnimation::new("anim_idle", Loop, 12.0)
 }
 
+/// ref: Plant.cpp:172-179 -- the bowling wall-nut's body reanimation plays its
+/// `_ground` roll track from the moment it lands (`SetFramesForLayer`, which
+/// the render layer mirrors through `play_reanim("_ground", ..)`). Unlike the
+/// other body animations this is not state-driven: the C++ wall-nut stays
+/// NOTREADY until it first knocks a zombie into a new lane, yet still tumbles
+/// the whole way, so the caller keys it off the board's bowling level. The rate
+/// follows the C++ random range pinned to its midpoint (wall-nut 12-18 fps,
+/// giant 6-10 fps), the same values the logic's BOWLING_ROLL_SPEED(/GIANT) use.
+pub fn bowling_ground_animation(plant: &Plant) -> Option<BodyAnimation> {
+    use BodyLoop::Loop;
+    let rate = match plant.seed_type {
+        SeedType::SeedGiantWallnut => 8.0,
+        SeedType::SeedWallnut | SeedType::SeedExplodeONut => 15.0,
+        _ => return None,
+    };
+    Some(BodyAnimation::new("_ground", Loop, rate))
+}
+
 /// The body shooting animation, for the plants that animate the body.
 ///
 /// // ref: FindTargetAndFire (742-813) -- the pea/split-pea/threepeater/gatling
@@ -904,6 +922,24 @@ mod tests {
         let anim = plant_body_animation(&p);
         assert_eq!(anim.layer, "anim_idle");
         assert_eq!(anim.rate, Some(12.0));
+    }
+
+    #[test]
+    fn a_bowling_wallnut_plays_the_ground_roll() {
+        // ref: Plant.cpp:172-179 -- on a bowling board the wall-nut family
+        // plays its `_ground` roll track (keyed off the board by the caller).
+        let wallnut = plant(SeedType::SeedWallnut);
+        let anim = bowling_ground_animation(&wallnut).expect("a wall-nut bowls");
+        assert_eq!(anim.layer, "_ground");
+        assert_eq!(anim.rate, Some(15.0));
+        let giant = plant(SeedType::SeedGiantWallnut);
+        assert_eq!(
+            bowling_ground_animation(&giant).unwrap().rate,
+            Some(8.0),
+            "the giant tumbles at its slower rate"
+        );
+        // a non-bowling plant has no roll track to play
+        assert_eq!(bowling_ground_animation(&plant(SeedType::SeedSunflower)), None);
     }
 
     #[test]

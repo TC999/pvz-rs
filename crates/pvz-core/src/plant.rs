@@ -293,17 +293,20 @@ pub trait PlantBoard {
 
 /// ref: Plant::UpdateBowling (2366-2375) -- the roll speed.
 ///
-/// The C++ asks the body reanimation for `_ground`'s track velocity: the
-/// track walks 224.6 px over its 55 frame steps (≈4.08 px/frame, measured
-/// off `reanim/Wallnut.reanim`), the bowling wall-nut plays it at 12-18 fps
-/// (Plant.cpp:176) and `GetTrackVelocity` (Reanimator.cpp:1238-1248) scales
-/// by the frame rate, so the roll is ≈4.08 × 15/100 = 0.61 px per 100 Hz tick.
-pub const BOWLING_ROLL_SPEED: f32 = 0.61;
+/// `GetTrackVelocity` (Reanimator.cpp:1238-1248) is the `_ground` track's
+/// x displacement between the current animation frames, scaled by
+/// `SECONDS_PER_UPDATE * mAnimRate` (= 0.01 × frame rate). In
+/// `reanim/Wallnut.reanim` the visible span is frames 43..55
+/// (SetFramesForLayer, Plant.cpp:174): transX runs +44.8 → −179.8, a 224.6 px
+/// sweep over its 12 steps (≈18.72 px/frame — not 55 frames). The bowling
+/// wall-nut plays that span at 12-18 fps (Plant.cpp:176), so the roll is
+/// ≈18.72 × 0.01 × 15 = 2.81 px per 100 Hz tick.
+pub const BOWLING_ROLL_SPEED: f32 = 2.81;
 
 /// ref: 2367-2370 + 177-178 -- the giant wall-nut doubles the track velocity
-/// but plays the same track at 6-10 fps, so it rolls at
-/// 4.08 × 8/100 × 2 ≈ 0.65 px per tick.
-pub const BOWLING_ROLL_SPEED_GIANT: f32 = 0.65;
+/// but plays the same 12-step span at 6-10 fps, so it rolls at
+/// ≈18.72 × 0.01 × 8 × 2 = 2.99 px per tick.
+pub const BOWLING_ROLL_SPEED_GIANT: f32 = 2.99;
 
 /// ref: Plant.cpp:343-352 -- a potato mine planted during play is buried for
 /// this many ticks (mStateCountdown = 1500, a 15 second arming delay) before
@@ -397,9 +400,9 @@ pub struct Plant {
     /// coffee 100). The counter ticks down in `UpdateAbilities` and fires
     /// `DoSpecial` on zero (Plant.cpp:2582-2589).
     pub do_special_countdown: i32,
-    /// ref: mX is a float in the C++ and wall-nut bowling walks it ≈0.6 px per
-    /// tick, so the port accumulates the sub-pixel remainder here and moves the
-    /// integer `x` by whole steps.
+    /// ref: mX is a float in the C++ and wall-nut bowling walks it ≈2.8 px per
+    /// tick (see [`BOWLING_ROLL_SPEED`]), so the port accumulates the sub-pixel
+    /// remainder here and moves the integer `x` by whole steps.
     pub roll_subpixel: f32,
 }
 
