@@ -89,11 +89,8 @@ fn the_landed_explode_o_nut_draws_red_through_build_frame() {
         .and_then(|b| add_plant(b, 0, 2, SeedType::SeedExplodeONut, SeedType::SeedNone));
     assert!(landed.is_some(), "the explode-o-nut lands on the lawn");
 
-    let list = pvz_app::render::build_frame(
-        &mut session,
-        &mut store,
-        pvz_render::Canvas::new(800, 600),
-    );
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
     let mut red_body = false;
     for batch in &list.batches {
         let Some(sprite) = list.batch_sprite(batch) else {
@@ -142,11 +139,8 @@ fn the_card_portrait_colors_the_explode_o_nut_red() {
         board.seed_packets[0].packet_type = SeedType::SeedExplodeONut;
     }
 
-    let list = pvz_app::render::build_frame(
-        &mut session,
-        &mut store,
-        pvz_render::Canvas::new(800, 600),
-    );
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
     let mut red_card = false;
     for batch in &list.batches {
         let Some(sprite) = list.batch_sprite(batch) else {
@@ -161,8 +155,5 @@ fn the_card_portrait_colors_the_explode_o_nut_red() {
             }
         }
     }
-    assert!(
-        red_card,
-        "the explode-o-nut card portrait must read red"
-    );
+    assert!(red_card, "the explode-o-nut card portrait must read red");
 }

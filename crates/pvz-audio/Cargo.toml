@@ -6,4 +6,9 @@ license.workspace = true
 
 # M2：headless 音频决策层（foley 映射 + Music 状态机）。
 # kira 实时输出在 pvz-app 接入声音设备时加入（M5 前）。
+# pvz-mo3 提供 MO3 解码（Module + PCM 采样），本 crate 的音序器驱动其播放。
 [dependencies]
+pvz-mo3 = { path = "../pvz-mo3" }
+
+[dev-dependencies]
+kira = { workspace = true }

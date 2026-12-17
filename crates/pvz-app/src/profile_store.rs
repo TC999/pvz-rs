@@ -196,7 +196,12 @@ impl ProfileStore {
     /// `.v4` save for this profile/mode. The C++ calls this on pause and on
     /// quit; `pvz-core` owns the byte layout (`BoardSave`), this half owns the
     /// filesystem.
-    pub fn save_board(&self, mode: GameMode, profile_id: i32, board: &Board) -> std::io::Result<usize> {
+    pub fn save_board(
+        &self,
+        mode: GameMode,
+        profile_id: i32,
+        board: &Board,
+    ) -> std::io::Result<usize> {
         let path = self.board_save_path(mode, profile_id);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -208,7 +213,11 @@ impl ProfileStore {
 
     /// Read the mid-level save for a profile/mode, if it exists.
     /// // ref: LawnApp::TryLoadGame (382-419) -- the new `.v4` spelling first.
-    pub fn load_board(&self, mode: GameMode, profile_id: i32) -> std::io::Result<Option<pvz_core::save::board_save::BoardSave>> {
+    pub fn load_board(
+        &self,
+        mode: GameMode,
+        profile_id: i32,
+    ) -> std::io::Result<Option<pvz_core::save::board_save::BoardSave>> {
         let path = self.board_save_path(mode, profile_id);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
@@ -242,8 +251,6 @@ impl ProfileStore {
         self.path_for(&pvz_core::save::saved_game_name(mode, profile_id))
     }
 }
-
-
 
 #[cfg(test)]
 mod tests {
@@ -400,20 +407,13 @@ mod tests {
         let mode = pvz_core::enums::GameMode::GamemodeAdventure;
         let profile_id = 3;
 
-        let mut board = pvz_core::board::Board::new(
-            pvz_core::enums::BackgroundType::Background1Day,
-            mode,
-        );
+        let mut board =
+            pvz_core::board::Board::new(pvz_core::enums::BackgroundType::Background1Day, mode);
         board.base.level = 7;
         board.base.sun_money = 250;
         board.seed_bank.num_packets = 4;
-        let mut pea = pvz_core::plant::Plant::new(
-            pvz_core::enums::SeedType::SeedPeashooter,
-            1,
-            2,
-            400,
-            180,
-        );
+        let mut pea =
+            pvz_core::plant::Plant::new(pvz_core::enums::SeedType::SeedPeashooter, 1, 2, 400, 180);
         pea.state = pvz_core::plant::PlantState::Ready;
         let _ = board.plants.alloc(pea);
 
@@ -429,10 +429,8 @@ mod tests {
         assert_eq!(save.plants.header.size, 1);
 
         // applying the save to a fresh board restores the entity graph
-        let mut loaded = pvz_core::board::Board::new(
-            pvz_core::enums::BackgroundType::Background2Night,
-            mode,
-        );
+        let mut loaded =
+            pvz_core::board::Board::new(pvz_core::enums::BackgroundType::Background2Night, mode);
         save.apply_to(&mut loaded);
         let plant = loaded.plants.get_at(0).expect("the plant came back");
         assert_eq!(plant.seed_type, pvz_core::enums::SeedType::SeedPeashooter);

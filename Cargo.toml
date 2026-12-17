@@ -6,6 +6,7 @@ members = [
     "crates/pvz-reanim",
     "crates/pvz-render",
     "crates/pvz-audio",
+    "crates/pvz-mo3",
     "crates/pvz-particle",
     "crates/pvz-ui",
     "crates/pvz-app",

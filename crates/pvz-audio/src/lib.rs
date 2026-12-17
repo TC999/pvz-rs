@@ -8,6 +8,7 @@
 
 pub mod foley;
 pub mod foley_table;
+pub mod mo3;
 pub mod music;
 
 pub use foley::{
@@ -15,6 +16,7 @@ pub use foley::{
     MAX_FOLEY_INSTANCES, TOO_RECENT_UPDATES,
 };
 pub use foley_table::{lawn_foley_params, NUM_FOLEY};
+pub use mo3::{Mo3Event, Mo3Player, SampleBackend};
 pub use music::{
     burst_scheme, tune_plan, BurstScheme, BurstState, DrumsState, MusicFile, MusicStateMachine,
     MusicTune, TunePlan,
@@ -144,7 +146,10 @@ mod tests {
             FoleyType::from_cpp_name("FOLEY_FINAL_FANFARE"),
             Some(FoleyType::FinalFanfare)
         );
-        assert_eq!(FoleyType::from_cpp_name("FOLEY_PLANT"), Some(FoleyType::Plant));
+        assert_eq!(
+            FoleyType::from_cpp_name("FOLEY_PLANT"),
+            Some(FoleyType::Plant)
+        );
         assert_eq!(
             FoleyType::from_cpp_name("FOLEY_JACKINTHEBOX"),
             Some(FoleyType::JackInTheBox)

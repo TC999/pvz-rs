@@ -484,13 +484,8 @@ fn a_paused_adventure_resumes_its_mid_level_save() {
     );
     board.base.level = 6;
     board.seed_bank.num_packets = 3;
-    let mut pea = pvz_core::plant::Plant::new(
-        pvz_core::enums::SeedType::SeedPeashooter,
-        0,
-        0,
-        100,
-        80,
-    );
+    let mut pea =
+        pvz_core::plant::Plant::new(pvz_core::enums::SeedType::SeedPeashooter, 0, 0, 100, 80);
     pea.state = pvz_core::plant::PlantState::Ready;
     let _ = board.plants.alloc(pea);
     session.board = Some(board);
@@ -499,24 +494,27 @@ fn a_paused_adventure_resumes_its_mid_level_save() {
     // pause writes the save
     session.try_to_save_game();
     assert!(
-        session
-            .profile_store
-            .as_ref()
-            .unwrap()
-            .board_save_exists(session.game_mode, session.player.as_ref().unwrap().id as i32),
+        session.profile_store.as_ref().unwrap().board_save_exists(
+            session.game_mode,
+            session.player.as_ref().unwrap().id as i32
+        ),
         "the pause wrote a .v4 file"
     );
 
     // a quit keeps the save; a fresh session resumes it
-    let mut fresh = AppSession::new(None, false, false).boot_with_store(
-        ProfileStore::new(&dir),
-    );
+    let mut fresh = AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
     fresh.player = session.player.clone();
     fresh.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
     fresh.level = 6;
     assert!(fresh.load_saved_game(), "the adventure resumes its save");
     assert_eq!(fresh.scene, Scene::Playing);
-    let plant = fresh.board.as_ref().unwrap().plants.get_at(0).expect("the pea is back");
+    let plant = fresh
+        .board
+        .as_ref()
+        .unwrap()
+        .plants
+        .get_at(0)
+        .expect("the pea is back");
     assert_eq!(plant.seed_type, pvz_core::enums::SeedType::SeedPeashooter);
     assert_eq!(fresh.board.as_ref().unwrap().base.level, 6);
 
@@ -538,10 +536,8 @@ fn a_restarted_game_resumes_the_saved_level_not_1_1() {
     a.player = Some(info.clone());
     a.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
     a.level = 6;
-    let mut board = pvz_core::board::Board::new(
-        pvz_core::enums::BackgroundType::Background1Day,
-        a.game_mode,
-    );
+    let mut board =
+        pvz_core::board::Board::new(pvz_core::enums::BackgroundType::Background1Day, a.game_mode);
     board.base.level = 6;
     a.board = Some(board);
     a.scene = Scene::Playing;
@@ -556,7 +552,10 @@ fn a_restarted_game_resumes_the_saved_level_not_1_1() {
     let mut events = Vec::new();
     pvz_app::scene::route_starting_game(&mut b, &mut events);
     let level = b.board.as_ref().map(|board| board.base.level).unwrap_or(-1);
-    assert_eq!(level, 6, "the relaunched adventure resumes level 6, not 1-1");
+    assert_eq!(
+        level, 6,
+        "the relaunched adventure resumes level 6, not 1-1"
+    );
     assert_eq!(b.scene, Scene::Playing);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -574,10 +573,8 @@ fn a_profiless_save_skips_the_intro_and_resumes() {
     assert!(a.player.is_none());
     a.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
     a.level = 6;
-    let mut board = pvz_core::board::Board::new(
-        pvz_core::enums::BackgroundType::Background1Day,
-        a.game_mode,
-    );
+    let mut board =
+        pvz_core::board::Board::new(pvz_core::enums::BackgroundType::Background1Day, a.game_mode);
     board.base.level = 6;
     a.board = Some(board);
     a.scene = Scene::Playing;
@@ -616,8 +613,15 @@ fn a_fresh_adventure_after_restart_starts_at_the_profile_level() {
     session.scene = Scene::Selector;
     let mut events = Vec::new();
     pvz_app::scene::route_starting_game(&mut session, &mut events);
-    let level = session.board.as_ref().map(|board| board.base.level).unwrap_or(-1);
-    assert_eq!(level, 6, "the new board starts at the profile's level, not 1-1");
+    let level = session
+        .board
+        .as_ref()
+        .map(|board| board.base.level)
+        .unwrap_or(-1);
+    assert_eq!(
+        level, 6,
+        "the new board starts at the profile's level, not 1-1"
+    );
     assert_eq!(session.level, 6, "the session level follows the profile");
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -673,18 +677,11 @@ fn a_resumed_save_keeps_both_the_level_and_the_plants() {
     a.player = Some(info.clone());
     a.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
     a.level = 6;
-    let mut board = pvz_core::board::Board::new(
-        pvz_core::enums::BackgroundType::Background1Day,
-        a.game_mode,
-    );
+    let mut board =
+        pvz_core::board::Board::new(pvz_core::enums::BackgroundType::Background1Day, a.game_mode);
     board.base.level = 6;
-    let mut pea = pvz_core::plant::Plant::new(
-        pvz_core::enums::SeedType::SeedPeashooter,
-        0,
-        0,
-        100,
-        80,
-    );
+    let mut pea =
+        pvz_core::plant::Plant::new(pvz_core::enums::SeedType::SeedPeashooter, 0, 0, 100, 80);
     pea.state = pvz_core::plant::PlantState::Ready;
     let _ = board.plants.alloc(pea);
     a.board = Some(board);
@@ -713,7 +710,10 @@ fn a_resumed_save_keeps_both_the_level_and_the_plants() {
     // ref: SceneExit::IntroFinished -- StartPlaying un-hides the in-level menu
     // button; a resumed game skips that transition, so `load_saved_game` has to
     // do the same or the pause button is missing after a restart.
-    assert!(b.menu_button_visible, "the pause button is up after resuming");
+    assert!(
+        b.menu_button_visible,
+        "the pause button is up after resuming"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

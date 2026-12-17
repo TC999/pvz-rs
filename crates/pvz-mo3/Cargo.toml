@@ -1,0 +1,12 @@
+[package]
+name = "pvz-mo3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# MO3 容器解析 + LZ/delta 解压（headless）。
+# 有损编解码（Ogg/MP3/OPL）与 Tracker 播放分离：解码结果以 PCM 采样交付，
+# 由上层（kira 后端）播放。Ogg Vorbis 用 lewton（纯 Rust）解码。
+[dependencies]
+lewton = "0.10"
+minimp3 = "0.5"

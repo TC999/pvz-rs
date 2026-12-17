@@ -248,6 +248,12 @@ fn every_restart_key_and_both_labels_resolve() {
     }
     let restart = t.translate("[RESTART_LABEL]");
     let cancel = t.translate("[DIALOG_BUTTON_CANCEL]");
-    assert!(!restart.is_empty() && !restart.contains("Missing"), "restart label: {restart:?}");
-    assert!(!cancel.is_empty() && !cancel.contains("Missing"), "cancel label: {cancel:?}");
+    assert!(
+        !restart.is_empty() && !restart.contains("Missing"),
+        "restart label: {restart:?}"
+    );
+    assert!(
+        !cancel.is_empty() && !cancel.contains("Missing"),
+        "cancel label: {cancel:?}"
+    );
 }

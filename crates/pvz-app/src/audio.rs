@@ -24,14 +24,25 @@
 //! rather than an error, which keeps the headless tests and `--help` honest.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Arc;
 
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+use kira::sound::streaming::{
+    Decoder, StreamingSoundData, StreamingSoundHandle, StreamingSoundSettings,
+};
 use kira::sound::PlaybackState;
-use kira::{AudioManager, AudioManagerSettings, DefaultBackend, Tween};
+use kira::sound::{EndPosition, PlaybackPosition, Region};
+use kira::{
+    AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame, Panning, PlaybackRate,
+    Tween,
+};
 
 pub use pvz_audio::foley::FoleyType;
 use pvz_audio::foley::{FoleyParams, FoleyRng, FoleySystem, SoundBackend};
 use pvz_audio::lawn_foley_params;
+use pvz_audio::{Mo3Event, Mo3Player};
+use pvz_mo3::parse_module;
 
 /// Convert a linear 0..1 volume to kira decibels, silencing below the floor.
 fn linear_to_db(volume: f32) -> f32 {
@@ -62,6 +73,45 @@ pub fn sound_decodes(bytes: &[u8]) -> bool {
     StaticSoundData::from_cursor(cursor).is_ok()
 }
 
+/// Feeds a decoded MO3 sample (interleaved i16 PCM) to kira as a streaming Decoder.
+struct PcmDecoder {
+    data: Arc<Vec<i16>>,
+    channels: u8,
+    sample_rate: u32,
+    pos: usize,
+}
+impl Decoder for PcmDecoder {
+    type Error = Infallible;
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    fn num_frames(&self) -> usize {
+        self.data.len() / self.channels as usize
+    }
+    fn decode(&mut self) -> Result<Vec<Frame>, Self::Error> {
+        const CHUNK: usize = 2048;
+        let mut out = Vec::with_capacity(CHUNK);
+        let ch = self.channels as usize;
+        for _ in 0..CHUNK {
+            if self.pos >= self.data.len() {
+                break;
+            }
+            let l = self.data[self.pos];
+            let r = if ch >= 2 { self.data[self.pos + 1] } else { l };
+            self.pos += ch;
+            out.push(Frame {
+                left: l as f32 / 32768.0,
+                right: r as f32 / 32768.0,
+            });
+        }
+        Ok(out)
+    }
+    fn seek(&mut self, index: usize) -> Result<usize, Self::Error> {
+        self.pos = (index * self.channels as usize).min(self.data.len());
+        Ok(index)
+    }
+}
+
 /// kira-backed [`SoundBackend`].
 ///
 /// Holds the device, the encoded sound bank (id -> OGG bytes read from the
@@ -80,6 +130,11 @@ pub struct KiraBackend {
     music_volume: f32,
     /// the live looping music stream (one at a time)
     music: Option<u64>,
+    /// decoded MO3 sample PCM (interleaved i16), keyed by MO3 sample index
+    mo3_samples: HashMap<u32, (u32, u8, Arc<Vec<i16>>)>,
+    /// our handle id -> kira streaming handle for MO3 voices
+    mo3_handles: HashMap<u32, StreamingSoundHandle<Infallible>>,
+    mo3_next: u32,
 }
 
 impl KiraBackend {
@@ -101,6 +156,9 @@ impl KiraBackend {
             sfx_volume: 1.0,
             music_volume: 1.0,
             music: None,
+            mo3_samples: HashMap::new(),
+            mo3_handles: HashMap::new(),
+            mo3_next: 0,
         }
     }
 
@@ -201,6 +259,61 @@ impl KiraBackend {
             self.playing.remove(&id);
         }
     }
+
+    /// Register one decoded MO3 sample PCM for the tracker playback path.
+    pub fn mo3_register(&mut self, id: u32, sample_rate: u32, channels: u8, pcm: &[i16]) {
+        self.mo3_samples
+            .insert(id, (sample_rate, channels, Arc::new(pcm.to_vec())));
+    }
+
+    /// Trigger an MO3 voice on kira (a fresh streaming sound per note-on).
+    pub fn mo3_play(
+        &mut self,
+        id: u32,
+        rate: f32,
+        vol: f32,
+        pan: f32,
+        loop_start: u32,
+        loop_end: u32,
+    ) -> Option<u32> {
+        let (srate, chans, pcm) = self.mo3_samples.get(&id)?;
+        let dec = PcmDecoder {
+            data: pcm.clone(),
+            channels: *chans,
+            sample_rate: *srate,
+            pos: 0,
+        };
+        let loop_region = (loop_end > loop_start).then(|| Region {
+            start: PlaybackPosition::Samples(loop_start as usize),
+            end: EndPosition::Custom(PlaybackPosition::Samples(loop_end as usize)),
+        });
+        let settings = StreamingSoundSettings::new()
+            .volume(Decibels(linear_to_db(vol)))
+            .panning(Panning(pan))
+            .loop_region(loop_region);
+        let sd = StreamingSoundData::from_decoder(dec).with_settings(settings);
+        let manager = self.manager.as_mut()?;
+        let mut handle = manager.play(sd).ok()?;
+        handle.set_playback_rate(PlaybackRate(rate as f64), Tween::default());
+        self.mo3_next += 1;
+        let h = self.mo3_next;
+        self.mo3_handles.insert(h, handle);
+        Some(h)
+    }
+
+    /// Stop one MO3 voice by our handle.
+    pub fn mo3_stop(&mut self, handle: u32) {
+        if let Some(mut h) = self.mo3_handles.remove(&handle) {
+            h.stop(Tween::default());
+        }
+    }
+
+    /// Retune a running MO3 voice (tone portamento).
+    pub fn mo3_set_rate(&mut self, handle: u32, rate: f32) {
+        if let Some(h) = self.mo3_handles.get_mut(&handle) {
+            h.set_playback_rate(PlaybackRate(rate as f64), Tween::default());
+        }
+    }
 }
 
 impl SoundBackend for KiraBackend {
@@ -267,6 +380,8 @@ pub struct AudioSystem {
     update_count: u64,
     /// true when a real device is open
     live: bool,
+    /// the active MO3 tracker music session (MAIN_MUSIC and friends)
+    mo3: Option<Mo3Session>,
 }
 
 impl AudioSystem {
@@ -282,6 +397,7 @@ impl AudioSystem {
             rng: ShellRng::new(0x9E37_79B9_7F4A_7C15),
             update_count: 0,
             live,
+            mo3: None,
         }
     }
 
@@ -303,6 +419,10 @@ impl AudioSystem {
     pub fn tick(&mut self) {
         self.update_count = self.update_count.wrapping_add(1);
         self.foley.update_count = self.update_count;
+        // drive the tracker music (note events -> kira voices) first
+        if let Some(mo3) = self.mo3.as_mut() {
+            mo3.tick(&mut self.foley.backend);
+        }
         let Self { foley, params, .. } = self;
         foley.release_finished_instances(params);
         foley.backend.prune_finished();
@@ -315,7 +435,9 @@ impl AudioSystem {
     pub fn play(&mut self, name: &str) {
         if let Some(foley_type) = FoleyType::from_cpp_name(name) {
             self.foley.update_count = self.update_count;
-            let Self { foley, params, rng, .. } = self;
+            let Self {
+                foley, params, rng, ..
+            } = self;
             foley.play_foley(params, foley_type, rng);
         } else {
             self.foley.backend.play(name, false, 0.0);
@@ -330,7 +452,11 @@ impl AudioSystem {
     /// ref: the scene's music cues (WIN/LOSE/STOP).
     pub fn music(&mut self, name: &str) {
         match name {
-            "STOP_MUSIC" => self.foley.backend.stop_music(),
+            "MAIN_MUSIC" => self.start_music_tracker(),
+            "STOP_MUSIC" => {
+                self.mo3 = None;
+                self.foley.backend.stop_music();
+            }
             "WIN_MUSIC" => {
                 // ref: Board.cpp:1839 -- PlayFoley(FOLEY_WINMUSIC), whose foley
                 // flags are 8 (ONE_AT_A_TIME) -- a *one-shot* victory jingle, not
@@ -357,6 +483,85 @@ impl AudioSystem {
 
     /// Stop the looping music stream.
     pub fn stop_music(&mut self) {
+        self.mo3 = None;
         self.foley.backend.stop_music();
+    }
+
+    /// Start the MO3 tracker music (MAIN_MUSIC) from the sound bank.
+    fn start_music_tracker(&mut self) {
+        let Some(bytes) = self.foley.backend.bank.get("MAIN_MUSIC").cloned() else {
+            tracing::warn!("MAIN_MUSIC not in the sound bank; music stays silent");
+            return;
+        };
+        let Some(session) = Mo3Session::load(&bytes) else {
+            tracing::warn!("MAIN_MUSIC is not a decodable MO3; music stays silent");
+            return;
+        };
+        session.register_samples(&mut self.foley.backend);
+        self.mo3 = Some(session);
+    }
+}
+
+/// An active MO3 tracker music session (owns the decoded module and the
+/// headless player; kira voices are issued on tick through KiraBackend).
+struct Mo3Session {
+    player: Mo3Player<'static>,
+    handles: Vec<Option<u32>>,
+    _module: &'static pvz_mo3::Module,
+}
+impl Mo3Session {
+    fn load(bytes: &[u8]) -> Option<Self> {
+        let module: &'static pvz_mo3::Module = Box::leak(Box::new(parse_module(bytes).ok()?));
+        let n = module.num_channels as usize;
+        Some(Mo3Session {
+            player: Mo3Player::new(module),
+            handles: vec![None; n],
+            _module: module,
+        })
+    }
+    fn register_samples(&self, backend: &mut KiraBackend) {
+        for (i, s) in self._module.samples.iter().enumerate() {
+            if i == 0 {
+                continue;
+            }
+            if let Some(pcm) = &s.data {
+                backend.mo3_register(i as u32, s.freq_finetune, s.num_channels(), pcm);
+            }
+        }
+    }
+    fn tick(&mut self, backend: &mut KiraBackend) {
+        for e in self.player.tick() {
+            match e {
+                Mo3Event::Play {
+                    channel,
+                    sample,
+                    playback_rate,
+                    volume,
+                    pan,
+                    loop_start,
+                    loop_end,
+                } => {
+                    if let Some(h) = self.handles[channel] {
+                        backend.mo3_stop(h);
+                    }
+                    self.handles[channel] =
+                        backend.mo3_play(sample, playback_rate, volume, pan, loop_start, loop_end);
+                }
+                Mo3Event::Rate {
+                    channel,
+                    playback_rate,
+                } => {
+                    if let Some(h) = self.handles[channel] {
+                        backend.mo3_set_rate(h, playback_rate);
+                    }
+                }
+                Mo3Event::Stop { channel } => {
+                    if let Some(h) = self.handles[channel] {
+                        backend.mo3_stop(h);
+                        self.handles[channel] = None;
+                    }
+                }
+            }
+        }
     }
 }

@@ -456,7 +456,9 @@ fn a_dented_cone_swaps_in_the_cracked_art() {
     ))
     .expect("zombie reanim");
     let key = format!("{path}#zombie:0");
-    let reanim = store.reanim_instance_by_key(&key).expect("the zombie instance");
+    let reanim = store
+        .reanim_instance_by_key(&key)
+        .expect("the zombie instance");
     assert_eq!(
         reanim.image_override("anim_cone"),
         Some("IMAGE_REANIM_ZOMBIE_CONE2")
@@ -491,7 +493,9 @@ fn a_dropped_cone_leaves_the_head_bare() {
     ))
     .expect("zombie reanim");
     let key = format!("{path}#zombie:0");
-    let reanim = store.reanim_instance_by_key(&key).expect("the zombie instance");
+    let reanim = store
+        .reanim_instance_by_key(&key)
+        .expect("the zombie instance");
     for (idx, track) in reanim.definition.tracks.iter().enumerate() {
         if track.name.to_ascii_lowercase().starts_with("anim_cone") {
             assert_ne!(

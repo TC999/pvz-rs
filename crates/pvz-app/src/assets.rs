@@ -240,6 +240,19 @@ impl AssetStore {
                 out.insert(id.to_ascii_uppercase(), bytes);
             }
         }
+        // The looping level music (MO3) is not a SOUND_* resource; the C++
+        // music layer loads it directly from the pak. Surface it here so the
+        // tracker player (pvz-app audio) can start it from the sound bank.
+        for (key, name) in [
+            ("MAIN_MUSIC", "mainmusic"),
+            ("MAINMUSIC_HIHATS", "mainmusic_hihats"),
+        ] {
+            if let Some(path) = self.resolve_sound_path(&format!("sounds/{name}")) {
+                if let Some(bytes) = source.image_bytes(&path) {
+                    out.insert(key.to_string(), bytes);
+                }
+            }
+        }
         out
     }
 
@@ -730,7 +743,6 @@ impl AssetStore {
         self.reanims.insert(path.to_string(), reanim);
         self.reanims.get_mut(path)
     }
-
 
     /// Load (or fetch) a reanimation that plays its **whole definition**.
     ///

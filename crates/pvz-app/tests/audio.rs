@@ -27,8 +27,14 @@ fn game_events_map_to_the_cpp_samples() {
     // 8479 SOUND_BUZZER, Zombie.cpp:7111 SOUND_GULP, Board.cpp:2055 FOLEY_PLANT
     assert_eq!(game_event_sound(GameEvent::WaveStart), Some("SOUND_AWOOGA"));
     assert_eq!(game_event_sound(GameEvent::FlagWave), Some("SOUND_SIREN"));
-    assert_eq!(game_event_sound(GameEvent::FinalWave), Some("SOUND_FINALWAVE"));
-    assert_eq!(game_event_sound(GameEvent::OutOfMoney), Some("SOUND_BUZZER"));
+    assert_eq!(
+        game_event_sound(GameEvent::FinalWave),
+        Some("SOUND_FINALWAVE")
+    );
+    assert_eq!(
+        game_event_sound(GameEvent::OutOfMoney),
+        Some("SOUND_BUZZER")
+    );
     assert_eq!(game_event_sound(GameEvent::PlantEaten), Some("SOUND_GULP"));
     assert_eq!(game_event_sound(GameEvent::Planted), Some("FOLEY_PLANT"));
 }
@@ -89,5 +95,34 @@ fn every_foley_sample_id_in_the_bank_decodes() {
     assert!(
         decoded + 4 >= resolved,
         "only {decoded}/{resolved} foley samples decode"
+    );
+}
+
+#[test]
+fn sound_bank_carries_and_decodes_the_mo3_main_music() {
+    let Some(pak) = pak() else {
+        return; // no asset bundle: the music path can't be exercised
+    };
+    let assets = AssetStore::open(Some(&pak));
+    let bank = assets.sound_bank();
+    let Some(bytes) = bank.get("MAIN_MUSIC") else {
+        eprintln!("skip: MAIN_MUSIC absent from the sound bank");
+        return;
+    };
+    assert!(
+        bytes.len() >= 8 && &bytes[..3] == b"MO3",
+        "MAIN_MUSIC should be a MO3 container"
+    );
+    let module = pvz_mo3::parse_module(bytes).expect("parse MAIN_MUSIC");
+    assert!(module.num_channels >= 1);
+    assert!(module.samples.len() > 1);
+    let decoded = module.samples[1..]
+        .iter()
+        .filter(|s| s.data.is_some())
+        .count();
+    assert!(
+        decoded >= 100,
+        "only {decoded}/{} samples decoded",
+        module.samples.len() - 1
     );
 }

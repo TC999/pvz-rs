@@ -839,9 +839,7 @@ fn the_seed_bank_never_covers_daves_speech_bubble() {
                 board
                     .plants
                     .iter()
-                    .find(|(_, plant)| {
-                        !plant.dead && plant.seed_type == SeedType::SeedPeashooter
-                    })
+                    .find(|(_, plant)| !plant.dead && plant.seed_type == SeedType::SeedPeashooter)
                     .map(|(_, plant)| {
                         (
                             board.grid_to_pixel_x(plant.plant_col) + 40,
@@ -884,7 +882,11 @@ fn the_seed_bank_never_covers_daves_speech_bubble() {
             events.clear();
         }
     }
-    assert_eq!(session.scene, Scene::Playing, "the opening reached gameplay");
+    assert_eq!(
+        session.scene,
+        Scene::Playing,
+        "the opening reached gameplay"
+    );
 
     // Dave comes back with his bowling pitch while the level already plays,
     // which is exactly the frame the bank used to cover.
@@ -893,11 +895,8 @@ fn the_seed_bank_never_covers_daves_speech_bubble() {
         .enter(false, &mut |min, max| min + (max - min) / 2);
     session.crazy_dave.talk_index(2410, "we're going bowling");
 
-    let list = pvz_app::render::build_frame(
-        &mut session,
-        &mut store,
-        pvz_render::Canvas::new(800, 600),
-    );
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
     let first_batch = |needle: &str| {
         list.batches.iter().position(|batch| {
             batch

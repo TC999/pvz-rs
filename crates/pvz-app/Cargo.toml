@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 pvz-asset.workspace = true
 pvz-audio.workspace = true
+pvz-mo3 = { path = "../pvz-mo3" }
 pvz-core = { path = "../pvz-core" }
 pvz-ui = { path = "../pvz-ui" }
 pvz-reanim.workspace = true
