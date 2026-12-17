@@ -112,6 +112,15 @@ impl SampleBackend for KiraBackend {
         }
     }
 
+    fn set_volume(&mut self, handle: u32, volume: f32) {
+        if let Some(h) = self.handles.get_mut(&handle) {
+            h.set_volume(
+                Decibels((volume.max(1e-5)).log10() * 20.0),
+                Tween::default(),
+            );
+        }
+    }
+
     fn stop(&mut self, handle: u32) {
         if let Some(mut h) = self.handles.remove(&handle) {
             h.stop(Tween::default());
@@ -188,6 +197,11 @@ fn main() {
                 } => {
                     if let Some(h) = ch_handles[channel] {
                         backend.set_rate(h, playback_rate);
+                    }
+                }
+                pvz_audio::Mo3Event::Volume { channel, volume } => {
+                    if let Some(h) = ch_handles[channel] {
+                        backend.set_volume(h, volume);
                     }
                 }
                 pvz_audio::Mo3Event::Stop { channel } => {

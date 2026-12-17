@@ -314,6 +314,13 @@ impl KiraBackend {
             h.set_playback_rate(PlaybackRate(rate as f64), Tween::default());
         }
     }
+
+    /// Adjust the volume of a running MO3 voice (volume envelope).
+    pub fn mo3_set_volume(&mut self, handle: u32, volume: f32) {
+        if let Some(h) = self.mo3_handles.get_mut(&handle) {
+            h.set_volume(Decibels(linear_to_db(volume)), Tween::default());
+        }
+    }
 }
 
 impl SoundBackend for KiraBackend {
@@ -553,6 +560,11 @@ impl Mo3Session {
                 } => {
                     if let Some(h) = self.handles[channel] {
                         backend.mo3_set_rate(h, playback_rate);
+                    }
+                }
+                Mo3Event::Volume { channel, volume } => {
+                    if let Some(h) = self.handles[channel] {
+                        backend.mo3_set_volume(h, volume);
                     }
                 }
                 Mo3Event::Stop { channel } => {

@@ -37,8 +37,8 @@ pub use header::{Mo3FileHeader, Mo3HeaderFlags};
 pub use instrument::{Mo3Instrument, Mo3InstrumentFlags};
 pub use lz::{LzDecodeError, Mo3Lz, UnpackedBuffer};
 pub use module::{
-    parse_module, Envelope, Instrument, Mo3Error, ModType, Module, Pattern, RowEvent, Sample,
-    SampleMapEntry,
+    parse_module, Envelope, EnvelopeNode, Instrument, Mo3Error, ModType, Module, Pattern, RowEvent,
+    Sample, SampleMapEntry,
 };
 pub use pattern::EffectCmd;
 pub use sample::{Mo3Sample, Mo3SampleFlags};

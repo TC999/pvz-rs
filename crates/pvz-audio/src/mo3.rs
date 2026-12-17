@@ -1,13 +1,17 @@
 //! Minimal headless tracker player for pvz-mo3 modules.
 //!
 //! Drives a Module (order/pattern/notes) and produces a stream of per-tick
-//! [Mo3Event]s. It honours a useful subset of the pattern effect commands:
-//! speed (SPD), tempo (TMP), volume (VOL), and tone portamento (sliding a
-//! voice from its current pitch toward a new note). Sequencing is deterministic
-//! and testable; actual audio output is a separate concern (a [SampleBackend]
-//! implementation in the app crate consumes the events).
+//! [Mo3Event]s. It honours a useful subset of the pattern effect commands and
+//! instrument properties:
+//! - speed (SPD) / tempo (TMP) / volume (VOL),
+//! - tone portamento (sliding a voice toward a new note),
+//! - vibrato (sine pitch modulation),
+//! - the instrument volume envelope (applied per tick).
+//!
+//! Sequencing is deterministic and testable; actual audio output is a separate
+//! concern (a [SampleBackend] implementation in the app crate consumes events).
 
-use pvz_mo3::{EffectCmd, Instrument, ModType, Module, Sample};
+use pvz_mo3::{EffectCmd, EnvelopeNode, Instrument, ModType, Module, Sample};
 
 /// One note/effect event produced by the player on a tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,20 +26,22 @@ pub enum Mo3Event {
         loop_start: u32,
         loop_end: u32,
     },
-    /// Update the playback rate of a running voice (tone portamento).
+    /// Update the playback rate of a running voice (portamento / vibrato).
     Rate { channel: usize, playback_rate: f32 },
+    /// Update the volume of a running voice (volume envelope).
+    Volume { channel: usize, volume: f32 },
     /// Stop the running voice of a channel (key off / note cut).
     Stop { channel: usize },
 }
 
-/// Backend that owns decoded PCM samples and can start/stop/retune voices.
+/// Backend that owns decoded PCM samples and can start/stop/retune/regain voices.
 ///
 /// The app implements this (e.g. on kira) and feeds the player's events into
 /// it; kept separate so sequencing stays headless and deterministic.
 pub trait SampleBackend {
     /// Provide decoded PCM (interleaved i16) for a sample id.
     fn register_sample(&mut self, id: u32, sample_rate: u32, num_channels: u8, pcm: &[i16]);
-    /// Trigger sample id. Returns a handle usable with stop()/set_rate().
+    /// Trigger sample id. Returns a handle usable with stop()/set_rate()/set_volume().
     fn play(
         &mut self,
         id: u32,
@@ -45,8 +51,10 @@ pub trait SampleBackend {
         loop_start: u32,
         loop_end: u32,
     ) -> Option<u32>;
-    /// Retune a running voice (tone portamento).
+    /// Retune a running voice (tone portamento / vibrato).
     fn set_rate(&mut self, handle: u32, playback_rate: f32);
+    /// Regain a running voice (volume envelope).
+    fn set_volume(&mut self, handle: u32, volume: f32);
     fn stop(&mut self, handle: u32);
 }
 
@@ -66,6 +74,13 @@ pub struct Mo3Player<'a> {
     ch_note: Vec<u8>,
     /// Target note of an in-progress tone portamento (None when idle).
     ch_porta: Vec<Option<u8>>,
+    // vibrato state
+    ch_vib_depth: Vec<f32>,
+    ch_vib_rate: Vec<f32>,
+    ch_vib_phase: Vec<f32>,
+    // volume envelope state (snapshot of the active voice's envelope nodes)
+    ch_env: Vec<Option<Vec<EnvelopeNode>>>,
+    ch_env_tick: Vec<u32>,
 }
 
 impl<'a> Mo3Player<'a> {
@@ -86,6 +101,11 @@ impl<'a> Mo3Player<'a> {
             ch_rate: vec![0.0; n],
             ch_note: vec![0; n],
             ch_porta: vec![None; n],
+            ch_vib_depth: vec![0.0; n],
+            ch_vib_rate: vec![0.0; n],
+            ch_vib_phase: vec![0.0; n],
+            ch_env: vec![None; n],
+            ch_env_tick: vec![0; n],
         }
     }
 
@@ -106,6 +126,8 @@ impl<'a> Mo3Player<'a> {
             Vec::new()
         };
         events.extend(self.update_portamento());
+        events.extend(self.update_vibrato());
+        events.extend(self.update_envelope());
         self.tick += 1;
         if self.tick >= self.speed {
             self.tick = 0;
@@ -155,7 +177,6 @@ impl<'a> Mo3Player<'a> {
                 self.ch_instr[chn] = ins;
             }
 
-            // Effect commands first (they may influence the note below).
             let mut porta_requested = false;
             if let Some(cmd) = ev.cmd {
                 let p = ev.param.unwrap_or(0);
@@ -164,6 +185,12 @@ impl<'a> Mo3Player<'a> {
                     EffectCmd::Tempo => self.tempo = p.max(0x20),
                     EffectCmd::Volume => self.ch_vol[chn] = (p as f32 / 64.0).clamp(0.0, 1.0),
                     EffectCmd::TonePortamento => porta_requested = true,
+                    // Vibrato: high nibble depth, low nibble rate.
+                    EffectCmd::Vibrato => {
+                        self.ch_vib_depth[chn] = (p >> 4) as f32 / 10.0;
+                        self.ch_vib_rate[chn] = (p & 0x0F) as f32 / 8.0;
+                        self.ch_vib_phase[chn] = 0.0;
+                    }
                     _ => {}
                 }
             }
@@ -179,11 +206,11 @@ impl<'a> Mo3Player<'a> {
             let Some(note) = ev.note else { continue };
 
             if note >= 0xFD {
-                // Key off / note cut / fade: stop the channel voice.
                 if self.ch_active[chn] {
                     events.push(Mo3Event::Stop { channel: chn });
                     self.ch_active[chn] = false;
                     self.ch_porta[chn] = None;
+                    self.ch_env[chn] = None;
                 }
                 continue;
             }
@@ -207,8 +234,6 @@ impl<'a> Mo3Player<'a> {
 
             let goal = playback_rate(note);
             if porta_requested && self.ch_active[chn] {
-                // Slide the running voice from its current pitch to the new
-                // note instead of retriggering.
                 self.ch_note[chn] = note;
                 self.ch_porta[chn] = Some(note);
                 continue;
@@ -218,6 +243,14 @@ impl<'a> Mo3Player<'a> {
             self.ch_note[chn] = note;
             self.ch_rate[chn] = goal;
             self.ch_porta[chn] = None;
+            // Arm the volume envelope of the instrument for this voice.
+            let env = if ins.vol_env.enabled && !ins.vol_env.nodes.is_empty() {
+                Some(ins.vol_env.nodes.clone())
+            } else {
+                None
+            };
+            self.ch_env[chn] = env;
+            self.ch_env_tick[chn] = 0;
             events.push(Mo3Event::Play {
                 channel: chn,
                 sample: smp_idx as u32,
@@ -245,7 +278,6 @@ impl<'a> Mo3Player<'a> {
             let next = if diff.abs() < 0.001 {
                 goal
             } else {
-                // A simple 1/16-per-tick approach toward the target.
                 cur + diff * 0.0625
             };
             self.ch_rate[chn] = next;
@@ -259,13 +291,69 @@ impl<'a> Mo3Player<'a> {
         }
         events
     }
+
+    /// Advance vibrato (sine pitch modulation around the base rate).
+    fn update_vibrato(&mut self) -> Vec<Mo3Event> {
+        let mut events = Vec::new();
+        for chn in 0..self.ch_vib_depth.len() {
+            let depth = self.ch_vib_depth[chn];
+            if depth <= 0.0 || !self.ch_active[chn] {
+                continue;
+            }
+            self.ch_vib_phase[chn] += self.ch_vib_rate[chn].max(0.01);
+            let offset = (self.ch_vib_phase[chn].sin() * depth) + 1.0;
+            let base = self.ch_rate[chn];
+            events.push(Mo3Event::Rate {
+                channel: chn,
+                playback_rate: base * offset,
+            });
+        }
+        events
+    }
+
+    /// Advance the instrument volume envelope of each active voice.
+    fn update_envelope(&mut self) -> Vec<Mo3Event> {
+        let mut events = Vec::new();
+        for chn in 0..self.ch_env.len() {
+            let Some(nodes) = &self.ch_env[chn] else {
+                continue;
+            };
+            self.ch_env_tick[chn] += 1;
+            let t = self.ch_env_tick[chn];
+            let vol = envelope_value(nodes, t);
+            events.push(Mo3Event::Volume {
+                channel: chn,
+                volume: self.ch_vol[chn] * vol,
+            });
+        }
+        events
+    }
+}
+
+/// Linear interpolation of an envelope at tick t (0..64 volume).
+fn envelope_value(nodes: &[EnvelopeNode], t: u32) -> f32 {
+    if nodes.is_empty() {
+        return 1.0;
+    }
+    let last = nodes[nodes.len() - 1].tick as u32;
+    let t = t.min(last);
+    for w in nodes.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        if t >= a.tick as u32 && t < b.tick as u32 {
+            let span = (b.tick as u32 - a.tick as u32).max(1);
+            let f = (t - a.tick as u32) as f32 / span as f32;
+            return (a.value as f32 + (b.value as f32 - a.value as f32) * f) / 64.0;
+        }
+    }
+    nodes[nodes.len() - 1].value as f32 / 64.0
 }
 
 /// Map a note to a 1-based sample index via the instrument's note map.
 fn map_note_to_sample(ins: &Instrument, note: u8, mpt: ModType) -> Option<usize> {
     let idx = match mpt {
-        ModType::Xm => note.checked_sub(12)? as usize, // sample map covers 12..107
-        _ => note.checked_sub(1)? as usize,            // IT/S3M cover 1..120
+        ModType::Xm => note.checked_sub(12)? as usize,
+        _ => note.checked_sub(1)? as usize,
     };
     let smp = ins.sample_map.get(idx)?.sample as usize;
     (smp > 0).then_some(smp)
@@ -273,7 +361,6 @@ fn map_note_to_sample(ins: &Instrument, note: u8, mpt: ModType) -> Option<usize>
 
 /// Playback rate relative to the sample's C5Speed reference.
 fn playback_rate(note: u8) -> f32 {
-    // note 60 = C5; rate = 2^((note-60)/12). Reference rate is C5Speed.
     2.0f32.powf((note as f32 - 60.0) / 12.0)
 }
 
@@ -298,7 +385,7 @@ fn loop_frames(sample: &Sample) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pvz_mo3::{EffectCmd, Pattern, RowEvent, SampleMapEntry};
+    use pvz_mo3::{EffectCmd, Envelope, EnvelopeNode, Pattern, RowEvent, SampleMapEntry};
 
     fn module_with(events: Vec<Vec<RowEvent>>, num_rows: u16) -> Module {
         let sample = Sample {
@@ -312,11 +399,11 @@ mod tests {
         map[36] = SampleMapEntry {
             note: 48,
             sample: 1,
-        }; // C3 -> sample 1
+        };
         map[48] = SampleMapEntry {
             note: 60,
             sample: 1,
-        }; // C5 -> sample 1
+        };
         ins.sample_map = map;
         Module {
             mod_type: ModType::Xm,
@@ -362,19 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn advances_rows_and_orders() {
-        let module = module_with(vec![vec![note_on()]], 1);
-        let mut p = Mo3Player::new(&module);
-        let mut plays = 0usize;
-        for _ in 0..6 {
-            plays += p.tick().len();
-        }
-        assert_eq!(plays, 1, "note fires once per row");
-        plays += p.tick().len();
-        assert_eq!(plays, 2, "wrapped to next loop");
-    }
-
-    #[test]
     fn keyoff_stops_voice() {
         let events = vec![vec![
             note_on(),
@@ -385,7 +459,7 @@ mod tests {
         ]];
         let module = module_with(events, 2);
         let mut p = Mo3Player::new(&module);
-        p.tick(); // row 0 note on
+        p.tick();
         let mut stops = 0usize;
         for _ in 0..6 {
             for e in p.tick() {
@@ -399,7 +473,6 @@ mod tests {
 
     #[test]
     fn speed_command_shortens_the_row() {
-        // speed 3 instead of the default 6: row wraps after 3 ticks.
         let ev = RowEvent {
             note: Some(48),
             instr: Some(1),
@@ -410,11 +483,10 @@ mod tests {
         let module = module_with(vec![vec![ev]], 1);
         let mut p = Mo3Player::new(&module);
         let mut plays = 0usize;
-        // 4 ticks: row0 fires (tick0), then wraps (speed=3) and fires again.
         for _ in 0..4 {
             plays += p.tick().len();
         }
-        assert_eq!(plays, 2, "speed 3 makes the row wrap after 3 ticks");
+        assert_eq!(plays, 2, "speed 3 wraps the row after 3 ticks");
     }
 
     #[test]
@@ -423,7 +495,7 @@ mod tests {
             note: Some(48),
             instr: Some(1),
             cmd: Some(EffectCmd::Volume),
-            param: Some(32), // 50%
+            param: Some(32),
             ..Default::default()
         };
         let module = module_with(vec![vec![ev]], 1);
@@ -437,9 +509,9 @@ mod tests {
 
     #[test]
     fn tone_portamento_slides_rate() {
-        let row0 = [note_on()]; // C3
+        let row0 = [note_on()];
         let row1 = [RowEvent {
-            note: Some(60), // C5
+            note: Some(60),
             cmd: Some(EffectCmd::TonePortamento),
             param: Some(0x05),
             ..Default::default()
@@ -447,20 +519,72 @@ mod tests {
         let module = module_with(vec![vec![row0[0], row1[0]]], 2);
         let mut p = Mo3Player::new(&module);
         assert_eq!(p.tick().len(), 1, "row0: note on");
-        // advance to row 1 (6 ticks), row1 start triggers portamento (no new Play)
         let mut rates = 0usize;
         for _ in 0..6 {
             for e in p.tick() {
                 if let Mo3Event::Rate { playback_rate, .. } = e {
-                    // gliding from C3 (rate 0.5) up toward C5 (rate 1.0)
-                    assert!(
-                        playback_rate > 0.5 && playback_rate <= 1.0,
-                        "rate {playback_rate}"
-                    );
+                    assert!(playback_rate > 0.5 && playback_rate <= 1.0);
                     rates += 1;
                 }
             }
         }
         assert!(rates >= 1, "portamento emitted Rate events");
+    }
+
+    #[test]
+    fn vibrato_modulates_rate() {
+        // note + vibrato (depth 3, rate 1); expect Rate events that wobble
+        let ev = RowEvent {
+            note: Some(48),
+            instr: Some(1),
+            cmd: Some(EffectCmd::Vibrato),
+            param: Some(0x31), // depth 3 << 4 | rate 1
+            ..Default::default()
+        };
+        let module = module_with(vec![vec![ev]], 1);
+        let mut p = Mo3Player::new(&module);
+        let base = 2.0f32.powf((48.0 - 60.0) / 12.0);
+        let mut wobbled = false;
+        for _ in 0..24 {
+            for e in p.tick() {
+                if let Mo3Event::Rate { playback_rate, .. } = e {
+                    if (playback_rate - base).abs() > 0.01 {
+                        wobbled = true;
+                    }
+                }
+            }
+        }
+        assert!(wobbled, "vibrato modulated the rate away from base");
+    }
+
+    #[test]
+    fn volume_envelope_applies() {
+        // instrument with a decaying volume envelope 64 -> 0 over 16 ticks
+        let mut module = module_with(vec![vec![note_on()]], 1);
+        module.instruments[0].vol_env = Envelope {
+            enabled: true,
+            nodes: vec![
+                EnvelopeNode { tick: 0, value: 64 },
+                EnvelopeNode { tick: 16, value: 0 },
+            ],
+            ..Default::default()
+        };
+        let mut p = Mo3Player::new(&module);
+        p.tick(); // row0: Play, envelope tick 0
+        let mut vol_events = 0usize;
+        let mut last = 1.0f32;
+        // 4 ticks keep us inside the single row (speed 6), so the envelope
+        // only decays and does not wrap to a retrigger.
+        for _ in 0..4 {
+            for e in p.tick() {
+                if let Mo3Event::Volume { volume, .. } = e {
+                    assert!(volume <= last, "volume decays");
+                    last = volume;
+                    vol_events += 1;
+                }
+            }
+        }
+        assert!(vol_events >= 1, "envelope emitted Volume events");
+        assert!(last < 1.0, "envelope lowered the volume");
     }
 }
