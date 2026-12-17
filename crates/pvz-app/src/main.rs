@@ -437,6 +437,9 @@ impl App {
         let music = self.scene.settings.music_volume as f32;
         let sfx = self.scene.settings.sfx_volume as f32;
         self.audio.set_volumes(music, sfx);
+        // TODO(Music): feed the live zombie count for burst decisions once the
+        // scene exposes it; 0 keeps the state machine idle.
+        self.audio.set_zombies_on_screen(0);
         self.audio.tick();
     }
 

@@ -41,7 +41,7 @@ use kira::{
 pub use pvz_audio::foley::FoleyType;
 use pvz_audio::foley::{FoleyParams, FoleyRng, FoleySystem, SoundBackend};
 use pvz_audio::lawn_foley_params;
-use pvz_audio::{Mo3Event, Mo3Player};
+use pvz_audio::{Mo3Event, Mo3Player, MusicStateMachine};
 use pvz_mo3::parse_module;
 
 /// Convert a linear 0..1 volume to kira decibels, silencing below the floor.
@@ -387,8 +387,13 @@ pub struct AudioSystem {
     update_count: u64,
     /// true when a real device is open
     live: bool,
-    /// the active MO3 tracker music session (MAIN_MUSIC and friends)
-    mo3: Option<Mo3Session>,
+    /// layered tracker music sessions: main melody + hihats
+    main_music: Option<Mo3Session>,
+    hihats: Option<Mo3Session>,
+    /// the PvZ burst/drums music state machine (volume routing)
+    music_machine: MusicStateMachine,
+    /// zombies on screen, fed by the scene for burst decisions
+    zombies_on_screen: i32,
 }
 
 impl AudioSystem {
@@ -404,7 +409,10 @@ impl AudioSystem {
             rng: ShellRng::new(0x9E37_79B9_7F4A_7C15),
             update_count: 0,
             live,
-            mo3: None,
+            main_music: None,
+            hihats: None,
+            music_machine: MusicStateMachine::default(),
+            zombies_on_screen: 0,
         }
     }
 
@@ -426,13 +434,34 @@ impl AudioSystem {
     pub fn tick(&mut self) {
         self.update_count = self.update_count.wrapping_add(1);
         self.foley.update_count = self.update_count;
-        // drive the tracker music (note events -> kira voices) first
-        if let Some(mo3) = self.mo3.as_mut() {
-            mo3.tick(&mut self.foley.backend);
+        // drive each tracker layer (note events -> kira voices)
+        if let Some(m) = self.main_music.as_mut() {
+            m.tick(&mut self.foley.backend);
         }
+        if let Some(h) = self.hihats.as_mut() {
+            h.tick(&mut self.foley.backend);
+        }
+        // MusicStateMachine routes the burst/drums volumes to the main layer.
+        let main_order = self
+            .main_music
+            .as_ref()
+            .map(|m| m.current_order())
+            .unwrap_or(0);
+        let (drums_vol, fade_vol, main_vol) = self
+            .music_machine
+            .update_burst(self.zombies_on_screen, main_order as u32);
+        if let Some(m) = self.main_music.as_mut() {
+            m.set_volume((main_vol * fade_vol).clamp(0.0, 1.0));
+        }
+        let _ = drums_vol;
         let Self { foley, params, .. } = self;
         foley.release_finished_instances(params);
         foley.backend.prune_finished();
+    }
+
+    /// Feed the number of zombies on screen (burst decisions); the scene sets it.
+    pub fn set_zombies_on_screen(&mut self, n: i32) {
+        self.zombies_on_screen = n;
     }
 
     /// ref: LawnApp::PlaySample / LawnApp::PlayFoley -- a scene sound id.
@@ -459,9 +488,11 @@ impl AudioSystem {
     /// ref: the scene's music cues (WIN/LOSE/STOP).
     pub fn music(&mut self, name: &str) {
         match name {
-            "MAIN_MUSIC" => self.start_music_tracker(),
+            "MAIN_MUSIC" => self.start_tracker("MAIN_MUSIC", MusicLayer::Main),
+            "MAINMUSIC_HIHATS" => self.start_tracker("MAINMUSIC_HIHATS", MusicLayer::Hihats),
             "STOP_MUSIC" => {
-                self.mo3 = None;
+                self.main_music = None;
+                self.hihats = None;
                 self.foley.backend.stop_music();
             }
             "WIN_MUSIC" => {
@@ -490,23 +521,33 @@ impl AudioSystem {
 
     /// Stop the looping music stream.
     pub fn stop_music(&mut self) {
-        self.mo3 = None;
+        self.main_music = None;
+        self.hihats = None;
         self.foley.backend.stop_music();
     }
 
     /// Start the MO3 tracker music (MAIN_MUSIC) from the sound bank.
-    fn start_music_tracker(&mut self) {
-        let Some(bytes) = self.foley.backend.bank.get("MAIN_MUSIC").cloned() else {
-            tracing::warn!("MAIN_MUSIC not in the sound bank; music stays silent");
+    fn start_tracker(&mut self, key: &str, layer: MusicLayer) {
+        let Some(bytes) = self.foley.backend.bank.get(key).cloned() else {
+            tracing::warn!("{key} not in the sound bank; music stays silent");
             return;
         };
         let Some(session) = Mo3Session::load(&bytes) else {
-            tracing::warn!("MAIN_MUSIC is not a decodable MO3; music stays silent");
+            tracing::warn!("{key} is not a decodable MO3; music stays silent");
             return;
         };
         session.register_samples(&mut self.foley.backend);
-        self.mo3 = Some(session);
+        match layer {
+            MusicLayer::Main => self.main_music = Some(session),
+            MusicLayer::Hihats => self.hihats = Some(session),
+        }
     }
+}
+
+/// Which tracker music layer a cue targets.
+enum MusicLayer {
+    Main,
+    Hihats,
 }
 
 /// An active MO3 tracker music session (owns the decoded module and the
@@ -515,6 +556,8 @@ struct Mo3Session {
     player: Mo3Player<'static>,
     handles: Vec<Option<u32>>,
     _module: &'static pvz_mo3::Module,
+    /// per-layer volume applied to every note/volume event (MusicStateMachine)
+    layer_volume: f32,
 }
 impl Mo3Session {
     fn load(bytes: &[u8]) -> Option<Self> {
@@ -524,7 +567,14 @@ impl Mo3Session {
             player: Mo3Player::new(module),
             handles: vec![None; n],
             _module: module,
+            layer_volume: 1.0,
         })
+    }
+    fn set_volume(&mut self, v: f32) {
+        self.layer_volume = v;
+    }
+    fn current_order(&self) -> usize {
+        self.player.current_order()
     }
     fn register_samples(&self, backend: &mut KiraBackend) {
         for (i, s) in self._module.samples.iter().enumerate() {
@@ -551,8 +601,14 @@ impl Mo3Session {
                     if let Some(h) = self.handles[channel] {
                         backend.mo3_stop(h);
                     }
-                    self.handles[channel] =
-                        backend.mo3_play(sample, playback_rate, volume, pan, loop_start, loop_end);
+                    self.handles[channel] = backend.mo3_play(
+                        sample,
+                        playback_rate,
+                        volume * self.layer_volume,
+                        pan,
+                        loop_start,
+                        loop_end,
+                    );
                 }
                 Mo3Event::Rate {
                     channel,
@@ -564,7 +620,7 @@ impl Mo3Session {
                 }
                 Mo3Event::Volume { channel, volume } => {
                     if let Some(h) = self.handles[channel] {
-                        backend.mo3_set_volume(h, volume);
+                        backend.mo3_set_volume(h, volume * self.layer_volume);
                     }
                 }
                 Mo3Event::Stop { channel } => {

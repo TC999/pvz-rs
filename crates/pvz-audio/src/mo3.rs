@@ -113,6 +113,11 @@ impl<'a> Mo3Player<'a> {
         self.row
     }
 
+    /// Current order index (feeds MusicStateMachine's order_main).
+    pub fn current_order(&self) -> usize {
+        self.order_index
+    }
+
     /// Current tempo (BPM); the app times ticks from it.
     pub fn tempo(&self) -> u8 {
         self.tempo
