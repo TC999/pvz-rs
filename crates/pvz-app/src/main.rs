@@ -275,6 +275,9 @@ impl App {
                 SceneEvent::Sound(name) => self.audio.play(name),
                 SceneEvent::MusicChange(name) => self.audio.music(name),
                 SceneEvent::Tune(tune) => self.audio.play_tune(*tune),
+                // ref: MakeSureMusicIsPlaying -- idempotent, so repeated sends
+                // (the selector holds the title theme each tick) never re-decode.
+                SceneEvent::EnsureTune(tune) => self.audio.make_sure_music_playing(*tune),
                 // ref: CutScene.cpp:1202-1224 -- FOLEY_DIGGER while the sod rolls
                 SceneEvent::SodRollStarted => self.audio.play("FOLEY_DIGGER"),
                 SceneEvent::SodRollEnded => {

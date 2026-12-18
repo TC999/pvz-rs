@@ -1737,6 +1737,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::Selector => {
+            // ref: GameSelector.cpp:283 -- the selector constructor calls
+            // MakeSureMusicIsPlaying(TITLE_CRAZY_DAVE_MAIN_THEME) so the title
+            // theme keeps playing over the menu (and again after the store /
+            // almanac overlays return, 1237/1243). The event is idempotent on
+            // the audio side, so sending it each tick is cheap and covers every
+            // way back into the selector.
+            events.push(SceneEvent::EnsureTune(MusicTune::TitleCrazyDaveMainTheme));
             // ref: GameSelector.cpp:758-766 -- a mode door was pressed and the
             // selector runs its starting-game countdown before building the
             // board: the zombie hand rises, the adventure button flickers, and
@@ -2716,6 +2723,11 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
         SceneExit::BackToTitle => {
             session.scene = Scene::Title;
             session.scene_age = 0;
+            // ref: a returning TitleScreen runs MusicTitleScreenInit again on
+            // its first draw (TitleScreen.cpp:228). The port fires the title
+            // tune once per stay (the title_music_started latch); reset it here
+            // so a return re-triggers the title theme.
+            session.title_music_started = false;
         }
         SceneExit::IntroFinished => {
             // ref: CutScene::Update (1441) -- RemoveCutsceneZombies: the street
@@ -2806,6 +2818,11 @@ pub enum SceneEvent {
     MusicChange(&'static str),
     /// a track-based music change: start the tune's multi-layer music
     Tune(MusicTune),
+    /// ref: MakeSureMusicIsPlaying -- keep the named tune playing, restarting
+    /// only when another tune (or none) is on. The selector and its store /
+    /// almanac returns use it to hold the title theme (GameSelector.cpp:283,
+    /// 1237, 1243).
+    EnsureTune(MusicTune),
     /// ref: mApp->WriteCurrentUserConfig()
     PersistProfile,
     /// a one-shot sound the level end / win fanfare plays

@@ -5,6 +5,7 @@
 //! from `TitleScreen::Update`, which is why they are tested through `tick`.
 
 use pvz_app::scene::{tick, AppSession, Scene, SceneEvent, SceneExit};
+use pvz_audio::MusicTune;
 
 fn session_with_player(cheat_keys: bool) -> AppSession {
     let mut s = AppSession::new(None, cheat_keys, false);
@@ -225,5 +226,46 @@ fn a_sprout_without_art_keeps_its_phase() {
             .iter()
             .map(|e| e.anim_time)
             .collect::<Vec<_>>()
+    );
+}
+
+/// Entering the selector holds the title theme: after leaving the title, the
+/// selector tick keeps sending the idempotent EnsureTune(Title) event so the
+/// title music survives the menu and its store/almanac returns.
+/// // ref: GameSelector.cpp:283, 1237/1243 -- MakeSureMusicIsPlaying
+#[test]
+fn the_selector_holds_the_title_theme() {
+    let mut s = session_with_player(false);
+    let events = run_to_full_bar(&mut s);
+    // the title itself fires its tune once on entry (TitleScreen.cpp:228)
+    let title_tunes = events
+        .iter()
+        .filter(|e| matches!(e, SceneEvent::Tune(MusicTune::TitleCrazyDaveMainTheme)))
+        .count();
+    assert_eq!(title_tunes, 1, "the title plays its theme once: {events:?}");
+
+    // leave the title for the selector
+    assert_eq!(s.title.click(), pvz_ui::title::TitleAction::Start);
+    let mut events = Vec::new();
+    pvz_app::scene::apply_exit(&mut s, SceneExit::TitleDone, &mut events);
+    assert_eq!(s.scene, Scene::Selector);
+
+    // each selector tick keeps the title theme armed; the audio side treats
+    // it as idempotent so no stream is re-decoded while the tune already plays
+    for _ in 0..3 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    let ensured = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SceneEvent::EnsureTune(MusicTune::TitleCrazyDaveMainTheme)
+            )
+        })
+        .count();
+    assert!(
+        ensured >= 3,
+        "the selector holds the title theme: {ensured}"
     );
 }

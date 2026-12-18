@@ -16,12 +16,15 @@
 //!
 //! * every one-shot `SOUND_*` the scene emits (wave siren, gulp, buzzer, ...),
 //! * every `FOLEY_*` the scene emits through the foley scheduler,
-//! * the win/lose/stop music cues the level-end sequence raises.
+//! * the win/lose/stop music cues the level-end sequence raises,
+//! * the layered tracker music: the `MAINMUSIC.MO3` / `MAINMUSIC_HIHATS.MO3`
+//!   loops, driven by the headless `Mo3Player` and mixed out through kira
+//!   voices (`Mo3Session`). Tunes start through `play_tune` /
+//!   `make_sure_music_playing` (the Music::PlayMusic / MakeSureMusicIsPlaying
+//!   equivalents).
 //!
-//! The looping level music (`MAINMUSIC.MO3`) needs libopenmpt (AGENTS.md
-//! "MO3 用 libopenmpt-sys（feature 可选，可后置）"), so it is intentionally not
-//! started yet; a missing device or an undecodable file is a silent no-op
-//! rather than an error, which keeps the headless tests and `--help` honest.
+//! A missing device or an undecodable file is a silent no-op rather than an
+//! error, which keeps the headless tests and `--help` honest.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -505,6 +508,9 @@ impl AudioSystem {
                 self.drums = None;
                 self.hihats = None;
                 self.foley.backend.stop_music();
+                // ref: StopAllMusic (Music.cpp:217) -- clears the current tune so
+                // a later make_sure_music_playing sees it as not playing.
+                self.music_machine.cur_tune = MusicTune::None;
             }
             "WIN_MUSIC" => {
                 // ref: Board.cpp:1839 -- PlayFoley(FOLEY_WINMUSIC), whose foley
@@ -531,11 +537,13 @@ impl AudioSystem {
     }
 
     /// Stop the looping music stream.
+    /// // ref: StopAllMusic (Music.cpp:207-228)
     pub fn stop_music(&mut self) {
         self.main_music = None;
         self.drums = None;
         self.hihats = None;
         self.foley.backend.stop_music();
+        self.music_machine.cur_tune = MusicTune::None;
     }
 
     /// Start the MO3 tracker music (MAIN_MUSIC) from the sound bank.
@@ -573,6 +581,20 @@ impl AudioSystem {
         // hihats: the independent percussion layer of mainmusic_hihats.mo3.
         if let Some(s) = self.load_tracker("MAINMUSIC_HIHATS", 0) {
             self.hihats = Some(s);
+        }
+    }
+
+    /// Make sure the requested tune is the one playing, restarting only when
+    /// something else (or nothing) is on.
+    ///
+    /// // ref: Music::MakeSureMusicIsPlaying (Music.cpp:582-589) -- if
+    /// `cur_tune` already matches, the tracker keeps running untouched; used
+    /// by the title music chain (GameSelector.cpp:283 and the store/almanac
+    /// returns at 1237/1243) so the title theme keeps playing across the
+    /// selector and its overlays.
+    pub fn make_sure_music_playing(&mut self, tune: MusicTune) {
+        if self.music_machine.cur_tune != tune {
+            self.play_tune(tune);
         }
     }
 
@@ -684,5 +706,51 @@ impl Mo3Session {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// make_sure_music_playing is idempotent: asking for the already-playing
+    /// tune leaves the tracker untouched (no re-decode). With an empty bank the
+    /// tracker cannot load, so cur_tune is the only observable.
+    /// // ref: Music::MakeSureMusicIsPlaying (Music.cpp:582-589)
+    #[test]
+    fn make_sure_music_playing_is_idempotent() {
+        let mut audio = AudioSystem::new(HashMap::new());
+        let tune = MusicTune::TitleCrazyDaveMainTheme;
+        // first ask: nothing is playing, so it arms the tune
+        audio.make_sure_music_playing(tune);
+        assert_eq!(audio.music_machine.cur_tune, tune);
+        // second ask: same tune already armed -> no re-play
+        audio.make_sure_music_playing(tune);
+        assert_eq!(audio.music_machine.cur_tune, tune);
+    }
+
+    /// A different tune forces a restart; the new tune replaces the old one.
+    #[test]
+    fn make_sure_music_playing_switches_tune() {
+        let mut audio = AudioSystem::new(HashMap::new());
+        audio.make_sure_music_playing(MusicTune::TitleCrazyDaveMainTheme);
+        audio.make_sure_music_playing(MusicTune::ZenGarden);
+        assert_eq!(audio.music_machine.cur_tune, MusicTune::ZenGarden);
+    }
+
+    /// STOP_MUSIC clears the current tune (ref: StopAllMusic, Music.cpp:217)
+    /// so a later make_sure_music_playing sees it as not playing.
+    #[test]
+    fn stop_music_clears_the_current_tune() {
+        let mut audio = AudioSystem::new(HashMap::new());
+        audio.make_sure_music_playing(MusicTune::TitleCrazyDaveMainTheme);
+        audio.music("STOP_MUSIC");
+        assert_eq!(audio.music_machine.cur_tune, MusicTune::None);
+        // and the next make_sure re-arms it
+        audio.make_sure_music_playing(MusicTune::TitleCrazyDaveMainTheme);
+        assert_eq!(
+            audio.music_machine.cur_tune,
+            MusicTune::TitleCrazyDaveMainTheme
+        );
     }
 }
