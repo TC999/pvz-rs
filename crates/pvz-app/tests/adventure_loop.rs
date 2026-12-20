@@ -749,3 +749,21 @@ fn finishing_a_clean_level_end_grants_the_stage_achievements() {
         "level 1 is not a night level"
     );
 }
+
+#[test]
+fn crossing_8000_sun_earns_sunny_days() {
+    // ref: Board::AddSunMoney (Board.cpp:8433-8439) -- the moment the sun meter
+    // passes 8000 the achievement is earned. The playing tick checks it and the
+    // level-end reel plays the card (it stays unshown until then).
+    let mut s = into_playing(1);
+    s.player = Some(veteran_profile(1));
+    s.board.as_mut().unwrap().base.sun_money = 8000;
+    let mut events = Vec::new();
+    tick(&mut s, 1.0, &mut events);
+    assert!(
+        s.player
+            .as_ref()
+            .unwrap()
+            .earned_achievements[pvz_ui::achievements::achievement_id::SUNNY_DAYS]
+    );
+}

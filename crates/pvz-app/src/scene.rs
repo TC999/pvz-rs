@@ -2215,6 +2215,20 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 }
             }
 
+            // ref: Board::AddSunMoney (Board.cpp:8433-8439) -- crossing 8000 sun
+            // in a single level earns Sunny Days. give_achievement leaves it
+            // unshown, so the level-end reel plays it once.
+            if let Some(board) = session.board.as_ref() {
+                if board.base.sun_money >= 8000 {
+                    if let Some(player) = session.player.as_mut() {
+                        pvz_ui::achievements::give_achievement(
+                            &mut player.earned_achievements,
+                            pvz_ui::achievements::achievement_id::SUNNY_DAYS,
+                        );
+                    }
+                }
+            }
+
             // ref: Board::Update (5783-5788) -- the entity and timer step, then
             // the level-end sequence that latches mLevelComplete
             let finished = session.has_finished_adventure();
