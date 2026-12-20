@@ -841,3 +841,47 @@ fn the_continue_box_restart_plate_asks_first_and_cancel_keeps_the_save() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_finished_profile_earns_its_profile_init_achievements() {
+    // ref: ReportAchievement::AchievementInitForPlayer (AchievementsScreen.cpp:
+    // 244-274) -- a profile that has beaten the adventure and owns every shop
+    // plant qualifies for HomeSecurity / NovelPeasPrize / Morticulturalist on
+    // boot. The port wires it into boot_with_store_and_user (mirroring the
+    // selector's GameSelector.cpp:541).
+    let dir = temp_dir("init-achievements");
+    let mut store = ProfileStore::new(&dir);
+    store.load().unwrap();
+    let mut info = store.add_profile("Dave").unwrap();
+    info.finished_adventure = 1;
+    // ref: HasSeedType(SEED_GATLINGPEA..SEED_IMITATER) -- the nine shop plants
+    for i in 0..=8 {
+        info.purchases[i] = 1;
+    }
+    // the tree-of-wisdom record >= 100 feet
+    if let Some(idx) = pvz_core::challenge_defs::challenge_index(
+        pvz_core::enums::GameMode::GamemodeTreeOfWisdom,
+    ) {
+        info.challenge_records[idx] = 100;
+    }
+    store.save_player(&info).unwrap();
+    store.save().unwrap();
+
+    let store = ProfileStore::new(&dir);
+    let session = AppSession::new(None, false, false).boot_with_store(store);
+    let player = session.player.as_ref().expect("Dave is active");
+    use pvz_ui::achievements::achievement_id;
+    assert!(
+        player.earned_achievements[achievement_id::HOME_SECURITY],
+        "adventure completion grants Home Lawn Security"
+    );
+    assert!(
+        player.earned_achievements[achievement_id::MORTICULTURALIST],
+        "all shop seeds grants Morticulturalist"
+    );
+    assert!(
+        player.earned_achievements[achievement_id::TOWERING_WISDOM],
+        "a 100 ft tree grants Towering Wisdom"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

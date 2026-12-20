@@ -517,6 +517,7 @@ impl AppSession {
             .unwrap_or(false);
         self.profile_store = Some(store);
         self.sync_selector();
+        self.init_achievements_for_player();
         self
     }
 
@@ -775,6 +776,78 @@ impl AppSession {
             },
         );
     }
+
+    /// ref: `ReportAchievement::AchievementInitForPlayer` (AchievementsScreen.cpp:
+    /// 244-274) -- the five achievements that can be derived from the profile
+    /// alone. The C++ runs it from the selector's profile sync (GameSelector.cpp:
+    /// 541); the port calls it whenever a profile becomes active.
+    pub fn init_achievements_for_player(&mut self) {
+        let facts = self.achievement_facts();
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        pvz_ui::achievements::init_for_player(&mut player.earned_achievements, &facts);
+    }
+
+    /// ref: the profile facts `AchievementInitForPlayer` reads (244-274).
+    fn achievement_facts(&self) -> pvz_ui::achievements::AchievementFacts {
+        let finished_adventure = self
+            .player
+            .as_ref()
+            .map(|p| p.finished_adventure > 0)
+            .unwrap_or(false);
+        let can_spawn_yetis = {
+            let player = self.player.as_ref();
+            pvz_ui::almanac::AlmanacContext::has_finished_adventure(self)
+                && player
+                    .map(|p| {
+                        p.finished_adventure >= 2
+                            || p.level
+                                >= pvz_core::zombie_defs::zombie_def(
+                                    pvz_core::enums::ZombieType::ZombieYeti,
+                                )
+                                .map(|d| d.starting_level)
+                                .unwrap_or(99)
+                    })
+                    .unwrap_or(false)
+        };
+        pvz_ui::achievements::AchievementFacts {
+            finished_adventure,
+            // ref: EarnedGoldTrophy (LawnApp.cpp:3094-3097) -- adventure done
+            // and every one of the 48 trophies earned
+            earned_gold_trophy: {
+                let cf = self.challenge_facts();
+                finished_adventure
+                    && 48
+                        - cf.num_trophies(pvz_core::enums::ChallengePage::ChallengePageSurvival)
+                        - cf.num_trophies(pvz_core::enums::ChallengePage::ChallengePageChallenge)
+                        - cf.num_trophies(pvz_core::enums::ChallengePage::ChallengePagePuzzle)
+                        <= 0
+            },
+            can_spawn_yetis,
+            // ref: mChallengeRecords[GAMEMODE_TREE_OF_WISDOM - SURVIVAL_1]
+            tree_size: self
+                .player
+                .as_ref()
+                .and_then(|p| {
+                    pvz_core::challenge_defs::challenge_index(
+                        pvz_core::enums::GameMode::GamemodeTreeOfWisdom,
+                    )
+                    .map(|i| p.challenge_records[i] as i32)
+                })
+                .unwrap_or(0),
+            // ref: HasSeedType(SEED_GATLINGPEA) .. HasSeedType(SEED_IMITATER)
+            has_all_shop_seeds: {
+                use pvz_core::enums::SeedType;
+                (SeedType::SeedGatlingpea as i32..=SeedType::SeedImitater as i32).all(|seed| {
+                    pvz_core::enums::SeedType::try_from(seed as i32)
+                        .map(|s| self.seed_is_unlocked(s))
+                        .unwrap_or(false)
+                })
+            },
+        }
+    }
+
 
     /// ref: LawnApp::PreNewGame (337-354) -- build the board + cutscene for
     /// the pending mode/level.
@@ -3542,6 +3615,7 @@ impl AppSession {
         self.pending_selector_message = info.needs_message_on_game_selector != 0;
         self.player = Some(info);
         self.sync_selector();
+        self.init_achievements_for_player();
         true
     }
 
