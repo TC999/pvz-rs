@@ -840,7 +840,7 @@ impl AppSession {
             has_all_shop_seeds: {
                 use pvz_core::enums::SeedType;
                 (SeedType::SeedGatlingpea as i32..=SeedType::SeedImitater as i32).all(|seed| {
-                    pvz_core::enums::SeedType::try_from(seed as i32)
+                    pvz_core::enums::SeedType::try_from(seed)
                         .map(|s| self.seed_is_unlocked(s))
                         .unwrap_or(false)
                 })
