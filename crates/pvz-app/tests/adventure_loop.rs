@@ -717,3 +717,35 @@ fn a_collected_sun_is_banked() {
         "the sun banked after {ticks} ticks"
     );
 }
+
+#[test]
+fn finishing_a_clean_level_end_grants_the_stage_achievements() {
+    // ref: UpdatePlayerProfileForFinishingLevel (1378-1389) -- a day level
+    // cleared with only mushrooms and coffee beans earns GoodMorning; the other
+    // stage conditions (pool, roof, night) stay silent on a plain level-1 lawn.
+    let mut s = into_playing(1);
+    s.player = Some(veteran_profile(1));
+    let board = s.board.as_mut().expect("a playing board");
+    // ref: mBoard->mMushroomAndCoffeeBeansOnly
+    board.base.mushroom_and_coffee_beans_only = true;
+    let mut events = Vec::new();
+    s.finish_level(&mut events);
+    let player = s.player.as_ref().expect("the profile");
+    use pvz_ui::achievements::achievement_id;
+    assert!(
+        player.earned_achievements[achievement_id::GOOD_MORNING],
+        "a mushroom-only day clear earns Good Morning"
+    );
+    assert!(
+        !player.earned_achievements[achievement_id::DONT_PEA],
+        "level 1 is not a pool level"
+    );
+    assert!(
+        !player.earned_achievements[achievement_id::GROUNDED],
+        "level 1 is not a roof level"
+    );
+    assert!(
+        !player.earned_achievements[achievement_id::NO_FUNGUS_AMONG_US],
+        "level 1 is not a night level"
+    );
+}

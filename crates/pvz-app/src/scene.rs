@@ -1296,6 +1296,57 @@ impl AppSession {
                 }
             }
             unlocked = true;
+            // ref: 1373-1375 -- the minigame page hands out BeyondTheGrave once
+            // all twenty mini-games have a trophy. The trophy count is read
+            // after the record above bumped this clear, so it can reach 20 here.
+            if pvz_core::challenge_defs::challenge_definition(index as usize)
+                .map(|def| def.page == pvz_core::enums::ChallengePage::ChallengePageChallenge)
+            .unwrap_or(false)
+            {
+                let trophies = self.challenge_facts().num_trophies(
+                    pvz_core::enums::ChallengePage::ChallengePageChallenge,
+                );
+                if trophies == 20 {
+                    let id = pvz_ui::achievements::achievement_id::BEYOND_THE_GRAVE;
+                    if let Some(player) = self.player.as_mut() {
+                        pvz_ui::achievements::give_achievement(
+                            &mut player.earned_achievements,
+                            id,
+                        );
+                    }
+                }
+            }
+        }
+        // ref: 1378-1389 -- the adventure/survival level-end achievements. The
+        // board is still alive here (the caller clears it after this call).
+        let mut level_end = Vec::new();
+        if let Some(board) = self.board.as_ref() {
+            let allowed = (board.is_adventure_mode() || board.is_survival_mode())
+                && !board.is_scary_potter_level()
+                && !board.is_whack_a_zombie_level();
+            if allowed {
+                let day_with_pool = board.stage.has_pool() && !board.stage.is_night;
+                let day_without_pool =
+                    !board.stage.has_pool() && !board.stage.has_roof() && !board.stage.is_night;
+                if day_with_pool && !board.base.pea_shooter_used {
+                    level_end.push(pvz_ui::achievements::achievement_id::DONT_PEA);
+                } else if board.stage.has_roof()
+                    && !board.has_conveyor_belt_seed_bank()
+                    && !board.base.catapult_plants_used
+                {
+                    level_end.push(pvz_ui::achievements::achievement_id::GROUNDED);
+                } else if day_without_pool && board.base.mushroom_and_coffee_beans_only {
+                    level_end.push(pvz_ui::achievements::achievement_id::GOOD_MORNING);
+                }
+                if board.stage.is_night && !board.base.mushrooms_used {
+                    level_end.push(pvz_ui::achievements::achievement_id::NO_FUNGUS_AMONG_US);
+                }
+            }
+        }
+        if let Some(player) = self.player.as_mut() {
+            for id in level_end {
+                pvz_ui::achievements::give_achievement(&mut player.earned_achievements, id);
+            }
         }
         // ref: 1391 -- WriteCurrentUserConfig
         self.persist_player();
