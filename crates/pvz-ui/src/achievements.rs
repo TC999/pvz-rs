@@ -171,7 +171,7 @@ pub const FONT_HOUSEOFTERROR28: &str = "FONT_HOUSEOFTERROR28";
 /// widget slides the whole GameSelector up and covers it; the port opens the
 /// achievements as an overlay, so the panel is nudged down this far to keep a
 /// strip of the selector backdrop visible above it.
-pub const PANEL_TOP_INSET: i32 = 140;
+pub const PANEL_TOP_INSET: i32 = 0;
 
 /// ref: the back-button rect (AchievementsScreen.cpp:41)
 pub const BACK_BUTTON: (i32, i32, i32, i32) = (120, 35, 130, 80);
@@ -312,8 +312,6 @@ impl AchievementsList {
         ListAction::None
     }
 
-    /// ref: 102-103 — the rock's hit rect slides with the panel, so the
-    /// stored rect is always in panel space
     /// The panel's top edge in screen space. The whole surface is drawn at
     /// this offset, so the draw and the hit tests share it.
     pub fn panel_y(&self) -> i32 {
@@ -326,6 +324,8 @@ impl AchievementsList {
         (BACK_BUTTON.0, BACK_BUTTON.1 + panel_y, BACK_BUTTON.2, BACK_BUTTON.3)
     }
 
+    /// ref: 102-103 — the rock's hit rect slides with the panel, so the
+    /// stored rect is always in panel space
     pub fn more_rock_rect(&self) -> (i32, i32, i32, i32) {
         (
             self.more_rock.0,
