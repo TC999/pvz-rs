@@ -1473,7 +1473,7 @@ impl App {
             // ref: `AchievementsWidget::MouseMove` (102-103) -- the delete label
             Scene::Overlay(OverlayKind::Achievements) => {
                 if let Some(list) = self.scene.achievements.as_mut() {
-                    let rect = pvz_ui::achievements::BACK_BUTTON;
+                    let rect = list.back_button_rect();
                     list.pressed_more = list.pressed_more && contains(rect, mx, my);
                 }
             }

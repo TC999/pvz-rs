@@ -167,6 +167,12 @@ pub const FONT_DWARVENTODCRAFT12: &str = "FONT_DWARVENTODCRAFT12";
 /// ref: AwardScreen.cpp:608 -- the reel's title font
 pub const FONT_HOUSEOFTERROR28: &str = "FONT_HOUSEOFTERROR28";
 
+/// The panel's resting vertical inset from the top of the screen. The C++
+/// widget slides the whole GameSelector up and covers it; the port opens the
+/// achievements as an overlay, so the panel is nudged down this far to keep a
+/// strip of the selector backdrop visible above it.
+pub const PANEL_TOP_INSET: i32 = 140;
+
 /// ref: the back-button rect (AchievementsScreen.cpp:41)
 pub const BACK_BUTTON: (i32, i32, i32, i32) = (120, 35, 130, 80);
 /// ref: 75 -- the more-rock's top-left corner and the inset the hit rect uses
@@ -295,7 +301,7 @@ impl AchievementsList {
 
     /// ref: `MouseUp` (199-211) — the back arrow and the more/top rock.
     pub fn mouse_up(&mut self, x: i32, y: i32) -> ListAction {
-        if contains(BACK_BUTTON, x, y) {
+        if contains(self.back_button_rect(), x, y) {
             return ListAction::Back;
         }
         if contains(self.more_rock_rect(), x, y) {
@@ -308,10 +314,22 @@ impl AchievementsList {
 
     /// ref: 102-103 — the rock's hit rect slides with the panel, so the
     /// stored rect is always in panel space
+    /// The panel's top edge in screen space. The whole surface is drawn at
+    /// this offset, so the draw and the hit tests share it.
+    pub fn panel_y(&self) -> i32 {
+        self.y + PANEL_TOP_INSET
+    }
+
+    /// The back arrow's live hit rect -- it rides on `panel_y`.
+    pub fn back_button_rect(&self) -> (i32, i32, i32, i32) {
+        let panel_y = self.panel_y();
+        (BACK_BUTTON.0, BACK_BUTTON.1 + panel_y, BACK_BUTTON.2, BACK_BUTTON.3)
+    }
+
     pub fn more_rock_rect(&self) -> (i32, i32, i32, i32) {
         (
             self.more_rock.0,
-            self.more_rock.1 + self.y,
+            self.more_rock.1 + self.panel_y(),
             self.more_rock.2,
             self.more_rock.3,
         )
@@ -361,7 +379,7 @@ pub fn draw_list(
     mouse: (i32, i32),
     strings: &dyn Fn(&str) -> String,
 ) {
-    let panel_y = list.y;
+    let panel_y = list.panel_y();
 
     // ref: 109-113 -- the backdrop then the repeating hole tile
     canvas.draw_image(IMAGE_SELECTORSCREEN_ACHIEVEMENTS_BG, 0, panel_y);
@@ -745,13 +763,15 @@ mod tests {
     fn clicking_the_back_arrow_leaves_and_the_rock_toggles() {
         // ref: 199-211
         let mut list = AchievementsList::default().with_rock_size(400, 300);
-        assert_eq!(list.mouse_up(150, 60), ListAction::Back);
+        let back = list.back_button_rect();
+        assert_eq!(list.mouse_up(back.0 + 30, back.1 + 40), ListAction::Back);
         // the rock starts in "more" mode: clicking flips it to "top"
         assert!(!list.pressed_more);
-        assert_eq!(list.mouse_up(760, 490), ListAction::None);
+        let rock = list.more_rock_rect();
+        assert_eq!(list.mouse_up(rock.0 + 50, rock.1 + 20), ListAction::None);
         assert!(list.pressed_more);
         assert_eq!(list.scroll_direction, -1);
-        list.mouse_up(760, 490);
+        list.mouse_up(rock.0 + 50, rock.1 + 20);
         assert!(!list.pressed_more);
         assert_eq!(list.scroll_direction, 1);
     }

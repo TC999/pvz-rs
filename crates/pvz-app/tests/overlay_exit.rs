@@ -77,9 +77,9 @@ fn the_achievements_escape_reports_back() {
         pvz_ui::achievements::ListAction::Back
     );
     // and the back arrow does the same on release
-    let (x, y, w, h) = pvz_ui::achievements::BACK_BUTTON;
+    let rect = list.back_button_rect();
     assert_eq!(
-        list.mouse_up(x + w / 2, y + h / 2),
+        list.mouse_up(rect.0 + rect.2 / 2, rect.1 + rect.3 / 2),
         pvz_ui::achievements::ListAction::Back
     );
 }
