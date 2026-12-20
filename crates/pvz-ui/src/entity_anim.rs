@@ -190,6 +190,11 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
         // ref: 1083-1096 -- a young sun-shroom grows, then idles big
         S::SunshroomGrowing => Some(("anim_grow", PlayOnceAndHold, 12.0)),
         S::SunshroomBig => Some(("anim_bigidle", Loop, 12.0)),
+        // ref: 362-363 -- the grave buster drops onto its grave with
+        // `anim_land` (once-and-hold, 12 fps); UpdateGraveBuster then plays
+        // `anim_idle` in a loop (1110).
+        S::GravebusterLanding => Some(("anim_land", PlayOnceAndHold, 12.0)),
+        S::GravebusterEating => Some(("anim_idle", Loop, 12.0)),
         // ref: 1758-1828 -- bite, chew, swallow. The bite plays at 24 fps
         // (1758) and the three bite states share the layer: the logic waits
         // on the track's own loop count through CHOMPER_BITE_TICKS.

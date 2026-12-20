@@ -1480,7 +1480,11 @@ pub fn update_conveyor_belt(board: &mut Board) {
         .collect();
 
     // ref: 1614-1674 -- the per-seed weight adjustments
-    for entry in weighted.iter_mut() {
+    // `skip_stacking` mirrors the C++ `continue` of the grave buster branch:
+    // it leaves the loop before the "same seed" adjustment, so that pass must
+    // not revive a zeroed weight.
+    let mut skip_stacking = vec![false; weighted.len()];
+    for (index, entry) in weighted.iter_mut().enumerate() {
         let seed = SeedType::try_from(entry.0).unwrap_or(SeedType::SeedNone);
         let in_bank = board
             .seed_bank
@@ -1488,10 +1492,15 @@ pub fn update_conveyor_belt(board: &mut Board) {
         let total = board.count_plant_by_type(seed) + in_bank;
         match seed {
             // ref: 1621-1628 -- a grave buster is only worth handing out while
-            // graves are left. The port does not model gravestones as grid
-            // items yet, so the branch stays inert (C++: weight 0 once
-            // GetGraveStonesCount() <= total).
-            SeedType::SeedGravebuster => {}
+            // graves are left: once GetGraveStonesCount() <= planted + on-belt
+            // the weight drops to 0 and the C++ continues to the next seed.
+            SeedType::SeedGravebuster => {
+                if board.get_grave_stones_count() <= total {
+                    entry.2 = 0;
+                    skip_stacking[index] = true;
+                    continue;
+                }
+            }
             // ref: 1629-1632 -- lily pads dwindle as the lawn fills up
             SeedType::SeedLilypad => {
                 entry.2 = animate_curve(0, 18, total, entry.2 as f32, 1.0, false) as i32;
@@ -1511,7 +1520,10 @@ pub fn update_conveyor_belt(board: &mut Board) {
     // ref: 1659-1673 -- a belt with several candidates avoids stacking the
     // same seed; the two-seed bowling tables skip the whole block
     if picks.len() > 2 {
-        for entry in weighted.iter_mut() {
+        for (index, entry) in weighted.iter_mut().enumerate() {
+            if skip_stacking[index] {
+                continue;
+            }
             let seed = SeedType::try_from(entry.0).unwrap_or(SeedType::SeedNone);
             let in_bank = board
                 .seed_bank
@@ -2169,6 +2181,92 @@ pub fn whack_a_zombie_place_graves(
     placed
 }
 
+/// ref: Challenge::GraveDangerSpawnGraveAt (Challenge.cpp:2671-2689) -- kill
+/// every plant on the square, turn the gravestone growth on, drop a stone and
+/// puff its dirt.
+pub fn grave_danger_spawn_grave_at(board: &mut Board, grid_x: i32, grid_y: i32) {
+    for index in 0..board.plants.max_used_count() {
+        let kill = board
+            .plants
+            .get_at(index)
+            .map(|p| !p.dead && p.plant_col == grid_x && p.row == grid_y)
+            .unwrap_or(false);
+        if kill {
+            if let Some(plant) = board.plants.get_at_mut(index) {
+                plant.dead = true;
+            }
+        }
+    }
+    board.base.enable_gravestones = true;
+    if let Some(id) = board.add_a_grave_stone(grid_x, grid_y) {
+        let item = board.grid_items.get_at(id.index()).cloned();
+        if let Some(item) = item {
+            board.add_grave_stone_particles(&item);
+        }
+    }
+}
+
+/// ref: Challenge::GraveDangerSpawnRandomGrave (Challenge.cpp:2691-2716) --
+/// pick one square from columns 4..8 (weight 1 if it holds any plant, 100000
+/// otherwise) and raise a grave there.
+pub fn grave_danger_spawn_random_grave(board: &mut Board) {
+    let mut picks: Vec<(i32, i32, i32)> = Vec::new();
+    for col in 4..MAX_GRID_SIZE_X as i32 {
+        for row in 0..MAX_GRID_SIZE_Y as i32 {
+            if board.can_add_grave_stone_at(col, row) {
+                let on_lawn = board.plants_on_lawn(col, row);
+                let has_plant = on_lawn.flying_plant.is_some()
+                    || on_lawn.normal_plant.is_some()
+                    || on_lawn.pumpkin_plant.is_some()
+                    || on_lawn.under_plant.is_some();
+                picks.push((col, row, if has_plant { 1 } else { 100_000 }));
+            }
+        }
+    }
+    if let Some(index) = weighted_pick_index(&picks, &mut board.rand) {
+        let (col, row, _) = picks[index];
+        grave_danger_spawn_grave_at(board, col, row);
+    }
+}
+
+/// ref: Challenge::SpawnZombieWave (Challenge.cpp:2718-2762) -- the
+/// gravestone half: Grave Danger turns flag waves into a grave-rise and adds
+/// a random grave on the later non-flag waves; a survival night's final wave
+/// tops the lawn up to its grave limit (8 normal / 12 hard).
+pub fn challenge_spawn_graves_for_wave(board: &mut Board) {
+    let current_wave = board.base.current_wave;
+    let num_waves = board.base.num_waves;
+    let flag = crate::level_init::is_flag_wave(
+        board.first_time_adventure,
+        board.base.level,
+        num_waves,
+        current_wave,
+    );
+    // ref: 2738-2748
+    if board.game_mode == GameMode::GamemodeChallengeGraveDanger && current_wave != num_waves - 1 {
+        if flag {
+            crate::gameplay::spawn_zombies_from_graves(board);
+        } else if current_wave > 5 {
+            grave_danger_spawn_random_grave(board);
+        }
+    }
+    // ref: 2749-2757
+    if board.is_survival_mode()
+        && board.base.background == crate::enums::BackgroundType::Background2Night
+        && current_wave == num_waves - 1
+    {
+        let num_graves = board.get_grave_stones_count();
+        let limit = if crate::challenge_defs::is_survival_normal(board.game_mode) {
+            8
+        } else {
+            12
+        };
+        if num_graves < limit {
+            grave_danger_spawn_random_grave(board);
+        }
+    }
+}
+
 /// One zombie the Whack-a-Zombie spawner wants placed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WhackSpawn {
@@ -2221,9 +2319,11 @@ pub fn whack_a_zombie_spawning(
 
     state.zombie_countdown -= 1;
 
-    // ref: 2540-2544
+    // ref: 2540-2544 -- one grave-spawn step before the wave: top the lawn
+    // back up to five gravestones, but always place at least one
     if state.zombie_countdown == 100 && state.current_wave > 0 {
-        tick.graves_to_place = Some(1);
+        let missing = 5 - graves.len() as i32;
+        tick.graves_to_place = Some(missing.max(1));
     }
     // ref: 2545-2548
     if state.zombie_countdown == 5 {
@@ -3734,6 +3834,29 @@ mod tests {
         let mut rng = MTRand::with_seed(1);
         let tick = whack_a_zombie_spawning(&mut state, &mut counter, &[], &|_, _| false, &mut rng);
         assert_eq!(state.zombie_countdown, 100);
+        // ref: 2542-2543 -- 5 - GetGraveStonesCount(), at least one
+        assert_eq!(tick.graves_to_place, Some(5));
+        // with graves already standing it only tops up the missing ones
+        let mut state = WhackBoardState {
+            current_wave: 1,
+            num_waves: 5,
+            zombie_countdown: 101,
+        };
+        let mut counter = 5;
+        let standing = [(3, 0), (4, 1), (5, 2), (6, 0)];
+        let tick =
+            whack_a_zombie_spawning(&mut state, &mut counter, &standing, &|_, _| false, &mut rng);
+        assert_eq!(tick.graves_to_place, Some(1));
+        // five already standing still asks for one (max(1, 0))
+        let mut state = WhackBoardState {
+            current_wave: 1,
+            num_waves: 5,
+            zombie_countdown: 101,
+        };
+        let mut counter = 5;
+        let full = [(3, 0), (4, 1), (5, 2), (6, 0), (7, 1)];
+        let tick =
+            whack_a_zombie_spawning(&mut state, &mut counter, &full, &|_, _| false, &mut rng);
         assert_eq!(tick.graves_to_place, Some(1));
     }
 

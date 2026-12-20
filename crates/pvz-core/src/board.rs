@@ -15,7 +15,8 @@ use crate::constants::{
 };
 use crate::data_array::{DataArray, DataArrayError, DataArrayId};
 use crate::enums::{
-    BackgroundType, GameMode, GridSquareType, NotRecommend, PlantRowType, RenderLayer, SeedType,
+    BackgroundType, GameMode, GridItemState, GridItemType, GridSquareType, NotRecommend,
+    PlantRowType, RenderLayer, SeedType,
 };
 use crate::grid_item::GridItem;
 use crate::lawn_mower::LawnMower;
@@ -321,6 +322,185 @@ impl Board {
     /// ref: mGridSquareType mutation
     pub fn set_grid_square_type(&mut self, grid_x: usize, grid_y: usize, value: GridSquareType) {
         self.base.grid_square_type[grid_x][grid_y] = value;
+    }
+
+    // =================================================================
+    // Gravestones (Board.cpp:373-518, 4671-4878, 9019-9034)
+    // =================================================================
+
+    /// ref: Board::GetGridItemAt (Board.cpp:373-385) -- the live grid item of
+    /// one type standing on one square, in slot order.
+    pub fn grid_item_at_type(
+        &self,
+        grid_item_type: crate::enums::GridItemType,
+        grid_x: i32,
+        grid_y: i32,
+    ) -> Option<crate::data_array::DataArrayId> {
+        self.grid_items
+            .iter()
+            .find(|(_, item)| {
+                !item.dead
+                    && item.grid_x == grid_x
+                    && item.grid_y == grid_y
+                    && item.grid_item_type == grid_item_type
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// ref: Board::GetGraveStoneAt (Board.cpp:406-409)
+    pub fn get_grave_stone_at(
+        &self,
+        grid_x: i32,
+        grid_y: i32,
+    ) -> Option<crate::data_array::DataArrayId> {
+        self.grid_item_at_type(
+            crate::enums::GridItemType::GriditemGravestone,
+            grid_x,
+            grid_y,
+        )
+    }
+
+    /// ref: Board::CanAddGraveStoneAt (Board.cpp:426-446) -- grass or high
+    /// ground only, and the square must not already hold a gravestone, crater
+    /// or ladder (dead items are skipped).
+    pub fn can_add_grave_stone_at(&self, grid_x: i32, grid_y: i32) -> bool {
+        if !(0..MAX_GRID_SIZE_X as i32).contains(&grid_x)
+            || !(0..MAX_GRID_SIZE_Y as i32).contains(&grid_y)
+        {
+            return false;
+        }
+        let square = self.base.grid_square_type[grid_x as usize][grid_y as usize];
+        if !matches!(
+            square,
+            GridSquareType::GridsquareGrass | GridSquareType::GridsquareHighGround
+        ) {
+            return false;
+        }
+        for (_, item) in self.grid_items.iter() {
+            if item.dead {
+                continue;
+            }
+            if item.grid_x == grid_x
+                && item.grid_y == grid_y
+                && matches!(
+                    item.grid_item_type,
+                    GridItemType::GriditemGravestone
+                        | GridItemType::GriditemCrater
+                        | GridItemType::GriditemLadder
+                )
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// ref: Board::AddAGraveStone (Board.cpp:473-482) -- the stone starts
+    /// buried, the counter at `-Rand(50)`, and grows to 100 once the intro
+    /// turns `mEnableGraveStones` on (UpdateGridItems 9256-9259).
+    pub fn add_a_grave_stone(
+        &mut self,
+        grid_x: i32,
+        grid_y: i32,
+    ) -> Option<crate::data_array::DataArrayId> {
+        let counter = -(self.rand.next_bounded(50) as i32);
+        let item = GridItem {
+            grid_item_type: GridItemType::GriditemGravestone,
+            grid_item_counter: counter,
+            render_order: Self::make_render_order(RenderLayer::RenderLayerGraveStone, grid_y, 3),
+            grid_x,
+            grid_y,
+            ..Default::default()
+        };
+        self.grid_items.alloc(item).ok()
+    }
+
+    /// ref: Board::AddGraveStones (Board.cpp:484-518) -- drop up to
+    /// `the_count` stones on one column, re-checking CanAddGraveStoneAt each
+    /// draw (rejection keeps the same count to place). The caller supplies
+    /// the level RNG (aLevelRNG = MTRand(GetLevelRandSeed())).
+    pub fn add_grave_stones(&mut self, grid_x: i32, the_count: i32, rng: &mut crate::rng::MTRand) {
+        let mut allowed = 0i32;
+        for y in 0..MAX_GRID_SIZE_Y as i32 {
+            if self.can_add_grave_stone_at(grid_x, y) {
+                allowed += 1;
+            }
+        }
+        let count = the_count.min(allowed);
+        let mut placed = 0i32;
+        while placed < count {
+            let grid_y = rng.next_bounded(MAX_GRID_SIZE_Y as u32) as i32;
+            if self.can_add_grave_stone_at(grid_x, grid_y) {
+                self.add_a_grave_stone(grid_x, grid_y);
+                placed += 1;
+            }
+        }
+    }
+
+    /// ref: Board::GetGraveStonesCount (Board.cpp:4671-4686) /
+    /// GetGraveStoneCount (9019-9034)
+    pub fn get_grave_stones_count(&self) -> i32 {
+        self.grid_items
+            .iter()
+            .filter(|(_, item)| {
+                !item.dead && item.grid_item_type == GridItemType::GriditemGravestone
+            })
+            .count() as i32
+    }
+
+    /// ref: Board::PickSpecialGraveStone (Board.cpp:4688-4708) -- pick one
+    /// live gravestone at random (Sexy::Rand via the board MTRand) and mark it
+    /// GRIDITEM_STATE_GRAVESTONE_SPECIAL so DrawGraveStone uses the special
+    /// row of the tombstone atlas.
+    pub fn pick_special_grave_stone(&mut self) {
+        let picks: Vec<u32> = self
+            .grid_items
+            .iter()
+            .filter(|(_, item)| {
+                !item.dead && item.grid_item_type == GridItemType::GriditemGravestone
+            })
+            .map(|(id, _)| id.index())
+            .collect();
+        if picks.is_empty() {
+            return;
+        }
+        let index = self.rand.next_bounded(picks.len() as u32) as usize;
+        if let Some(slot) = self.grid_items.get_at_mut(picks[index]) {
+            slot.grid_item_state = GridItemState::GriditemStateGravestoneSpecial;
+        }
+    }
+
+    /// ref: `GridItem::AddGraveStoneParticles` (GridItem.cpp:409-417) -- the
+    /// dirt puff + FOLEY_DIRT_RISE when a gravestone rises. The particle rides
+    /// one layer above the stone (mRenderOrder + 1).
+    pub fn add_grave_stone_particles(&mut self, item: &GridItem) {
+        let offset_x = self.base.grid_cel_offset[item.grid_x as usize][item.grid_y as usize][0];
+        let offset_y = self.base.grid_cel_offset[item.grid_x as usize][item.grid_y as usize][1];
+        let x = self.grid_to_pixel_x(item.grid_x) + 14 + offset_x;
+        let y = self.grid_to_pixel_y(item.grid_x, item.grid_y) + 78 + offset_y;
+        self.add_particle(
+            crate::enums::ParticleEffect::ParticleGraveStoneRise,
+            x as f32,
+            y as f32,
+            item.render_order + 1,
+        );
+        self.pending_sounds.push("FOLEY_DIRT_RISE");
+    }
+
+    /// ref: CutScene::AddGraveStoneParticles (CutScene.cpp:1042-1053) -- every
+    /// live gravestone in slot order gets its dirt puff.
+    pub fn add_all_grave_stone_particles(&mut self) {
+        let stones: Vec<GridItem> = self
+            .grid_items
+            .iter()
+            .filter(|(_, item)| {
+                !item.dead && item.grid_item_type == GridItemType::GriditemGravestone
+            })
+            .map(|(_, item)| item.clone())
+            .collect();
+        for item in stones {
+            self.add_grave_stone_particles(&item);
+        }
     }
 
     /// ref: Board::MakeRenderOrder (Board.cpp:448-451)

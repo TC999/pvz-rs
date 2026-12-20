@@ -2792,6 +2792,58 @@ fn projectile_static_image(t: pvz_core::enums::ProjectileType) -> Option<&'stati
 ///
 /// The award is the clickable object that ends a won level, so it has to be
 /// visible: the port used to skip it entirely because it is not a reanimation.
+/// ref: GridItem::DrawGraveStone (GridItem.cpp:157-199) -- draws a
+/// gravestone from the two tombstone image sheets: the stone cel clipped to
+/// its current rise height, then the dirt mound in front.
+fn draw_grave_stone(
+    board: &pvz_core::board::Board,
+    item: &pvz_core::grid_item::GridItem,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(sprite) = store.ensure_resolved("IMAGE_TOMBSTONES") else {
+        return;
+    };
+    let Some(mound_sprite) = store.ensure_resolved("IMAGE_TOMBSTONE_MOUNDS") else {
+        return;
+    };
+    let (cel_width, cel_height) = {
+        let Some(s) = list.sprites.get(sprite as usize) else {
+            return;
+        };
+        let (w, h) = s.cel_size();
+        (w as i32, h as i32)
+    };
+    let Some(draw) = pvz_ui::entity_draw::grave_stone_draw(board, item, cel_width, cel_height)
+    else {
+        return;
+    };
+    let ox = board.offset_x as f32;
+    let tint = [1.0, 1.0, 1.0];
+    let (sx, sy) = draw.stone_xy();
+    pvz_render::push_image_rect(
+        list,
+        sprite,
+        &canvas,
+        sx as f32 + ox,
+        sy as f32,
+        draw.stone_src(),
+        tint,
+        1.0,
+    );
+    let (mx, my) = draw.mound_xy();
+    pvz_render::push_image_rect(
+        list,
+        mound_sprite,
+        &canvas,
+        mx as f32 + ox,
+        my as f32,
+        draw.mound_src(),
+        tint,
+        1.0,
+    );
+}
 fn draw_coin_award(
     board: &pvz_core::board::Board,
     coin: &pvz_core::coin::Coin,
@@ -3194,6 +3246,17 @@ fn draw_board_entities(
         if item.kind == pvz_ui::entity_draw::RenderItemKind::ScreenFade {
             draw_screen_fade(board, list, canvas);
             continue;
+        }
+        // ref: GridItem::DrawGraveStone (GridItem.cpp:157-199) -- a gravestone
+        // is two static image cels (the stone and its dirt mound), not a
+        // reanimation, so it paints here instead of the placement path below.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::GridItem {
+            if let Some(grid_item) = board.grid_items.get_at(item.index) {
+                if grid_item.grid_item_type == pvz_core::enums::GridItemType::GriditemGravestone {
+                    draw_grave_stone(board, grid_item, store, list, canvas);
+                    continue;
+                }
+            }
         }
         // ref: Coin::Draw (799-1004) -- a level award is a static cel (or the
         // seed-packet card), not a reanimation. Everything else (the suns, the
@@ -4247,6 +4310,22 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
             }
             _ => {}
         }
+    }
+    // ref: GridItem::DrawGraveStone (GridItem.cpp:157-199) -- the tombstone
+    // and its mound are static image cels drawn by the app, not reanimations:
+    // their sheets must be in the sprite-table snapshot or the draw resolves
+    // to nothing.
+    let has_gravestone = items.iter().any(|item| {
+        item.kind == pvz_ui::entity_draw::RenderItemKind::GridItem
+            && board
+                .grid_items
+                .get_at(item.index)
+                .map(|g| g.grid_item_type == pvz_core::enums::GridItemType::GriditemGravestone)
+                .unwrap_or(false)
+    });
+    if has_gravestone {
+        let _ = store.ensure_resolved("IMAGE_TOMBSTONES");
+        let _ = store.ensure_resolved("IMAGE_TOMBSTONE_MOUNDS");
     }
     // ref: Projectile::Draw -- a projectile drawn as a static sprite (the pea
     // family) has no reanimation, so its image has to be registered here or the

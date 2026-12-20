@@ -526,6 +526,59 @@ fn animate_board_lands_the_bank_before_the_chooser_opens() {
     assert_eq!(staging.seed_bank_y, 0, "the bank is down for the chooser");
 }
 
+/// The night level's gravestones start growing at sod + TimeGraveStoneStart +
+/// Dave's screen time (1232-1241).
+#[test]
+fn animate_board_flags_the_gravestones_at_their_start_time() {
+    let b = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background2Night,
+        11,
+    );
+    let d = compute_durations(&facts(&b, 11));
+    assert_eq!(
+        d.grave_stone_time, 1000,
+        "night levels spend 1s growing graves"
+    );
+    let start = d.sod_time + pvz_core::cutscene::TIME_GRAVE_STONE_START + d.crazy_dave_time;
+    let mut scene = Cutscene::new(d);
+
+    scene.cutscene_time = start - 10;
+    assert!(
+        !scene
+            .animate_board(false, 87, 800, false, 0)
+            .gravestones_started
+    );
+    scene.cutscene_time = start;
+    assert!(
+        scene
+            .animate_board(false, 87, 800, false, 0)
+            .gravestones_started
+    );
+    scene.cutscene_time = start + 10;
+    assert!(
+        !scene
+            .animate_board(false, 87, 800, false, 0)
+            .gravestones_started,
+        "the flag flips only on the exact tick"
+    );
+
+    // a day level never flags it
+    let day = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background1Day,
+        11,
+    );
+    let dd = compute_durations(&facts(&day, 11));
+    let mut day_scene = Cutscene::new(dd);
+    day_scene.cutscene_time = TIME_ROLL_SOD_START;
+    assert!(
+        !day_scene
+            .animate_board(false, 87, 800, false, 0)
+            .gravestones_started
+    );
+}
+
 /// The sod roll only runs on the first-playthrough tutorial levels.
 #[test]
 fn animate_board_rolls_the_sod_on_level_one() {

@@ -268,6 +268,30 @@ impl PlantBoard for Board {
         killed
     }
 
+    fn grave_stone_at(&self, grid_x: i32, grid_y: i32) -> bool {
+        // ref: mBoard->GetGraveStoneAt (Plant.cpp:1118)
+        self.get_grave_stone_at(grid_x, grid_y).is_some()
+    }
+
+    fn kill_grave_stone_at(&mut self, grid_x: i32, grid_y: i32) -> bool {
+        // ref: Plant.cpp:1118-1123 -- GridItemDie() and mGravesCleared++
+        let Some(id) = self.get_grave_stone_at(grid_x, grid_y) else {
+            return false;
+        };
+        let index = id.index();
+        if let Some(slot) = self.grid_items.get_at_mut(index) {
+            slot.dead = true;
+        }
+        self.base.graves_cleared = self.base.graves_cleared.wrapping_add(1);
+        true
+    }
+
+    fn drop_loot_piece(&mut self, x: i32, y: i32, drop_factor: i32) {
+        // ref: Plant.cpp:1127 -- mBoard->DropLootPiece(mX + 40, mY, 12)
+        let packet_upgrades = self.packet_upgrades;
+        crate::level_end::drop_loot_piece(self, x, y, drop_factor, packet_upgrades);
+    }
+
     fn queue_sound(&mut self, sound: &'static str) {
         self.pending_sounds.push(sound);
     }

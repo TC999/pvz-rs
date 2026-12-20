@@ -939,6 +939,12 @@ impl Cutscene {
             sod_roll_ended = t == roll_end;
         }
 
+        // ref: 1232-1241 -- the gravestones start rising on the night levels:
+        // the flag flips at exactly sod + TimeGraveStoneStart + Dave time and
+        // every live stone puffs its dirt.
+        let gravestones_started = self.durations.grave_stone_time > 0
+            && t == self.durations.sod_time + TIME_GRAVE_STONE_START + dave;
+
         // ref: 1244-1247 -- the lawn items land when the board starts panning left
         let place_lawn_items = t == pan_left_start;
 
@@ -956,6 +962,7 @@ impl Cutscene {
 
         BoardStaging {
             board_x,
+            gravestones_started,
             chooser_slide,
             seed_bank_x,
             seed_bank_y,
@@ -975,6 +982,9 @@ impl Cutscene {
 pub struct BoardStaging {
     /// ref: `mBoard->Move(x, 0)` -- the board's horizontal scroll
     pub board_x: i32,
+    /// ref: 1233-1241 -- the moment the stones start rising out of the ground:
+    /// set `mEnableGraveStones` and puff every stone's dirt
+    pub gravestones_started: bool,
     /// the chooser's slide (None outside the two windows)
     pub chooser_slide: Option<ChooserSlide>,
     /// ref: `mSeedBank->Move(x, y)`

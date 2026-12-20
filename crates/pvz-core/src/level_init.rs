@@ -483,6 +483,135 @@ pub fn fill_grid_squares(board: &mut Board) {
     }
 }
 
+/// ref: the gravestone block of PickBackground (Board.cpp:1068-1134).
+///
+/// Night levels scatter stones over the right-hand columns:
+///
+/// * Grave Danger: columns 6-8, 1-3 stones each;
+/// * Whack-a-Zombie: nine stones placed by `WhackAZombiePlaceGraves`
+///   (preferring squares that already hold a plant);
+/// * every other night level: a fixed per-level table of (column, count).
+///
+/// The draws come from a local level RNG (`MTRand(GetLevelRandSeed())`),
+/// not the board's own generator, so a replay lands every stone on the same
+/// square. `PickSpecialGraveStone` then marks one of them special.
+///
+/// The C++ gates the whole block on `StageHasGraveStones()`, which reads the
+/// background the board already holds (set by `pick_background` at 961).
+fn place_level_gravestones(board: &mut Board, facts: &InitLevelFacts) {
+    // ref: 1068 -- MTRand aLevelRNG(GetLevelRandSeed())
+    let seed = board.level_rand_seed(
+        facts.player_id,
+        board.finished_adventure as i32,
+        board.challenge.survival_stage,
+    );
+    let mut level_rng = MTRand::with_seed(seed as u32);
+
+    // ref: 1069 -- StageHasGraveStones()
+    if !board.stage_has_grave_stones() {
+        // The C++ still runs PickSpecialGraveStone at 1134; with no stones it
+        // is a no-op.
+        board.pick_special_grave_stone();
+        return;
+    }
+
+    // ref: 1071-1076 -- GRAVE_DANGER
+    if facts.mode == GameMode::GamemodeChallengeGraveDanger {
+        for (column, range) in [(6, (1, 2)), (7, (1, 3)), (8, (2, 3))] {
+            let count = rand_range_int(&mut level_rng, range.0, range.1);
+            board.add_grave_stones(column, count, &mut level_rng);
+        }
+    } else if facts.is_whack_a_zombie {
+        // ref: 1077-1080 -- WhackAZombiePlaceGraves(9)
+        whack_a_zombie_place_graves_on_board(board, 9);
+    } else if board.base.background == BackgroundType::Background2Night {
+        // ref: 1081-1132 -- the per-level night table
+        let level = facts.level;
+        let is_survival_normal = matches!(
+            facts.mode,
+            GameMode::GamemodeSurvivalNormalStage1
+                | GameMode::GamemodeSurvivalNormalStage2
+                | GameMode::GamemodeSurvivalNormalStage3
+                | GameMode::GamemodeSurvivalNormalStage4
+                | GameMode::GamemodeSurvivalNormalStage5
+        );
+        let is_adventure_mode = facts.mode == GameMode::GamemodeAdventure;
+        let table: &[(i32, i32)] = if is_survival_normal {
+            &[(5, 1), (6, 1), (7, 1), (8, 2)]
+        } else if !is_adventure_mode {
+            &[(4, 1), (5, 1), (6, 2), (7, 2), (8, 3)]
+        } else if matches!(level, 11..=13) {
+            &[(6, 1), (7, 1), (8, 2)]
+        } else if matches!(level, 14 | 16) {
+            &[(5, 1), (6, 1), (7, 2), (8, 3)]
+        } else if matches!(level, 17..=19) {
+            &[(4, 1), (5, 2), (6, 2), (7, 3), (8, 3)]
+        } else if level >= 20 {
+            &[(3, 1), (4, 2), (5, 2), (6, 2), (7, 3), (8, 3)]
+        } else {
+            // ref: 1128-1131 -- PVZP_ASSERT(false)
+            &[]
+        };
+        for (column, count) in table {
+            board.add_grave_stones(*column, *count, &mut level_rng);
+        }
+    }
+
+    // ref: 1134 -- PickSpecialGraveStone
+    board.pick_special_grave_stone();
+}
+
+/// ref: Challenge::WhackAZombiePlaceGraves (Challenge.cpp:2491-2532) on a
+/// live board: pick cells from columns 3..8 (weight 1 on a cell holding any
+/// plant, 100000 otherwise), kill every plant on the picked cell and drop a
+/// gravestone there.
+fn whack_a_zombie_place_graves_on_board(board: &mut Board, grave_count: i32) {
+    let mut picks: Vec<(i32, i32, i32)> = Vec::new();
+    for col in 3..MAX_GRID_SIZE_X as i32 {
+        for row in 0..MAX_GRID_SIZE_Y as i32 {
+            if !board.can_add_grave_stone_at(col, row) {
+                continue;
+            }
+            // ref: WhackAZombiePlaceGraves 2504 -- GetTopPlantAt(aCol, aRow,
+            // TOPPLANT_ANY): any live plant in the cell (flying, normal,
+            // pumpkin or the under plant).
+            let on_lawn = board.plants_on_lawn(col, row);
+            let has_plant = on_lawn.flying_plant.is_some()
+                || on_lawn.normal_plant.is_some()
+                || on_lawn.pumpkin_plant.is_some()
+                || on_lawn.under_plant.is_some();
+            picks.push((col, row, if has_plant { 1 } else { 100_000 }));
+        }
+    }
+    let count = grave_count.min(picks.len() as i32);
+    if picks.is_empty() || count <= 0 {
+        return;
+    }
+    for _ in 0..count {
+        // the pick draws from the board RNG (Sexy::Rand in the C++), and so
+        // does AddAGraveStone's `-Rand(50)` right after it: keep that order
+        let Some(index) = weighted_pick_index(&picks, &mut board.rand) else {
+            break;
+        };
+        let (col, row, _) = picks[index];
+        // ref: 2519-2527 -- the plants on that square die as the stone lands
+        for index in 0..board.plants.max_used_count() {
+            let kill = board
+                .plants
+                .get_at(index)
+                .map(|p| !p.dead && p.plant_col == col && p.row == row)
+                .unwrap_or(false);
+            if kill {
+                if let Some(plant) = board.plants.get_at_mut(index) {
+                    plant.dead = true;
+                }
+            }
+        }
+        board.add_a_grave_stone(col, row);
+        picks[index].2 = 0;
+    }
+}
+
 /// ref: CanZombieSpawnOnLevel (2336-2351).
 pub fn can_zombie_spawn_on_level(
     zombie_type: ZombieType,
@@ -946,6 +1075,9 @@ pub struct InitLevelFacts {
     pub packet_upgrades: i32,
     pub seeds_available: i32,
     pub can_spawn_yetis: bool,
+    /// ref: `mPlayerInfo->mId` -- Board::GetLevelRandSeed (Board.cpp:772)
+    /// adds it to the seed, so the gravestone layout differs per profile.
+    pub player_id: i32,
 }
 
 /// ref: Board::InitLevel (1323-1525) -- the parts the port models.
@@ -988,6 +1120,10 @@ pub fn init_level(board: &mut Board, facts: &InitLevelFacts) {
         board.set_plant_row(row as i32, *kind);
     }
     fill_grid_squares(board);
+    // ref: 1068-1134 -- the gravestone layout of the night (and night-mode)
+    // levels, drawn from the level's own RNG so a replay lands them in the
+    // same squares, then one of them is marked "special".
+    place_level_gravestones(board, facts);
 
     // ref: 1338 -- InitZombieWaves
     let wave_facts = WaveFacts {

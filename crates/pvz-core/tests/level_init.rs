@@ -27,6 +27,7 @@ fn facts(mode: GameMode, level: i32, first_time: bool) -> InitLevelFacts {
         packet_upgrades: 0,
         seeds_available: 49,
         can_spawn_yetis: false,
+        player_id: 0,
     }
 }
 

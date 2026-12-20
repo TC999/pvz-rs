@@ -27,6 +27,7 @@ fn lawn(level: i32) -> Board {
             packet_upgrades: 0,
             seeds_available: 49,
             can_spawn_yetis: false,
+            player_id: 0,
         },
     );
     board
@@ -108,6 +109,7 @@ fn a_night_level_never_drops_sky_sun() {
             packet_upgrades: 0,
             seeds_available: 49,
             can_spawn_yetis: false,
+            player_id: 0,
         },
     );
     board.base.sun_countdown = 1;
@@ -377,6 +379,7 @@ fn a_roof_needs_a_flower_pot_first() {
             packet_upgrades: 0,
             seeds_available: 49,
             can_spawn_yetis: false,
+            player_id: 0,
         },
     );
     assert_eq!(
@@ -406,6 +409,7 @@ fn a_lily_pad_only_goes_into_the_pool() {
             packet_upgrades: 0,
             seeds_available: 49,
             can_spawn_yetis: false,
+            player_id: 0,
         },
     );
     assert_eq!(
@@ -435,6 +439,7 @@ fn a_land_plant_needs_a_lily_pad_in_the_pool() {
             packet_upgrades: 0,
             seeds_available: 49,
             can_spawn_yetis: false,
+            player_id: 0,
         },
     );
     assert_eq!(

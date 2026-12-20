@@ -1533,3 +1533,53 @@ fn a_conveyor_bank_clips_its_sliding_cards_to_the_belt() {
     // 50 px card width
     assert!((to_px(card.quad.corners[1].0) - to_px(card.quad.corners[3].0) - 50.0).abs() < 0.5);
 }
+
+#[test]
+fn a_night_lawn_draws_its_gravestones() {
+    // ref: GridItem::DrawGraveStone (GridItem.cpp:157-199) -- the stone and
+    // the dirt mound are static image cels, not reanimations.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Playing;
+    session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    session.level = 11;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    {
+        let Some(board) = session.board.as_mut() else {
+            return;
+        };
+        // the level-11 layout places four stones (Board.cpp:1098-1103)
+        assert_eq!(board.get_grave_stones_count(), 4);
+        let stone = board
+            .grid_items
+            .iter()
+            .find(|(_, g)| {
+                !g.dead && g.grid_item_type == pvz_core::enums::GridItemType::GriditemGravestone
+            })
+            .map(|(id, _)| id.index())
+            .expect("a gravestone");
+        board
+            .grid_items
+            .get_at_mut(stone)
+            .unwrap()
+            .grid_item_counter = 100;
+    }
+    // the first frame decodes/registers the sheets and snapshots the sprite
+    // table after the preload pass; the second frame draws from that copy
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids: Vec<&str> = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|sprite| sprite.id.as_str()))
+        .collect();
+    assert!(ids.contains(&"IMAGE_TOMBSTONES"), "the stone cel draws");
+    assert!(
+        ids.contains(&"IMAGE_TOMBSTONE_MOUNDS"),
+        "the dirt mound draws with it"
+    );
+}

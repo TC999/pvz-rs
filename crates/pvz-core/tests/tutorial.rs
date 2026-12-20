@@ -31,6 +31,7 @@ fn lawn(level: i32) -> Board {
             packet_upgrades: 0,
             seeds_available: 49,
             can_spawn_yetis: false,
+            player_id: 0,
         },
     );
     board

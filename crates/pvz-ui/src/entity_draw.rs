@@ -592,6 +592,161 @@ pub struct EntityPlacement {
     pub extra_layers: &'static [&'static str],
 }
 
+/// One gravestone's draw geometry, in board pixels.
+///
+/// // ref: `GridItem::DrawGraveStone` (GridItem.cpp:157-199) -- a gravestone is
+/// two static image cels: the stone (`IMAGE_TOMBSTONES`) clipped to the
+/// visible height, then the dirt mound (`IMAGE_TOMBSTONE_MOUNDS`) in front.
+/// `cel_width`/`cel_height` are the image's cel size (`IMAGE_TOMBSTONES`),
+/// which the logic layer cannot know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraveStoneDraw {
+    /// ref: `x` of the DrawGraveStone anchor (before the board offset)
+    pub x: i32,
+    /// ref: `y` of the DrawGraveStone anchor: the stone's bottom edge
+    pub y: i32,
+    pub grave_col: i32,
+    pub grave_row: i32,
+    pub cel_width: i32,
+    pub cel_height: i32,
+    pub visible_height: i32,
+    pub extra_top_clip: i32,
+    pub extra_bottom_clip: i32,
+    pub visible_height_dirt: i32,
+}
+
+impl GraveStoneDraw {
+    /// Source rect of the stone in the `IMAGE_TOMBSTONES` sheet.
+    /// // ref: 193 -- Rect(aCelWidth * aGraveCol, aCelHeight * aGraveRow + top,
+    /// // aCelWidth, aVisibleHeight - bottom - top)
+    pub fn stone_src(&self) -> [i32; 4] {
+        [
+            self.cel_width * self.grave_col,
+            self.cel_height * self.grave_row + self.extra_top_clip,
+            self.cel_width,
+            self.visible_height - self.extra_bottom_clip - self.extra_top_clip,
+        ]
+    }
+
+    /// Source rect of the mound in the `IMAGE_TOMBSTONE_MOUNDS` sheet.
+    /// // ref: 194
+    pub fn mound_src(&self) -> [i32; 4] {
+        [
+            self.cel_width * self.grave_col,
+            self.cel_height * self.grave_row,
+            self.cel_width,
+            self.visible_height_dirt,
+        ]
+    }
+
+    /// Top-left of the stone. // ref: 197 -- y - aVisibleHeight + aExtraTopClip
+    pub fn stone_xy(&self) -> (i32, i32) {
+        (self.x, self.y - self.visible_height + self.extra_top_clip)
+    }
+
+    /// Top-left of the mound. // ref: 198 -- y - aVisibleHeightDirt
+    pub fn mound_xy(&self) -> (i32, i32) {
+        (self.x, self.y - self.visible_height_dirt)
+    }
+}
+
+/// ref: `GridItem::DrawGraveStone` (GridItem.cpp:157-199) -- the grave's
+/// draw geometry, or `None` while it is still buried (`counter <= 0`).
+pub fn grave_stone_draw(
+    board: &Board,
+    item: &pvz_core::grid_item::GridItem,
+    cel_width: i32,
+    cel_height: i32,
+) -> Option<GraveStoneDraw> {
+    use pvz_core::enums::{GridItemState, PvzpCurves};
+    use pvz_core::plant::PlantState;
+    // ref: 159-160 -- nothing shows until the counter climbs past zero
+    if item.grid_item_counter <= 0 {
+        return None;
+    }
+    let grid_x = item.grid_x;
+    let grid_y = item.grid_y;
+    if !(0..pvz_core::board::MAX_GRID_SIZE_X as i32).contains(&grid_x)
+        || !(0..pvz_core::board::MAX_GRID_SIZE_Y as i32).contains(&grid_y)
+    {
+        return None;
+    }
+    // ref: 162 -- the rise height
+    let height_position = pvz_core::curve::animate_curve(
+        0,
+        100,
+        item.grid_item_counter,
+        1000,
+        0,
+        PvzpCurves::CurveEaseInOut,
+    );
+    // ref: 163-181 -- the tile's look picks the cel; the top row always uses
+    // row 1, a special stone row 0, everything else 2 + look % 2
+    let look = board.base.grid_cel_look[grid_x as usize][grid_y as usize];
+    let grave_col = look % 5;
+    let grave_row = if grid_y == 0 {
+        1
+    } else if item.grid_item_state == GridItemState::GriditemStateGravestoneSpecial {
+        0
+    } else {
+        2 + look % 2
+    };
+    // ref: 183-185 -- the visible clips
+    let visible_height = pvz_core::curve::animate_curve(
+        0,
+        1000,
+        height_position,
+        cel_height,
+        0,
+        PvzpCurves::CurveEaseInOut,
+    );
+    let extra_bottom_clip =
+        pvz_core::curve::animate_curve(0, 50, height_position, 0, 14, PvzpCurves::CurveEaseInOut);
+    let visible_height_dirt = pvz_core::curve::animate_curve(
+        500,
+        1000,
+        height_position,
+        cel_height,
+        0,
+        PvzpCurves::CurveEaseInOut,
+    );
+    // ref: 186-191 -- a grave buster chewing on the square clips the stone's
+    // top as its countdown runs out
+    let mut extra_top_clip = 0;
+    if let Some(index) = board.plants_on_lawn(grid_x, grid_y).normal_plant {
+        if let Some(plant) = board.plants.get_at(index as u32) {
+            if plant.state == PlantState::GravebusterEating {
+                extra_top_clip = pvz_core::curve::animate_curve_f32(
+                    400,
+                    0,
+                    plant.state_countdown,
+                    10.0,
+                    40.0,
+                    PvzpCurves::CurveLinear,
+                ) as i32;
+            }
+        }
+    }
+    // ref: 195-196 -- the anchor: the stone's bottom edge, 4 px left of the
+    // grid cell and 9 px below the cell's baseline + cel height
+    let offset_x = board.base.grid_cel_offset[grid_x as usize][grid_y as usize][0];
+    let offset_y = board.base.grid_cel_offset[grid_x as usize][grid_y as usize][1];
+    let x = board.grid_to_pixel_x(grid_x) + offset_x - 4;
+    let y = board.grid_to_pixel_y(grid_x, grid_y) + cel_height + offset_y - 9;
+    Some(GraveStoneDraw {
+        x,
+        y,
+        grave_col,
+        grave_row,
+        cel_width,
+        cel_height,
+        visible_height,
+        extra_top_clip,
+        extra_bottom_clip,
+        visible_height_dirt,
+    })
+}
+
 /// Resolve one render item into a draw placement.
 ///
 /// Returns `None` for the items the port does not draw as a reanimation
@@ -1594,5 +1749,112 @@ mod tests {
         assert_eq!(coin_reanim_offset(CoinLargesun), (30.0, 30.0));
         assert_eq!(coin_reanim_offset(CoinDiamond), (-18.0, -11.0));
         assert_eq!(coin_reanim_offset(CoinSilver), (0.0, 0.0));
+    }
+
+    fn grave_item(
+        state: pvz_core::enums::GridItemState,
+        col: i32,
+        row: i32,
+        counter: i32,
+    ) -> pvz_core::grid_item::GridItem {
+        pvz_core::grid_item::GridItem {
+            grid_item_type: pvz_core::enums::GridItemType::GriditemGravestone,
+            grid_item_state: state,
+            grid_x: col,
+            grid_y: row,
+            grid_item_counter: counter,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_buried_gravestone_draws_nothing() {
+        // ref: GridItem.cpp:159-160 -- counter <= 0: DrawGraveStone returns
+        let board = Board::new(
+            BackgroundType::Background2Night,
+            GameMode::GamemodeAdventure,
+        );
+        let buried = grave_item(pvz_core::enums::GridItemState::GriditemStateNormal, 4, 1, 0);
+        assert!(grave_stone_draw(&board, &buried, 80, 100).is_none());
+    }
+
+    #[test]
+    fn a_grown_gravestone_picks_the_look_cel_and_visible_clip() {
+        // ref: GridItem.cpp:162-199
+        use pvz_core::enums::{GridItemState, PvzpCurves};
+        let mut board = Board::new(
+            BackgroundType::Background2Night,
+            GameMode::GamemodeAdventure,
+        );
+        // look 7 -> column 2, row 2 + 1 = 3; offsets come from the same tile
+        board.base.grid_cel_look[4][1] = 7;
+        board.base.grid_cel_offset[4][1] = [-3, 4];
+        let grown = grave_item(GridItemState::GriditemStateNormal, 4, 1, 100);
+        let draw = grave_stone_draw(&board, &grown, 80, 100).expect("a grown grave draws");
+
+        // fully up: height position = 0, so the whole cel is visible
+        assert_eq!(draw.grave_col, 2);
+        assert_eq!(draw.grave_row, 3);
+        assert_eq!(draw.visible_height, 100);
+        assert_eq!(draw.extra_bottom_clip, 0);
+        assert_eq!(draw.extra_top_clip, 0);
+        assert_eq!(draw.visible_height_dirt, 100);
+        assert_eq!(draw.stone_src(), [160, 300, 80, 100]);
+        assert_eq!(draw.mound_src(), [160, 300, 80, 100]);
+        assert_eq!(draw.x, board.grid_to_pixel_x(4) - 3 - 4);
+        assert_eq!(draw.y, board.grid_to_pixel_y(4, 1) + 100 + 4 - 9);
+        assert_eq!(draw.stone_xy(), (draw.x, draw.y - 100));
+        assert_eq!(draw.mound_xy(), (draw.x, draw.y - 100));
+
+        // halfway up: half the cel, bottom clipped by the curve
+        let half = grave_item(GridItemState::GriditemStateNormal, 4, 1, 50);
+        let draw = grave_stone_draw(&board, &half, 80, 100).expect("half grown");
+        let height_position =
+            pvz_core::curve::animate_curve(0, 100, 50, 1000, 0, PvzpCurves::CurveEaseInOut);
+        assert_eq!(height_position, 500);
+        assert_eq!(draw.visible_height, 50);
+        assert_eq!(draw.extra_bottom_clip, 14);
+        assert_eq!(draw.visible_height_dirt, 100);
+
+        // the top row always uses cel row 1; the special state uses row 0
+        let top = grave_item(GridItemState::GriditemStateGravestoneSpecial, 4, 0, 100);
+        assert_eq!(
+            grave_stone_draw(&board, &top, 80, 100).unwrap().grave_row,
+            1
+        );
+        let special = grave_item(GridItemState::GriditemStateGravestoneSpecial, 4, 2, 100);
+        assert_eq!(
+            grave_stone_draw(&board, &special, 80, 100)
+                .unwrap()
+                .grave_row,
+            0
+        );
+    }
+
+    #[test]
+    fn a_chewing_grave_buster_clips_the_stones_top() {
+        // ref: GridItem.cpp:186-191 -- AnimateCurveFloat(400, 0, stateCountdown, 10, 40)
+        let mut board = Board::new(
+            BackgroundType::Background2Night,
+            GameMode::GamemodeAdventure,
+        );
+        board.base.grid_cel_look[4][1] = 0; // col 0, row 2 + 0 = 2
+        let mut buster = plant(SeedType::SeedGravebuster, 1, 4);
+        buster.state = pvz_core::plant::PlantState::GravebusterEating;
+        buster.state_countdown = 400;
+        board.add_plant(buster).expect("plant slot");
+        let grave = grave_item(
+            pvz_core::enums::GridItemState::GriditemStateNormal,
+            4,
+            1,
+            100,
+        );
+        let draw = grave_stone_draw(&board, &grave, 80, 100).unwrap();
+        assert_eq!(draw.extra_top_clip, 10, "full countdown -> 10 px clip");
+        assert_eq!(draw.stone_src(), [0, 200 + 10, 80, 100 - 10]);
+
+        board.plants.get_at_mut(0).unwrap().state_countdown = 0;
+        let draw = grave_stone_draw(&board, &grave, 80, 100).unwrap();
+        assert_eq!(draw.extra_top_clip, 40, "countdown 0 -> 40 px clip");
     }
 }

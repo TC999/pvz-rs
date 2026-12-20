@@ -201,6 +201,67 @@ impl Zombie {
         self.pos_x
     }
 
+    /// ref: Zombie::RiseFromGrave (Zombie.cpp:8184-8264) -- the logic half:
+    /// position the zombie over its grave, drop it below the lawn and start
+    /// PHASE_RISING_FROM_GRAVE. The particle/foley half is the board's
+    /// (see `gameplay::rise_zombie_from_grave`).
+    ///
+    /// In the pool the rise starts deeper (-150) and is shorter (50 ticks);
+    /// elsewhere the zombie starts at CLIP_HEIGHT_OFF (-200) for 150 ticks.
+    pub fn rise_from_grave(&mut self, grid_x: i32, pos_y: f32, row: i32, in_pool: bool) {
+        // ref: 8188-8192 -- GridToPixelX(theCol, mRow) - 25, the row's y
+        self.pos_x = (grid_x * 80 + crate::constants::LAWN_XMIN) as f32 - 25.0;
+        self.pos_y = pos_y;
+        self.row = row;
+        self.render_order = crate::board::Board::zombie_render_order(row, 4);
+        self.altitude = -200.0; // ref: CLIP_HEIGHT_OFF
+        self.zombie_phase = ZombiePhase::PhaseRisingFromGrave;
+        self.phase_counter = 150;
+        if in_pool {
+            // ref: 8199-8202
+            self.altitude = -150.0;
+            self.in_pool = true;
+            self.phase_counter = 50;
+            self.zombie_height = ZombieHeight::HeightZombieNormal;
+        }
+    }
+
+    /// ref: Zombie::UpdateZombieRiseFromGrave (Zombie.cpp:3042-3070) -- the
+    /// rise climbs out of the ground while the phase counter runs down; at 0
+    /// the zombie is back to PHASE_ZOMBIE_NORMAL (and, on the roof, raised
+    /// onto the high ground).
+    pub fn update_zombie_rise_from_grave(&mut self) {
+        if self.in_pool {
+            // ref: 3044-3047 -- PvzpAnimateCurve(50, 0, mPhaseCounter, -150, -40, CURVE_LINEAR) * mScaleZombie
+            self.altitude = crate::curve::animate_curve_f32(
+                50,
+                0,
+                self.phase_counter,
+                -150.0,
+                -40.0,
+                crate::enums::PvzpCurves::CurveLinear,
+            ) * 1.0;
+        } else {
+            // ref: 3048-3051 -- PvzpAnimateCurve(50, 0, mPhaseCounter, -200, 0, CURVE_LINEAR)
+            self.altitude = crate::curve::animate_curve_f32(
+                50,
+                0,
+                self.phase_counter,
+                -200.0,
+                0.0,
+                crate::enums::PvzpCurves::CurveLinear,
+            );
+        }
+
+        if self.phase_counter == 0 {
+            // ref: 3053-3069
+            self.zombie_phase = ZombiePhase::PhaseZombieNormal;
+            if self.on_high_ground {
+                self.altitude = crate::constants::HIGH_GROUND_HEIGHT as f32;
+            }
+        }
+    }
+
     /// ref: UpdateZombiePosition (4251-4282) — vertical settle toward the row
     /// baseline and the blow-away drift. Returns Some(false) when the zombie
     /// blew off the board (DieWithLoot).
@@ -340,7 +401,7 @@ impl Zombie {
 
         // ref: 4636-4640 -- a zombie rising from a grave has its own path
         if self.zombie_phase == ZombiePhase::PhaseRisingFromGrave {
-            // UpdateZombieRiseFromGrave -- not ported yet
+            self.update_zombie_rise_from_grave();
             return;
         }
 

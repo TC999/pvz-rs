@@ -237,7 +237,20 @@ pub trait PlantBoard {
     /// (Plant.cpp:4657-4660) lifts the muzzle with it.
     fn flower_pot_at(&self, plant_col: i32, row: i32) -> bool;
 
-    /// ref: mBoard->KillAllZombiesInRadius (Board.cpp:9292-9340) -- an area    /// plant hands its blast to the board, which owns the zombie array and
+    /// ref: mBoard->GetGraveStoneAt(mPlantCol, mRow) -- the grave the grave
+    /// buster is chewing on (Plant.cpp:1118). Returns whether a live grave is
+    /// still there.
+    fn grave_stone_at(&self, grid_x: i32, grid_y: i32) -> bool;
+    /// ref: aGraveStone->GridItemDie(); mBoard->mGravesCleared++ -- the grave
+    /// buster finishes its meal (Plant.cpp:1118-1123). Returns true when a
+    /// grave was actually destroyed.
+    fn kill_grave_stone_at(&mut self, grid_x: i32, grid_y: i32) -> bool;
+    /// ref: mBoard->DropLootPiece(mX + 40, mY, 12) -- the coin roll a dying
+    /// grave buster makes (Plant.cpp:1127).
+    fn drop_loot_piece(&mut self, x: i32, y: i32, drop_factor: i32);
+
+    /// ref: mBoard->KillAllZombiesInRadius (Board.cpp:9292-9340) -- an area
+    /// plant hands its blast to the board, which owns the zombie array and
     /// the damage-range test. Returns how many zombies the blast caught (the
     /// cherry bomb's Explodonator achievement counts on it).
     // the C++ call site passes all six values positionally; keeping the same
@@ -312,6 +325,18 @@ pub const BOWLING_ROLL_SPEED_GIANT: f32 = 2.99;
 /// this many ticks (mStateCountdown = 1500, a 15 second arming delay) before
 /// it starts to rise.
 pub const POTATO_ARM_DELAY: i32 = 1500;
+
+/// ref: Plant.cpp:362-363 -- the grave buster's `anim_land` plays at 12 fps
+/// (`REANIM_PLAY_ONCE_AND_HOLD`). The port has no reanimation in the logic
+/// layer, so the landing moment (C++: `mLoopCount > 0`, 1108) is carried as
+/// a tick count.
+///
+/// Measured from the shipped `reanim/Gravebuster.reanim`: its `anim_land`
+/// track has 7 visible frames (frames 0-6) and the definition's fps is 12.
+/// `GetFramesForLayer` yields a 7-frame span, `Reanimation::Update` advances
+/// `mAnimTime` by `0.01 * 12 / 7` per tick, so the loop count turns 1 on
+/// the 59th update (58 ticks reach 0.994 < 1, the 59th reaches 1.011).
+pub const GRAVEBUSTER_LANDING_TICKS: i32 = 59;
 
 /// ref: Plant.cpp:1159-1177 -- the mine only leaves STATE_POTATO_RISING once
 /// the body animation's loop count is positive, i.e. after the `anim_rise`
@@ -1104,6 +1129,45 @@ impl Plant {
         }
     }
 
+    /// ref: UpdateGraveBuster (Plant.cpp:1104-1129) -- the two-state buster.
+    ///
+    /// LANDING waits on the `anim_land` loop count; the port has no
+    /// reanimation in the logic layer, so the landing is carried as the
+    /// tick count [GRAVEBUSTER_LANDING_TICKS] (the `anim_land` track of
+    /// reanim/GraveBuster.reanim, played at 12 fps).
+    /// EATING counts `mStateCountdown` down from 400 and on zero kills the
+    /// gravestone under the plant, bumps `mGravesCleared`, spawns the
+    /// GRAVE_BUSTER_DIE particle, dies and drops loot (DropLootPiece 12).
+    pub fn update_grave_buster(&mut self, board: &mut dyn PlantBoard) {
+        if self.state == PlantState::GravebusterLanding {
+            // ref: 1108-1114 -- mLoopCount > 0: PlayBodyReanim("anim_idle", ...)
+            if self.state_countdown == 0 {
+                self.state_countdown = 400;
+                self.state = PlantState::GravebusterEating;
+                // AddAttachedParticle(mX + 40, mY + 40, mRenderOrder + 4, PARTICLE_GRAVE_BUSTER)
+                board.add_particle(
+                    crate::enums::ParticleEffect::ParticleGraveBuster,
+                    (self.x + 40) as f32,
+                    (self.y + 40) as f32,
+                    self.render_order + 4,
+                );
+            }
+        } else if self.state == PlantState::GravebusterEating && self.state_countdown == 0 {
+            // ref: 1118-1123 -- the grave under the plant dies and counts
+            board.kill_grave_stone_at(self.plant_col, self.row);
+            // ref: 1125 -- AddPvzpParticle(mX + 40, mY + 80, mRenderOrder + 4, PARTICLE_GRAVE_BUSTER_DIE)
+            board.add_particle(
+                crate::enums::ParticleEffect::ParticleGraveBusterDie,
+                (self.x + 40) as f32,
+                (self.y + 80) as f32,
+                self.render_order + 4,
+            );
+            self.die();
+            // ref: 1127 -- mBoard->DropLootPiece(mX + 40, mY, 12)
+            board.drop_loot_piece(self.x + 40, self.y, 12);
+        }
+    }
+
     /// ref: Plant::UpdateChomper (Plant.cpp:1751-1837) -- the chomper's whole
     /// cycle: spot a zombie, open up, bite, chew, swallow, reload.
     ///
@@ -1357,6 +1421,7 @@ impl Plant {
                 SeedType::SeedMarigold => self.update_production_plant(board),
                 SeedType::SeedPotatomine => self.update_potato(board),
                 SeedType::SeedChomper => self.update_chomper(board),
+                SeedType::SeedGravebuster => self.update_grave_buster(board),
                 // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
                 // UpdateBlover / UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateCoffeeBean / UpdateUmbrella /
@@ -1628,6 +1693,12 @@ mod tests {
         ground_y: i32,
         /// zombies the chomper swallowed whole (DieWithLoot)
         looted: Vec<usize>,
+        /// whether a gravestone still stands on grave_pos
+        grave: bool,
+        grave_pos: Option<(i32, i32)>,
+        graves_cleared: i32,
+        /// DropLootPiece drop factors the grave buster asked for
+        loot_pieces: Vec<i32>,
     }
 
     impl TestBoard {
@@ -1656,6 +1727,10 @@ mod tests {
                 bowled_shield: Vec::new(),
                 ground_y: 0,
                 looted: Vec::new(),
+                grave: false,
+                grave_pos: None,
+                graves_cleared: 0,
+                loot_pieces: Vec::new(),
             }
         }
 
@@ -1762,6 +1837,24 @@ mod tests {
         }
         fn queue_sound(&mut self, sound: &'static str) {
             self.sounds.push(sound);
+        }
+
+        fn grave_stone_at(&self, _grid_x: i32, _grid_y: i32) -> bool {
+            self.grave
+        }
+
+        fn kill_grave_stone_at(&mut self, grid_x: i32, grid_y: i32) -> bool {
+            if self.grave && self.grave_pos == Some((grid_x, grid_y)) {
+                self.grave = false;
+                self.graves_cleared += 1;
+                true
+            } else {
+                false
+            }
+        }
+
+        fn drop_loot_piece(&mut self, _x: i32, _y: i32, drop_factor: i32) {
+            self.loot_pieces.push(drop_factor);
         }
 
         fn die_with_loot(&mut self, zombie_index: usize) {

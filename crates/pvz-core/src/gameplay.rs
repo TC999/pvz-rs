@@ -28,7 +28,7 @@ use crate::level_init::{
     SUN_COUNTDOWN_MAX, SUN_COUNTDOWN_RANGE, ZOMBIE_COUNTDOWN, ZOMBIE_COUNTDOWN_BEFORE_FLAG,
     ZOMBIE_COUNTDOWN_RANGE,
 };
-use crate::plant::{Plant, PlantState, POTATO_ARM_DELAY};
+use crate::plant::{Plant, PlantState, GRAVEBUSTER_LANDING_TICKS, POTATO_ARM_DELAY};
 use crate::plant_table::{is_upgrade, plant_cost, plant_def};
 use crate::rect::Rect;
 use crate::zombie::Zombie;
@@ -266,6 +266,15 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
         return;
     }
 
+    // ref: 5258-5265 -- the final wave arms a 200-tick grave-rise timer; at
+    // zero the graves give up their zombies (SpawnZombiesFromGraves).
+    if board.base.rise_from_grave_counter > 0 {
+        board.base.rise_from_grave_counter -= 1;
+        if board.base.rise_from_grave_counter == 0 {
+            spawn_zombies_from_graves(board);
+        }
+    }
+
     // ref: 5267-5304 -- the huge-wave warning window
     if board.base.huge_wave_countdown > 0 {
         board.base.huge_wave_countdown -= 1;
@@ -369,6 +378,9 @@ pub fn spawn_zombie_wave(board: &mut Board) {
     if wave < 0 || wave >= board.base.num_waves {
         return;
     }
+    // ref: Board.cpp:4897 -- mChallenge->SpawnZombieWave() runs first; the
+    // gravestone part is what the port models.
+    crate::challenge::challenge_spawn_graves_for_wave(board);
     let mut index = 0usize;
     while index < crate::board::MAX_ZOMBIES_IN_WAVE as usize {
         let raw = board.base.zombies_in_wave[wave as usize][index];
@@ -525,6 +537,139 @@ pub fn initialize_zombie(
     zombie.shield_max_health = zombie.shield_health;
     zombie.flying_max_health = zombie.flying_health;
     zombie
+}
+
+/// ref: Board::PickGraveRisingZombieType (Board.cpp:2371-2397) -- the
+/// zombie a gravestone gives up: normal / cone (plus pail on a stage with no
+/// gravestones), weighted by the definition's mPickWeight, disallowed types
+/// zeroed. Uses the board's RNG so the pick is deterministic.
+pub fn pick_grave_rising_zombie_type(board: &mut Board) -> ZombieType {
+    let mut picks: Vec<(i32, i32, i32)> = Vec::new();
+    let stage_has_graves = board.stage_has_grave_stones();
+    let mut types = vec![ZombieType::ZombieNormal, ZombieType::ZombieTrafficCone];
+    if !stage_has_graves {
+        types.push(ZombieType::ZombiePail);
+    }
+    for zombie_type in types {
+        let weight = crate::zombie_defs::zombie_def(zombie_type)
+            .map(|d| d.pick_weight)
+            .unwrap_or(0);
+        let def = crate::zombie_defs::zombie_def(zombie_type);
+        let under_level = board.first_time_adventure
+            && def
+                .map(|d| board.base.level < d.starting_level)
+                .unwrap_or(false);
+        if under_level
+            || (!board.zombie_allowed(zombie_type) && zombie_type != ZombieType::ZombieNormal)
+        {
+            picks.push((zombie_type as i32, 0, 0));
+        } else {
+            picks.push((zombie_type as i32, 0, weight));
+        }
+    }
+    crate::challenge::weighted_pick_index(&picks, &mut board.rand)
+        .and_then(|index| ZombieType::try_from(picks[index].0).ok())
+        .unwrap_or(ZombieType::ZombieNormal)
+}
+
+/// ref: Zombie::RiseFromGrave (Zombie.cpp:8184-8264) -- the board half: put
+/// the zombie on its grave, then spawn the rise particles and play the
+/// foley. The logic half is `Zombie::rise_from_grave`.
+pub fn rise_zombie_from_grave(board: &mut Board, zombie_index: usize, grid_x: i32, grid_y: i32) {
+    let pos_x = board.grid_to_pixel_x(grid_x) as f32 - 25.0;
+    let pos_y = board.pos_y_based_on_row(pos_x + 40.0, grid_y) - 30.0;
+    let in_pool = board.stage.has_pool();
+    if let Some(zombie) = board.zombies.get_at_mut(zombie_index as u32) {
+        zombie.rise_from_grave(grid_x, pos_y, grid_y, in_pool);
+    }
+
+    if in_pool {
+        // ref: 8197-8242 -- the pool rise is the seaweed/splash half; the
+        // view-only track attachments are left to the shell, the splash
+        // foley/particle has no port hook yet.
+        return;
+    }
+    // ref: 8244-8262 -- the dirt burst and the rumble
+    let particle_x = pos_x + 60.0;
+    let particle_y = pos_y + 110.0;
+    // ref: 8247-8250 -- IsOnHighGround() lifts the burst 30 px; the port's
+    // on_high_ground is never set today, so the ground case runs.
+    let render_order =
+        Board::make_render_order(crate::enums::RenderLayer::RenderLayerParticle, grid_y, 0);
+    if board.is_whack_a_zombie_level() {
+        board.pending_sounds.push("FOLEY_DIRT_RISE");
+        board.add_particle(
+            crate::enums::ParticleEffect::ParticleWhackAZombieRise,
+            particle_x,
+            particle_y,
+            render_order,
+        );
+    } else {
+        board.pending_sounds.push("FOLEY_GRAVESTONE_RUMBLE");
+        board.add_particle(
+            crate::enums::ParticleEffect::ParticleZombieRise,
+            particle_x,
+            particle_y,
+            render_order,
+        );
+    }
+}
+
+/// ref: Board::SpawnZombiesFromGraves (Board.cpp:4832-4877) -- on the last
+/// wave every fully-grown grave (counter >= 100) gives up a zombie. Grave
+/// Danger rolls one wave number per grave first. The roof/pool stages route
+/// to their own spawners, which are not ported yet.
+pub fn spawn_zombies_from_graves(board: &mut Board) {
+    use GameMode::*;
+    if matches!(
+        board.game_mode,
+        GamemodeChallengeWarAndPeas | GamemodeChallengeWarAndPeas2
+    ) {
+        return;
+    }
+    if board.stage.has_roof() {
+        // ref: 4837-4840 -- SpawnZombiesFromSky is not ported yet
+        return;
+    }
+    if board.stage.has_pool() {
+        // ref: 4841-4845 -- SpawnZombiesFromPool is not ported yet
+        return;
+    }
+
+    // Walk the grid items in slot order, exactly like the C++ loop: the
+    // Grave Danger roll, the zombie-type pick and AddZombie's row pick all
+    // draw from the board RNG in this order, so hoisting any draw would change
+    // the stream.
+    for index in 0..board.grid_items.max_used_count() {
+        let Some((grid_x, grid_y)) = ({
+            let Some(item) = board.grid_items.get_at(index) else {
+                continue;
+            };
+            if item.dead
+                || item.grid_item_type != crate::enums::GridItemType::GriditemGravestone
+                || item.grid_item_counter < 100
+            {
+                continue;
+            }
+            Some((item.grid_x, item.grid_y))
+        }) else {
+            continue;
+        };
+        // ref: 4856-4859 -- Grave Danger skips a grave when the roll is past
+        // the current wave (the draw still happens for every eligible grave)
+        if board.game_mode == GamemodeChallengeGraveDanger
+            && board.rand.next_bounded(board.base.num_waves.max(1) as u32) as i32
+                > board.base.current_wave
+        {
+            continue;
+        }
+        let zombie_type = pick_grave_rising_zombie_type(board);
+        let wave = board.base.current_wave;
+        let Some(index) = add_zombie(board, zombie_type, wave) else {
+            return;
+        };
+        rise_zombie_from_grave(board, index, grid_x, grid_y);
+    }
 }
 
 /// ref: Zombie::PickRandomSpeed (1165-1224)
@@ -931,6 +1076,40 @@ impl Board {
         let normal_plant = on_lawn
             .normal_plant
             .and_then(|i| self.plants.get_at(i as u32));
+        // ref: 2717-2745 -- gravestones: a grave buster goes only on a grave
+        // (and not on top of a normal plant); anything else may not be
+        // planted on a grave unless it flies.
+        let has_grave = self.get_grave_stone_at(grid_x, grid_y).is_some();
+        if seed_type == SeedType::SeedGravebuster {
+            if on_lawn.normal_plant.is_some() {
+                return PlantingReason::PlantingNotHere;
+            }
+            return if has_grave {
+                PlantingReason::PlantingOk
+            } else {
+                PlantingReason::PlantingOnlyOnGraves
+            };
+        }
+        if seed_type == SeedType::SeedInstantCoffee {
+            // ref: 2727-2741 -- the coffee bean only wakes a sleeping plant.
+            // The port does not model mIsAsleep / mWakeUpCounter on Plant
+            // yet (the coffee bean has no UpdateCoffeeBean), so the
+            // "needs sleeping" half is not enforced here.
+            if on_lawn.flying_plant.is_some() {
+                return PlantingReason::PlantingNotHere;
+            }
+            if normal_plant.is_none() {
+                return PlantingReason::PlantingNeedsSleeping;
+            }
+            return PlantingReason::PlantingOk;
+        }
+        if has_grave {
+            return if crate::plant_table::is_flying(seed_type) {
+                PlantingReason::PlantingOk
+            } else {
+                PlantingReason::PlantingNotOnGrave
+            };
+        }
         if matches!(
             seed_type,
             SeedType::SeedLilypad | SeedType::SeedTanglekelp | SeedType::SeedSeashroom
@@ -1173,6 +1352,14 @@ pub fn add_plant(
         // rises it and arms it. The C++ arms a mine at once only in the zen
         // garden, which the port keeps in zen_garden.rs.
         SeedType::SeedPotatomine => plant.state_countdown = POTATO_ARM_DELAY,
+        // ref: 356-370 -- the grave buster drops onto the grave: STATE_
+        // GRAVEBUSTER_LANDING with the land animation and a chomp foley;
+        // UpdateGraveBuster switches it to EATING once the land track loops.
+        SeedType::SeedGravebuster => {
+            plant.state = PlantState::GravebusterLanding;
+            plant.state_countdown = GRAVEBUSTER_LANDING_TICKS;
+            board.pending_sounds.push("FOLEY_GRAVEBUSTERCHOMP");
+        }
         SeedType::SeedSunshroom => plant.state = PlantState::SunshroomSmall,
         SeedType::SeedCactus => plant.state = PlantState::CactusLow,
         SeedType::SeedCobcannon => plant.state = PlantState::CobcannonArming,

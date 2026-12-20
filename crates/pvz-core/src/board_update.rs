@@ -279,7 +279,7 @@ impl Board {
         }
     }
 
-    /// ref: UpdateGridItems (Board.cpp:9250-9270)
+    /// ref: UpdateGridItems (Board.cpp:9250-9274)
     fn update_grid_items(&mut self) {
         for index in 0..self.grid_items.max_used_count() {
             let Some(mut item) = self.grid_items.get_at(index).cloned() else {
@@ -287,6 +287,16 @@ impl Board {
             };
             if item.dead {
                 continue;
+            }
+            // ref: 9256-9259 -- once the intro turns the gravestones on, every
+            // one of them grows out of the ground: the counter climbs from the
+            // negative spawn value up to 100 (DrawGraveStone draws nothing
+            // while it is <= 0, and SpawnZombiesFromGraves needs 100).
+            if self.base.enable_gravestones
+                && item.grid_item_type == crate::enums::GridItemType::GriditemGravestone
+                && item.grid_item_counter < 100
+            {
+                item.grid_item_counter += 1;
             }
             item.update(self, &mut NoGridItemView);
             self.write_back_grid_item(index, item);

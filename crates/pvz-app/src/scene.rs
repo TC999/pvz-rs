@@ -930,6 +930,8 @@ impl AppSession {
                 packet_upgrades,
                 seeds_available,
                 can_spawn_yetis: false,
+                // ref: Board::GetLevelRandSeed (Board.cpp:772) -- mPlayerInfo->mId
+                player_id: self.player.as_ref().map(|p| p.id as i32).unwrap_or(0),
             },
         );
         let finished = !first_time;
@@ -2042,6 +2044,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 board.seed_bank.y = staging.seed_bank_y;
                 board.seed_bank.cut_scene_darken = staging.seed_bank_darken;
                 board.base.sod_position = staging.sod_position;
+                // ref: CutScene.cpp:1233-1241 -- the night level's gravestones
+                // start growing out of the ground here and puff their dirt.
+                if staging.gravestones_started {
+                    board.base.enable_gravestones = true;
+                    board.add_all_grave_stone_particles();
+                }
                 for (row, pos_x) in roll_in {
                     for index in 0..board.lawn_mowers.max_used_count() {
                         if let Some(mower) = board.lawn_mowers.get_at_mut(index) {
@@ -4226,7 +4234,10 @@ impl pvz_core::cutscene::CutsceneDave for DaveShell<'_> {
 
     fn enable_grave_stones(&mut self) {
         if let Some(board) = self.session.board.as_mut() {
+            // ref: CutScene.cpp:1647-1648 -- mEnableGraveStones = true AND
+            // AddGraveStoneParticles() (every stone puffs its dirt + foley)
             board.base.enable_gravestones = true;
+            board.add_all_grave_stone_particles();
         }
     }
 
