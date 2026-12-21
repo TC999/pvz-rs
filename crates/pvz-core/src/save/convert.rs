@@ -87,6 +87,7 @@ pub fn update_zombie_tail_from(zombie: &Zombie, object: &GameObject, tail: &mut 
     tail.buttered_counter = zombie.buttered_counter;
     tail.ice_trap_counter = zombie.ice_trap_counter;
     tail.target_col = zombie.target_col;
+    tail.related_zombie_id = zombie.related_zombie_id;
     let _ = object;
     // ref: mZombieRect / mZombieAttackRect are cached, separately persisted
     // rects (Zombie.cpp GetZombieRect writes them). They are *relative* to the
@@ -142,6 +143,7 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         ice_trap_counter: tail.ice_trap_counter,
         blowing_away: tail.blowing_away,
         target_col: tail.target_col,
+        related_zombie_id: tail.related_zombie_id,
         width: object.width,
         height: object.height,
         // ref: mRenderOrder is a GameObject base field, not a tail field
@@ -157,7 +159,7 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         dropped_loot: tail.dropped_loot,
         // ref: mZombieFade (Zombie.cpp:4380-4386) -- the death fade counter
         zombie_fade: tail.zombie_fade,
-phase_counter: 0,
+        phase_counter: 0,
     }
 }
 
@@ -183,6 +185,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         plant_health: tail.plant_health,
         plant_max_health: tail.plant_max_health,
         recently_eaten_countdown: tail.recently_eaten_countdown,
+        is_asleep: tail.is_asleep,
+        wake_up_counter: tail.wake_up_counter,
         // ref: SaveGame.cpp:854-903 -- SyncPlantTailPortable carries
         // mDoSpecialCountdown, so a mid-fuse cherry bomb reloads with the fuse
         // it had
@@ -202,6 +206,8 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
     tail.plant_health = plant.plant_health;
     tail.plant_max_health = plant.plant_max_health;
     tail.recently_eaten_countdown = plant.recently_eaten_countdown;
+    tail.is_asleep = plant.is_asleep;
+    tail.wake_up_counter = plant.wake_up_counter;
     tail.state_countdown = plant.state_countdown;
     tail.launch_counter = plant.launch_counter;
     tail.shooting_counter = plant.shooting_counter;

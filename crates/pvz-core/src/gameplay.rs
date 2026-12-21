@@ -289,6 +289,15 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
         }
     }
 
+    // ref: 5306-5307 -- Challenge::UpdateZombieSpawning: whack-a-zombie runs
+    // its own clock; the other custom modes skip the normal wave clock.
+    if crate::challenge::update_zombie_spawning_is_custom(board) {
+        if board.is_whack_a_zombie_level() {
+            crate::challenge::whack_a_zombie_spawning_on_board(board, events);
+        }
+        return;
+    }
+
     // ref: 5309-5323 -- the level is over when the last wave is out
     if board.base.current_wave == board.base.num_waves && !board.is_survival_mode() {
         return;
@@ -356,19 +365,27 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
 }
 
 /// ref: NextWaveComing (5214-5233)
-fn next_wave_coming(board: &mut Board, events: &mut Vec<GameEvent>) {
+pub(crate) fn next_wave_coming(board: &mut Board, events: &mut Vec<GameEvent>) {
     if board.base.current_wave + 1 == board.base.num_waves && !board.is_survival_mode() {
         board.base.final_wave_sound_counter = 60;
     }
     if board.base.current_wave == 0 {
         events.push(GameEvent::WaveStart);
-    } else if is_flag_wave(
-        board.first_time_adventure,
-        board.base.level,
-        board.base.num_waves,
-        board.base.current_wave,
-    ) {
-        events.push(GameEvent::FlagWave);
+    } else {
+        // ref: 5226 -- whack-a-zombie plays the siren ahead of its last wave
+        let siren = if board.is_whack_a_zombie_level() {
+            board.base.current_wave == board.base.num_waves - 1
+        } else {
+            is_flag_wave(
+                board.first_time_adventure,
+                board.base.level,
+                board.base.num_waves,
+                board.base.current_wave,
+            )
+        };
+        if siren {
+            events.push(GameEvent::FlagWave);
+        }
     }
 }
 
@@ -381,17 +398,42 @@ pub fn spawn_zombie_wave(board: &mut Board) {
     // ref: Board.cpp:4897 -- mChallenge->SpawnZombieWave() runs first; the
     // gravestone part is what the port models.
     crate::challenge::challenge_spawn_graves_for_wave(board);
-    let mut index = 0usize;
-    while index < crate::board::MAX_ZOMBIES_IN_WAVE as usize {
-        let raw = board.base.zombies_in_wave[wave as usize][index];
-        if raw == crate::level_init::ZOMBIE_INVALID_WORD {
-            break;
+    if board.is_bungee_blitz_level() {
+        // ref: 4898-4917 -- Bungee Blitz drops every wave zombie except the
+        // bungees and zambonis from the sky.
+        let mut grid = setup_bungee_drop();
+        let mut index = 0usize;
+        while index < crate::board::MAX_ZOMBIES_IN_WAVE as usize {
+            let raw = board.base.zombies_in_wave[wave as usize][index];
+            if raw == crate::level_init::ZOMBIE_INVALID_WORD {
+                break;
+            }
+            let Some(zombie_type) = ZombieType::try_from(raw as i32).ok() else {
+                break;
+            };
+            if matches!(
+                zombie_type,
+                ZombieType::ZombieBungee | ZombieType::ZombieZamboni
+            ) {
+                add_zombie(board, zombie_type, wave);
+            } else {
+                bungee_drop_zombie(board, &mut grid, zombie_type);
+            }
+            index += 1;
         }
-        let Some(zombie_type) = ZombieType::try_from(raw as i32).ok() else {
-            break;
-        };
-        add_zombie(board, zombie_type, wave);
-        index += 1;
+    } else {
+        let mut index = 0usize;
+        while index < crate::board::MAX_ZOMBIES_IN_WAVE as usize {
+            let raw = board.base.zombies_in_wave[wave as usize][index];
+            if raw == crate::level_init::ZOMBIE_INVALID_WORD {
+                break;
+            }
+            let Some(zombie_type) = ZombieType::try_from(raw as i32).ok() else {
+                break;
+            };
+            add_zombie(board, zombie_type, wave);
+            index += 1;
+        }
     }
 
     // ref: 4941-4948 -- the last wave arms the grave rise and the flag
@@ -492,6 +534,7 @@ pub fn initialize_zombie(
         ice_trap_counter: 0,
         blowing_away: false,
         target_col: -1,
+        related_zombie_id: 0,
         width: 120,
         height: 120,
         render_order: Board::zombie_render_order(row, 4),
@@ -577,23 +620,63 @@ pub fn pick_grave_rising_zombie_type(board: &mut Board) -> ZombieType {
 /// foley. The logic half is `Zombie::rise_from_grave`.
 pub fn rise_zombie_from_grave(board: &mut Board, zombie_index: usize, grid_x: i32, grid_y: i32) {
     let pos_x = board.grid_to_pixel_x(grid_x) as f32 - 25.0;
-    let pos_y = board.pos_y_based_on_row(pos_x + 40.0, grid_y) - 30.0;
+    // The port's Zombie::pos_y is the board row line (the view subtracts the
+    // C++ Zombie::GetPosYBasedOnRow -30 / type offsets through
+    // zombie_row_y_offset), so the stored y has no -30 here.
+    let pos_y = board.pos_y_based_on_row(pos_x + 40.0, grid_y);
     let in_pool = board.stage.has_pool();
+    // ref: 8247-8250 -- IsOnHighGround() uses the new mX/mY/mRow once
+    // SetRow and the mX/mY update have run.
+    let high = board.is_high_ground_at_pixel(pos_x as i32 + 75, pos_y as i32, grid_y);
     if let Some(zombie) = board.zombies.get_at_mut(zombie_index as u32) {
         zombie.rise_from_grave(grid_x, pos_y, grid_y, in_pool);
+        // C++ drawing tests IsOnHighGround live; the view reads this field.
+        zombie.on_high_ground = high;
     }
 
+    // C++ Zombie::GetPosYBasedOnRow returns the board line minus 30 for the
+    // grave-rising zombie types (normal / cone / pail); the particle anchors
+    // below are in that C++ mPosY space.
+    let cpp_pos_y = pos_y - 30.0;
     if in_pool {
-        // ref: 8197-8242 -- the pool rise is the seaweed/splash half; the
-        // view-only track attachments are left to the shell, the splash
-        // foley/particle has no port hook yet.
+        // ref: 8210-8239 -- three PARTICLE_ZOMBIE_SEAWEED systems. The C++
+        // creates them at (0,0,0) and then attaches each to a body track;
+        // the core queues the same AddPvzpParticle requests (track
+        // attachment stays a view-only detail).
+        for _ in 0..3 {
+            board.add_particle(
+                crate::enums::ParticleEffect::ParticleZombieSeaweed,
+                0.0,
+                0.0,
+                0,
+            );
+        }
+        // ref: 8241 -- PoolSplash(false)
+        let render_order = board
+            .zombies
+            .get_at(zombie_index as u32)
+            .map(|z| z.render_order)
+            .unwrap_or(0);
+        // ref: Zombie::PoolSplash (6897-6918) -- the rising zombie is not the
+        // snorkel-in-pool phase, so the offsets are the 23/78 pair.
+        let offset_x = 23.0f32;
+        let offset_y = 78.0f32;
+        board.add_particle(
+            crate::enums::ParticleEffect::ParticlePlantingPool,
+            pos_x + offset_x + 37.0,
+            cpp_pos_y + offset_y + 42.0,
+            render_order + 1,
+        );
+        board.pending_sounds.push("FOLEY_PLANT_WATER");
         return;
     }
     // ref: 8244-8262 -- the dirt burst and the rumble
     let particle_x = pos_x + 60.0;
-    let particle_y = pos_y + 110.0;
-    // ref: 8247-8250 -- IsOnHighGround() lifts the burst 30 px; the port's
-    // on_high_ground is never set today, so the ground case runs.
+    let mut particle_y = cpp_pos_y + 110.0;
+    // ref: 8247-8250 -- IsOnHighGround() lifts the burst 30 px
+    if high {
+        particle_y -= crate::constants::HIGH_GROUND_HEIGHT as f32;
+    }
     let render_order =
         Board::make_render_order(crate::enums::RenderLayer::RenderLayerParticle, grid_y, 0);
     if board.is_whack_a_zombie_level() {
@@ -615,10 +698,116 @@ pub fn rise_zombie_from_grave(board: &mut Board, zombie_index: usize, grid_x: i3
     }
 }
 
+/// ref: Board::SetupBungeeDrop (Board.cpp:4765-4780)
+pub fn setup_bungee_drop() -> Vec<(i32, i32, i32)> {
+    let mut grid = Vec::new();
+    for grid_x in 4..crate::board::MAX_GRID_SIZE_X as i32 {
+        for grid_y in 0..=4 {
+            grid.push((grid_x, grid_y, 10000));
+        }
+    }
+    grid
+}
+
+/// ref: Board::BungeeDropZombie (Board.cpp:4782-4792) +
+/// Zombie::BungeeDropZombie (Zombie.cpp:1148-1163).
+pub fn bungee_drop_zombie(
+    board: &mut Board,
+    grid: &mut [(i32, i32, i32)],
+    zombie_type: ZombieType,
+) {
+    let Some(pick) = crate::challenge::weighted_pick_index(grid, &mut board.rand) else {
+        return;
+    };
+    let (grid_x, grid_y, _) = grid[pick];
+    // ref: 4785 -- the picked square stays in the grid with weight 1.
+    grid[pick].2 = 1;
+    let wave = board.base.current_wave;
+    let bungee_index = add_zombie(board, ZombieType::ZombieBungee, wave);
+    let dropped_index = add_zombie(board, zombie_type, wave);
+    let (Some(bungee_index), Some(dropped_index)) = (bungee_index, dropped_index) else {
+        return;
+    };
+
+    let pos_x = board.grid_to_pixel_x(grid_x) as f32;
+    // C++ BungeeDropZombie sets mPosY through Zombie::GetPosYBasedOnRow; the
+    // port's pos_y is the board row line.
+    let pos_y = board.pos_y_based_on_row(pos_x + 40.0, grid_y);
+    let bungee_render_order = Board::zombie_render_order(grid_y, 4);
+    let dropped_id = board.zombies.raw_id_at(dropped_index as u32).unwrap_or(0);
+
+    if let Some(bungee) = board.zombies.get_at_mut(bungee_index as u32) {
+        bungee.target_col = grid_x;
+        bungee.set_row(grid_y);
+        bungee.pos_x = pos_x;
+        bungee.pos_y = pos_y;
+        bungee.related_zombie_id = dropped_id;
+    }
+    if let Some(dropped) = board.zombies.get_at_mut(dropped_index as u32) {
+        dropped.pos_x = pos_x - 15.0;
+        dropped.set_row(grid_y);
+        dropped.pos_y = pos_y;
+        dropped.zombie_height = ZombieHeight::HeightGettingBungeeDropped;
+        dropped.render_order = bungee_render_order + 1;
+    }
+}
+
+/// ref: Board::SpawnZombiesFromPool (Board.cpp:4710-4763)
+pub fn spawn_zombies_from_pool(board: &mut Board) {
+    if board.base.ice_trap_counter > 0 {
+        return;
+    }
+    let count = match board.base.level {
+        21 | 22 | 31 | 32 => 2,
+        23 | 24 | 25 | 33 | 34 | 35 => 3,
+        _ => 3,
+    };
+    let mut grid: Vec<(i32, i32, i32)> = Vec::new();
+    for grid_x in 5..crate::board::MAX_GRID_SIZE_X as i32 {
+        for grid_y in 2..=3 {
+            grid.push((grid_x, grid_y, 10000));
+        }
+    }
+    for _ in 0..count {
+        let Some(pick) = crate::challenge::weighted_pick_index(&grid, &mut board.rand) else {
+            return;
+        };
+        let (grid_x, grid_y, _) = grid[pick];
+        grid[pick].2 = 0;
+        let zombie_type = pick_grave_rising_zombie_type(board);
+        let wave = board.base.current_wave;
+        let Some(index) = add_zombie_in_row(board, zombie_type, grid_y, wave) else {
+            return;
+        };
+        rise_zombie_from_grave(board, index, grid_x, grid_y);
+    }
+}
+
+/// ref: Board::SpawnZombiesFromSky (Board.cpp:4794-4830)
+pub fn spawn_zombies_from_sky(board: &mut Board) {
+    if board.base.ice_trap_counter > 0 {
+        return;
+    }
+    let count = match board.base.level {
+        41 | 42 => 2,
+        43..=45 => 3,
+        _ => 3,
+    };
+    let mut grid = setup_bungee_drop();
+    let count = count.min(grid.len() as i32);
+    if grid.is_empty() || count <= 0 {
+        return;
+    }
+    for _ in 0..count {
+        let zombie_type = pick_grave_rising_zombie_type(board);
+        bungee_drop_zombie(board, &mut grid, zombie_type);
+    }
+}
+
 /// ref: Board::SpawnZombiesFromGraves (Board.cpp:4832-4877) -- on the last
 /// wave every fully-grown grave (counter >= 100) gives up a zombie. Grave
-/// Danger rolls one wave number per grave first. The roof/pool stages route
-/// to their own spawners, which are not ported yet.
+/// Danger rolls one wave number per grave first; roof/pool stages route to
+/// their own bungee/pool spawners first.
 pub fn spawn_zombies_from_graves(board: &mut Board) {
     use GameMode::*;
     if matches!(
@@ -628,11 +817,12 @@ pub fn spawn_zombies_from_graves(board: &mut Board) {
         return;
     }
     if board.stage.has_roof() {
-        // ref: 4837-4840 -- SpawnZombiesFromSky is not ported yet
-        return;
-    }
-    if board.stage.has_pool() {
-        // ref: 4841-4845 -- SpawnZombiesFromPool is not ported yet
+        // ref: 4837-4840 -- SpawnZombiesFromSky (no early return: the grave
+        // loop still runs on a roof stage)
+        spawn_zombies_from_sky(board);
+    } else if board.stage.has_pool() {
+        // ref: 4841-4845 -- SpawnZombiesFromPool then return
+        spawn_zombies_from_pool(board);
         return;
     }
 
@@ -1134,13 +1324,15 @@ impl Board {
         }
         if seed_type == SeedType::SeedInstantCoffee {
             // ref: 2727-2741 -- the coffee bean only wakes a sleeping plant.
-            // The port does not model mIsAsleep / mWakeUpCounter on Plant
-            // yet (the coffee bean has no UpdateCoffeeBean), so the
-            // "needs sleeping" half is not enforced here.
+            // The C++ also rejects a plant being grabbed by a bungee; the
+            // port's Plant does not carry mOnBungeeState yet.
             if on_lawn.flying_plant.is_some() {
                 return PlantingReason::PlantingNotHere;
             }
-            if normal_plant.is_none() {
+            let Some(plant) = normal_plant else {
+                return PlantingReason::PlantingNeedsSleeping;
+            };
+            if !plant.is_asleep || plant.wake_up_counter > 0 {
                 return PlantingReason::PlantingNeedsSleeping;
             }
             return PlantingReason::PlantingOk;
@@ -1376,6 +1568,12 @@ pub fn add_plant(
     let mut plant = Plant::new(seed_type, grid_y, grid_x, x, y);
     plant.imitater_type = imitater_type;
     plant.render_order = board.plant_render_order(&plant);
+
+    // ref: PlantInitialize Plant.cpp:186-187 -- a nocturnal plant sleeps on a
+    // daytime board. The sleeping reanimation is view-only.
+    if crate::plant_table::is_nocturnal(seed_type) && !board.stage.is_night {
+        plant.set_sleeping(true);
+    }
 
     // ref: 189-197 -- the first production timer
     let launch_rate = plant_def(seed_type).map(|d| d.launch_rate).unwrap_or(0);

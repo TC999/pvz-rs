@@ -296,6 +296,20 @@ impl PlantBoard for Board {
         self.pending_sounds.push(sound);
     }
 
+    fn wake_sleeping_plant_at(&mut self, grid_x: i32, grid_y: i32) {
+        // ref: Plant.cpp:4389-4393 -- GetTopPlantAt with
+        // TOPPLANT_ONLY_NORMAL_POSITION; the normal slot is what
+        // PlantsOnLawn::normal_plant returns.
+        let Some(index) = self.plants_on_lawn(grid_x, grid_y).normal_plant else {
+            return;
+        };
+        if let Some(plant) = self.plants.get_at_mut(index as u32) {
+            if plant.is_asleep {
+                plant.wake_up_counter = 100;
+            }
+        }
+    }
+
     fn die_with_loot(&mut self, zombie_index: usize) {
         // ref: Zombie::DieWithLoot (Zombie.cpp:7320-7324) -- DieNoLoot
         // (`mDead = true`, TrySpawnLevelAward) and then DropLoot. The port's
@@ -383,7 +397,20 @@ impl ZombieBoard for Board {
         Board::pos_y_based_on_row(self, pos_x, row)
     }
 
+    fn is_high_ground_at_pixel(&self, pixel_x: i32, pixel_y: i32, row: i32) -> bool {
+        // ref: Zombie::IsOnHighGround (Zombie.cpp:6962-6965)
+        Board::is_high_ground_at_pixel(self, pixel_x, pixel_y, row)
+    }
+
     fn update_zombie_actions(&mut self, zombie: &mut crate::zombie::Zombie) {
+        // ref: 4442-4445 -- UpdateActions' high-ground height branch
+        if matches!(
+            zombie.zombie_height,
+            crate::enums::ZombieHeight::HeightUpToHighGround
+                | crate::enums::ZombieHeight::HeightDownOffHighGround
+        ) {
+            zombie.update_zombie_high_ground();
+        }
         // ref: 4455-4458 -- UpdateActions' pole vaulter branch
         if zombie.zombie_type == crate::enums::ZombieType::ZombiePolevaulter {
             crate::gameplay::update_zombie_polevaulter(self, zombie);

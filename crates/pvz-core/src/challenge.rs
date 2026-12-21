@@ -2447,12 +2447,148 @@ pub fn update_zombie_spawning_is_custom(board: &Board) -> bool {
         || board.is_izombie_level()
         || board.is_squirrel_level()
         || board.is_scary_potter_level()
+        || last_stand_suppresses_spawning(mode, board.challenge.challenge_state)
 }
 
 /// ref: LastStandUpdate's onslaught gate (2668)
 pub fn last_stand_suppresses_spawning(mode: GameMode, state: ChallengeState) -> bool {
     mode == GameMode::GamemodeChallengeLastStand
         && state != ChallengeState::StatechallengeLastStandOnslaught
+}
+
+/// ref: Challenge::WhackAZombieSpawning (Challenge.cpp:2534-2649) on a live
+/// board. The pure `whack_a_zombie_spawning` below carries the same rules for
+/// headless tests; this version interleaves the board RNG draws in the C++
+/// order (AddZombie and RiseFromGrave draw between the grave pick and the
+/// velocity roll) and plants the zombies.
+pub fn whack_a_zombie_spawning_on_board(
+    board: &mut Board,
+    events: &mut Vec<crate::gameplay::GameEvent>,
+) {
+    // ref: 2536-2537
+    if board.base.current_wave == board.base.num_waves && board.base.zombie_countdown == 0 {
+        return;
+    }
+
+    board.base.zombie_countdown -= 1;
+    // ref: 2540-2544 -- top the lawn up to five graves, at least one
+    if board.base.zombie_countdown == 100 && board.base.current_wave > 0 {
+        let num_graves = 5 - board.get_grave_stones_count();
+        crate::level_init::whack_a_zombie_place_graves_on_board(board, num_graves.max(1));
+    }
+    // ref: 2545-2548
+    if board.base.zombie_countdown == 5 {
+        crate::gameplay::next_wave_coming(board, events);
+    }
+    // ref: 2549-2559
+    if board.base.zombie_countdown == 0 {
+        board.base.zombie_countdown = 2000;
+        board.base.zombie_countdown_start = 2000;
+        if board.base.current_wave < board.base.num_waves {
+            board.base.current_wave += 1;
+        }
+        board.challenge.challenge_state_counter = if board.base.current_wave == board.base.num_waves
+        {
+            300
+        } else {
+            1
+        };
+    } else if board.base.zombie_countdown < 300 {
+        return;
+    }
+
+    // ref: 2561
+    board.challenge.challenge_state_counter -= 1;
+    if board.challenge.challenge_state_counter != 0 {
+        return;
+    }
+
+    let current_wave = board.base.current_wave;
+    let num_waves = board.base.num_waves;
+    let phase = (((current_wave - 1) * 6) / 12).clamp(0, 5) as usize;
+    const DOUBLE_CHANCE: [i32; 6] = [0, 30, 10, 10, 15, 18];
+    const TRIPLE_CHANCE: [i32; 6] = [0, 0, 0, 0, 10, 13];
+    const PAIL_CHANCE: [i32; 6] = [0, 0, 0, 10, 15, 15];
+    const CONE_CHANCE: [i32; 6] = [0, 0, 30, 30, 30, 30];
+
+    let mut zombie_count = 1i32;
+    let mut zombie_type = ZombieType::ZombieNormal;
+    // ref: 2571-2572 -- both rolls happen even when unused
+    let num_hit = board.rand.next_bounded(100) as i32;
+    let type_hit = board.rand.next_bounded(100) as i32;
+    let is_final_wave = current_wave == num_waves;
+    if is_final_wave {
+        zombie_count = 20;
+    } else if num_hit < TRIPLE_CHANCE[phase] {
+        zombie_count = 3;
+    } else if num_hit < TRIPLE_CHANCE[phase] + DOUBLE_CHANCE[phase] {
+        zombie_count = 2;
+    }
+    if type_hit < PAIL_CHANCE[phase] && zombie_count < 3 {
+        zombie_type = ZombieType::ZombiePail;
+    } else if type_hit < PAIL_CHANCE[phase] + CONE_CHANCE[phase] {
+        zombie_type = ZombieType::ZombieTrafficCone;
+    }
+
+    // ref: 2597-2614 -- every live gravestone whose top normal plant is not a
+    // grave buster, in grid-item slot order
+    let mut grave_picks: Vec<(i32, i32, i32)> = Vec::new();
+    for n in 0..board.grid_items.max_used_count() {
+        let Some(item) = board.grid_items.get_at(n) else {
+            continue;
+        };
+        if !item.dead && item.grid_item_type == crate::enums::GridItemType::GriditemGravestone {
+            let top = board
+                .plants_on_lawn(item.grid_x, item.grid_y)
+                .normal_plant
+                .and_then(|index| board.plants.get_at(index as u32))
+                .map(|plant| plant.seed_type == SeedType::SeedGravebuster)
+                .unwrap_or(false);
+            if !top {
+                grave_picks.push((item.grid_x, item.grid_y, 1));
+            }
+        }
+    }
+
+    let mut max_speed = animate_curve(1, 12, current_wave, 1.0, 3.0, true);
+    zombie_count = zombie_count.min(grave_picks.len() as i32);
+    for _ in 0..zombie_count {
+        // ref: 2620-2637 -- pick, final-wave Rand(2), AddZombie (draws its own
+        // RNG), RiseFromGrave, then the speed roll
+        let Some(index) = weighted_pick_index(&grave_picks, &mut board.rand) else {
+            break;
+        };
+        let (grid_x, grid_y, _) = grave_picks[index];
+        grave_picks[index].2 = 0;
+        if is_final_wave {
+            zombie_type = if board.rand.next_bounded(2) == 0 {
+                ZombieType::ZombieTrafficCone
+            } else {
+                ZombieType::ZombiePail
+            };
+            max_speed = 2.0;
+        }
+        let Some(zombie_index) = crate::gameplay::add_zombie(board, zombie_type, current_wave)
+        else {
+            break;
+        };
+        crate::gameplay::rise_zombie_from_grave(board, zombie_index, grid_x, grid_y);
+        let vel_x = rand_range_float(0.5, max_speed, &mut board.rand);
+        if let Some(zombie) = board.zombies.get_at_mut(zombie_index as u32) {
+            zombie.phase_counter = 50;
+            zombie.vel_x = vel_x;
+        }
+    }
+
+    // ref: 2640-2647
+    let counter_min = animate_curve(1, 12, current_wave, 100.0, 30.0, false) as i32;
+    let counter_max = animate_curve(1, 12, current_wave, 200.0, 60.0, false) as i32;
+    board.challenge.challenge_state_counter =
+        rand_range_int(counter_min, counter_max, &mut board.rand);
+    if is_final_wave {
+        board.base.zombie_countdown = 0;
+        board.challenge.challenge_state_counter = 0;
+    }
 }
 // =====================================================================
 // Scary Potter (3456-3837)

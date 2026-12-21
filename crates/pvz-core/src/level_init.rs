@@ -565,7 +565,7 @@ fn place_level_gravestones(board: &mut Board, facts: &InitLevelFacts) {
 /// live board: pick cells from columns 3..8 (weight 1 on a cell holding any
 /// plant, 100000 otherwise), kill every plant on the picked cell and drop a
 /// gravestone there.
-fn whack_a_zombie_place_graves_on_board(board: &mut Board, grave_count: i32) {
+pub(crate) fn whack_a_zombie_place_graves_on_board(board: &mut Board, grave_count: i32) {
     let mut picks: Vec<(i32, i32, i32)> = Vec::new();
     for col in 3..MAX_GRID_SIZE_X as i32 {
         for row in 0..MAX_GRID_SIZE_Y as i32 {

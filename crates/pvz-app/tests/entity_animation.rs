@@ -79,6 +79,7 @@ fn zombie(pos_x: f32, row: i32) -> Zombie {
         ice_trap_counter: 0,
         blowing_away: false,
         target_col: -1,
+        related_zombie_id: 0,
         width: 40,
         height: 40,
         render_order: 0,

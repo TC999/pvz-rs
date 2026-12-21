@@ -154,6 +154,9 @@ pub struct Zombie {
     pub ice_trap_counter: i32,
     pub blowing_away: bool,
     pub target_col: i32,
+    /// ref: mRelatedZombieID (Zombie.cpp:200) -- the bungee's dropped zombie
+    /// (or the dancer pair link). 0 is ZombieID::ZOMBIEID_NULL.
+    pub related_zombie_id: u32,
     /// width/height for GetZombieRect
     pub width: i32,
     pub height: i32,
@@ -808,6 +811,7 @@ impl Default for Zombie {
             ice_trap_counter: 0,
             blowing_away: false,
             target_col: -1,
+            related_zombie_id: 0,
             width: 120,
             height: 120,
             render_order: 0,
@@ -873,6 +877,7 @@ mod tests {
             ice_trap_counter: 0,
             blowing_away: false,
             target_col: -1,
+            related_zombie_id: 0,
             render_order: 0,
             width: 40,
             height: 80,

@@ -275,6 +275,10 @@ pub trait PlantBoard {
     /// the entity queues the id and the shell plays it after the tick.
     fn queue_sound(&mut self, sound: &'static str);
 
+    /// ref: Plant.cpp:4389-4393 -- `GetTopPlantAt(...TOPPLANT_ONLY_NORMAL_POSITION)`
+    /// and, when that plant is asleep, `aPlant->mWakeUpCounter = 100`.
+    fn wake_sleeping_plant_at(&mut self, _grid_x: i32, _grid_y: i32) {}
+
     /// ref: theZombie->DieWithLoot() (Zombie.cpp:7320-7324) -- the chomper's
     /// meal vanishes on the spot: no death animation, but the kill still
     /// counts for the level award and drops its loot.
@@ -337,6 +341,14 @@ pub const POTATO_ARM_DELAY: i32 = 1500;
 /// `mAnimTime` by `0.01 * 12 / 7` per tick, so the loop count turns 1 on
 /// the 59th update (58 ticks reach 0.994 < 1, the 59th reaches 1.011).
 pub const GRAVEBUSTER_LANDING_TICKS: i32 = 59;
+
+/// ref: Plant::UpdateCoffeeBean (1634-1644) -- `DoSpecial` starts
+/// `anim_crumble` once-and-hold at 22 fps; the coffee bean dies when the
+/// body reanimation's loop count turns positive. reanim/Coffeebean.reanim's
+/// `anim_crumble` layer spans 15 frames (start 14 / count 15), so one loop
+/// takes 15 / (0.01 * 22) = 68.18 updates and the loop count turns 1 on the
+/// 69th.
+pub const COFFEE_CRUMBLE_TICKS: i32 = 69;
 
 /// ref: Plant.cpp:1159-1177 -- the mine only leaves STATE_POTATO_RISING once
 /// the body animation's loop count is positive, i.e. after the `anim_rise`
@@ -420,6 +432,12 @@ pub struct Plant {
     pub plant_max_health: i32,
     /// ref: mRecentlyEatenCountdown -- the red flash a bitten plant shows
     pub recently_eaten_countdown: i32,
+    /// ref: mIsAsleep (Plant.cpp:153, 532-602) -- nocturnal plants sleep on a
+    /// daytime board until an instant coffee wakes them.
+    pub is_asleep: bool,
+    /// ref: mWakeUpCounter (Plant.cpp:154, 2528-2539) -- the 100-tick wake
+    /// animation armed by `DoSpecial`'s instant-coffee branch.
+    pub wake_up_counter: i32,
     /// ref: mDoSpecialCountdown -- the fuse an instant-effect plant lights
     /// when it is planted (cherry bomb 100, jalapeno 100, blover 50, instant
     /// coffee 100). The counter ticks down in `UpdateAbilities` and fires
@@ -453,6 +471,8 @@ impl Plant {
             plant_health: 300,
             plant_max_health: 300,
             recently_eaten_countdown: 0,
+            is_asleep: false,
+            wake_up_counter: 0,
             do_special_countdown: 0,
             roll_subpixel: 0.0,
         }
@@ -476,6 +496,15 @@ impl Plant {
             return true;
         }
         self.dead
+    }
+
+    /// ref: Plant::SetSleeping (Plant.cpp:532-602) -- the logic half. The
+    /// sleeping reanimation and the body layer swap are view-only.
+    pub fn set_sleeping(&mut self, is_asleep: bool) {
+        if self.is_asleep == is_asleep || self.not_on_ground() {
+            return;
+        }
+        self.is_asleep = is_asleep;
     }
 
     /// ref: GetPlantRect (Plant.cpp:5137-5158)
@@ -1363,6 +1392,16 @@ impl Plant {
                 );
                 self.die();
             }
+            // ref: 4387-4400 -- the coffee bean wakes the sleeping plant under
+            // it, starts its crumble animation and plays the coffee foley.
+            SeedType::SeedInstantCoffee => {
+                // ref: 4389-4393 -- GetTopPlantAt(..., TOPPLANT_ONLY_NORMAL_POSITION)
+                // then aPlant->mWakeUpCounter = 100 when it is asleep.
+                board.wake_sleeping_plant_at(self.plant_col, self.row);
+                self.state = PlantState::DoingSpecial;
+                self.state_countdown = COFFEE_CRUMBLE_TICKS;
+                board.queue_sound("FOLEY_COFFEE");
+            }
             _ => {}
         }
     }
@@ -1398,6 +1437,27 @@ impl Plant {
         // mine does all of its work while it is not ready (the rise, the
         // arming countdown), so the port must not skip a not-ready plant here.
         // ref: 2544 -- UpdateShooting() (the aim countdown) runs first
+        // ref: 2528-2539 -- the coffee bean's wake counter ticks before every
+        // ability; FOLEY_WAKEUP plays at 60 and SetSleeping(false) at zero.
+        if self.wake_up_counter > 0 {
+            self.wake_up_counter -= 1;
+            if self.wake_up_counter == 60 {
+                board.queue_sound("FOLEY_WAKEUP");
+            }
+            if self.wake_up_counter == 0 {
+                self.set_sleeping(false);
+            }
+        }
+        // ref: 2541-2542 -- a sleeping plant does not shoot, count states or
+        // run its ability
+        if self.is_asleep {
+            // the view's Animate still counts the bite flash down
+            if self.eaten_flash_countdown > 0 {
+                self.eaten_flash_countdown -= 1;
+            }
+            return;
+        }
+        // ref: 2544 -- UpdateShooting() (the aim countdown) runs first
         self.update_shooting(board);
 
         // ref: 2546-2547 -- the state countdown ticks down before the
@@ -1422,9 +1482,10 @@ impl Plant {
                 SeedType::SeedPotatomine => self.update_potato(board),
                 SeedType::SeedChomper => self.update_chomper(board),
                 SeedType::SeedGravebuster => self.update_grave_buster(board),
+                SeedType::SeedInstantCoffee => self.update_coffee_bean(),
                 // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
                 // UpdateBlover / UpdateFlowerPot / UpdateLilypad /
-                // UpdateImitater / UpdateCoffeeBean / UpdateUmbrella /
+                // UpdateImitater / UpdateUmbrella /
                 // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
                 // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /
                 // UpdateSpikeweed / UpdateTanglekelp /
@@ -1659,6 +1720,16 @@ impl Plant {
         // a view effect, so only the counter moves here
         let _ = board;
     }
+
+    /// ref: Plant::UpdateCoffeeBean (Plant.cpp:1634-1644) -- the coffee bean
+    /// dies when its body reanimation's loop count turns positive. The
+    /// reanim/ anim_crumble span is 15 frames at 22 fps: loop count reaches 1
+    /// on the 69th 100 Hz update (15 / (0.01 * 22) = 68.18).
+    fn update_coffee_bean(&mut self) {
+        if self.state == PlantState::DoingSpecial && self.state_countdown == 0 {
+            self.die();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1838,6 +1909,7 @@ mod tests {
         fn queue_sound(&mut self, sound: &'static str) {
             self.sounds.push(sound);
         }
+        fn wake_sleeping_plant_at(&mut self, _grid_x: i32, _grid_y: i32) {}
 
         fn grave_stone_at(&self, _grid_x: i32, _grid_y: i32) -> bool {
             self.grave

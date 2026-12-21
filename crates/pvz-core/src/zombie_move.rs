@@ -220,8 +220,7 @@ impl Zombie {
         // ref: 8188-8192 -- GridToPixelX(theCol, mRow) - 25, the row's y
         self.pos_x = (grid_x * 80 + crate::constants::LAWN_XMIN) as f32 - 25.0;
         self.pos_y = pos_y;
-        self.row = row;
-        self.render_order = crate::board::Board::zombie_render_order(row, 4);
+        self.set_row(row);
         self.altitude = -200.0; // ref: CLIP_HEIGHT_OFF
         self.zombie_phase = ZombiePhase::PhaseRisingFromGrave;
         self.phase_counter = 150;
@@ -270,10 +269,94 @@ impl Zombie {
         }
     }
 
+    /// ref: Zombie::SetRow (Zombie.cpp:8176-8182)
+    pub fn set_row(&mut self, row: i32) {
+        self.row = row;
+        self.render_order = crate::board::Board::zombie_render_order(row, 4);
+    }
+
+    /// ref: Zombie::IsOnHighGround (Zombie.cpp:6962-6965) -- the square under
+    /// the zombie's front edge (`mX + 75`) on its row.
+    pub fn is_on_high_ground(&self, board: &dyn ZombieBoard) -> bool {
+        self.is_on_board()
+            && board.is_high_ground_at_pixel(self.pos_x as i32 + 75, self.pos_y as i32, self.row)
+    }
+
+    /// ref: Zombie::GetPosYBasedOnRow (Zombie.cpp:7999-8024) -- the row's
+    /// baseline plus the high-ground bookkeeping.
+    ///
+    /// The C++ returns `Board::GetPosYBasedOnRow(mPosX + 40, row) - 30` (and
+    /// another -30/-16 for balloon/pogo). The port keeps the board row line in
+    /// `Zombie::pos_y`; the type/row offsets are applied by the view's
+    /// `zombie_row_y_offset`, so the logic helper returns the line itself.
+    pub fn get_pos_y_based_on_row(&mut self, board: &dyn ZombieBoard, row: i32) -> f32 {
+        if !self.is_on_board() {
+            return 0.0;
+        }
+        if self.is_on_high_ground(board) {
+            if self.altitude < crate::constants::HIGH_GROUND_HEIGHT as f32 {
+                self.zombie_height = ZombieHeight::HeightUpToHighGround;
+            }
+            self.on_high_ground = true;
+        }
+        board.pos_y_based_on_row(self.pos_x + 40.0, row)
+    }
+
+    /// ref: Zombie::CheckForHighGround (Zombie.cpp:6967-6982)
+    pub fn check_for_high_ground(&mut self, board: &dyn ZombieBoard) {
+        if self.zombie_height != ZombieHeight::HeightZombieNormal
+            || self.zombie_type == ZombieType::ZombieBungee
+        {
+            return;
+        }
+        let is_high = self.is_on_high_ground(board);
+        if !self.on_high_ground && is_high {
+            self.zombie_height = ZombieHeight::HeightUpToHighGround;
+            self.on_high_ground = true;
+        } else if self.on_high_ground && !is_high {
+            self.zombie_height = ZombieHeight::HeightDownOffHighGround;
+        }
+    }
+
+    /// ref: Zombie::UpdateZombieHighGround (Zombie.cpp:3296-3320)
+    pub fn update_zombie_high_ground(&mut self) {
+        if self.zombie_type == ZombieType::ZombiePogo {
+            return;
+        }
+        if self.zombie_height == ZombieHeight::HeightUpToHighGround {
+            self.altitude += 1.0;
+            if self.altitude >= crate::constants::HIGH_GROUND_HEIGHT as f32 {
+                self.altitude = crate::constants::HIGH_GROUND_HEIGHT as f32;
+                self.zombie_height = ZombieHeight::HeightZombieNormal;
+            }
+        } else if self.zombie_height == ZombieHeight::HeightDownOffHighGround {
+            self.altitude -= 1.0;
+            if self.altitude <= 0.0 {
+                self.altitude = 0.0;
+                self.zombie_height = ZombieHeight::HeightZombieNormal;
+                self.on_high_ground = false;
+            }
+        }
+    }
+
     /// ref: UpdateZombiePosition (4251-4282) — vertical settle toward the row
     /// baseline and the blow-away drift. Returns Some(false) when the zombie
     /// blew off the board (DieWithLoot).
     pub fn update_zombie_position(&mut self, pos_y_based_on_row: f32) -> Option<bool> {
+        self.update_zombie_position_inner(Some(pos_y_based_on_row), None)
+    }
+
+    /// ref: UpdateZombiePosition (4251-4282) with the board in hand, so the
+    /// `GetPosYBasedOnRow` high-ground side effects run at the same point.
+    pub fn update_zombie_position_on_board(&mut self, board: &dyn ZombieBoard) -> Option<bool> {
+        self.update_zombie_position_inner(None, Some(board))
+    }
+
+    fn update_zombie_position_inner(
+        &mut self,
+        fixed_y: Option<f32>,
+        board: Option<&dyn ZombieBoard>,
+    ) -> Option<bool> {
         // ref: 4253-4255 — bungee/boss/grave-riser/zombiquarium skip position
         if self.zombie_type == ZombieType::ZombieBungee
             || self.zombie_type == ZombieType::ZombieBoss
@@ -295,7 +378,11 @@ impl Zombie {
 
         // ref: 4270-4281 — settle vertically toward the row baseline
         if self.zombie_height == ZombieHeight::HeightZombieNormal {
-            let desired_y = pos_y_based_on_row;
+            let desired_y = match (board, fixed_y) {
+                (Some(board), _) => self.get_pos_y_based_on_row(board, self.row),
+                (None, Some(y)) => y,
+                (None, None) => self.pos_y,
+            };
             if self.pos_y < desired_y {
                 self.pos_y += (desired_y - self.pos_y).min(1.0);
             } else if self.pos_y > desired_y {
@@ -409,6 +496,9 @@ impl Zombie {
 
         // ref: 4636-4640 -- a zombie rising from a grave has its own path
         if self.zombie_phase == ZombiePhase::PhaseRisingFromGrave {
+            // C++ UpdateZombieRiseFromGrave tests IsOnHighGround() live; keep
+            // the cached field in step with the board for the draw path too.
+            self.on_high_ground = self.is_on_high_ground(&*board);
             self.update_zombie_rise_from_grave();
             return;
         }
@@ -420,7 +510,10 @@ impl Zombie {
             // per-type branches. The pole vaulter's vault is the one ported so
             // far; it runs before the position update, exactly like the C++.
             board.update_zombie_actions(self);
-            self.update_zombie_position(board.pos_y_based_on_row(self.pos_x, self.row));
+            // ref: 4645-4649 -- UpdateZombiePosition (with its GetPosY side
+            // effects), then CheckForHighGround.
+            self.update_zombie_position_on_board(&*board);
+            self.check_for_high_ground(&*board);
         }
     }
 
@@ -446,6 +539,11 @@ impl Zombie {
 pub trait ZombieBoard {
     /// ref: Board::GetPosYBasedOnRow (Board.cpp:8863-8877)
     fn pos_y_based_on_row(&self, pos_x: f32, row: i32) -> f32;
+    /// ref: Board::mGridSquareType[PixelToGridXKeepOnBoard(px + 75, py)][row]
+    /// == GRIDSQUARE_HIGH_GROUND (Zombie.cpp:6962-6965).
+    fn is_high_ground_at_pixel(&self, _pixel_x: i32, _pixel_y: i32, _row: i32) -> bool {
+        false
+    }
     /// ref: UpdateActions (Zombie.cpp:4428-4478) -- the per-type action branch,
     /// which the C++ runs before the position update. The pole vaulter's jump
     /// is the only one ported so far; a board without plants (the tests) keeps
@@ -495,6 +593,7 @@ mod tests {
             ice_trap_counter: 0,
             blowing_away: false,
             target_col: -1,
+            related_zombie_id: 0,
             render_order: 0,
             width: 40,
             height: 80,

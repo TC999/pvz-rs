@@ -283,6 +283,21 @@ impl Board {
         let mut base = BoardBase::new();
         base.background = background;
         let rand_seed = base.board_rand_seed as u32;
+        let mut rand = crate::rng::MTRand::with_seed(rand_seed);
+        // ref: Board::Board (Board.cpp:96-112) -- the constructor fills every
+        // cell's decor cel and offset from the app RNG. In the port that
+        // stream is the board's own MTRand (`rand`), so the draws happen here
+        // in the same x-major order and before InitLevel consumes the rest.
+        base.special_gravestone_x = -1;
+        base.special_gravestone_y = -1;
+        for col in 0..MAX_GRID_SIZE_X {
+            for row in 0..MAX_GRID_SIZE_Y {
+                base.grid_square_type[col][row] = GridSquareType::GridsquareGrass;
+                base.grid_cel_look[col][row] = rand.next_bounded(20) as i32;
+                base.grid_cel_offset[col][row][0] = rand.next_bounded(10) as i32 - 5;
+                base.grid_cel_offset[col][row][1] = rand.next_bounded(10) as i32 - 5;
+            }
+        }
         Self {
             stage: StageFlags::from_background(background),
             game_mode,
@@ -296,7 +311,7 @@ impl Board {
             // ref: Board::mRand -- seeded from the board's own seed field so a
             // replay of the same level produces the same sequence
             // (AGENTS.md 5.4)
-            rand: crate::rng::MTRand::with_seed(rand_seed),
+            rand,
             // ref: SeedBank::SeedBank (919-927) -- the bank starts empty; the
             // level init fills the packets
             seed_bank: crate::seed_bank::SeedBank::default(),
@@ -641,6 +656,18 @@ impl Board {
             return self.grid_to_pixel_y(8, row) as f32 + slope_offset;
         }
         self.grid_to_pixel_y(0, row) as f32
+    }
+
+    /// ref: the grid square under a pixel row, used by Zombie::IsOnHighGround
+    /// (Zombie.cpp:6962-6965). `pixel_y` only matters for the zen-garden
+    /// conversion, which high ground never uses.
+    pub fn is_high_ground_at_pixel(&self, pixel_x: i32, pixel_y: i32, row: i32) -> bool {
+        if !(0..MAX_GRID_SIZE_Y as i32).contains(&row) {
+            return false;
+        }
+        let grid_x = self.pixel_to_grid_x_keep_on_board(pixel_x, pixel_y);
+        self.base.grid_square_type[grid_x as usize][row as usize]
+            == GridSquareType::GridsquareHighGround
     }
 
     /// Board rect (used by fullscreen tracks / effects).

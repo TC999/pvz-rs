@@ -456,6 +456,10 @@ fn grave_danger_flags_waves_rise_from_graves_and_later_waves_add_one() {
     // grave-rise wave; the 5-tick countdown lets the spawned zombie rise
     board.base.current_wave = 9;
     add_grave(&mut board, 5, 1, 100);
+    // Board::new now consumes the constructor's grid-decor Rand(20)/Rand(10)
+    // draws, so pin the stream for the GraveDanger roll (first roll is 5,
+    // which is <= the current wave 9).
+    board.rand = MTRand::with_seed(1);
     challenge_spawn_graves_for_wave(&mut board);
     assert!(
         board
