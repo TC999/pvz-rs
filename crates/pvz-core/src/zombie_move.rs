@@ -14,6 +14,14 @@ use crate::zombie::Zombie;
 /// ref: CHILLED_SPEED_FACTOR (Zombie.cpp:70)
 pub const CHILLED_SPEED_FACTOR: f32 = 0.4;
 
+/// How long the newspaper zombie stays in PHASE_NEWSPAPER_MADDENING.
+///
+/// // ref: DropShield (7568) plays `anim_gasp` once-and-hold at 8 fps and
+/// UpdateZombieNewspaper (1693) waits for its first loop. The gasp layer in
+/// `Zombie_paper.reanim` spans 13 non-blank frames (indices 132..=144), so
+/// the C++ loop completes on the 163rd update (13 / 8 * 100 = 162.5).
+pub const NEWSPAPER_GASP_TICKS: i32 = 163;
+
 impl Zombie {
     /// ref: Zombie::IsOnBoard (Zombie.cpp:4284-4293) -- the intro's street
     /// props and the UI zombies are not on the board, so `UpdatePlaying`

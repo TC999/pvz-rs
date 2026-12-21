@@ -144,3 +144,43 @@ fn the_pole_vaulter_holds_its_pole_until_the_vault() {
         "the pole is dropped once the vault starts, got {ids:?}"
     );
 }
+
+#[test]
+fn the_newspaper_zombie_draws_its_paper_until_it_is_torn() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut z = zombie(ZombieType::ZombieNewspaper);
+    z.zombie_phase = ZombiePhase::PhaseNewspaperReading;
+    z.shield_type = pvz_core::enums::ShieldType::ShieldtypeNewspaper;
+    z.shield_health = 150;
+    z.shield_max_health = 150;
+    let (mut store, mut session) = board_session(&pak, vec![z]);
+
+    // the first frame loads the reanimation; the second paints it
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter().any(|id| id.contains("PAPER_PAPER")),
+        "the held newspaper draws in the shield group, got {ids:?}"
+    );
+    assert!(
+        ids.iter().any(|id| id.contains("PAPER_HANDS")),
+        "the hands holding it draw in the over-shield group, got {ids:?}"
+    );
+
+    // ref: DropShield (7557-7565) -- tearing the paper clears the shield
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        let slot = board.zombies.get_at_mut(0).expect("the zombie is there");
+        slot.shield_type = pvz_core::enums::ShieldType::ShieldtypeNone;
+        slot.zombie_phase = ZombiePhase::PhaseNewspaperMaddening;
+    }
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids = drawn_ids(&list);
+    assert!(
+        !ids.iter().any(|id| id.contains("PAPER_PAPER")),
+        "the torn paper disappears, got {ids:?}"
+    );
+}

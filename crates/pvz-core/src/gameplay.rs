@@ -674,17 +674,59 @@ pub fn spawn_zombies_from_graves(board: &mut Board) {
 
 /// ref: Zombie::PickRandomSpeed (1165-1224)
 fn pick_random_speed(board: &mut Board, zombie: &mut Zombie) {
+    use ZombiePhase::*;
     use ZombieType::*;
-    let speed = match zombie.zombie_type {
-        ZombieYeti => 0.4,
-        ZombieDancer | ZombieBackupDancer | ZombiePogo | ZombieFlag => 0.45,
-        ZombieFootball | ZombieSnorkel | ZombieJackInTheBox => 0.66 + board.rand.next_f32(0.02),
-        ZombieTallnutHead => 0.79 + board.rand.next_f32(0.02),
-        _ => 0.23 + board.rand.next_f32(0.14),
+    let speed = if zombie.zombie_phase == PhaseSnorkelWalkingInPool {
+        // ref: 1167-1170
+        0.3
+    } else if zombie.zombie_phase == PhaseDiggerWalking {
+        // ref: 1171-1181 -- the IZombie digger is faster
+        if board.is_izombie_level() {
+            0.23
+        } else {
+            0.12
+        }
+    } else if zombie.zombie_type == ZombieImp && board.is_izombie_level() {
+        // ref: 1182-1185
+        0.9
+    } else if zombie.zombie_phase == PhaseYetiRunning {
+        // ref: 1186-1189
+        0.8
+    } else if zombie.zombie_type == ZombieYeti {
+        // ref: 1190-1193
+        0.4
+    } else if matches!(
+        zombie.zombie_type,
+        ZombieDancer | ZombieBackupDancer | ZombiePogo | ZombieFlag
+    ) {
+        // ref: 1194-1198
+        0.45
+    } else if matches!(
+        zombie.zombie_phase,
+        PhaseDiggerTunneling | PhasePolevaulterPreVault
+    ) || matches!(
+        zombie.zombie_type,
+        ZombieFootball | ZombieSnorkel | ZombieJackInTheBox
+    ) {
+        // ref: 1199-1203
+        0.66 + board.rand.next_f32(0.02)
+    } else if zombie.zombie_phase == PhaseLadderCarrying || zombie.zombie_type == ZombieSquashHead {
+        // ref: 1204-1207
+        0.79 + board.rand.next_f32(0.02)
+    } else if matches!(
+        zombie.zombie_phase,
+        PhaseNewspaperMad | PhaseDolphinWalking | PhaseDolphinWalkingWithoutDolphin
+    ) {
+        // ref: 1208-1212 -- the paper-less newspaper zombie charges at ~0.9
+        0.89 + board.rand.next_f32(0.02)
+    } else {
+        // ref: 1213-1224 -- the ordinary walker, and the animation cadence
+        // only changes in this branch (the special speeds keep the default)
+        let speed = 0.23 + board.rand.next_f32(0.14);
+        zombie.anim_ticks_per_frame = if speed < 0.3 { 12 } else { 15 };
+        speed
     };
     zombie.vel_x = speed;
-    // ref: 1216-1223 -- the animation rate follows the speed
-    zombie.anim_ticks_per_frame = if zombie.vel_x < 0.3 { 12 } else { 15 };
 }
 
 /// ref: the `switch (theType)` of ZombieInitialize (248-857) -- the fields the
@@ -2343,6 +2385,46 @@ pub fn board_mouse_down_with_effects(
                     }
                 }
             }
+            // ref: Coin::MouseDown (1392-1393) -> Coin::PlayCollectSound
+            // (1329-1369) -- the pickup sound depends on what was clicked.
+            let sound = match coin_type {
+                CoinType::CoinUsableSeedPacket => "SOUND_SEEDLIFT",
+                CoinType::CoinSilver | CoinType::CoinGold => "FOLEY_COIN",
+                CoinType::CoinDiamond => "SOUND_DIAMOND",
+                CoinType::CoinSun | CoinType::CoinSmallsun | CoinType::CoinLargesun => "FOLEY_SUN",
+                CoinType::CoinChocolate
+                | CoinType::CoinPresentPlant
+                | CoinType::CoinPresentMinigames
+                | CoinType::CoinPresentPuzzleMode
+                | CoinType::CoinPresentSurvivalMode
+                | CoinType::CoinAwardPresent
+                | CoinType::CoinAwardChocolate => "FOLEY_PRIZE",
+                _ => "",
+            };
+            if !sound.is_empty() {
+                board.pending_sounds.push(sound);
+            }
+            // ref: Coin::Collect (1259-1262) -- picking up money shows the
+            // balance plaque for 1000 ticks (Board.h:347 default argument).
+            if matches!(
+                coin_type,
+                CoinType::CoinSilver | CoinType::CoinGold | CoinType::CoinDiamond
+            ) {
+                board.show_coin_bank(1000);
+            }
+            // ref: Coin::Collect (1286-1289) -- first-time adventure 2-1 (level
+            // 11) teaches the player that money is clickable, once.
+            if board.is_first_time_adventure_mode(board.finished_adventure)
+                && board.base.level == 11
+                && matches!(coin_type, CoinType::CoinGold | CoinType::CoinSilver)
+            {
+                effects.extend(display_advice(
+                    board,
+                    "[ADVICE_CLICKED_ON_COIN]",
+                    MessageStyle::MessageStyleHintFast,
+                    AdviceType::AdviceClickedOnCoin,
+                ));
+            }
             // ref: Coin::MouseDown (1395-1398) -- the first level acknowledges
             // the sun click with its own one-shot advice line.
             if board.is_first_time_adventure_mode(board.finished_adventure) && board.base.level == 1
@@ -3030,6 +3112,46 @@ pub fn update_zombie_polevaulter(board: &mut Board, zombie: &mut Zombie) {
         // ref: 1785 -- StartWalkAnim(0); see the tall-nut branch above
         pick_random_speed(board, zombie);
     }
+}
+
+/// ref: `UpdateZombieNewspaper` (Zombie.cpp:1688-1705) -- the gasp ends and
+/// the paper-less zombie starts its mad walk.
+///
+/// The C++ keys the transition off `anim_gasp`'s loop count; the core has no
+/// reanimation, so `DropShield` arms `phase_counter` with
+/// [`NEWSPAPER_GASP_TICKS`](crate::zombie_move::NEWSPAPER_GASP_TICKS) and this
+/// runs when it reaches zero.
+pub fn update_zombie_newspaper(board: &mut Board, zombie: &mut Zombie) {
+    if zombie.zombie_phase != ZombiePhase::PhaseNewspaperMaddening {
+        return;
+    }
+    if zombie.phase_counter > 0 {
+        return;
+    }
+
+    // ref: 1695 -- the gap is over
+    zombie.zombie_phase = ZombiePhase::PhaseNewspaperMad;
+    // ref: 1696-1699 -- the rarrgh line only when the screen is not crowded
+    if zombie.has_head {
+        let on_screen = board
+            .zombies
+            .iter()
+            .filter(|(_, z)| {
+                !z.dead
+                    && z.has_head
+                    && !z.is_dead_or_dying()
+                    && !z.mind_controlled
+                    && z.is_on_board()
+            })
+            .count();
+        if on_screen <= 10 {
+            board.pending_sounds.push("FOLEY_NEWSPAPER_RARRGH");
+        }
+    }
+    // ref: 1701 -- StartWalkAnim(20): PickRandomSpeed now sees the MAD phase
+    // (0.89-0.91) and the view picks `anim_walk_nopaper` from the phase. The
+    // mad head override rides on the phase too (UpdateZombieNewspaper 1702).
+    pick_random_speed(board, zombie);
 }
 
 /// ref: Zombie::FindPlantTarget (6422-6441) -- the first plant of the row

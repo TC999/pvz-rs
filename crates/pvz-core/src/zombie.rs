@@ -497,9 +497,17 @@ impl Zombie {
         let remaining = damage - actual;
         self.shield_health -= actual;
         if self.shield_health == 0 {
-            // ref: DropShield — image overrides are view effects
+            // ref: DropShield (Zombie.cpp:7539-7598). The newspaper arm is the
+            // one that changes the zombie's state: the zombie stops eating,
+            // gasps (PHASE_NEWSPAPER_MADDENING) and then charges without the
+            // paper (UpdateZombieNewspaper -> PHASE_NEWSPAPER_MAD).
             let dropped = self.shield_type;
             self.shield_type = ShieldType::ShieldtypeNone;
+            if dropped == ShieldType::ShieldtypeNewspaper {
+                self.stop_eating();
+                self.zombie_phase = ZombiePhase::PhaseNewspaperMaddening;
+                self.phase_counter = crate::zombie_move::NEWSPAPER_GASP_TICKS;
+            }
             events.push(ZombieDamageEvent::ShieldDropped(dropped));
             return remaining;
         }

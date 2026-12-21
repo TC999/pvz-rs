@@ -404,6 +404,85 @@ pub fn draw_level_label(canvas: &mut dyn Canvas, text: &str, has_meter: bool) {
     canvas.set_font(None);
 }
 
+/// The board's coin-bank plaque. // ref: Board::DrawUICoinBank (7197-7222)
+pub const IMAGE_COINBANK: &str = "IMAGE_COINBANK";
+/// ref: 7218 -- the balance's font
+pub const COIN_BANK_FONT: &str = crate::message::FONT_CONTINUUMBOLD14;
+/// ref: 7205-7206 -- the resting plaque position
+pub const COIN_BANK_X: i32 = 57;
+/// ref: 7206 -- the plaque's bottom edge sits at y = 599
+pub const COIN_BANK_BOTTOM: i32 = 599;
+/// ref: 7217 -- the balance colour (180, 255, 90)
+pub const COIN_BANK_COLOR: u32 = 0x00_B4_FF_5A;
+
+/// Format a coin total the way the original does. // ref: LawnApp::GetMoneyString (3119-3134)
+///
+/// The stored unit is a tenth of a displayed dollar, so `1` shows as `$10`.
+pub fn get_money_string(amount: i32) -> String {
+    let value = amount as i64 * 10;
+    if value > 999_999 {
+        format!(
+            "${},{:03},{:03}",
+            value / 1_000_000,
+            (value % 1_000_000) / 1000,
+            value % 1000
+        )
+    } else if value > 9_999 {
+        format!("${},{:03}", value / 1000, value % 1000)
+    } else {
+        format!("${value}")
+    }
+}
+
+/// Draw the coin-bank plaque and the balance.
+///
+/// // ref: Board::DrawUICoinBank (Board.cpp:7197-7222) -- the plaque fades in
+/// at the bottom-left after collecting money and stays for the fade countdown;
+/// in the zen garden (or while Crazy Dave talks) it sits at x = 450 - board mX.
+/// `relocated` is the caller's `mGameMode == ZEN_GARDEN || mCrazyDaveState != OFF`.
+pub fn draw_coin_bank(
+    canvas: &mut dyn Canvas,
+    fade_count: i32,
+    coins: i32,
+    relocated: bool,
+    board_offset_x: i32,
+) {
+    if fade_count <= 0 {
+        return;
+    }
+    let height = canvas
+        .image_cel_size(IMAGE_COINBANK)
+        .map(|(_, h)| h)
+        // IMAGE_COINBANK is 128x31 in the shipped main.pak
+        .unwrap_or(31);
+    let pos_y = COIN_BANK_BOTTOM - height;
+    let pos_x = if relocated {
+        450 - board_offset_x
+    } else {
+        COIN_BANK_X
+    };
+    // ref: 7213-7215 -- alpha = clamp(255 * fadeCount / 15, 0, 255)
+    let alpha = (255 * fade_count / 15).clamp(0, 255) as u32;
+    canvas.draw_image_tinted(
+        IMAGE_COINBANK,
+        pos_x,
+        pos_y,
+        [1.0, 1.0, 1.0],
+        alpha as f32 / 255.0,
+    );
+    // ref: 7217-7220 -- right-aligned balance at +116, +24
+    let label = get_money_string(coins);
+    canvas.set_font(Some(COIN_BANK_FONT));
+    let width = canvas.text_width(&label);
+    canvas.draw_text(
+        &label,
+        pos_x + 116 - width,
+        pos_y + 24,
+        (alpha << 24) | COIN_BANK_COLOR,
+    );
+    canvas.set_font(None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,5 +810,48 @@ mod tests {
         assert!(names.contains(&crate::dialog::IMAGE_BUTTON_MIDDLE));
         assert!(names.contains(&crate::dialog::IMAGE_BUTTON_RIGHT));
         assert!(rec.texts.iter().any(|(t, _, _)| t == "[MENU_BUTTON]"));
+    }
+
+    #[test]
+    fn money_string_matches_the_original_format() {
+        // ref: LawnApp::GetMoneyString (3119-3134) -- stored tenths of a dollar
+        assert_eq!(get_money_string(0), "$0");
+        assert_eq!(get_money_string(1), "$10");
+        assert_eq!(get_money_string(999), "$9990");
+        assert_eq!(get_money_string(1000), "$10,000");
+        assert_eq!(get_money_string(12345), "$123,450");
+        assert_eq!(get_money_string(100000), "$1,000,000");
+    }
+
+    #[test]
+    fn the_coin_bank_draws_the_balance_at_bottom_left() {
+        // ref: Board::DrawUICoinBank (7197-7222) -- x=57, y=599-IMAGE height
+        let mut rec = Recorder::default();
+        draw_coin_bank(&mut rec, 1000, 123, false, 0);
+        assert!(rec
+            .images
+            .iter()
+            .any(|(img, x, y)| img == IMAGE_COINBANK && *x == 57 && *y == 599 - 31));
+        let (label, x, y) = rec
+            .texts
+            .iter()
+            .find(|(t, _, _)| t == "$1230")
+            .expect("the balance draws");
+        assert_eq!(*x, 57 + 116 - 5 * 6, "right-aligned at +116");
+        assert_eq!(*y, 599 - 31 + 24);
+
+        // a zero fade count hides the plaque
+        let mut rec = Recorder::default();
+        draw_coin_bank(&mut rec, 0, 123, false, 0);
+        assert!(rec.images.is_empty());
+        assert!(rec.texts.is_empty());
+
+        // ref: 7207-7210 -- the zen garden / Dave talks use 450 - board offset
+        let mut rec = Recorder::default();
+        draw_coin_bank(&mut rec, 1000, 5, true, 100);
+        assert!(rec
+            .images
+            .iter()
+            .any(|(img, x, _)| img == IMAGE_COINBANK && *x == 350));
     }
 }

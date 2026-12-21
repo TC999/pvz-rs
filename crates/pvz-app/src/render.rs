@@ -295,6 +295,8 @@ fn board_scene_images() -> Vec<&'static str> {
         pvz_ui::seed_bank_draw::IMAGE_SUNBANK,
         pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT,
         pvz_ui::seed_bank_draw::IMAGE_CONVEYORBELT_BACKDROP,
+        // ref: Board::DrawUICoinBank (7197-7222) -- the balance plaque
+        pvz_ui::board_hud::IMAGE_COINBANK,
         pvz_ui::draw_packet::IMAGE_SEEDS,
         pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
         // ref: Board::DrawShovel (6855-6881) -- the shovel plate and the shovel
@@ -2147,6 +2149,10 @@ fn draw_board(
         ),
         (bank_z, BoardScreenLayer::SeedBank),
         (
+            pvz_core::enums::RenderLayer::RenderLayerCoinBank as i32,
+            BoardScreenLayer::CoinBank,
+        ),
+        (
             pvz_core::enums::RenderLayer::RenderLayerUiTop as i32,
             BoardScreenLayer::CrazyDave,
         ),
@@ -2158,6 +2164,9 @@ fn draw_board(
             // sit in the sorted render list, above the entities
             BoardScreenLayer::Particles => draw_particles(session, store, list, canvas, board_x),
             BoardScreenLayer::SeedBank => draw_seed_bank_ui(session, store, list, canvas),
+            // ref: Board::DrawGameObjects (6258) -- RENDER_ITEM_COIN_BANK sits
+            // on RENDER_LAYER_COIN_BANK, above the seed bank, below Dave
+            BoardScreenLayer::CoinBank => draw_coin_bank_ui(session, store, list, canvas),
             // ref: Board.cpp:7411-7423 -- mApp->DrawCrazyDave runs from
             // DrawUITop, i.e. RENDER_LAYER_UI_TOP
             BoardScreenLayer::CrazyDave => draw_crazy_dave_over(session, store, list, canvas),
@@ -2170,6 +2179,7 @@ fn draw_board(
 enum BoardScreenLayer {
     Particles,
     SeedBank,
+    CoinBank,
     CrazyDave,
 }
 
@@ -2652,7 +2662,9 @@ pub fn apply_zombie_layers(
 ) {
     use pvz_core::enums::ShieldType;
     use pvz_core::enums::ZombieType as Z;
-    use pvz_reanim::{RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL};
+    use pvz_reanim::{
+        RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL, RENDER_GROUP_OVER_SHIELD, RENDER_GROUP_SHIELD,
+    };
 
     // ref: 929-936 -- the blanket hide
     for prefix in [
@@ -2681,12 +2693,48 @@ pub fn apply_zombie_layers(
             reanim.assign_render_group_to_prefix("anim_hair", RENDER_GROUP_HIDDEN);
         }
         Z::ZombieDoor => {
+            let holding = zombie.shield_type == ShieldType::ShieldtypeDoor;
             // ref: DropShield + DetachShield (8844-8847) -- the door zombie
             // drops back to its ordinary arms once the door is gone
-            setup_door_arms(reanim, zombie.shield_type == ShieldType::ShieldtypeDoor);
+            setup_door_arms(reanim, holding);
+            if holding {
+                // ref: AttachShield (8815-8836) -- the door itself rides the
+                // shield group and its carrying arm the over-shield group
+                reanim.assign_render_group_to_prefix(
+                    "Zombie_outerarm_screendoor",
+                    RENDER_GROUP_OVER_SHIELD,
+                );
+                reanim.assign_render_group_to_track("anim_screendoor", RENDER_GROUP_SHIELD);
+            }
         }
         Z::ZombieNewspaper => {
-            reanim.assign_render_group_to_prefix("Zombie_paper_paper", RENDER_GROUP_HIDDEN);
+            if zombie.shield_type == ShieldType::ShieldtypeNewspaper {
+                // ref: AttachShield (8821-8836) -- the paper sheet and the hands
+                // holding it ride the shield groups; the page is drawn over the
+                // body instead of being hidden.
+                reanim
+                    .assign_render_group_to_prefix("Zombie_paper_hands", RENDER_GROUP_OVER_SHIELD);
+                reanim.assign_render_group_to_track("Zombie_paper_paper", RENDER_GROUP_SHIELD);
+            } else {
+                // ref: DetachShield (8848-8851) + ZombieInitialize (952-955) --
+                // paper gone: the hands go back to the body's group and the
+                // torn sheet stays hidden.
+                reanim.assign_render_group_to_prefix("Zombie_paper_hands", RENDER_GROUP_NORMAL);
+                reanim.assign_render_group_to_prefix("Zombie_paper_paper", RENDER_GROUP_HIDDEN);
+            }
+        }
+        Z::ZombieLadder => {
+            if zombie.shield_type == ShieldType::ShieldtypeLadder {
+                // ref: AttachShield (8826-8836) -- the carried ladder is the
+                // shield; the carrying outer arm draws over it.
+                reanim.assign_render_group_to_prefix("Zombie_outerarm", RENDER_GROUP_OVER_SHIELD);
+                reanim.assign_render_group_to_track("Zombie_ladder_1", RENDER_GROUP_SHIELD);
+            } else {
+                // ref: DetachShield (8852-8870) -- the placed ladder is no
+                // longer attached; the arm returns to the normal group.
+                reanim.assign_render_group_to_prefix("Zombie_outerarm", RENDER_GROUP_NORMAL);
+                reanim.assign_render_group_to_prefix("Zombie_ladder_1", RENDER_GROUP_HIDDEN);
+            }
         }
         Z::ZombieFlag => {
             reanim.assign_render_group_to_prefix("anim_innerarm", RENDER_GROUP_HIDDEN);
@@ -3478,7 +3526,30 @@ fn draw_board_entities(
             reanim.color_override = color.color;
             reanim.extra_additive_color = color.extra_additive;
             reanim.enable_extra_additive_draw = color.enable_extra_additive;
-            Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
+            let mut commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+            // ref: Zombie::DrawReanim (5748-5787) -- a zombie holding a shield
+            // draws its shield group after the body, and a newspaper / door /
+            // ladder also draws the over-shield arms group last. Without these
+            // passes the newspaper zombie's paper stayed invisible (it lives in
+            // group 1 and the hands in group 3).
+            if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
+                if let Some(zombie) = board.zombies.get_at(item.index) {
+                    use pvz_core::enums::ShieldType;
+                    if zombie.shield_type != ShieldType::ShieldtypeNone {
+                        commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_SHIELD));
+                        if matches!(
+                            zombie.shield_type,
+                            ShieldType::ShieldtypeNewspaper
+                                | ShieldType::ShieldtypeDoor
+                                | ShieldType::ShieldtypeLadder
+                        ) {
+                            commands
+                                .extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_OVER_SHIELD));
+                        }
+                    }
+                }
+            }
+            Some(commands)
         };
         // The body animation is a pure function of the entity's logic state
         // (`pvz_ui::entity_anim`): a walking zombie plays `anim_walk`, an eating
@@ -4447,6 +4518,44 @@ fn draw_seed_bank_ui(
             pvz_ui::board_hud::draw_shovel(&mut rc, rect);
         }
     }
+}
+
+/// The coin-bank plaque with the player's money balance.
+/// // ref: Board::DrawUICoinBank (Board.cpp:7197-7222)
+fn draw_coin_bank_ui(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    if board.base.coin_bank_fade_count <= 0 {
+        return;
+    }
+    // ref: 7199-7200 -- only while playing, unless Crazy Dave is up
+    let dave_active = session.crazy_dave.state != pvz_core::enums::CrazyDaveState::CrazyDaveOff;
+    if session.scene != Scene::Playing && !dave_active {
+        return;
+    }
+    // ref: 7207-7210 -- the zen garden and Dave's talk move the plaque
+    let relocated =
+        session.game_mode == pvz_core::enums::GameMode::GamemodeChallengeZenGarden || dave_active;
+    let coins = session.player.as_ref().map(|p| p.coins).unwrap_or(0);
+    store.ensure_resolved(pvz_ui::board_hud::IMAGE_COINBANK);
+    store.ensure_font_decoded(pvz_ui::board_hud::COIN_BANK_FONT);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    let sizes = |id: &str| store.size_of(id);
+    let fonts = |id: &str| store.font(id);
+    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+    pvz_ui::board_hud::draw_coin_bank(
+        &mut rc,
+        board.base.coin_bank_fade_count,
+        coins,
+        relocated,
+        board.offset_x,
+    );
 }
 
 /// The hover tooltip over the in-level seed bank.

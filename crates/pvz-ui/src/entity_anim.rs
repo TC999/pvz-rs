@@ -137,6 +137,30 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
         }
     }
 
+    // ref: DropShield (7568) + UpdateZombieNewspaper (1690-1703) +
+    // StartWalkAnim (6758-6761) -- with the paper torn off the zombie first
+    // gasps (one shot at 8 fps), then walks/eats without the paper. The
+    // eating branch above already swaps in `anim_eat_nopaper`.
+    if zombie.zombie_type == ZombieType::ZombieNewspaper {
+        match zombie.zombie_phase {
+            ZombiePhase::PhaseNewspaperMaddening => {
+                return BodyAnimation {
+                    layer: "anim_gasp",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: if frozen { Some(0.0) } else { Some(8.0) },
+                };
+            }
+            ZombiePhase::PhaseNewspaperMad => {
+                return BodyAnimation {
+                    layer: "anim_walk_nopaper",
+                    loop_type: BodyLoop::Loop,
+                    rate: if frozen { Some(0.0) } else { None },
+                };
+            }
+            _ => {}
+        }
+    }
+
     // ref: StartWalkAnim (6762-6765) -- swimmers play `anim_swim` while the
     // pool swallow phases keep the walk layer
     let swimming = zombie.in_pool
@@ -394,7 +418,7 @@ pub struct ZombieDamageVisuals {
 /// resolve them before the frame is built. An override whose image is missing
 /// would draw nothing at all (the track's own art is replaced, not added), so
 /// the app only writes an override it actually resolved.
-pub const ZOMBIE_DAMAGE_IMAGES: [&str; 21] = [
+pub const ZOMBIE_DAMAGE_IMAGES: [&str; 22] = [
     // the traffic cone, the pail, the hard hat, the football helmet
     "IMAGE_REANIM_ZOMBIE_CONE2",
     "IMAGE_REANIM_ZOMBIE_CONE3",
@@ -419,6 +443,8 @@ pub const ZOMBIE_DAMAGE_IMAGES: [&str; 21] = [
     "IMAGE_REANIM_ZOMBIE_DISCO_OUTERARM_UPPER2",
     "IMAGE_REANIM_ZOMBIE_BACKUP_OUTERARM_UPPER2",
     "IMAGE_REANIM_ZOMBIE_IMP_ARM1_BONE",
+    // ref: UpdateZombieNewspaper (1702) -- the paper-less zombie's mad head
+    "IMAGE_REANIM_ZOMBIE_PAPER_MADHEAD",
 ];
 
 /// The damaged-armour / lost-limb look of one zombie.
@@ -486,6 +512,15 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
             2 => out.overrides.push((track, stage2)),
             _ => {}
         }
+    }
+
+    // ref: UpdateZombieNewspaper (1702) -- once the paper is gone the shocked
+    // head art replaces the ordinary head.
+    if zombie.zombie_type == ZombieType::ZombieNewspaper
+        && zombie.zombie_phase == ZombiePhase::PhaseNewspaperMad
+    {
+        out.overrides
+            .push(("anim_head1", "IMAGE_REANIM_ZOMBIE_PAPER_MADHEAD"));
     }
 
     // ref: DropHelm (7666-7715) -- once the accessory drops, its group is
@@ -864,6 +899,29 @@ mod tests {
         z.is_eating = true;
         let anim = zombie_body_animation(&z);
         assert_eq!(anim.layer, "anim_eat_nopaper");
+    }
+
+    #[test]
+    fn a_newspaper_zombie_gasps_then_walks_without_the_paper() {
+        // ref: DropShield (7568) plays anim_gasp once-and-hold at 8 fps
+        let mut z = zombie(ZombieType::ZombieNewspaper);
+        z.zombie_phase = ZombiePhase::PhaseNewspaperMaddening;
+        let gasp = zombie_body_animation(&z);
+        assert_eq!(gasp.layer, "anim_gasp");
+        assert_eq!(gasp.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(gasp.rate, Some(8.0));
+
+        // ref: StartWalkAnim (6758-6761) -- the paper-less walk layer
+        z.zombie_phase = ZombiePhase::PhaseNewspaperMad;
+        let walk = zombie_body_animation(&z);
+        assert_eq!(walk.layer, "anim_walk_nopaper");
+        assert_eq!(walk.loop_type, BodyLoop::Loop);
+
+        // ref: UpdateZombieNewspaper (1702) -- the mad head art
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals
+            .overrides
+            .contains(&("anim_head1", "IMAGE_REANIM_ZOMBIE_PAPER_MADHEAD")));
     }
 
     #[test]

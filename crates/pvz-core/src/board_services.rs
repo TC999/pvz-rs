@@ -388,6 +388,10 @@ impl ZombieBoard for Board {
         if zombie.zombie_type == crate::enums::ZombieType::ZombiePolevaulter {
             crate::gameplay::update_zombie_polevaulter(self, zombie);
         }
+        // ref: 4475-4478 -- UpdateActions' newspaper branch
+        if zombie.zombie_type == crate::enums::ZombieType::ZombieNewspaper {
+            crate::gameplay::update_zombie_newspaper(self, zombie);
+        }
     }
 }
 
@@ -514,14 +518,22 @@ impl CoinBoard for Board {
     }
 
     fn add_money(&mut self, amount: i32) {
-        // ref: mApp->mPlayerInfo->AddCoins -- the player profile is not on
-        // the board, so the counter lands in the board state.
-        self.base.level_coins_collected += amount.max(0) as u32;
+        // ref: Coin::ScoreCoin (Coin.cpp:442-456) -- mPlayerInfo->AddCoins and
+        // mCoinsCollected both take the coin value; the profile lives in the
+        // shell, so its share is queued on `pending_player_coins`.
+        let amount = amount.max(0);
+        self.base.coins_collected += amount as u32;
+        self.pending_player_coins += amount;
+    }
+
+    fn add_level_coin(&mut self) {
+        // ref: 450-454 -- only silver/gold coins count toward the level total
+        self.base.level_coins_collected += 1;
     }
 
     fn add_diamond(&mut self) {
         // ref: mBoard->mDiamondsCollected++
-        self.base.level_coins_collected += 1;
+        self.base.diamonds_collected += 1;
     }
 
     fn rand_range_f32(&mut self, min: f32, max: f32) -> f32 {

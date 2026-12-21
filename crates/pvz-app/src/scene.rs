@@ -536,6 +536,27 @@ impl AppSession {
         }
     }
 
+    /// Move the money the board awarded this tick into the player profile.
+    ///
+    /// // ref: Coin::ScoreCoin (Coin.cpp:445) -- the C++ calls
+    /// `mApp->mPlayerInfo->AddCoins` as each coin reaches the bank. The core
+    /// cannot see the shell's profile, so the board queues the delta and the
+    /// shell drains it after every board tick (and saves the profile, like
+    /// the C++ `WriteCurrentUserConfig` that the level flow triggers).
+    pub fn drain_board_player_coins(&mut self) {
+        let amount = match self.board.as_mut() {
+            Some(board) => std::mem::take(&mut board.pending_player_coins),
+            None => return,
+        };
+        if amount == 0 {
+            return;
+        }
+        if let Some(player) = self.player.as_mut() {
+            player.add_coins(amount);
+        }
+        self.persist_player();
+    }
+
     /// The current profile's id for save-file naming.
     /// // ref: `mPlayerInfo->mId` -- `GetSavedGameName(mGameMode, mId)`.
     fn profile_id(&self) -> i32 {
@@ -1015,6 +1036,7 @@ impl AppSession {
             for _ in 0..100 {
                 tick_board.update(false);
             }
+            self.drain_board_player_coins();
             self.cutscene_placed_zombies = true;
             self.cutscene_placed_lawn_items = true;
         }
@@ -2111,6 +2133,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     events.push(SceneEvent::Sound(sound));
                 }
             }
+            session.drain_board_player_coins();
         }
         Scene::Playing => {
             // ref: Board::Update (5712-5718) -- a paused board only ticks the
@@ -2212,6 +2235,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 pvz_core::gameplay::update_progress_meter(board);
             }
             session.apply_tutorial_effects(&tutorial_effects);
+            session.drain_board_player_coins();
 
             // ref: the `mApp->PlaySample`/`PlayFoley` calls the gameplay code makes
             // (Board.cpp:5227/5231/5245, Zombie.cpp:7111, Board.cpp:2055) -- the
@@ -2687,6 +2711,7 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
             // replaying it all when the level starts.
             board.pending_sounds.clear();
         }
+        session.drain_board_player_coins();
     }
     if rebuild {
         session.game_mode = GameMode::GamemodeAdventure;

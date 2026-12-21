@@ -448,8 +448,10 @@ pub fn drop_loot_piece(
         return;
     }
 
-    // ref: 9149-9150
-    board.add_coin_at(pos_x, pos_y, coin_type, CoinMotion::CoinMotionCoin);
+    // ref: 9149-9151 -- the coin spawns 40 px left of the drop point and the
+    // first-coin lesson latch flips once the drop really happens.
+    board.add_coin_at(pos_x - 40, pos_y, coin_type, CoinMotion::CoinMotionCoin);
+    board.base.dropped_first_coin = true;
 }
 
 /// ref: `Board::FadeOutLevel` (1808-1916) -- the wind-down the award starts.

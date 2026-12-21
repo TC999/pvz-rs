@@ -209,6 +209,13 @@ pub struct Board {
     /// live systems, drops the matching one. A runtime-only field like
     /// `pending_particles`.
     pub pending_particle_detaches: Vec<ParticleDetach>,
+    /// Money the board has just awarded to the player profile.
+    ///
+    /// // ref: Coin::ScoreCoin (Coin.cpp:445) -- the C++ calls
+    /// `mApp->mPlayerInfo->AddCoins` straight from the coin. The profile lives
+    /// in the shell, so the board queues the delta here and the app drains it
+    /// into the profile after each tick. Runtime-only, never serialized.
+    pub pending_player_coins: i32,
 }
 
 /// One `AddPvzpParticle` the logic performed.
@@ -311,6 +318,7 @@ impl Board {
             pending_sounds: Vec::new(),
             pending_particles: Vec::new(),
             pending_particle_detaches: Vec::new(),
+            pending_player_coins: 0,
         }
     }
 
@@ -750,6 +758,12 @@ impl Board {
     /// Allocate a coin slot. // ref: Board::AddCoin (Coin.cpp)
     pub fn add_coin(&mut self, coin: Coin) -> Result<DataArrayId, DataArrayError> {
         self.coins.alloc(coin)
+    }
+
+    /// Show the coin-bank balance for `duration` ticks.
+    /// // ref: Board::ShowCoinBank (Board.cpp:4643-4646); the C++ default is 1000.
+    pub fn show_coin_bank(&mut self, duration: i32) {
+        self.base.coin_bank_fade_count = duration;
     }
 
     /// Allocate a mower slot. // ref: the mower loop in BoardInitialize

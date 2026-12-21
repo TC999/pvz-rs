@@ -23,6 +23,10 @@ pub const SECONDS_PER_UPDATE: f32 = 0.01;
 /// Render groups. // ref: RENDER_GROUP_* (Reanimator.h)
 pub const RENDER_GROUP_HIDDEN: i32 = -1;
 pub const RENDER_GROUP_NORMAL: i32 = 0;
+/// ref: RENDER_GROUP_SHIELD (Zombie.cpp:50) -- the held shield / newspaper
+pub const RENDER_GROUP_SHIELD: i32 = 1;
+/// ref: RENDER_GROUP_OVER_SHIELD (Zombie.cpp:52) -- the arms holding it
+pub const RENDER_GROUP_OVER_SHIELD: i32 = 3;
 pub const RENDER_GROUP_MAX: i32 = 17;
 
 /// Current playback position within a loop. // ref: class ReanimatorFrameTime

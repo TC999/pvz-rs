@@ -767,3 +767,40 @@ fn crossing_8000_sun_earns_sunny_days() {
             .earned_achievements[pvz_ui::achievements::achievement_id::SUNNY_DAYS]
     );
 }
+
+#[test]
+fn collected_money_reaches_the_profile() {
+    // ref: Coin::ScoreCoin (Coin.cpp:445) -> mPlayerInfo->AddCoins. The core
+    // queues the delta on the board; the app drains it into the profile after
+    // the board tick.
+    let mut s = into_playing(1);
+    let mut player = veteran_profile(1);
+    player.coins = 100;
+    s.player = Some(player);
+
+    {
+        let board = s.board.as_mut().expect("a board");
+        let id = board
+            .add_coin_at(
+                100,
+                100,
+                pvz_core::enums::CoinType::CoinGold,
+                pvz_core::enums::CoinMotion::CoinMotionCoin,
+            )
+            .expect("the coin spawns");
+        let mut coin = board.coins.get_at(id.index()).unwrap().clone();
+        coin.score_coin(board);
+        assert_eq!(board.pending_player_coins, 5);
+        assert_eq!(board.base.coins_collected, 5);
+        assert_eq!(board.base.level_coins_collected, 1);
+    }
+
+    let mut events = Vec::new();
+    tick(&mut s, 1.0, &mut events);
+    assert_eq!(
+        s.player.as_ref().unwrap().coins,
+        105,
+        "the collected gold coin is added to the persisted profile"
+    );
+    assert_eq!(s.board.as_ref().unwrap().pending_player_coins, 0);
+}

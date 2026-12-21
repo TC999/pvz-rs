@@ -203,6 +203,12 @@ impl Board {
         // ref: 5700 -- the board's own tick counter
         self.base.main_counter = self.base.main_counter.wrapping_add(1);
 
+        // ref: Board::Update (5762-5765) -- the coin-bank counter counts down
+        // every frame; the purchase dialog gate is not modelled on the board.
+        if self.base.coin_bank_fade_count > 0 {
+            self.base.coin_bank_fade_count -= 1;
+        }
+
         // ref: 9250-9270 -- UpdateGridItems: the grid items tick first
         self.update_grid_items();
 

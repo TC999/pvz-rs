@@ -94,6 +94,10 @@ pub trait CoinBoard {
     fn add_sun_money(&mut self, amount: i32);
     /// ref: mApp->mPlayerInfo->AddCoins + mCoinsCollected/mLevelCoinsCollected
     fn add_money(&mut self, amount: i32);
+    /// ref: Coin::ScoreCoin (Coin.cpp:450-453) -- a silver or gold coin also
+    /// bumps mLevelCoinsCollected (the counter behind PennyPincher); a diamond
+    /// does not.
+    fn add_level_coin(&mut self) {}
     /// ref: mBoard->mDiamondsCollected++
     fn add_diamond(&mut self);
     /// ref: RandRangeFloat (wall bounce) — deterministic RNG
@@ -542,6 +546,9 @@ impl Coin {
             board.add_sun_money(sun_value(self.coin_type));
         } else if self.is_money() {
             board.add_money(coin_value(self.coin_type));
+            if matches!(self.coin_type, CoinType::CoinSilver | CoinType::CoinGold) {
+                board.add_level_coin();
+            }
         }
         if self.coin_type == CoinType::CoinDiamond {
             board.add_diamond();
