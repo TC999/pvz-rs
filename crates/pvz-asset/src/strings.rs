@@ -64,6 +64,18 @@ impl StringTable {
         }
     }
 
+    /// ref: `SexyAppBase::GetString(theId, theDefault)` (SexyAppBase.cpp:3123-3131)
+    /// -- a raw property lookup. Unlike [`Self::translate`] the key is not a
+    /// `[KEY]` marker, and a missing entry returns the caller's default rather
+    /// than `<Missing NAME>`. This is what screens such as the achievement
+    /// reel use for `ACHIEVEMENTS_TITLE` and the achievement names.
+    pub fn get_string(&self, name: &str, default: &str) -> String {
+        match self.entries.get(&name.to_uppercase()) {
+            Some(value) => value.clone(),
+            None => default.to_string(),
+        }
+    }
+
     /// ref: `PvzpStringListExists` (199-202)
     pub fn contains_key(&self, text: &str) -> bool {
         self.try_translate(text).is_some()
@@ -179,6 +191,27 @@ mod tests {
         table.insert("Quit_Header", "Leave Game?");
         assert_eq!(table.translate("[QUIT_HEADER]"), "Leave Game?");
         assert_eq!(table.translate("[quit_header]"), "Leave Game?");
+    }
+
+    #[test]
+    fn get_string_is_a_raw_lookup_with_a_default() {
+        // ref: SexyAppBase::GetString(3123-3131) -- bare keys, no `[KEY]`
+        // marker parsing, and a missing key returns the default.
+        let mut table = StringTable::new();
+        table.insert("ACHIEVEMENTS_TITLE", "Achievements");
+        assert_eq!(
+            table.get_string("ACHIEVEMENTS_TITLE", "ACHIEVEMENTS"),
+            "Achievements"
+        );
+        assert_eq!(
+            table.get_string("NO_SUCH_KEY", "ACHIEVEMENTS"),
+            "ACHIEVEMENTS"
+        );
+        assert_eq!(
+            table.get_string("[ACHIEVEMENTS_TITLE]", "fallback"),
+            "fallback",
+            "GetString does not strip brackets"
+        );
     }
 
     #[test]

@@ -2452,6 +2452,26 @@ fn draw_centered_text(
     }
 }
 
+/// Resolve one screen string the way the C++ does: a `[KEY]` marker goes
+/// through `PvzpStringTranslate` (and a miss falls back to `default` when one
+/// is given), anything else is a `GetString` lookup with the caller's default
+/// as the fallback.
+///
+/// // ref: PvzpStringTranslate (PvzpStringFile.cpp:177-185) +
+/// // `SexyAppBase::GetString` (SexyAppBase.cpp:3123-3131)
+pub fn screen_string(table: &pvz_asset::StringTable, key: &str, default: &str) -> String {
+    if key.starts_with('[') {
+        let text = table.translate(key);
+        if text.starts_with('<') && !default.is_empty() {
+            default.to_string()
+        } else {
+            text
+        }
+    } else {
+        table.get_string(key, default)
+    }
+}
+
 /// The award/help screen drawn through the render canvas bridge.
 /// // ref: AwardScreen::Draw (AwardScreen.cpp:290-423)
 fn draw_award_over(
@@ -2514,14 +2534,7 @@ fn draw_award_over(
     rc.portrait = Some(&portrait);
     // ref: PvzpStringTranslate -- the note text and the button labels are
     // localized before they draw (GameButton::SetLabel 284-287)
-    let strings = |key: &str, default: &str| {
-        let text = store.strings().translate(key);
-        if text.starts_with('<') && !default.is_empty() {
-            default.to_string()
-        } else {
-            text
-        }
-    };
+    let strings = |key: &str, default: &str| screen_string(store.strings(), key, default);
     match session.award.as_ref() {
         Some(screen) => pvz_ui::award::draw_screen(&mut rc, screen, &strings),
         // no screen state yet (a snapshot taken before the door opened): draw
@@ -2559,9 +2572,10 @@ fn draw_achievements_over(
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    // ref: AchievementsScreen.cpp:115-118 -- the names come from
-    // `PvzpStringTranslate(gAchievementList[i].name)`
-    let strings = |key: &str| store.strings().translate(key);
+    // ref: AchievementsScreen.cpp:152/161 -- `GetString(name, name)` is a raw
+    // property lookup, so the bare achievement keys must not go through the
+    // `[KEY]` marker parser.
+    let strings = |key: &str| store.strings().get_string(key, key);
     pvz_ui::achievements::draw_list(&mut rc, screen, &earned, (0, 0), &strings);
 }
 
@@ -4807,4 +4821,40 @@ fn push_image_rect_at(
         [1.0, 1.0, 1.0],
         1.0,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_string;
+    use pvz_asset::StringTable;
+
+    #[test]
+    fn bare_keys_fall_back_to_the_default_not_the_key_name() {
+        // The shipped LawnStrings has no `[ACHIEVEMENTS_TITLE]` entry, so the
+        // C++ `GetString("ACHIEVEMENTS_TITLE", "ACHIEVEMENTS")` draws the
+        // fallback. The reel must never paint the raw key name.
+        let table = StringTable::new();
+        assert_eq!(
+            screen_string(&table, "ACHIEVEMENTS_TITLE", "ACHIEVEMENTS"),
+            "ACHIEVEMENTS"
+        );
+    }
+
+    #[test]
+    fn bare_keys_use_the_property_value_when_present() {
+        let mut table = StringTable::new();
+        table.insert("ACHIEVEMENTS_TITLE", "Achievements");
+        assert_eq!(
+            screen_string(&table, "ACHIEVEMENTS_TITLE", "ACHIEVEMENTS"),
+            "Achievements"
+        );
+    }
+
+    #[test]
+    fn bracketed_markers_still_go_through_translate() {
+        let mut table = StringTable::new();
+        table.insert("CONTINUE_BUTTON", "继续");
+        assert_eq!(screen_string(&table, "[CONTINUE_BUTTON]", "x"), "继续");
+        assert_eq!(screen_string(&table, "[NOPE]", "fallback"), "fallback");
+    }
 }
