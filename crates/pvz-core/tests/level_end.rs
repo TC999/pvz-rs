@@ -247,6 +247,32 @@ fn the_bonus_mower_turns_into_gold_during_the_fade() {
     }
     assert!(saw_mower_coin, "a mower scored during the fade");
     assert_eq!(count_untrigger_lawn_mowers(&board), before - 1);
+
+    // ref: Coin.cpp:360-365 -- the mower coin calls Collect() inside
+    // CoinInitialize, so it is already flying to the counter when it spawns.
+    let coin = board
+        .coins
+        .iter()
+        .find(|(_, coin)| !coin.dead)
+        .map(|(_, coin)| coin)
+        .expect("the mower coin is on the board");
+    assert_eq!(coin.coin_type, CoinType::CoinGold);
+    assert!(coin.is_being_collected, "the mower coin auto-collects");
+    assert_eq!(coin.collect_x, coin.pos_x);
+    assert_eq!(coin.collect_y, coin.pos_y);
+    assert_eq!(board.base.coin_bank_fade_count, 1000, "ShowCoinBank fires");
+
+    // the auto-collected coin reaches the bank and is credited (ScoreCoin)
+    for _ in 0..300 {
+        board.update(true);
+        if board.coins.size() == 0 {
+            break;
+        }
+    }
+    assert_eq!(board.coins.size(), 0, "the coin flew to the counter");
+    assert_eq!(board.pending_player_coins, 5);
+    assert_eq!(board.base.coins_collected, 5);
+    assert_eq!(board.base.level_coins_collected, 1);
 }
 
 #[test]

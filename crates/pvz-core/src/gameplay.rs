@@ -205,6 +205,19 @@ fn initialize_coin_motion(board: &mut Board, coin: &mut Coin) {
             coin.vel_y = 0.0;
             coin.vel_x = 0.0;
             coin.ground_y = 600;
+            // ref: Coin.cpp:360-365 -- CoinInitialize calls Collect() for the
+            // lawnmower coin, so it starts flying to the counter the moment the
+            // level-end fade turns a mower into it. Without this the coin sat
+            // still on the lawn and was never banked.
+            coin.collect_x = coin.pos_x;
+            coin.collect_y = coin.pos_y;
+            coin.is_being_collected = true;
+            coin.fade_count = 0;
+            // ref: Coin::Collect (1259-1262) -- a money coin shows the balance
+            // plaque while it flies to the counter.
+            if coin.is_money() {
+                board.show_coin_bank(1000);
+            }
         }
         CoinMotion::CoinMotionFromPresent => {
             coin.vel_y = 0.0;
