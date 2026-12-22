@@ -168,6 +168,9 @@ pub struct PlantTargetZombie {
     /// pole-vaulter mid-vault is only *missed* when it is free to move
     /// (Plant.cpp:1784-1791).
     pub is_immobilized: bool,
+    /// ref: mOnHighGround -- Plant::DoRowAreaDamage (Plant.cpp:691) only
+    /// hits zombies that share the plant's high-ground state.
+    pub on_high_ground: bool,
 }
 
 /// Board view for plant behavior.
@@ -183,6 +186,9 @@ pub trait PlantBoard {
     ///
     /// ref: Plant::FindTargetZombie (Plant.cpp:4800-4884)
     fn zombie_effects_damage(&self, zombie_index: usize, seed_type: SeedType) -> bool;
+    /// ref: Plant::IsOnHighGround (Plant.cpp:641-644) -- the square the plant
+    /// stands on is GRIDSQUARE_HIGH_GROUND.
+    fn is_high_ground_square(&self, plant_col: i32, row: i32) -> bool;
     fn game_mode(&self) -> GameMode;
     /// ref: mBoard->HasLevelAwardDropped()
     fn level_award_dropped(&self) -> bool;
@@ -293,6 +299,14 @@ pub trait PlantBoard {
     fn ground_pixel_y(&self, row: i32) -> i32;
     /// ref: `theZombie->TakeDamage(1800, 0U)` (2425-2451)
     fn damage_zombie(&mut self, zombie_index: usize, damage: i32);
+    /// ref: Zombie::TakeDamage(damage, flags) as called by
+    /// Plant::DoRowAreaDamage (Plant.cpp:712). `flags` is the
+    /// `1 << DamageFlags` bit mask; the fume and gloom shrooms pass 2
+    /// (DAMAGE_HITS_SHIELD_AND_BODY).
+    fn damage_zombie_with_flags(&mut self, zombie_index: usize, damage: i32, flags: u32) {
+        let _ = flags;
+        self.damage_zombie(zombie_index, damage);
+    }
     /// ref: `theZombie->TakeHelmDamage(900, 0U)` (2446)
     fn damage_zombie_helm(&mut self, zombie_index: usize, damage: i32);
     /// ref: `theZombie->TakeShieldDamage(400, 0U)` (2433)
@@ -685,6 +699,57 @@ impl Plant {
         best
     }
 
+    /// ref: Plant::DoRowAreaDamage (Plant.cpp:673-717) -- the fume and gloom
+    /// shrooms' row blast. Every living zombie on the plant's row (one row up
+    /// and down for the gloom shroom) that shares the plant's high-ground
+    /// state, is reachable by the plant's damage range, and overlaps the
+    /// attack rect takes `the_damage` with `damage_flags`.
+    pub fn do_row_area_damage(
+        &mut self,
+        board: &mut dyn PlantBoard,
+        the_damage: i32,
+        damage_flags: u32,
+    ) {
+        let attack_rect = self.attack_rect(PlantWeapon::Primary, board);
+        let on_high_ground = board.is_high_ground_square(self.plant_col, self.row);
+
+        for z in board.zombies() {
+            // ref: 682-689 -- the boss ignores the row band; the gloom shroom
+            // covers the row above and below, the fume shroom only its own.
+            let diff_y = if z.zombie_type == ZombieType::ZombieBoss {
+                0
+            } else {
+                z.row - self.row
+            };
+            if self.seed_type == SeedType::SeedGloomshroom {
+                if !(-1..=1).contains(&diff_y) {
+                    continue;
+                }
+            } else if diff_y != 0 {
+                continue;
+            }
+
+            // ref: 691-694 -- high ground must match, the plant's damage range
+            // decides reachability, then the rect overlap must be positive.
+            if z.on_high_ground != on_high_ground {
+                continue;
+            }
+            if !board.zombie_effects_damage(z.index, self.seed_type) {
+                continue;
+            }
+            if Rect::overlap(&attack_rect, &z.rect) <= 0 {
+                continue;
+            }
+
+            // ref: 696-712 -- the C++ spike branch (zamboni/catapult take 1800,
+            // the spike rock loses 50) only runs for SpikeweedAttack's
+            // DoRowAreaDamage(20, 33U); the port's spikeweed update is not
+            // wired yet. The fume/gloom callers pass 2, so no spike bit.
+            board.damage_zombie_with_flags(z.index, the_damage, damage_flags);
+            board.queue_sound("FOLEY_SPLAT");
+        }
+    }
+
     /// ref: DistanceToClosestZombie (Plant.cpp:4907-4929)
     pub fn distance_to_closest_zombie(&self, board: &mut dyn PlantBoard) -> i32 {
         let attack_rect = self.attack_rect(PlantWeapon::Primary, board);
@@ -763,6 +828,27 @@ impl Plant {
         target_index: Option<usize>,
     ) {
         use crate::enums::{ProjectileMotion, ProjectileType};
+
+        // ref: 4478-4488 -- the fume and gloom shrooms do row area damage
+        // instead of spawning a projectile. The C++ returns right after the
+        // blast, so no projectile/bubble object is created for them.
+        if self.seed_type == SeedType::SeedFumeshroom {
+            self.do_row_area_damage(
+                board,
+                20,
+                1 << crate::enums::DamageFlags::DamageHitsShieldAndBody as u32,
+            );
+            board.queue_sound("FOLEY_FUME");
+            return;
+        }
+        if self.seed_type == SeedType::SeedGloomshroom {
+            self.do_row_area_damage(
+                board,
+                20,
+                1 << crate::enums::DamageFlags::DamageHitsShieldAndBody as u32,
+            );
+            return;
+        }
 
         // ref: 4495-4534 -- the projectile type per seed
         let projectile_type = match self.seed_type {
@@ -1709,16 +1795,30 @@ impl Plant {
     /// ref: UpdateShooting (Plant.cpp:3204-3240) -- the aim countdown.
     ///
     /// The C++ counts down `mShootingCounter` and fires at the moments the
-    /// plant type asks for; the fire itself is `update_shooter`'s job, so
-    /// this only advances the counter and lets the shooter's own logic act.
+    /// plant type asks for. The port fires projectiles from `update_shooter`,
+    /// so this only advances the counter and queues the fume shroom's cloud
+    /// particle (Plant.cpp:3211-3215).
     fn update_shooting(&mut self, board: &mut dyn PlantBoard) {
-        if self.shooting_counter == 0 {
+        // ref: 3206-3207 -- a plant that left the ground does not tick its aim
+        if self.not_on_ground() || self.shooting_counter == 0 {
             return;
         }
         self.shooting_counter -= 1;
-        // ref: 3211-3228 -- the fume/gloom particle moments; the particles are
-        // a view effect, so only the counter moves here
-        let _ = board;
+        // ref: 3211-3215 -- the fume shroom's cloud puffs when the shooting
+        // counter reaches 15, at (mX + 85, mY + 31).
+        if self.seed_type == SeedType::SeedFumeshroom && self.shooting_counter == 15 {
+            let order = crate::board::Board::make_render_order(
+                crate::enums::RenderLayer::RenderLayerParticle,
+                self.row,
+                0,
+            );
+            board.add_particle(
+                crate::enums::ParticleEffect::ParticleFumecloud,
+                (self.x + 85) as f32,
+                (self.y + 31) as f32,
+                order,
+            );
+        }
     }
 
     /// ref: Plant::UpdateCoffeeBean (Plant.cpp:1634-1644) -- the coffee bean
@@ -1760,6 +1860,10 @@ mod tests {
         /// (zombie index, damage) from the ball's armour hits
         bowled_helm: Vec<(usize, i32)>,
         bowled_shield: Vec<(usize, i32)>,
+        /// (zombie index, damage, flags) from area-damage plants
+        area_damage: Vec<(usize, i32, u32)>,
+        /// whether the plant's square is high ground
+        high_ground: bool,
         /// the row baseline the roll compares against
         ground_y: i32,
         /// zombies the chomper swallowed whole (DieWithLoot)
@@ -1796,6 +1900,8 @@ mod tests {
                 bowled: Vec::new(),
                 bowled_helm: Vec::new(),
                 bowled_shield: Vec::new(),
+                area_damage: Vec::new(),
+                high_ground: false,
                 ground_y: 0,
                 looted: Vec::new(),
                 grave: false,
@@ -1823,6 +1929,7 @@ mod tests {
                 rect: Rect::new(x, 80 + row * 100, 40, 80),
                 helm_type: crate::enums::HelmType::HelmtypeNone,
                 shield_type: crate::enums::ShieldType::ShieldtypeNone,
+                on_high_ground: false,
             }
         }
     }
@@ -1833,6 +1940,9 @@ mod tests {
         }
         fn zombie_effects_damage(&self, _zombie_index: usize, _seed_type: SeedType) -> bool {
             true
+        }
+        fn is_high_ground_square(&self, _plant_col: i32, _row: i32) -> bool {
+            self.high_ground
         }
         fn game_mode(&self) -> GameMode {
             self.mode
@@ -1939,6 +2049,9 @@ mod tests {
         fn damage_zombie(&mut self, zombie_index: usize, damage: i32) {
             self.bowled.push((zombie_index, damage));
         }
+        fn damage_zombie_with_flags(&mut self, zombie_index: usize, damage: i32, flags: u32) {
+            self.area_damage.push((zombie_index, damage, flags));
+        }
         fn damage_zombie_helm(&mut self, zombie_index: usize, damage: i32) {
             self.bowled_helm.push((zombie_index, damage));
         }
@@ -1984,6 +2097,55 @@ mod tests {
         pea.fire(&mut board, 0, PlantWeapon::Primary, Some(0));
         assert_eq!(board.projectiles.len(), 1);
         assert_eq!(board.projectiles[0].pos_y, 90.0, "95 - 5");
+    }
+
+    #[test]
+    fn fumeshroom_sprays_its_row_and_puffs_a_cloud() {
+        let mut board = TestBoard::new();
+        board.zombies = vec![
+            TestBoard::zombie(0, 300, 0),
+            TestBoard::zombie(1, 300, 1),
+            TestBoard::zombie(2, 900, 0),
+        ];
+        let mut fume = Plant::new(SeedType::SeedFumeshroom, 0, 0, 100, 80);
+        fume.fire(&mut board, 0, PlantWeapon::Primary, Some(0));
+        assert_eq!(board.area_damage, vec![(0, 20, 2)]);
+        assert!(board.sounds.contains(&"FOLEY_FUME"));
+        assert!(board.sounds.contains(&"FOLEY_SPLAT"));
+        assert!(board.projectiles.is_empty());
+
+        // ref: Plant.cpp:3211-3215 -- the cloud is queued on counter 15
+        fume.shooting_counter = 16;
+        fume.update_shooting(&mut board);
+        assert_eq!(fume.shooting_counter, 15);
+        let order = crate::board::Board::make_render_order(
+            crate::enums::RenderLayer::RenderLayerParticle,
+            0,
+            0,
+        );
+        assert_eq!(
+            board.particles,
+            vec![(
+                crate::enums::ParticleEffect::ParticleFumecloud,
+                185.0,
+                111.0,
+                order
+            )]
+        );
+    }
+
+    #[test]
+    fn gloomshroom_blasts_three_rows_with_its_rect() {
+        let mut board = TestBoard::new();
+        board.zombies = vec![
+            TestBoard::zombie(0, 150, 0),
+            TestBoard::zombie(1, 150, 1),
+            TestBoard::zombie(2, 150, 2),
+            TestBoard::zombie(3, 150, 3),
+        ];
+        let mut gloom = Plant::new(SeedType::SeedGloomshroom, 1, 0, 100, 180);
+        gloom.fire(&mut board, 1, PlantWeapon::Primary, Some(0));
+        assert_eq!(board.area_damage, vec![(0, 20, 2), (1, 20, 2), (2, 20, 2)]);
     }
 
     #[test]

@@ -87,6 +87,7 @@ impl PlantBoard for Board {
                 rect: z.rect(),
                 helm_type: z.helm_type,
                 shield_type: z.shield_type,
+                on_high_ground: z.on_high_ground,
             })
             .collect()
     }
@@ -99,6 +100,18 @@ impl PlantBoard for Board {
             return false;
         };
         zombie.effected_by_damage(flags)
+    }
+
+    fn is_high_ground_square(&self, plant_col: i32, row: i32) -> bool {
+        if plant_col < 0
+            || row < 0
+            || plant_col as usize >= crate::board::MAX_GRID_SIZE_X
+            || row as usize >= crate::board::MAX_GRID_SIZE_Y
+        {
+            return false;
+        }
+        self.base.grid_square_type[plant_col as usize][row as usize]
+            == crate::enums::GridSquareType::GridsquareHighGround
     }
 
     fn game_mode(&self) -> GameMode {
@@ -332,6 +345,10 @@ impl PlantBoard for Board {
     /// bowling ball's own flags are 0, so nothing is filtered out.
     fn damage_zombie(&mut self, zombie_index: usize, damage: i32) {
         Board::damage_zombie(self, zombie_index, damage, 0);
+    }
+
+    fn damage_zombie_with_flags(&mut self, zombie_index: usize, damage: i32, flags: u32) {
+        Board::damage_zombie(self, zombie_index, damage, flags);
     }
 
     fn damage_zombie_helm(&mut self, zombie_index: usize, damage: i32) {
