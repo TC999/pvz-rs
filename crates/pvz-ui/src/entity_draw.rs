@@ -313,7 +313,35 @@ pub fn collect_render_items(board: &Board, facts: &RenderFacts) -> Vec<RenderIte
 /// ref: `Zombie::HasShadow` — diggers, bungees and the balloon (when flying)
 /// have no ground shadow.
 fn zombie_has_shadow(zombie: &pvz_core::zombie::Zombie) -> bool {
+    use pvz_core::enums::ZombieHeight;
+    use pvz_core::enums::ZombiePhase::*;
     use pvz_core::enums::ZombieType::*;
+    // ref: Zombie.cpp:9299-9331 -- rising out of a grave (or any of these
+    // partial-body phases) casts no shadow until the body is on the lawn.
+    if matches!(
+        zombie.zombie_phase,
+        PhaseZombieDying
+            | PhaseDiggerRising
+            | PhaseDiggerTunnelingPauseWithoutAxe
+            | PhaseDiggerRiseWithoutAxe
+            | PhaseDiggerTunneling
+            | PhaseRisingFromGrave
+            | PhaseDancerRising
+            | PhaseBobsledBoarding
+            | PhasePolevaulterInVault
+            | PhaseDolphinIntoPool
+            | PhaseSnorkelIntoPool
+    ) {
+        return false;
+    }
+    if matches!(
+        zombie.zombie_height,
+        ZombieHeight::HeightDraggedUnder
+            | ZombieHeight::HeightInToChimney
+            | ZombieHeight::HeightGettingBungeeDropped
+    ) {
+        return false;
+    }
     !matches!(
         zombie.zombie_type,
         ZombieDigger | ZombieBungee | ZombieBoss | ZombieCatapult
@@ -873,7 +901,15 @@ pub struct ZombieDrawPos {
     pub image_offset_y: f32,
     /// ref: mBodyY -- -mAltitude (see the special rising/pool cases)
     pub body_y: f32,
+    /// ref: mClipHeight -- the rising-from-grave body is clipped to the
+    /// ground line; CLIP_HEIGHT_OFF means no clip.
+    pub clip_height: f32,
 }
+
+/// ref: CLIP_HEIGHT_LIMIT (Zombie.cpp:71)
+pub const CLIP_HEIGHT_LIMIT: f32 = -100.0;
+/// ref: CLIP_HEIGHT_OFF (Zombie.cpp:72)
+pub const CLIP_HEIGHT_OFF: f32 = -200.0;
 
 /// ref: Zombie::GetDrawPos (Zombie.cpp:5895-6155).
 ///
@@ -896,13 +932,38 @@ pub fn zombie_draw_pos(zombie: &pvz_core::zombie::Zombie) -> ZombieDrawPos {
         _ => {}
     }
 
-    // ref: 6010-6155 -- mBodyY, the altitude the body is lifted by
+    // ref: 5999-6019 -- PHASE_RISING_FROM_GRAVE has its own body lift and
+    // clip height; the body is clipped to the ground line until it has risen
+    // out of the grave.
     let high = pvz_core::constants::HIGH_GROUND_HEIGHT as f32;
+    if zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseRisingFromGrave {
+        let mut body_y = -zombie.altitude;
+        let clip_height = if zombie.in_pool {
+            body_y
+        } else {
+            body_y + zombie.phase_counter.min(40) as f32
+        };
+        if zombie.on_high_ground {
+            body_y -= high;
+        }
+        return ZombieDrawPos {
+            image_offset_x: offset_x,
+            image_offset_y: offset_y,
+            body_y,
+            clip_height,
+        };
+    }
+
+    // ref: 6010-6155 -- mBodyY, the altitude the body is lifted by
     let mut body_y = -zombie.altitude;
-    let rises_from_ground = zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseRisingFromGrave
-        || zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseDancerRising
-        || zombie.zombie_type == ZombieBungee;
-    if rises_from_ground && zombie.on_high_ground {
+    let mut clip_height = CLIP_HEIGHT_OFF;
+    if zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseDancerRising {
+        clip_height = body_y;
+    }
+    if (zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseDancerRising
+        || zombie.zombie_type == ZombieBungee)
+        && zombie.on_high_ground
+    {
         body_y -= high;
     }
     if zombie.zombie_type == ZombieBungee {
@@ -914,7 +975,39 @@ pub fn zombie_draw_pos(zombie: &pvz_core::zombie::Zombie) -> ZombieDrawPos {
         image_offset_x: offset_x,
         image_offset_y: offset_y,
         body_y,
+        clip_height,
     }
+}
+
+/// ref: Zombie::DrawReanim (Zombie.cpp:5651-5666) -- the clip rectangle a
+/// rising-from-grave zombie body draws under. `None` when the zombie has no
+/// clip (all ordinary poses); `Some(Rect::new(0,0,0,0))` means fully clipped
+/// while the body is still below the ground line.
+pub fn zombie_clip_rect(
+    zombie: &pvz_core::zombie::Zombie,
+    board_offset_x: i32,
+) -> Option<pvz_core::rect::Rect> {
+    let draw = zombie_draw_pos(zombie);
+    if draw.clip_height <= CLIP_HEIGHT_LIMIT {
+        return None;
+    }
+    // mX/mY are the game object's integer board anchor; the C++ passes the
+    // float image offset expression to SetClipRect(int, int, int, int), so
+    // each conversion truncates toward zero independently.
+    let m_x = zombie.pos_x as i32;
+    let m_y = zombie.pos_y as i32 + zombie_row_y_offset(zombie) as i32;
+    let clip_x = m_x + (draw.image_offset_x - 200.0) as i32 + board_offset_x;
+    let clip_y = m_y + (draw.image_offset_y + draw.body_y - 78.0) as i32;
+    let clip_w = 520;
+    let clip_h = (120.0 - draw.clip_height + 71.0) as i32;
+    let x1 = clip_x.max(0);
+    let y1 = clip_y.max(0);
+    let x2 = (clip_x + clip_w).min(pvz_core::constants::BOARD_WIDTH);
+    let y2 = (clip_y + clip_h).min(pvz_core::constants::BOARD_HEIGHT);
+    if x2 < x1 || y2 < y1 {
+        return Some(pvz_core::rect::Rect::new(0, 0, 0, 0));
+    }
+    Some(pvz_core::rect::Rect::new(x1, y1, x2 - x1, y2 - y1))
 }
 
 /// The vertical part of the per-type image nudge. // ref: GetDrawPos 5962-5997
@@ -1648,6 +1741,72 @@ mod tests {
         let mut z = zombie(0, 700.0);
         z.altitude = 30.0;
         assert!((zombie_draw_pos(&z).body_y + 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn rising_zombie_is_clipped_until_it_emerges_from_the_grave() {
+        use pvz_core::enums::ZombiePhase;
+        // ref: Zombie::GetDrawPos 5999-6019 and Zombie::DrawReanim 5662-5666
+        let mut z = zombie(1, 415.0);
+        z.pos_y = 180.0;
+        z.zombie_phase = ZombiePhase::PhaseRisingFromGrave;
+        z.phase_counter = 150;
+        z.altitude = -200.0;
+        let pos = zombie_draw_pos(&z);
+        assert_eq!(pos.body_y, 200.0);
+        assert_eq!(pos.clip_height, 240.0);
+        assert_eq!(
+            zombie_clip_rect(&z, 0),
+            Some(pvz_core::rect::Rect::new(0, 0, 0, 0)),
+            "the zombie is still fully below the ground line"
+        );
+
+        // phase_counter 36: altitude -144, body lift 144, min(36, 40)=36 ->
+        // aDrawHeight = 191 - (144+36) = 11. mY = 180 - 30 = 150; clip top =
+        // 150 + (144 - 78) = 216; x = 415 - 200 = 215.
+        z.phase_counter = 36;
+        z.altitude = -144.0;
+        let pos = zombie_draw_pos(&z);
+        assert_eq!(pos.clip_height, 180.0);
+        assert_eq!(
+            zombie_clip_rect(&z, 0),
+            Some(pvz_core::rect::Rect::new(215, 216, 520, 11))
+        );
+
+        // high ground shifts bodyY after clipHeight is computed, so the clip
+        // top moves up 30 px while the height stays 11.
+        z.on_high_ground = true;
+        assert_eq!(
+            zombie_clip_rect(&z, 0),
+            Some(pvz_core::rect::Rect::new(215, 186, 520, 11))
+        );
+
+        z.zombie_phase = ZombiePhase::PhaseZombieNormal;
+        z.altitude = 0.0;
+        z.on_high_ground = false;
+        assert_eq!(zombie_clip_rect(&z, 0), None);
+    }
+
+    #[test]
+    fn rising_zombie_has_no_shadow_and_clip_uses_pool_height() {
+        use pvz_core::enums::ZombiePhase;
+        let mut z = zombie(0, 700.0);
+        assert!(zombie_has_shadow(&z));
+        z.zombie_phase = ZombiePhase::PhaseRisingFromGrave;
+        assert!(!zombie_has_shadow(&z), "HasShadow 9304");
+
+        let mut pool = z.clone();
+        pool.zombie_phase = ZombiePhase::PhaseRisingFromGrave;
+        pool.in_pool = true;
+        pool.altitude = -150.0;
+        pool.phase_counter = 50;
+        let pos = zombie_draw_pos(&pool);
+        assert_eq!(pos.body_y, 150.0);
+        assert_eq!(pos.clip_height, 150.0, "pool branch adds no phaseCounter");
+        let clip = zombie_clip_rect(&pool, 0).expect("still clipped");
+        // x=700 -> 700-200=500, clipped at the 800 canvas edge -> width 300;
+        // mY=80-30=50; top=50+(150-78)=122; aDrawHeight=120-150+71=41.
+        assert_eq!(clip, pvz_core::rect::Rect::new(500, 122, 300, 41));
     }
 
     #[test]

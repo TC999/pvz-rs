@@ -3612,6 +3612,21 @@ fn draw_board_entities(
             Some(commands) => commands,
             None => continue,
         };
+        // ref: Zombie::DrawReanim (Zombie.cpp:5662-5666) -- the body of a
+        // zombie rising out of a grave is clipped to the ground line until
+        // it has climbed into view. `None` leaves the normal unclipped path.
+        let zombie_clip = if item.kind == pvz_ui::entity_draw::RenderItemKind::Zombie {
+            board
+                .zombies
+                .get_at(item.index)
+                .and_then(|z| pvz_ui::entity_draw::zombie_clip_rect(z, board.offset_x))
+        } else {
+            None
+        };
+        let previous_clip = list.clip;
+        if let Some(clip) = zombie_clip {
+            list.clip = Some(clip);
+        }
         let sprite_of = |id: &str| store.sprite_of(id);
         pvz_render::build_reanim_list(
             list,
@@ -3681,6 +3696,10 @@ fn draw_board_entities(
                     }
                 }
             }
+        }
+
+        if zombie_clip.is_some() {
+            list.clip = previous_clip;
         }
 
         for layer in place.extra_layers {
