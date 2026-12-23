@@ -450,7 +450,7 @@ pub fn draw_options(
         canvas,
         ox + CHECKBOX_POS[1].0,
         oy + CHECKBOX_POS[1].1 + layout.fullscreen_offset(),
-        !windowed,
+        fullscreen_checked(windowed),
     );
 
     // ref: 154-156 -- the three stone buttons above Back To Game. Only the
@@ -529,6 +529,17 @@ fn draw_slider(canvas: &mut dyn Canvas, x: i32, y: i32, value: f64) {
         knob_x,
         y - (SLIDER_KNOB.1 - SLIDER_SLOT.1) / 2,
     );
+}
+
+/// The state of the Full Screen box.
+///
+/// `is_windowed` is the app's `mIsWindowed`: true means a normal window, so
+/// the box is checked only when the app is *not* windowed. Both the draw and
+/// the click path go through here, so a checked box can never be read as
+/// "go windowed" again.
+/// // ref: NewOptionsDialog.cpp:77 -- `MakeNewCheckbox(..., !theApp->mIsWindowed)`
+pub fn fullscreen_checked(is_windowed: bool) -> bool {
+    !is_windowed
 }
 
 /// One checkbox: the unchecked art with the checked art on top when set.
@@ -675,6 +686,33 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn the_full_screen_box_is_checked_only_when_not_windowed() {
+        // ref: NewOptionsDialog.cpp:77 -- `MakeNewCheckbox(..., !mIsWindowed)`.
+        // The box and the flag are inverses; getting this backwards made the
+        // menu's "Full Screen" row act as a "go windowed" switch.
+        assert!(!fullscreen_checked(true), "a windowed app leaves it clear");
+        assert!(
+            fullscreen_checked(false),
+            "a fullscreen app shows it checked"
+        );
+
+        // and the drawn tick follows the same rule: the overlay is drawn at the
+        // fullscreen box's own origin only when the box is checked
+        let layout = OptionsLayout::new(false);
+        let tick_at = |windowed: bool| {
+            let mut rec = Recorder::default();
+            draw_options(&mut rec, &layout, 0.5, 0.5, false, windowed, &translate);
+            rec.images.iter().any(|(id, x, y)| {
+                id == IMAGE_OPTIONS_CHECKBOX1
+                    && *x == DIALOG_ORIGIN.0 + CHECKBOX_POS[1].0
+                    && *y == DIALOG_ORIGIN.1 + CHECKBOX_POS[1].1
+            })
+        };
+        assert!(!tick_at(true), "windowed draws no fullscreen tick");
+        assert!(tick_at(false), "fullscreen draws the tick");
     }
 
     #[test]

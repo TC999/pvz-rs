@@ -1394,7 +1394,12 @@ impl App {
             OptionsControl::HardwareAcceleration => {
                 tracing::debug!("3D acceleration toggled (the renderer is always accelerated)");
             }
-            // ref: 77 -- `mIsWindowed = !checked`
+            // ref: 77 + LawnApp::KillNewOptionsDialog (1062-1064) -- the click
+            // toggles the box and `mIsWindowed` is the box's inverse
+            // (`wantWindowed = !mFullscreenCheckbox->IsChecked()`), so flipping
+            // the flag is the whole update; `apply_window_mode` maps it to the
+            // window. The draw side reads the same relation through
+            // `fullscreen_checked`.
             OptionsControl::Fullscreen => {
                 self.scene.settings.is_windowed = !self.scene.settings.is_windowed;
                 self.apply_window_mode();
@@ -1403,15 +1408,22 @@ impl App {
     }
 
     /// Apply `settings.is_windowed` to the live window.
-    /// // ref: `SexyAppBase::SetScreenMode` -- the C++ re-creates the display
+    ///
+    /// `is_windowed` mirrors the C++'s `mIsWindowed`: true means a normal
+    /// window, false means fullscreen. The fullscreen checkbox is checked when
+    /// `!is_windowed` (NewOptionsDialog.cpp:77 builds it with
+    /// `!theApp->mIsWindowed`), so a checked box must leave the windowed mode,
+    /// not enter it.
+    /// // ref: `SexyAppBase::SwitchScreenMode` (2342-2386) +
+    /// `MakeWindow` (`SDL_WINDOW_FULLSCREEN_DESKTOP` when `!mIsWindowed`)
     fn apply_window_mode(&mut self) {
         let Some(window) = self.window.as_ref() else {
             return;
         };
         if self.scene.settings.is_windowed {
-            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
-        } else {
             window.set_fullscreen(None);
+        } else {
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
     }
 
@@ -2051,6 +2063,10 @@ impl ApplicationHandler for App {
             config,
             renderer,
         });
+        // ref: `SexyAppBase::MakeWindow` (Window.cpp:42-71) -- the saved screen
+        // mode is applied to the first window too (`SDL_WINDOW_FULLSCREEN_DESKTOP`
+        // when `!mIsWindowed`), not only when the checkbox is clicked.
+        self.apply_window_mode();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
