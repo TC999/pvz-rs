@@ -610,6 +610,11 @@ pub struct EntityPlacement {
     /// ref: `mRenderOrder + 1` — the C++ offsets the body reanimation one past
     /// the object so attachments land in front of it
     pub reanim_z_offset: i32,
+    /// ref: `Reanimation::OverrideScale` (Reanimator.cpp:1124-1128) -- the scale
+    /// the C++ writes into the overlay matrix m00/m11. Almost every entity is
+    /// 1.0; [`plant_reanim_scale`] supplies the per-seed shrink.
+    pub scale_x: f32,
+    pub scale_y: f32,
     /// Extra animation layers drawn on top of the body at the same position.
     ///
     /// // ref: `Plant::PlantInitialize` (Plant.cpp:219-287) -- a peashooter's
@@ -775,6 +780,24 @@ pub fn grave_stone_draw(
     })
 }
 
+/// ref: `Plant::UpdateReanim` (Plant.cpp:2747-2785) -- the per-seed scale and
+/// nudge the C++ writes into the overlay matrix of the body reanimation.
+///
+/// The potato mine is the one that matters here: the C++ draws it at 0.8 with
+/// a +12/+12 shift, so drawing it at 1.0 made the planted mine a quarter
+/// larger than the original game. The other special cases (the left peater
+/// mirror, big-time mode, the zen garden pot animation) belong to their own
+/// callers.
+///
+/// Returns `(scale_x, scale_y, offset_x, offset_y)`.
+pub fn plant_reanim_scale(seed: pvz_core::enums::SeedType) -> (f32, f32, f32, f32) {
+    match seed {
+        // ref: 2772-2778
+        pvz_core::enums::SeedType::SeedPotatomine => (0.8, 0.8, 12.0, 12.0),
+        _ => (1.0, 1.0, 0.0, 0.0),
+    }
+}
+
 /// Resolve one render item into a draw placement.
 ///
 /// Returns `None` for the items the port does not draw as a reanimation
@@ -800,11 +823,14 @@ pub fn placement_for(
                 false,
                 main_counter,
             );
+            let (scale_x, scale_y, shift_x, shift_y) = plant_reanim_scale(plant.seed_type);
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                x: plant.x as f32,
-                y: plant.y as f32 + offset,
+                x: plant.x as f32 + shift_x,
+                y: plant.y as f32 + offset + shift_y,
                 reanim_z_offset: 1,
+                scale_x,
+                scale_y,
                 // ref: Plant.cpp:219-287 -- the pea family's head is a second
                 // animation layer, and the split pea / threepeater add more
                 extra_layers: plant_head_layers(plant.seed_type),
@@ -822,6 +848,8 @@ pub fn placement_for(
                 // it on pos_y put every zombie on the row below its own.
                 y: zombie.pos_y + zombie_body_y_offset(zombie),
                 reanim_z_offset: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
                 extra_layers: &[],
             })
         }
@@ -839,6 +867,8 @@ pub fn placement_for(
                 x: coin.pos_x + dx,
                 y: coin.pos_y + dy,
                 reanim_z_offset: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
                 extra_layers: &[],
             })
         }
@@ -851,6 +881,8 @@ pub fn placement_for(
                 x: mower.pos_x,
                 y: mower.pos_y + 18.0,
                 reanim_z_offset: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
                 extra_layers: &[],
             })
         }
@@ -862,6 +894,8 @@ pub fn placement_for(
                 x: projectile.pos_x,
                 y: projectile.pos_y,
                 reanim_z_offset: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
                 extra_layers: &[],
             })
         }
@@ -873,6 +907,8 @@ pub fn placement_for(
                 x: grid_item.pos_x,
                 y: grid_item.pos_y,
                 reanim_z_offset: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
                 extra_layers: &[],
             })
         }

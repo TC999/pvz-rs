@@ -3444,8 +3444,15 @@ fn draw_board_entities(
         // The placement every entity's reanimation draws at. A head layer is
         // the exception: it is attached to a body track and draws under that
         // track's matrix instead of the entity's own placement.
-        let placement_overlay =
+        // ref: `Reanimation::SetPosition` + `OverrideScale`
+        // (Reanimator.cpp:1118-1128) -- the C++ writes the position into
+        // m02/m12 and the scale into m00/m11, so an entity that shrinks does
+        // so about its own origin. Without the scale the planted potato mine
+        // drew a quarter larger than the original game.
+        let mut placement_overlay =
             pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
+        placement_overlay.m00 = place.scale_x;
+        placement_overlay.m11 = place.scale_y;
         let draw = |store: &mut AssetStore,
                     tag: &str,
                     anim: pvz_ui::entity_anim::BodyAnimation,
