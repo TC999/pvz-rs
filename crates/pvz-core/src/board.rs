@@ -175,6 +175,15 @@ pub struct Board {
     /// CURSOR_TYPE_NORMAL). The shovel is picked up from its button and is
     /// what digs a plant up.
     pub cursor_tool: Option<CursorTool>,
+    /// ref: the `REANIM_HAMMER` cursor animation's `mAnimTime`.
+    ///
+    /// The hammer cursor reanimation lives in the shell (`pvz-app`), which
+    /// owns the live `Reanimation` instances; the logic half that drives it
+    /// is here: `Challenge::StartLevel` sets it to 1.0 (play-once-and-hold at
+    /// the end frame), `MouseDownWhackAZombie` resets it to 0.2 for a swing,
+    /// and the shell advances it every tick through the reanimation.
+    /// Runtime-only: never serialized.
+    pub cursor_hammer_anim_time: f32,
     /// ref: the widget position `mX`/`mY` -- `CutScene::AnimateBoard` pans the
     /// whole board during the intro (CutScene.cpp:1130-1170), and every entity
     /// and the backdrop draw translated by it (`GameObject::BeginDraw` 49-54).
@@ -253,6 +262,11 @@ pub struct ParticleDetach {
 pub enum CursorTool {
     /// ref: CURSOR_TYPE_SHOVEL
     Shovel,
+    /// ref: CURSOR_TYPE_HAMMER -- the whack-a-zombie cursor (2-5 / the
+    /// challenge mode). It is never picked up: the level hands it to the
+    /// player in `Challenge::StartLevel`, and `Challenge::ClearCursor` puts
+    /// it back after a planting.
+    Hammer,
 }
 
 /// ref: `mCursorObject` while a seed packet is in hand.
@@ -327,6 +341,10 @@ impl Board {
             easy_planting_cheat: false,
             cursor_plant: None,
             cursor_tool: None,
+            // ref: CursorObject::CursorObject -- mHammerDownCounter = 0; the
+            // hammer reanimation itself starts on its held end frame once
+            // StartLevel creates it (Challenge.cpp:198)
+            cursor_hammer_anim_time: 1.0,
             offset_x: 0,
             offset_y: 0,
             pending_level_end_events: Vec::new(),

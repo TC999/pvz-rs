@@ -31,6 +31,16 @@ fn main() {
 
     let mut store = AssetStore::open(Some(Path::new(&pak)));
     let mut session = AppSession::new(None, false, false);
+    // particle definitions feed AddPvzpParticle (the whack POW, screen flash,
+    // award arrow ...); the shell loads them at startup, so the snapshot
+    // harness has to do the same
+    {
+        let source = pvz_asset::ResourceSource {
+            pak: store.pak(),
+            dir: None,
+        };
+        session.load_particle_definitions(&source);
+    }
     apply_scene(&mut session, &mut store, &which);
 
     // let a scene's reanimation settle before the snapshot: the selector's
@@ -600,6 +610,54 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                     pvz_core::enums::CoinType::CoinShovel,
                     pvz_core::enums::CoinMotion::CoinMotionCoin,
                 );
+            }
+        }
+        // adventure 2-5 (Whack-a-Zombie): the REANIM_HAMMER cursor over a
+        // zombie. `whack` rests the hammer on its held last frame;
+        // `whack_swing` has just clicked, so the cursor reanimation sits at
+        // 0.2 and the bare zombie is gone (DieWithLoot).
+        // `whack_settled` winds the shell's cursor reanimation forward so the
+        // hammer is back on its held last frame.
+        "whack" | "whack_swing" | "whack_settled" => {
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.name = "Dave".into();
+            player.level = 15;
+            session.player = Some(player);
+            session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+            session.level = 15;
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.start_playing();
+            if let Some(board) = session.board.as_mut() {
+                let index = pvz_core::gameplay::add_zombie_in_row(
+                    board,
+                    pvz_core::enums::ZombieType::ZombieNormal,
+                    2,
+                    0,
+                )
+                .expect("the zombie spawns");
+                let zombie = board.zombies.get_at_mut(index as u32).unwrap();
+                zombie.pos_x = 300.0;
+                zombie.pos_y = 280.0;
+                zombie.vel_x = 0.0;
+            }
+            // the pointer sits on the zombie body: the click circle is
+            // centred 20 px above it (Challenge.cpp:958)
+            session.pointer = (357, 330);
+            if which == "whack_swing" {
+                let _ = session.board_click(357, 330);
+                // the click queued the POW particle; the shell normally
+                // drains and advances the effect systems each tick
+                session.drain_particle_requests();
+                session.update_particles();
+            }
+            if which == "whack_settled" {
+                let _ = session.board_click(357, 330);
+                session.drain_particle_requests();
+                for _ in 0..240 {
+                    session.update_particles();
+                    pvz_app::scene::advance_cursor_reanim(session, store);
+                }
             }
         }
         "store" => {

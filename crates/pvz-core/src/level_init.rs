@@ -1027,7 +1027,21 @@ pub fn init_zombie_waves_for_level(board: &mut Board, level: i32, can_spawn_yeti
 
 /// ref: InitZombieWaves (1183-1220)
 pub fn init_zombie_waves(board: &mut Board, facts: &WaveFacts) {
-    init_zombie_waves_for_level(board, facts.level, facts.can_spawn_yetis);
+    if facts.is_whack_a_zombie {
+        // ref: Board::InitZombieWavesForLevel (1139-1143) -> Challenge::InitZombieWaves
+        // (Challenge.cpp:2380-2385) -- the whack-a-zombie roster is the three
+        // grave risers, for adventure 2-5 and the challenge mode alike
+        board.base.zombie_allowed.fill(false);
+        for zombie in [
+            ZombieType::ZombieNormal,
+            ZombieType::ZombieTrafficCone,
+            ZombieType::ZombiePail,
+        ] {
+            board.base.zombie_allowed[zombie as usize] = true;
+        }
+    } else {
+        init_zombie_waves_for_level(board, facts.level, facts.can_spawn_yetis);
+    }
     pick_zombie_waves(board, facts);
 
     board.base.current_wave = 0;
@@ -1155,8 +1169,10 @@ pub fn init_level(board: &mut Board, facts: &InitLevelFacts) {
         facts.mode,
         GameMode::GamemodeChallengeBeghouled
             | GameMode::GamemodeChallengeBeghouledTwist
-            | GameMode::GamemodeChallengeWhackAZombie
     ) || facts.is_scary_potter
+        // ref: 1340 -- IsWhackAZombieLevel covers adventure 2-5 as well as the
+        // challenge mode
+        || facts.is_whack_a_zombie
     {
         0
     } else if facts.mode == GameMode::GamemodeChallengeLastStand {

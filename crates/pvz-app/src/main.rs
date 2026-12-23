@@ -322,6 +322,12 @@ impl App {
     /// of the rule (dialogs, the seed chooser) is handled by the scene arms
     /// above, so this only runs for the two board scenes.
     fn update_board_cursor(&mut self, mx: i32, my: i32) {
+        // ref: Board::UpdateCursor's CURSOR_NONE case (2993-2996) -- the
+        // whack-a-zombie hammer hides the OS pointer; every other state and
+        // scene shows it again.
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor_visible(true);
+        }
         // ref: WidgetManager::MouseMove + ButtonWidget::Update -- while the
         // saved-game box is up it owns the cursor: the hand appears over its
         // three plates and nowhere else, even though the board paints behind
@@ -407,10 +413,15 @@ impl App {
             return;
         };
         if let Some(window) = self.window.as_ref() {
-            window.set_cursor(match kind {
-                pvz_core::gameplay::CursorKind::Hand => winit::window::CursorIcon::Pointer,
-                pvz_core::gameplay::CursorKind::Arrow => winit::window::CursorIcon::Default,
-            });
+            match kind {
+                pvz_core::gameplay::CursorKind::Hand => {
+                    window.set_cursor(winit::window::CursorIcon::Pointer)
+                }
+                pvz_core::gameplay::CursorKind::Arrow => {
+                    window.set_cursor(winit::window::CursorIcon::Default)
+                }
+                pvz_core::gameplay::CursorKind::Hidden => window.set_cursor_visible(false),
+            }
         }
     }
 
@@ -572,6 +583,9 @@ impl App {
         // Ready-Set-Plant banner) advance on the same tick, and the title bar's
         // sprouts (TitleScreen.cpp:453-492) ride the same list machinery.
         pvz_app::scene::advance_screen_reanims(&mut self.scene, &mut self.assets);
+        // ref: CursorObject::Update (49-72) -- the whack-a-zombie hammer
+        // reanimation rides the cursor list and advances on the logic tick.
+        pvz_app::scene::advance_cursor_reanim(&mut self.scene, &mut self.assets);
         // The title screen must not advance on its own: the C++ waits for the
         // player to press start (TitleScreen.cpp:531-537). `tick` reports
         // `StartPlaying` only once a cutscene is running, so the title never
@@ -617,6 +631,10 @@ impl App {
         if reached_end {
             self.record_demo_close();
         }
+        // ref: Board::Update's UpdateCursor calls after a click -- keep the
+        // OS pointer in step with the cursor state the tick just produced.
+        let (mx, my) = self.canvas_mouse();
+        self.update_board_cursor(mx, my);
     }
 
     /// Apply one decoded demo event to the scene machine.

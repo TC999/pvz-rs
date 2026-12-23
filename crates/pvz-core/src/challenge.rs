@@ -22,7 +22,9 @@
 //! range.
 
 use crate::board::{Board, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
-use crate::enums::{ChallengeState, GameMode, GridItemState, PlantRowType, SeedType, ZombieType};
+use crate::enums::{
+    ChallengeState, GameMode, GridItemState, PlantRowType, SeedType, TutorialState, ZombieType,
+};
 use crate::rng::MTRand;
 
 // =====================================================================
@@ -1611,6 +1613,14 @@ pub fn apply_board_effects(board: &mut Board, effects: &[ChallengeEffect]) -> Ve
             ChallengeEffect::SetTutorialSlotMachinePull => {
                 for_shell.push(effect.clone());
             }
+            // ref: Schedule 187-189 -- `mCursorObject->mCursorType =
+            // CURSOR_TYPE_HAMMER`; the reanimation that rides the cursor is
+            // the shell's half.
+            ChallengeEffect::SetCursorHammer => {
+                board.cursor_tool = Some(crate::board::CursorTool::Hammer);
+                // ref: Challenge.cpp:198 -- `aHammerReanim->mAnimTime = 1.0f`
+                board.cursor_hammer_anim_time = 1.0;
+            }
             other => for_shell.push(other.clone()),
         }
     }
@@ -2588,6 +2598,52 @@ pub fn whack_a_zombie_spawning_on_board(
     if is_final_wave {
         board.base.zombie_countdown = 0;
         board.challenge.challenge_state_counter = 0;
+    }
+}
+
+/// ref: Challenge::WhackAZombieUpdate (Challenge.cpp:4905-4921) -- the
+/// three-step seed-bank lesson: once the player has any sun, the seed bank
+/// slides in and the level waits 1500 ticks, then turns the seed packets
+/// into the actual lesson and waits 400 more before completing it.
+///
+/// `SetTutorialState` has no whack-a-zombie arm (Board.cpp:5570-5629), so
+/// the state and timer writes are the whole of it -- no advice line, no
+/// flashing arrow.
+pub fn whack_a_zombie_update(board: &mut Board) {
+    use TutorialState::*;
+    // ref: 4907-4911
+    if board.base.sun_money > 0 && board.base.tutorial_state == TutorialOff {
+        board.base.tutorial_state = TutorialWhackAZombieBeforePickSeed;
+        board.base.tutorial_timer = 1500;
+    }
+    // ref: 4912-4916
+    if board.base.tutorial_state == TutorialWhackAZombieBeforePickSeed
+        && board.base.tutorial_timer == 0
+    {
+        board.base.tutorial_state = TutorialWhackAZombiePickSeed;
+        board.base.tutorial_timer = 400;
+    }
+    // ref: 4917-4920
+    if board.base.tutorial_state == TutorialWhackAZombiePickSeed && board.base.tutorial_timer == 0 {
+        board.base.tutorial_state = TutorialWhackAZombieCompleted;
+    }
+}
+
+/// ref: Challenge::Update (Challenge.cpp:1923-1933) -- the hidden seed bank
+/// of a scary-potter / whack-a-zombie level slides down two pixels a tick
+/// once the player has any sun coming in. The C++ guard also tests
+/// `mSeedBank->mY > IMAGE_SEEDBANK->mWidth`, which can never hold while
+/// `mY < 0`, so the sun condition is the whole gate.
+pub fn update_challenge_seed_bank(board: &mut Board) {
+    if !(board.is_scary_potter_level() || board.is_whack_a_zombie_level()) || board.seed_bank.y >= 0
+    {
+        return;
+    }
+    if board.base.sun_money + board.count_sun_being_collected() > 0 {
+        board.seed_bank.y += 2;
+        if board.seed_bank.y > 0 {
+            board.seed_bank.y = 0;
+        }
     }
 }
 // =====================================================================

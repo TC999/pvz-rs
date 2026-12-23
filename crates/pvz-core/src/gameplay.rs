@@ -1955,6 +1955,10 @@ pub enum ClickOutcome {
     PickedUpTool,
     /// the shovel dug a plant up
     Dug { col: i32, row: i32 },
+    /// a whack-a-zombie hammer swing was consumed by the challenge layer
+    /// (ref: Challenge::MouseDownWhackAZombie -- the click never reaches the
+    /// planting logic, whether or not it found a zombie)
+    Hammered,
 }
 
 // =====================================================================
@@ -2433,17 +2437,91 @@ pub fn mouse_down_with_tool(
 // The mouse pointer over the board (Board::UpdateCursor, Board.cpp:2902-3001)
 // =====================================================================
 
-/// The two pointer shapes the board itself asks for.
+/// ref: Challenge::MouseDownWhackAZombie (Challenge.cpp:945-991) -- one
+/// swing of the hammer cursor.
 ///
-/// // ref: Board::UpdateCursor (2902-3001) -- the C++ also has a dragging and
-/// a hidden cursor, but those belong to beghouled and the whack-a-zombie
-/// hammer, neither of which the port runs yet.
+/// The click always resets the cursor animation to 0.2 (the swing plays out
+/// from there to the held last frame) and plays FOLEY_SWING. A circle of
+/// radius 45 centred 20 px above the pointer picks the front-most live
+/// zombie (highest render order). A helmet soaks 900 damage and pails /
+/// traffic cones get their own clank; a bare zombie dies with loot, the
+/// POW particle lands at the hit point, and ClearCursor runs -- which the
+/// challenge level's own ClearCursor turns straight back into the hammer
+/// unless the level award just dropped.
+fn mouse_down_whack_a_zombie(
+    board: &mut Board,
+    x: i32,
+    y: i32,
+    shovel: ShovelButtonRect,
+) -> (ClickOutcome, Vec<TutorialEffect>) {
+    // ref: 947-948
+    board.cursor_hammer_anim_time = 0.2;
+    board.pending_sounds.push("FOLEY_SWING");
+
+    // ref: 950-966 -- the top-most live zombie under the circle
+    let mut top: Option<(usize, i32)> = None;
+    for (id, zombie) in board.zombies.iter() {
+        if zombie.dead {
+            continue;
+        }
+        if !zombie.is_dead_or_dying()
+            && Rect::circle_overlaps(x, y - 20, 45, &zombie.rect())
+            && top.is_none_or(|(_, order)| zombie.render_order >= order)
+        {
+            top = Some((id.index() as usize, zombie.render_order));
+        }
+    }
+
+    let Some((index, _)) = top else {
+        return (ClickOutcome::Hammered, Vec::new());
+    };
+
+    let helm = board
+        .zombies
+        .get_at(index as u32)
+        .map(|z| z.helm_type)
+        .unwrap_or(HelmType::HelmtypeNone);
+    if helm != HelmType::HelmtypeNone {
+        // ref: 970-982 -- the armour takes the swing, the body does not
+        match helm {
+            HelmType::HelmtypePail => board.pending_sounds.push("FOLEY_SHIELD_HIT"),
+            HelmType::HelmtypeTrafficCone => board.pending_sounds.push("FOLEY_PLASTIC_HIT"),
+            _ => {}
+        }
+        board.damage_zombie_helm(index, 900);
+        return (ClickOutcome::Hammered, Vec::new());
+    }
+
+    // ref: 983-989 -- FOLEY_BONK, the POW particle, DieWithLoot, ClearCursor
+    board.pending_sounds.push("FOLEY_BONK");
+    let order = Board::make_render_order(crate::enums::RenderLayer::RenderLayerAboveUi, 0, 0);
+    board.add_particle(
+        crate::enums::ParticleEffect::ParticlePow,
+        (x - 3) as f32,
+        (y + 9) as f32,
+        order,
+    );
+    let finished = board.finished_adventure;
+    let upgrades = board.packet_upgrades;
+    // ref: Zombie::DieWithLoot (Zombie.cpp:7320-7324) = DieNoLoot + DropLoot
+    crate::level_end::die_no_loot(board, index, finished);
+    crate::level_end::drop_loot(board, index, finished, upgrades);
+    let effects = clear_cursor(board, shovel);
+    (ClickOutcome::Hammered, effects)
+}
+
+/// The pointer shapes the board itself asks for.
+///
+/// // ref: Board::UpdateCursor (2902-3001) -- the dragging cursor belongs to
+/// beghouled; the hidden one is the whack-a-zombie hammer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorKind {
     /// ref: CURSOR_POINTER -- the plain arrow
     Arrow,
     /// ref: CURSOR_HAND -- something under the pointer can be clicked
     Hand,
+    /// ref: CURSOR_NONE -- the whack-a-zombie hammer paints the pointer itself
+    Hidden,
 }
 
 /// ref: Board::UpdateCursor (2902-3001) -- what the pointer should look like.
@@ -2481,6 +2559,10 @@ pub fn cursor_kind(
     // ref: 2966-2975 -- a ready cob cannon is clickable; the port's plant
     // states do not carry STATE_COBCANNON_READY yet, so no plant asks for the
     // hand here
+    // ref: 2977-2982 -- the hammer hides the OS pointer everywhere else
+    if board.cursor_tool == Some(CursorTool::Hammer) {
+        return CursorKind::Hidden;
+    }
     CursorKind::Arrow
 }
 
@@ -2515,10 +2597,17 @@ pub fn clear_cursor(board: &mut Board, shovel: ShovelButtonRect) -> Vec<Tutorial
         TutorialShovelDig => Some(TutorialShovelPickup),
         _ => None,
     };
-    match next {
+    let effects = match next {
         Some(next) => set_tutorial_state(board, next, shovel),
         None => Vec::new(),
+    };
+    // ref: Challenge::ClearCursor (Challenge.cpp:1120-1131) -- the
+    // whack-a-zombie level puts the hammer back whenever the cursor would go
+    // empty, until the level award is already in flight.
+    if board.is_whack_a_zombie_level() && !crate::level_end::has_level_award_dropped(board) {
+        board.cursor_tool = Some(CursorTool::Hammer);
     }
+    effects
 }
 
 /// ref: Board::MouseDownWithPlant (3587-3592) + MouseDownWithTool (3984-3988)
@@ -2539,8 +2628,9 @@ pub fn cancel_cursor_with_effects(
         effects.extend(clear_cursor(board, shovel));
         dropped = true;
     }
-    if board.cursor_tool.is_some() {
-        // ref: 3984-3988 -> ClearCursor (4519-4558)
+    if board.cursor_tool == Some(CursorTool::Shovel) {
+        // ref: 3984-3988 -> ClearCursor (4519-4558). The hammer is not a
+        // droppable tool: the C++ only clears the tools of MouseDownWithTool.
         effects.extend(clear_cursor(board, shovel));
         dropped = true;
     }
@@ -2663,6 +2753,10 @@ pub fn board_mouse_down_with_effects(
             packet.active = false;
             let packet_type = packet.packet_type;
             let imitater_type = packet.imitater_type;
+            // ref: SeedPacket::MouseDown (830-836) -- `mCursorType =
+            // CURSOR_TYPE_PLANT_FROM_BANK`: the seed replaces the hammer in
+            // the single cursor-type field.
+            board.cursor_tool = None;
             board.cursor_plant = Some(CursorPlant {
                 seed_type: packet_type,
                 imitater_type,
@@ -2729,6 +2823,18 @@ pub fn board_mouse_down_with_tool(
     y: i32,
     shovel: ShovelButtonRect,
 ) -> (ClickOutcome, Vec<TutorialEffect>) {
+    // ref: Challenge::MouseDown (1074-1079) -- on a whack-a-zombie level a
+    // hammer click whose hit test finds no object swings at the zombies. The
+    // hammer's own hit test only finds the menu / store plates, seed packets
+    // and coins (Board.cpp:4117-4165; MouseHitTestPlant returns false for the
+    // hammer at 4054-4055), and the shell already consumed the menu click.
+    if board.is_whack_a_zombie_level()
+        && board.cursor_tool == Some(CursorTool::Hammer)
+        && packet_at(board, x, y).is_none()
+        && coin_at(board, x, y).is_none()
+    {
+        return mouse_down_whack_a_zombie(board, x, y, shovel);
+    }
     // ref: 4136-4140 -- the shovel plate takes the click
     if board.base.show_shovel
         && x >= shovel.x
@@ -2739,8 +2845,8 @@ pub fn board_mouse_down_with_tool(
         let effects = pick_up_tool(board, CursorTool::Shovel, shovel);
         return (ClickOutcome::PickedUpTool, effects);
     }
-    // ref: 4420-4460 -- a tool in hand digs instead of planting
-    if board.cursor_tool.is_some() {
+    // ref: 4420-4460 -- the shovel in hand digs instead of planting
+    if board.cursor_tool == Some(CursorTool::Shovel) {
         return mouse_down_with_tool(board, x, y, shovel);
     }
     board_mouse_down_with_effects(board, x, y, shovel)
@@ -2932,6 +3038,15 @@ pub fn mouse_down_with_plant_with_effects(
 
     // ref: 3611-3612 -- the lawn rules
     if board.can_plant_at(grid_x, grid_y, planting_seed) != PlantingReason::PlantingOk {
+        // ref: 3742-3746 -- the glove and every whack-a-zombie level put the
+        // seed straight back on its packet (RefreshSeedPacketFromCursor
+        // clears the cursor, so the challenge hands the hammer back) and
+        // play the drop foley
+        if board.is_whack_a_zombie_level() {
+            board.refresh_seed_packet_from_cursor();
+            effects.extend(clear_cursor(board, shovel));
+            board.pending_sounds.push("FOLEY_DROP");
+        }
         return (ClickOutcome::NotHere, effects);
     }
 

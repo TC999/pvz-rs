@@ -1816,6 +1816,47 @@ pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::asse
     }
 }
 
+/// Advance the whack-a-zombie hammer cursor reanimation one logic tick.
+///
+/// // ref: CursorObject::Update (CursorObject.cpp:49-72) -- the cursor object
+/// owns `mReanimCursorID` (REANIM_HAMMER) and advances it here, on the same
+/// tick as the entities. `Board::Update` skips `UpdateGameObjects` while
+/// paused (5712-5718), so the hammer stops mid-swing too.
+pub fn advance_cursor_reanim(session: &mut AppSession, assets: &mut crate::assets::AssetStore) {
+    if session.scene != Scene::Playing {
+        return;
+    }
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    if board.base.paused || board.cursor_tool != Some(pvz_core::board::CursorTool::Hammer) {
+        return;
+    }
+    let Some(path) =
+        pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimHammer)
+    else {
+        return;
+    };
+    let Some(reanim) = assets.reanim_whole(path) else {
+        return;
+    };
+    // ref: Challenge::StartLevel (195-199) -- PlayReanim(anim_whack_zombie,
+    // PLAY_ONCE_AND_HOLD, 0, 24.0); the swing resets the time to 0.2.
+    if reanim.current_layer() != Some("anim_whack_zombie") {
+        reanim.play_reanim(
+            "anim_whack_zombie",
+            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+            0,
+            24.0,
+        );
+    }
+    reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+    reanim.anim_rate = 24.0;
+    reanim.anim_time = board.cursor_hammer_anim_time;
+    reanim.update();
+    board.cursor_hammer_anim_time = reanim.anim_time;
+}
+
 /// Apply an entry's layer / colour / shake / rate / loop settings to the shared
 /// `Reanimation` instance before it is advanced or drawn.
 ///
@@ -2315,6 +2356,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 // stayed empty for the whole level.
                 if board.has_conveyor_belt_seed_bank() {
                     pvz_core::challenge::update_conveyor_belt(board);
+                }
+                // ref: Challenge::Update (1923-1938) -- the hidden seed bank
+                // of a scary-potter / whack-a-zombie level slides in, and the
+                // whack-a-zombie lesson ladder advances.
+                pvz_core::challenge::update_challenge_seed_bank(board);
+                if board.is_whack_a_zombie_level() {
+                    pvz_core::challenge::whack_a_zombie_update(board);
                 }
 
                 // ref: the zombies' eat check runs after their move, exactly

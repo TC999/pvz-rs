@@ -4543,6 +4543,17 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
             let _ = store.ensure_resolved(img);
         }
     }
+    // ref: CursorObject::Draw (207-209) -- the whack-a-zombie hammer cursor is
+    // loaded lazily during the draw, after the sprite table has been copied.
+    // Load it here so its images are in this frame's table (otherwise the
+    // hammer is invisible for its first frame).
+    if board.cursor_tool == Some(pvz_core::board::CursorTool::Hammer) {
+        if let Some(path) =
+            pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimHammer)
+        {
+            let _ = store.reanim_whole(path);
+        }
+    }
 }
 
 /// The seed bank strip rides the top-left of the board; the C++ slides it in
@@ -4807,8 +4818,16 @@ fn draw_cursor(
     };
     // ref: CursorObject::Draw (80-86) -- the tool in hand
     if let Some(tool) = board.cursor_tool {
+        // ref: CursorObject::Draw (207-209) -- the whack-a-zombie hammer is
+        // a REANIM_HAMMER playing `anim_whack_zombie`
+        if tool == pvz_core::board::CursorTool::Hammer {
+            let anim_time = board.cursor_hammer_anim_time;
+            draw_hammer_cursor(session.pointer, anim_time, store, list, canvas);
+            return;
+        }
         let (offset_x, offset_y) = match tool {
             pvz_core::board::CursorTool::Shovel => (10, -30),
+            pvz_core::board::CursorTool::Hammer => (0, 0),
         };
         let x = session.pointer.0 - 25 + offset_x;
         let y = session.pointer.1 - 35 + offset_y;
@@ -4860,6 +4879,56 @@ fn draw_cursor(
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
     rc.portrait = Some(&portrait);
     pvz_ui::widget::Canvas::draw_seed_portrait(&mut rc, seed, x, y, 1.0, [1.0, 1.0, 1.0]);
+}
+
+/// The whack-a-zombie hammer cursor.
+///
+/// // ref: CursorObject::Draw (CursorObject.cpp:207-209) -- draws the cursor
+/// // reanimation at (-25, 16) inside the cursor object, which sits at
+/// // pointer - (25, 35). Challenge::StartLevel (195-199) adds it as
+/// // REANIM_HAMMER playing `anim_whack_zombie`, PLAY_ONCE_AND_HOLD at 24 fps.
+fn draw_hammer_cursor(
+    pointer: (i32, i32),
+    anim_time: f32,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(path) =
+        pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimHammer)
+    else {
+        return;
+    };
+    // cursor object origin = pointer - (25, 35); the reanimation was added
+    // at (-25, 16) in that frame
+    let x = pointer.0 as f32 - 25.0 - 25.0;
+    let y = pointer.1 as f32 - 35.0 + 16.0;
+    let commands = {
+        let Some(reanim) = store.reanim_whole(path) else {
+            return;
+        };
+        if reanim.current_layer() != Some("anim_whack_zombie") {
+            reanim.play_reanim(
+                "anim_whack_zombie",
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                0,
+                24.0,
+            );
+        }
+        reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+        reanim.anim_rate = 24.0;
+        reanim.overlay_matrix = pvz_reanim::Matrix3::translation(x, y);
+        reanim.anim_time = anim_time;
+        reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+    };
+    let sprite_of = |id: &str| store.sprite_of(id);
+    pvz_render::build_reanim_list(
+        list,
+        &commands,
+        &sprite_of,
+        &canvas,
+        pvz_render::DrawMode::Normal,
+    );
 }
 
 /// The shovel plate's screen rect.
