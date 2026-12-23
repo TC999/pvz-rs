@@ -473,7 +473,7 @@ impl Board {
         if died {
             // ref: TakeBodyDamage (Zombie.cpp:7962-7967) -- PlayDeathAnim +
             // DropLoot; the level award and the money drop both ride on it
-            self.on_zombie_died(impact.zombie_index);
+            self.on_zombie_died(impact.zombie_index, flags.0);
         }
     }
 

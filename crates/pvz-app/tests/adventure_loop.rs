@@ -542,7 +542,7 @@ fn winning_a_level_advances_the_profile_and_shows_the_award() {
                     .map(|z| !z.dead)
                     .unwrap_or(false);
                 if alive {
-                    board.on_zombie_died(index as usize);
+                    board.on_zombie_died(index as usize, 0);
                 }
             }
         }

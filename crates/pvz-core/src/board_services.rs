@@ -329,7 +329,7 @@ impl PlantBoard for Board {
         // death pipeline does both: `on_zombie_died` runs the award / loot
         // half, then the slot is marked dead so the zombie leaves the draw
         // list at once -- an eaten zombie gets no death animation.
-        Board::on_zombie_died(self, zombie_index);
+        Board::on_zombie_died(self, zombie_index, 0);
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             slot.dead = true;
         }
@@ -513,7 +513,7 @@ impl ProjectileBoard for Board {
         // The board resolves it here because the award latch and the coin both
         // live on the board.
         if events.contains(&crate::zombie::ZombieDamageEvent::Died) {
-            Board::on_zombie_died(self, impact.zombie_index);
+            Board::on_zombie_died(self, impact.zombie_index, flags.0);
         }
     }
 
@@ -678,7 +678,7 @@ impl MowerBoard for Board {
         // branch drops the loot after the mowered animation; the pool
         // cleaner's DieWithLoot (LawnMower.cpp:169) drops it at once.
         if with_loot {
-            Board::on_zombie_died(self, zombie_index);
+            Board::on_zombie_died(self, zombie_index, 0);
             if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
                 slot.dead = true;
             }
@@ -738,7 +738,7 @@ impl MowerBoard for Board {
             if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
                 slot.dead = true;
             }
-            Board::on_zombie_died(self, zombie_index);
+            Board::on_zombie_died(self, zombie_index, 0);
             return;
         }
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
@@ -751,7 +751,7 @@ impl MowerBoard for Board {
             slot.has_object = false;
         }
         // ref: 8644 -- the loot lands with the mowered animation
-        Board::on_zombie_died(self, zombie_index);
+        Board::on_zombie_died(self, zombie_index, 0);
     }
 }
 
@@ -837,7 +837,7 @@ impl GridItemBoard for Board {
             false
         };
         if died {
-            Board::on_zombie_died(self, zombie_index);
+            Board::on_zombie_died(self, zombie_index, 0);
         }
     }
 }
@@ -853,9 +853,30 @@ impl Board {
     /// `AreEnemyZombiesOnScreen` (Board.cpp:258-270) skips dying zombies, so
     /// the zombie that just died must already be dying when the award check
     /// runs, or it would block its own award.
-    pub fn on_zombie_died(&mut self, zombie_index: usize) {
+    ///
+    /// `damage_flags` is the hit that killed the body. One flag changes the
+    /// outcome: `DAMAGE_DOESNT_LEAVE_BODY` (the `18` the potato mine passes
+    /// through `KillAllZombiesInRadius`, Board.cpp:9316) makes `PlayDeathAnim`
+    /// call `DieNoLoot` on the spot instead of playing `anim_death`, so the
+    /// zombie simply vanishes. DropLoot still runs first, so the loot and the
+    /// level award resolve exactly as before.
+    pub fn on_zombie_died(&mut self, zombie_index: usize, damage_flags: u32) {
+        let hides_body =
+            damage_flags & (1 << DamageFlags::DamageDoesntLeaveBody as u32) != 0;
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
-            if slot.zombie_phase != crate::enums::ZombiePhase::PhaseZombieMowered {
+            // ref: 8935-8942 -- the gargantuar and the boss are the only
+            // bodies the C++ still lets fall over.
+            let falls_over = matches!(
+                slot.zombie_type,
+                crate::enums::ZombieType::ZombieBoss
+                    | crate::enums::ZombieType::ZombieGargantuar
+                    | crate::enums::ZombieType::ZombieRedeyeGargantuar
+            );
+            if hides_body && !falls_over {
+                // ref: 8939 -- DieNoLoot: mDead = true and no anim_death at
+                // all, so the draw path drops the slot this very frame.
+                slot.dead = true;
+            } else if slot.zombie_phase != crate::enums::ZombiePhase::PhaseZombieMowered {
                 slot.zombie_phase = crate::enums::ZombiePhase::PhaseZombieDying;
             }
             slot.vel_x = 0.0;
@@ -881,7 +902,7 @@ impl Board {
             None => return,
         };
         if died {
-            self.on_zombie_died(zombie_index);
+            self.on_zombie_died(zombie_index, flags);
         }
     }
 
@@ -896,7 +917,7 @@ impl Board {
             died = events.contains(&crate::zombie::ZombieDamageEvent::Died);
         }
         if died {
-            self.on_zombie_died(zombie_index);
+            self.on_zombie_died(zombie_index, 0);
         }
     }
 
@@ -909,7 +930,7 @@ impl Board {
             died = events.contains(&crate::zombie::ZombieDamageEvent::Died);
         }
         if died {
-            self.on_zombie_died(zombie_index);
+            self.on_zombie_died(zombie_index, 0);
         }
     }
 
@@ -926,7 +947,7 @@ impl Board {
             None => return,
         };
         if died {
-            self.on_zombie_died(zombie_index);
+            self.on_zombie_died(zombie_index, 0);
         }
     }
 }

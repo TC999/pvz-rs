@@ -511,7 +511,12 @@ impl Zombie {
                 self.zombie_phase = ZombiePhase::PhaseNewspaperMaddening;
                 self.phase_counter = crate::zombie_move::NEWSPAPER_GASP_TICKS;
             }
-            events.push(ZombieDamageEvent::ShieldDropped(dropped));
+            // ref: DropShield (7549 / 7571 / 7588) -- a hit told not to
+            // leave a body still detaches the shield, it just never spawns
+            // the door / newspaper / ladder particle.
+            if !flags.has(CppDamageFlag::DamageDoesntLeaveBody) {
+                events.push(ZombieDamageEvent::ShieldDropped(dropped));
+            }
             return remaining;
         }
         remaining
@@ -539,7 +544,11 @@ impl Zombie {
             let dropped = self.helm_type;
             // ref: DropHelm (7666-7715) — bobsled crash for HELMTYPE_BOBSLED
             self.helm_type = HelmType::HelmtypeNone;
-            events.push(ZombieDamageEvent::HelmDropped(dropped));
+            // ref: DropHelm (7703 / 7708) -- same gate as the shield: the
+            // helmet comes off, the particle (and the bobsled crash) do not.
+            if !flags.has(CppDamageFlag::DamageDoesntLeaveBody) {
+                events.push(ZombieDamageEvent::HelmDropped(dropped));
+            }
             return remaining;
         }
         remaining

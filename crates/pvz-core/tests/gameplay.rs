@@ -1282,11 +1282,17 @@ fn a_planted_potato_mine_arms_and_kills_the_zombie_on_it() {
         .zombies
         .get_at(zombie_index as u32)
         .expect("it is there");
-    assert!(
-        zombie.dead || zombie.body_health <= 0,
-        "the blast killed the zombie (health {})",
-        zombie.body_health
+    // ref: Board.cpp:9316 + Zombie.cpp:8935-8942 -- the mine passes the
+    // damage with `18U` (DAMAGE_HITS_SHIELD_AND_BODY | DAMAGE_DOESNT_LEAVE_BODY),
+    // so PlayDeathAnim calls DieNoLoot: the zombie is gone the same frame
+    // instead of playing `anim_death` and fading out.
+    assert!(zombie.dead, "the blast removes the zombie outright");
+    assert_ne!(
+        zombie.zombie_phase,
+        pvz_core::enums::ZombiePhase::PhaseZombieDying,
+        "a blasted zombie never enters the dying (fall-over) phase"
     );
+    assert_eq!(zombie.zombie_fade, -1, "and it never fades, it is just gone");
     assert_eq!(board.base.plants_eaten, 0, "the zombie never got a bite in");
 }
 

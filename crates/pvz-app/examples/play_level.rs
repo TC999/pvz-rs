@@ -124,7 +124,7 @@ fn main() {
                         .map(|z| !z.dead && !z.is_dead_or_dying())
                         .unwrap_or(false);
                     if alive {
-                        board.on_zombie_died(index as usize);
+                        board.on_zombie_died(index as usize, 0);
                     }
                 }
             }
