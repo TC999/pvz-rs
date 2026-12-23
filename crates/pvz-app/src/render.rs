@@ -88,6 +88,42 @@ pub fn background_image(background: BackgroundType) -> Option<&'static str> {
     }
 }
 
+/// The open-door interior overlay painted over the backdrop while a zombie
+/// walks into the house. Returns the image id and its board-space position.
+/// // ref: Board::DrawHouseDoorBottom (Board.cpp:6606-6616)
+pub fn house_door_bottom_image(background: BackgroundType) -> Option<(&'static str, i32, i32)> {
+    match background {
+        BackgroundType::Background1Day => {
+            Some(("IMAGE_BACKGROUND1_GAMEOVER_INTERIOR_OVERLAY", -126, 225))
+        }
+        BackgroundType::Background2Night => {
+            Some(("IMAGE_BACKGROUND2_GAMEOVER_INTERIOR_OVERLAY", -125, 196))
+        }
+        BackgroundType::Background3Pool => {
+            Some(("IMAGE_BACKGROUND3_GAMEOVER_INTERIOR_OVERLAY", -171, 241))
+        }
+        BackgroundType::Background4Fog => {
+            Some(("IMAGE_BACKGROUND4_GAMEOVER_INTERIOR_OVERLAY", -172, 246))
+        }
+        _ => None,
+    }
+}
+
+/// The door mask painted above the entities (gravestone layer) while a zombie
+/// walks into the house. Returns the image id and its board-space position.
+/// // ref: Board::DrawHouseDoorTop (Board.cpp:6618-6634)
+pub fn house_door_top_image(background: BackgroundType) -> Option<(&'static str, i32, i32)> {
+    match background {
+        BackgroundType::Background1Day => Some(("IMAGE_BACKGROUND1_GAMEOVER_MASK", -130, 202)),
+        BackgroundType::Background2Night => Some(("IMAGE_BACKGROUND2_GAMEOVER_MASK", -128, 207)),
+        BackgroundType::Background3Pool => Some(("IMAGE_BACKGROUND3_GAMEOVER_MASK", -172, 234)),
+        BackgroundType::Background4Fog => Some(("IMAGE_BACKGROUND4_GAMEOVER_MASK", -173, 133)),
+        BackgroundType::Background5Roof => Some(("IMAGE_BACKGROUND5_GAMEOVER_MASK", -220, 81)),
+        BackgroundType::Background6Boss => Some(("IMAGE_BACKGROUND6_GAMEOVER_MASK", -220, 81)),
+        _ => None,
+    }
+}
+
 /// The images a scene needs decoded before it can be drawn.
 ///
 /// The C++ loads a resource group when a screen is entered
@@ -173,8 +209,10 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
             ids.extend(scene_images(Scene::SeedChoosing));
             ids.extend(pvz_ui::dialog::scene_images());
         }
-        // ref: the lost-game cut scene keeps the board backdrop and the
-        // zombies-won door mask (Board.cpp:6262-6274)
+        // ref: the lost-game cut scene keeps the board backdrop and draws the
+        // open house door over it (Board::DrawBackdrop 5903-5906 +
+        // DrawHouseDoorBottom/Top 6606-6634). The door art depends on the
+        // stage's background, so build_frame resolves it per scene.
         Scene::ZombiesWon => {
             ids.extend([
                 "IMAGE_BACKGROUND1",
@@ -185,8 +223,6 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 "IMAGE_BACKGROUND1UNSODDED",
                 "IMAGE_SOD1ROW",
                 "IMAGE_SOD3ROW",
-                "IMAGE_ZOMBIES_WON_BRAIN",
-                "IMAGE_ZOMBIES_WON_DOOR",
             ]);
         }
         // ref: the award screen's delay-loaded group (AwardScreen.cpp:88-110).
@@ -411,6 +447,19 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         .unwrap_or(BackgroundType::Background1Day);
     if let Some(id) = background_image(background) {
         store.ensure_resolved(id);
+    }
+    if session.scene == Scene::ZombiesWon {
+        // ref: Board::DrawHouseDoorBottom/Top 6606-6634 -- the open-door art
+        // the lost cut scene paints over the backdrop and above the zombies
+        for (id, _, _) in [
+            house_door_bottom_image(background),
+            house_door_top_image(background),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            store.ensure_resolved(id);
+        }
     }
 
     // the almanac's text fonts decode with the scene
@@ -826,6 +875,27 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         // graphic plays over it (Board::Draw 6262-6274)
         Scene::ZombiesWon => {
             draw_board(session, store, &mut list, canvas, background);
+            // ref: CutScene::UpdateZombiesWon 1478-1502 -- the brain graphic is
+            // the app's own screen-fade reanimation, added at (-BOARD_OFFSET, 0)
+            // and painted over the whole board (including the seed bank).
+            //
+            // Board::DrawGameObjects draws the app reanimations inside the
+            // board widget's translated frame (mX = the pan offset): the
+            // reanimation added at -BOARD_OFFSET only lands on the screen centre
+            // once the pan has reached BOARD_OFFSET, so the board offset has to
+            // be added here too. Dropping it left the graphic 220 px to the left.
+            if let Some(entry) = session.zombies_won_reanim.as_ref() {
+                let board_x = session
+                    .board
+                    .as_ref()
+                    .map(|board| board.offset_x)
+                    .unwrap_or(0) as f32;
+                let placed = CutsceneReanim {
+                    x: entry.x + board_x,
+                    ..entry.clone()
+                };
+                draw_reanim_entries(std::slice::from_ref(&placed), store, &mut list, canvas);
+            }
         }
         // ref: AwardScreen::Draw (290-423)
         Scene::Award => draw_award_over(session, store, &mut list, canvas),
@@ -2092,6 +2162,15 @@ fn draw_board(
         push_image_at(store, list, canvas, id, -BOARD_OFFSET + board_x, 0);
     }
 
+    // ref: Board::DrawBackdrop (5903-5906) + DrawHouseDoorBottom (6606-6616) --
+    // while a zombie walks into the house the interior overlay opens the door
+    // over the closed-door backdrop
+    if session.scene == Scene::ZombiesWon {
+        if let Some((id, x, y)) = house_door_bottom_image(background) {
+            push_image_at(store, list, canvas, id, x + board_x, y);
+        }
+    }
+
     // ref: Board::DrawBackdrop (5919) -> Challenge::DrawBackdrop (2137-2156) --
     // the wall-nut bowling foul line is painted over the lawn, under the
     // entities. Adventure 1-5 is a bowling level, so the original shows this
@@ -3313,6 +3392,15 @@ fn draw_board_entities(
             draw_screen_fade(board, list, canvas);
             continue;
         }
+        // ref: Board::DrawGameObjects (6262-6274) -> DrawHouseDoorTop
+        // (6618-6634) -- the door mask sits at the gravestone layer above the
+        // entities, leaving the open doorway visible so the winner walks in
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::DoorMask {
+            if let Some((id, x, y)) = house_door_top_image(board.base.background) {
+                push_image_at(store, list, canvas, id, x + board.offset_x, y);
+            }
+            continue;
+        }
         // ref: GridItem::DrawGraveStone (GridItem.cpp:157-199) -- a gravestone
         // is two static image cels (the stone and its dirt mound), not a
         // reanimation, so it paints here instead of the placement path below.
@@ -4184,6 +4272,7 @@ fn preload_cutscene_reanims(session: &AppSession, store: &mut AssetStore) {
         .cutscene_reanims
         .iter()
         .chain(session.title_reanims.iter())
+        .chain(session.zombies_won_reanim.iter())
     {
         if store.reanim_get_mut(entry.path).is_none() {
             // // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- the cut
@@ -4220,16 +4309,14 @@ fn draw_reanim_entries(
             let Some(reanim) = store.reanim_whole(entry.path) else {
                 continue;
             };
+            // the entry's layer / colour / loop / rate (the shake offsets the
+            // update tick already rolled are left alone here)
+            crate::scene::configure_screen_reanim(reanim, entry, false);
             let mut overlay = pvz_reanim::Matrix3::translation(entry.x, entry.y);
             overlay.m00 = entry.scale_x;
             overlay.m11 = entry.scale_y;
             reanim.overlay_matrix = overlay;
             reanim.anim_time = entry.anim_time;
-            if entry.loop_once_and_hold {
-                // ref: 466 -- the sprouts hold their last frame instead of
-                // looping, so anim_time 1.0 stays on the final pose
-                reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
-            }
             reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
         };
         let sprite_of = |id: &str| store.sprite_of(id);

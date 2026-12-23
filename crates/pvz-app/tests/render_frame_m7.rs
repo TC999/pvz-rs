@@ -522,6 +522,18 @@ fn the_lost_cut_scene_keeps_painting_the_board() {
         ids.iter().any(|id| id.starts_with("IMAGE_BACKGROUND")),
         "the board backdrop is still drawn (got {ids:?})"
     );
+    // ref: Board::DrawHouseDoorBottom/Top (6606-6634) -- the house door is open:
+    // the interior overlay is painted over the closed-door backdrop and the mask
+    // frames it above the entities so the winner can be seen walking in
+    assert!(
+        ids.iter()
+            .any(|id| id == "IMAGE_BACKGROUND1_GAMEOVER_INTERIOR_OVERLAY"),
+        "the open-door interior overlay draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_BACKGROUND1_GAMEOVER_MASK"),
+        "the door mask draws over the entities (got {ids:?})"
+    );
 }
 
 /// A plain walking zombie helper for the fade-residue test.
@@ -653,4 +665,83 @@ fn a_dead_zombie_instance_does_not_bleed_into_the_next_level() {
             );
         }
     }
+}
+
+/// The lost cut scene's brain graphic is an app-level screen reanimation that
+/// paints over the board, with its `fullscreen` track colour forced to black.
+/// // ref: CutScene::UpdateZombiesWon (1478-1502)
+#[test]
+fn the_lost_cut_scene_paints_the_brain_graphic_over_the_board() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.scene = Scene::Selector;
+    session.level = 1;
+    session.pre_new_game();
+    session.scene = Scene::ZombiesWon;
+    let path = pvz_core::reanim_defs::reanim_file(
+        pvz_core::reanim_defs::ReanimationType::ReanimZombiesWon,
+    )
+    .unwrap();
+    session.zombies_won_reanim = Some(pvz_app::scene::CutsceneReanim {
+        path,
+        x: -220.0,
+        y: 0.0,
+        age: 0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        anim_time: 0.0,
+        anim_rate: 12.0,
+        loop_once_and_hold: true,
+        layer: Some("ZombiesWon"),
+        track_color: Some(("fullscreen", [0.0, 0.0, 0.0, 1.0])),
+        shake_track: Some("ZombiesWon"),
+        shake_override: 0.0,
+    });
+    // the ZombiesWon layer is a 24-frame fade-in, so advance a few ticks until
+    // the brain image is actually visible
+    let mut ids = Vec::new();
+    for _ in 0..30 {
+        pvz_app::scene::advance_screen_reanims(&mut session, &mut store);
+        let list =
+            render::build_frame(&mut session, &mut store, RenderCanvasSurface::new(800, 600));
+        ids = drawn_ids(&list);
+        if ids.iter().any(|id| id == "IMAGE_REANIM_ZOMBIESWON") {
+            // the graphic is added at -BOARD_OFFSET but drawn inside the board's
+            // translated frame, so with the pan at BOARD_OFFSET it sits at the
+            // screen centre rather than 220 px to the left
+            let mut centre = None;
+            for batch in &list.batches {
+                let Some(sprite) = list.batch_sprite(batch) else {
+                    continue;
+                };
+                if sprite.id != "IMAGE_REANIM_ZOMBIESWON" {
+                    continue;
+                }
+                if let Some(quad) = batch.quads.first() {
+                    let (mut cx, mut cy) = (0.0f32, 0.0f32);
+                    for (x, y) in quad.quad.corners {
+                        cx += x;
+                        cy += y;
+                    }
+                    centre = Some((cx / 4.0, cy / 4.0));
+                }
+            }
+            let centre = centre.expect("the brain quad is in the list");
+            // the render list's quads are already in NDC, where (0, 0) is the
+            // screen centre; 0.15 NDC is 60 px on an 800 px canvas, so the old
+            // 220 px left offset (-0.52 NDC) fails this guard
+            assert!(
+                centre.0.abs() < 0.15 && centre.1.abs() < 0.15,
+                "the brain graphic is centred, got {centre:?}"
+            );
+            break;
+        }
+    }
+    assert!(
+        ids.iter().any(|id| id == "IMAGE_REANIM_ZOMBIESWON"),
+        "the brain graphic draws over the board (got {ids:?})"
+    );
 }

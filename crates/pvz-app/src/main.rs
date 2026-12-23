@@ -851,13 +851,8 @@ impl App {
                     self.finish_level_award(action);
                 }
             }
-            // ref: CutScene::ZombieWonClick (1530-1536) -- a click (or ESC with
-            // the cheat keys on) ends the lost cut scene early
-            pvz_app::scene::Scene::ZombiesWon => {
-                if matches!(key, Key::Named(NamedKey::Escape)) {
-                    self.scene.open_game_over_dialog();
-                }
-            }
+            // ref: CutScene has no key handler while SCENE_ZOMBIES_WON; only a
+            // mouse click reaches ZombieWonClick (Board.cpp:4396-4400)
             _ => {}
         }
     }
@@ -2177,15 +2172,17 @@ impl ApplicationHandler for App {
                             screen.update((mx, my), true, self.scene.dialog.is_some());
                         }
                     }
-                    // ref: CutScene::ZombieWonClick (1530-1536) -- a click once
-                    // the cut scene is over (or at any time with the cheat
-                    // keys) opens the game-over box
+                    // ref: CutScene::ZombieWonClick (1530-1536) -> LawnApp::EndLevel
+                    // (565-581) -- a click once the lost cut scene is over (or at
+                    // any time with the cheat keys) restarts the level. Before the
+                    // scene ends the click is ignored (the box appears on its own
+                    // at LOST_TIME_END).
                     pvz_app::scene::Scene::ZombiesWon => {
                         if pvz_core::cutscene::zombie_won_click(
                             self.scene.zombies_won_time,
                             self.scene.cheat_keys,
                         ) {
-                            self.scene.open_game_over_dialog();
+                            self.scene.try_again();
                         }
                     }
                     pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Challenge) => {

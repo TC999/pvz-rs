@@ -778,7 +778,12 @@ impl Reanimation {
             // at raster time by the renderer, so the command records the raw
             // track matrix and the renderer pre-multiplies the pivot.
             let track_matrix = Self::matrix_from_transform(&t);
-            let matrix = Matrix3::multiply(&self.overlay_matrix, &track_matrix);
+            let mut matrix = Matrix3::multiply(&self.overlay_matrix, &track_matrix);
+            // ref: DrawTrack (Reanimator.cpp:761) -- `SexyMatrix3Translation`
+            // adds the track shake to the composed translation, after the
+            // overlay and the track transform have been multiplied in.
+            matrix.m02 += inst.shake_x;
+            matrix.m12 += inst.shake_y;
 
             // ref: 655-659 -- aColor = track_color * color_override (unless the
             // track ignores the override)

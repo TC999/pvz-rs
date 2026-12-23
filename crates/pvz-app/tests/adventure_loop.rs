@@ -804,3 +804,93 @@ fn collected_money_reaches_the_profile() {
     );
     assert_eq!(s.board.as_ref().unwrap().pending_player_coins, 0);
 }
+
+/// The lost cut scene: pan right, two chomps, the black brain graphic with its
+/// scream, the shake window, and the game-over box at LOST_TIME_END.
+///
+/// // ref: Board::ZombiesWon (5049-5115) -> CutScene::StartZombiesWon (1455-1463)
+/// + CutScene::UpdateZombiesWon (1465-1522)
+#[test]
+fn the_lost_cutscene_pans_chomps_and_plays_the_brain_graphic() {
+    use pvz_core::cutscene::{
+        LOST_TIME_BRAIN_GRAPHIC_CANCEL_SHAKE, LOST_TIME_BRAIN_GRAPHIC_END,
+        LOST_TIME_BRAIN_GRAPHIC_SHAKE, LOST_TIME_BRAIN_GRAPHIC_START, LOST_TIME_END,
+    };
+
+    let mut s = into_playing(1);
+    s.board.as_mut().unwrap().base.tutorial_state = pvz_core::enums::TutorialState::TutorialOff;
+
+    let mut events = Vec::new();
+    let mut reached = false;
+    for _ in 0..20000 {
+        events.clear();
+        tick(&mut s, 1.0, &mut events);
+        if s.scene == Scene::ZombiesWon {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "a zombie reached the house");
+    // ref: CutScene.cpp:1455-1463 -- the lose sample replaces the music and the
+    // menu button / shovel are hidden
+    assert!(events.contains(&SceneEvent::MusicChange("STOP_MUSIC")));
+    assert!(events.contains(&SceneEvent::Sound("SOUND_LOSEMUSIC")));
+    assert!(!s.menu_button_visible);
+    assert!(!s.board.as_ref().unwrap().base.show_shovel);
+
+    let mut chomps = 0;
+    let mut screams = 0;
+    let mut ticks = 0;
+    while s.dialog.is_none() && ticks < 2000 {
+        events.clear();
+        tick(&mut s, 1.0, &mut events);
+        ticks += 1;
+        let time = s.zombies_won_time;
+        chomps += events
+            .iter()
+            .filter(|e| **e == SceneEvent::Sound("FOLEY_CHOMP"))
+            .count();
+        screams += events
+            .iter()
+            .filter(|e| **e == SceneEvent::Sound("FOLEY_SCREAM"))
+            .count();
+
+        // ref: 1467-1470 -- pan right by BOARD_OFFSET over 1500..=3500
+        if time == 3500 {
+            assert_eq!(s.board.as_ref().unwrap().offset_x, 220);
+        }
+        // ref: 1478-1489 -- the brain graphic is born at (-BOARD_OFFSET, 0) with
+        // anim rate 12, the black fullscreen fade and the ZombiesWon layer
+        if time == LOST_TIME_BRAIN_GRAPHIC_START {
+            let entry = s.zombies_won_reanim.as_ref().expect("the brain graphic");
+            assert_eq!(entry.x, -220.0);
+            assert_eq!(entry.y, 0.0);
+            assert_eq!(entry.layer, Some("ZombiesWon"));
+            assert!(entry.loop_once_and_hold);
+            assert_eq!(entry.anim_rate, 12.0);
+            assert_eq!(
+                entry.track_color,
+                Some(("fullscreen", [0.0, 0.0, 0.0, 1.0]))
+            );
+        }
+        // ref: 1491-1498 -- shake 7000..8000
+        if time == LOST_TIME_BRAIN_GRAPHIC_SHAKE {
+            assert_eq!(s.zombies_won_reanim.as_ref().unwrap().shake_override, 1.0);
+        }
+        if time == LOST_TIME_BRAIN_GRAPHIC_CANCEL_SHAKE {
+            assert_eq!(s.zombies_won_reanim.as_ref().unwrap().shake_override, 0.0);
+        }
+        // ref: 1499-1502 -- swap to anim_screen when the graphic ends
+        if time == LOST_TIME_BRAIN_GRAPHIC_END {
+            let entry = s.zombies_won_reanim.as_ref().unwrap();
+            assert_eq!(entry.layer, Some("anim_screen"));
+        }
+    }
+    assert!(s.dialog.is_some(), "the game-over box is up");
+    assert_eq!(s.zombies_won_time, LOST_TIME_END);
+    assert_eq!(chomps, 2, "FOLEY_CHOMP fires at 5100 and 5600");
+    assert_eq!(
+        screams, 1,
+        "FOLEY_SCREAM fires when the brain graphic starts"
+    );
+}

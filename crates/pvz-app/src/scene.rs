@@ -257,6 +257,11 @@ pub struct AppSession {
     /// port keeps them beside the intro's screen-space list and the title draw
     /// branch renders them the same way.
     pub title_reanims: Vec<CutsceneReanim>,
+    /// ref: `mCutScene->mZombiesWonReanimID` (CutScene.cpp:1478-1502) -- the
+    /// screen-fade brain graphic the lost cut scene adds at
+    /// `(-BOARD_OFFSET, 0)`. It paints over the whole board, so it is kept
+    /// apart from the intro's list.
+    pub zombies_won_reanim: Option<CutsceneReanim>,
     /// ref: `MusicTitleScreenInit` runs once, on the first-draw transition
     /// (TitleScreen.cpp:228); the flag keeps the music event one-shot.
     pub title_music_started: bool,
@@ -321,6 +326,18 @@ pub struct CutsceneReanim {
     /// ref: `REANIM_PLAY_ONCE_AND_HOLD` for the sprouts; the sod roll and the
     /// banner play their whole definition on the default loop
     pub loop_once_and_hold: bool,
+    /// ref: `SetFramesForLayer` (Reanimator.cpp:1061-1069) -- the named
+    /// animation layer this instance plays. `None` plays the whole definition
+    /// (the sod roll and the banner have no named layers).
+    pub layer: Option<&'static str>,
+    /// ref: `GetTrackInstanceByName(name)->mTrackColor` -- one track's colour
+    /// multiply (RGBA 0..1). The lost cut scene sets the `fullscreen` track of
+    /// the brain graphic to black.
+    pub track_color: Option<(&'static str, [f32; 4])>,
+    /// ref: `SetShakeOverride(name, amount)` (Reanimator.cpp:1113-1116) -- the
+    /// named track jitters by +/- `shake_override` every update.
+    pub shake_track: Option<&'static str>,
+    pub shake_override: f32,
 }
 
 /// A message box the scene machine is holding open.
@@ -450,6 +467,7 @@ impl AppSession {
             award_interlude: false,
             cutscene_reanims: Vec::new(),
             title_reanims: Vec::new(),
+            zombies_won_reanim: None,
             title_music_started: false,
             message: pvz_core::message::Message::none(),
             // ref: Board::Board (Board.cpp:184) -- mToolTip starts hidden
@@ -887,6 +905,8 @@ impl AppSession {
         // ref: AttachmentDie -- the previous board's attached systems (the award
         // coin's bounce arrow and glow) die with the objects they hung off
         self.clear_particle_attachments();
+        // the lost cut scene's brain graphic is screen-space (no board owns it)
+        self.zombies_won_reanim = None;
         self.imitater_dialog = None;
         self.options_from_chooser = false;
         // ref: the level -> background map (LawnApp.cpp:2076-2155 maps
@@ -1488,6 +1508,19 @@ impl AppSession {
         self.scene_age = 0;
     }
 
+    /// ref: LawnApp::EndLevel (565-581) -- the level restarts from scratch.
+    ///
+    /// Reached from the game-over box's TRY_AGAIN plate and from
+    /// `CutScene::ZombieWonClick` (a click once the lost cut scene is over).
+    pub fn try_again(&mut self) {
+        self.board = None;
+        self.cutscene = None;
+        self.zombies_won_reanim = None;
+        self.game_mode = GameMode::GamemodeAdventure;
+        self.level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
+        self.pre_new_game();
+    }
+
     /// ref: Board::ZombiesWon (5049-5115) + GameOverDialog -- the plain
     /// game-over box the lost cut scene ends on.
     pub fn open_game_over_dialog(&mut self) {
@@ -1729,6 +1762,10 @@ fn spawn_title_sprout(session: &mut AppSession, index: usize, events: &mut Vec<S
         anim_time: 0.0,
         anim_rate: 18.0,
         loop_once_and_hold: true,
+        layer: None,
+        track_color: None,
+        shake_track: None,
+        shake_override: 0.0,
     });
     // the stretch also widens 1.1x; the scale fields carry one factor per axis
     if layout.stretch {
@@ -1761,6 +1798,7 @@ pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::asse
         .cutscene_reanims
         .iter_mut()
         .chain(session.title_reanims.iter_mut())
+        .chain(session.zombies_won_reanim.iter_mut())
     {
         // Load on demand: the C++ loads the definition inside AddReanimation
         // (ReanimationInitialize, Reanimator.cpp:397-421), which is what makes
@@ -1769,21 +1807,79 @@ pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::asse
         // on frame 0 -- and frame 0 of `LoadBar_sprout.reanim` has every track
         // marked invisible (`<f>-1</f>`), so nothing would draw at all.
         if let Some(reanim) = assets.reanim_whole(entry.path) {
-            // ref: TitleScreen.cpp:465 -- `mAnimRate = 18.0`; 0 keeps the
-            // definition's own rate (the sod roll and the banner do)
-            if entry.anim_rate > 0.0 {
-                reanim.anim_rate = entry.anim_rate;
-            }
-            // ref: 466 -- `REANIM_PLAY_ONCE_AND_HOLD`
-            if entry.loop_once_and_hold {
-                reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
-            }
+            configure_screen_reanim(reanim, entry, true);
             reanim.anim_time = entry.anim_time;
             reanim.update();
             entry.anim_time = reanim.anim_time;
         }
         entry.age = entry.age.saturating_add(1);
     }
+}
+
+/// Apply an entry's layer / colour / shake / rate / loop settings to the shared
+/// `Reanimation` instance before it is advanced or drawn.
+///
+/// // ref: Reanimation::Update (Reanimator.cpp:507-511) -- the shake roll;
+/// SetFramesForLayer (1061-1069); SetShakeOverride (1113-1116).
+///
+/// `roll_shake` is true only on the update tick: the C++ rolls new shake
+/// offsets in `Update`, so the draw path must reuse the values the update
+/// wrote instead of rolling them again.
+pub fn configure_screen_reanim(
+    reanim: &mut pvz_reanim::Reanimation,
+    entry: &CutsceneReanim,
+    roll_shake: bool,
+) {
+    if let Some(layer) = entry.layer {
+        if reanim.current_layer() != Some(layer) {
+            // ref: SetFramesForLayer -- resets the playback phase
+            reanim.set_frames_for_layer(layer);
+        }
+    }
+    // ref: TitleScreen.cpp:465 -- `mAnimRate = 18.0`; 0 keeps the
+    // definition's own rate (the sod roll and the banner do)
+    if entry.anim_rate > 0.0 {
+        reanim.anim_rate = entry.anim_rate;
+    }
+    // ref: 466 -- `REANIM_PLAY_ONCE_AND_HOLD`
+    if entry.loop_once_and_hold {
+        reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+    }
+    if let Some((track, color)) = entry.track_color {
+        if let Some(idx) = reanim.find_track_index(track) {
+            if let Some(inst) = reanim.track_instances.get_mut(idx) {
+                inst.track_color = color;
+            }
+        }
+    }
+    if roll_shake && entry.shake_override > 0.0 {
+        if let Some(track) = entry.shake_track {
+            if let Some(idx) = reanim.find_track_index(track) {
+                if let Some(inst) = reanim.track_instances.get_mut(idx) {
+                    // ref: Reanimation::Update (507-511) -- RandRangeFloat over
+                    // -override..override; the port hashes age+track instead of
+                    // drawing from the shared RNG so replays stay deterministic.
+                    inst.shake_x = screen_shake(entry.age, idx, 0) * entry.shake_override;
+                    inst.shake_y = screen_shake(entry.age, idx, 1) * entry.shake_override;
+                }
+            }
+        }
+    }
+}
+
+/// Deterministic stand-in for `RandRangeFloat(-1.0, 1.0)` of the shake roll.
+fn screen_shake(age: i32, track: usize, axis: usize) -> f32 {
+    let mut x = (age as u32)
+        .wrapping_mul(0x9E37_79B9)
+        .wrapping_add((track as u32).wrapping_mul(0x85EB_CA6B))
+        .wrapping_add((axis as u32).wrapping_mul(0xC2B2_AE35));
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    // 0..=u32::MAX -> -1..1
+    (x as f32 / u32::MAX as f32) * 2.0 - 1.0
 }
 
 /// Route a quick-load key the way the C++ ladder does.
@@ -2031,6 +2127,10 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                         anim_time: 0.0,
                         anim_rate: 0.0,
                         loop_once_and_hold: false,
+                        layer: None,
+                        track_color: None,
+                        shake_track: None,
+                        shake_override: 0.0,
                     });
                 }
                 events.push(SceneEvent::SodRollStarted);
@@ -2050,6 +2150,10 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     anim_time: 0.0,
                     anim_rate: 0.0,
                     loop_once_and_hold: false,
+                    layer: None,
+                    track_color: None,
+                    shake_track: None,
+                    shake_override: 0.0,
                 });
                 events.push(SceneEvent::ReadySetPlant);
             }
@@ -2291,8 +2395,38 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     session.board_result = pvz_core::enums::BoardResult::BoardresultLost;
                     pvz_core::level_end::walk_into_house(board, index);
                     session.scene = Scene::ZombiesWon;
-                    session.zombies_won_time = 0;
-                    events.push(SceneEvent::MusicChange("LOSE_MUSIC"));
+                    session.zombies_won_reanim = None;
+                    // ref: 5054/5103 ClearAdvice + 5106 TutorialArrowRemove --
+                    // the advice line and its arrow must not survive the cut over
+                    session.message.clear();
+                    if let Some(id) = session.tutorial_arrow.take() {
+                        session.particles.die_by_id(id);
+                    }
+                    // ref: 5104 -> CutScene::StartZombiesWon (1455-1463) -- the
+                    // clock resets, the menu button / shovel hide, all music
+                    // stops and the lose sample plays
+                    for effect in
+                        pvz_core::cutscene::start_zombies_won(&mut session.zombies_won_time)
+                    {
+                        match effect {
+                            pvz_core::cutscene::StartZombiesWonEffect::HideMenuButton => {
+                                session.menu_button_visible = false;
+                            }
+                            pvz_core::cutscene::StartZombiesWonEffect::HideShovel => {
+                                board.base.show_shovel = false;
+                            }
+                            pvz_core::cutscene::StartZombiesWonEffect::StopAllMusic => {
+                                events.push(SceneEvent::MusicChange("STOP_MUSIC"));
+                            }
+                            // ref: Board::StopAllZombieSounds (4999-5007) --
+                            // the port's zombie loops are not wired to foley yet,
+                            // so there is nothing to stop here
+                            pvz_core::cutscene::StartZombiesWonEffect::StopAllZombieSounds => {}
+                            pvz_core::cutscene::StartZombiesWonEffect::PlayLoseMusic => {
+                                events.push(SceneEvent::Sound("SOUND_LOSEMUSIC"));
+                            }
+                        }
+                    }
                 } else {
                     // ref: UpdateLevelEndSequence (1677-1772)
                     for event in pvz_core::level_end::update_level_end_sequence(board, finished) {
@@ -2325,8 +2459,8 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
         }
         Scene::ZombiesWon => {
-            // ref: CutScene::UpdateZombiesWon (1465-1522) -- the brain graphic,
-            // the pan and the game-over dialog, ten cut-scene ticks a frame
+            // ref: CutScene::Update (1385-1390) + UpdateZombiesWon (1465-1522)
+            // -- the clock advances ten ticks a frame and every marker fires
             let survival = session
                 .board
                 .as_ref()
@@ -2339,11 +2473,65 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 0,
                 &mut won_events,
             );
-            if won_events
-                .iter()
-                .any(|e| matches!(e, pvz_core::cutscene::ZombiesWonEvent::GameOver(_)))
-            {
-                session.open_game_over_dialog();
+            for event in won_events {
+                use pvz_core::cutscene::ZombiesWonEvent;
+                match event {
+                    // ref: 1467-1470 -- pan right over the house
+                    ZombiesWonEvent::PanBoard(offset) => {
+                        if let Some(board) = session.board.as_mut() {
+                            board.offset_x = offset;
+                        }
+                    }
+                    // ref: 1472-1475 -- two chomps before the brain graphic
+                    ZombiesWonEvent::FoleyChomp => events.push(SceneEvent::Sound("FOLEY_CHOMP")),
+                    // ref: 1478-1489 -- the brain-eating reanimation at
+                    // (-BOARD_OFFSET, 0), anim rate 12, played once and held
+                    ZombiesWonEvent::SpawnBrainGraphic => {
+                        if session.zombies_won_reanim.is_none() {
+                            let path = pvz_core::reanim_defs::reanim_file(
+                                pvz_core::reanim_defs::ReanimationType::ReanimZombiesWon,
+                            )
+                            .unwrap_or("reanim/ZombiesWon.reanim");
+                            session.zombies_won_reanim = Some(CutsceneReanim {
+                                path,
+                                x: -(pvz_core::constants::BOARD_OFFSET as f32),
+                                y: 0.0,
+                                age: 0,
+                                scale_x: 1.0,
+                                scale_y: 1.0,
+                                anim_time: 0.0,
+                                anim_rate: 12.0,
+                                loop_once_and_hold: true,
+                                layer: Some("ZombiesWon"),
+                                track_color: Some(("fullscreen", [0.0, 0.0, 0.0, 1.0])),
+                                shake_track: Some("ZombiesWon"),
+                                shake_override: 0.0,
+                            });
+                        }
+                        events.push(SceneEvent::Sound("FOLEY_SCREAM"));
+                    }
+                    // ref: 1491-1498 -- the brain graphic shakes between 7000 and 8000
+                    ZombiesWonEvent::ShakeOn => {
+                        if let Some(entry) = session.zombies_won_reanim.as_mut() {
+                            entry.shake_override = 1.0;
+                        }
+                    }
+                    ZombiesWonEvent::ShakeOff => {
+                        if let Some(entry) = session.zombies_won_reanim.as_mut() {
+                            entry.shake_override = 0.0;
+                        }
+                    }
+                    // ref: 1499-1502 -- swap to the "anim_screen" layer; the
+                    // layer switch resets the playback phase (SetFramesForLayer)
+                    ZombiesWonEvent::SwitchToScreenFrames => {
+                        if let Some(entry) = session.zombies_won_reanim.as_mut() {
+                            entry.layer = Some("anim_screen");
+                            entry.anim_time = 0.0;
+                        }
+                    }
+                    // ref: 1504-1521 -- the box comes up at LOST_TIME_END
+                    ZombiesWonEvent::GameOver(_flags) => session.open_game_over_dialog(),
+                }
             }
         }
         Scene::Award => {
@@ -3654,13 +3842,7 @@ impl AppSession {
             }
             DialogIntent::DeleteZombatar => self.delete_current_zombatar(),
             // ref: LawnApp::EndLevel (565-581) -- restart the same level
-            DialogIntent::TryAgain => {
-                self.board = None;
-                self.cutscene = None;
-                self.game_mode = GameMode::GamemodeAdventure;
-                self.level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
-                self.pre_new_game();
-            }
+            DialogIntent::TryAgain => self.try_again(),
             // ref: NewOptionsDialog.cpp:378-380 -- BOARDRESULT_RESTART then
             // PreNewGame, which rebuilds the same level from scratch
             DialogIntent::RestartLevel => {
