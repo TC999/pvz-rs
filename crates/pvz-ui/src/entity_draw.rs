@@ -815,7 +815,7 @@ pub fn placement_for(
         RenderItemKind::Plant => {
             let plant = board.plants.get_at(item.index)?;
             let reanim = rd::plant_reanim(plant.seed_type);
-            let offset = plant_draw_height_offset(
+            let mut offset = plant_draw_height_offset(
                 board,
                 plant.seed_type,
                 plant.plant_col,
@@ -823,6 +823,20 @@ pub fn placement_for(
                 false,
                 main_counter,
             );
+            // ref: Plant.cpp:2779-2782 -- a chewing grave buster slowly sinks
+            // 30 px into its gravestone as the 400-tick countdown runs out.
+            // This is the visible eating motion: without it the plant stays
+            // frozen at the landing pose for the whole 4 seconds.
+            if plant.state == pvz_core::plant::PlantState::GravebusterEating {
+                offset += pvz_core::curve::animate_curve_f32(
+                    400,
+                    0,
+                    plant.state_countdown,
+                    0.0,
+                    30.0,
+                    pvz_core::enums::PvzpCurves::CurveLinear,
+                );
+            }
             let (scale_x, scale_y, shift_x, shift_y) = plant_reanim_scale(plant.seed_type);
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
@@ -2052,5 +2066,34 @@ mod tests {
         board.plants.get_at_mut(0).unwrap().state_countdown = 0;
         let draw = grave_stone_draw(&board, &grave, 80, 100).unwrap();
         assert_eq!(draw.extra_top_clip, 40, "countdown 0 -> 40 px clip");
+    }
+
+    #[test]
+    fn a_chewing_grave_buster_sinks_into_its_grave() {
+        // ref: Plant.cpp:2779-2782 -- UpdateReanim adds AnimateCurveFloat(
+        // 400, 0, mStateCountdown, 0, 30) to the body's Y offset while the
+        // buster is eating. That descent is the visible eating motion.
+        let mut board = lawn_board();
+        let mut buster = plant(SeedType::SeedGravebuster, 1, 4);
+        buster.state = pvz_core::plant::PlantState::GravebusterEating;
+        buster.state_countdown = 400;
+        board.add_plant(buster).expect("slot");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Plant)
+            .unwrap();
+        let start = placement_for(&board, item, 0).expect("placement");
+        board.plants.get_at_mut(0).unwrap().state_countdown = 200;
+        let middle = placement_for(&board, item, 0).expect("placement");
+        board.plants.get_at_mut(0).unwrap().state_countdown = 0;
+        let end = placement_for(&board, item, 0).expect("placement");
+        assert_eq!(middle.y - start.y, 15.0, "halfway down the 30 px sink");
+        assert_eq!(end.y - start.y, 30.0, "fully sunk when the countdown ends");
+
+        // a landing buster has not started the descent yet
+        board.plants.get_at_mut(0).unwrap().state = pvz_core::plant::PlantState::GravebusterLanding;
+        let landing = placement_for(&board, item, 0).expect("placement");
+        assert_eq!(landing.y, start.y, "only GravebusterEating sinks");
     }
 }
