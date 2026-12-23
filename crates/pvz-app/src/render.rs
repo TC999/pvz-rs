@@ -315,6 +315,10 @@ fn board_scene_images() -> Vec<&'static str> {
         "IMAGE_SUNFLOWER_TROPHY",
         "IMAGE_SHOVEL_HI_RES",
         "IMAGE_CARKEYS",
+        // ref: Coin.cpp:954-959 -- the 2-4 (level 14) reward drops the
+        // Suburban Almanac. Without this tile decoded the coin's sprite has a
+        // zero-sized cel and the book the player must click never appears.
+        "IMAGE_ALMANAC",
         "IMAGE_TACO",
         "IMAGE_SCARY_POT",
         "IMAGE_WATERINGCAN",
@@ -4853,6 +4857,14 @@ fn push_image_rect_at(
 mod tests {
     use super::screen_string;
     use pvz_asset::StringTable;
+
+    #[test]
+    fn the_board_decodes_the_almanac_reward_art() {
+        // ref: Coin.cpp:954-959 -- the 2-4 reward is the Suburban Almanac.
+        // Its sprite must be decoded before the frame's sprite table is copied
+        // or the coin draws a zero-sized quad and the player cannot click it.
+        assert!(super::board_scene_images().contains(&"IMAGE_ALMANAC"));
+    }
 
     #[test]
     fn bare_keys_fall_back_to_the_default_not_the_key_name() {

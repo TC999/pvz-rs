@@ -240,6 +240,13 @@ fn the_level_award_coin_draws_its_props() {
         pvz_core::enums::CoinType::CoinShovel,
         pvz_core::enums::CoinMotion::CoinMotionCoin,
     );
+    // the 2-4 (level 14) reward is the Suburban Almanac itself
+    board.add_coin_at(
+        620,
+        260,
+        pvz_core::enums::CoinType::CoinAlmanac,
+        pvz_core::enums::CoinMotion::CoinMotionCoin,
+    );
 
     let list = render::build_frame(&mut session, &mut store, canvas());
     let ids: Vec<String> = list
@@ -263,6 +270,15 @@ fn the_level_award_coin_draws_its_props() {
     assert!(
         ids.iter().any(|id| id == "IMAGE_SHOVEL_HI_RES"),
         "the shovel draws (got {ids:?})"
+    );
+    let almanac = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch))
+        .find(|sprite| sprite.id == "IMAGE_ALMANAC");
+    assert!(
+        almanac.is_some_and(|sprite| sprite.width > 0 && sprite.height > 0),
+        "the almanac reward draws a decoded cel, not a zero-sized quad"
     );
 }
 
