@@ -24,7 +24,8 @@ fn pak() -> Option<std::path::PathBuf> {
 #[test]
 fn game_events_map_to_the_cpp_samples() {
     // ref: Board.cpp:5227 SOUND_AWOOGA, 5231 SOUND_SIREN, 5245 SOUND_FINALWAVE,
-    // 8479 SOUND_BUZZER, Zombie.cpp:7111 SOUND_GULP, Board.cpp:2055 FOLEY_PLANT
+    // 8479 SOUND_BUZZER, Zombie.cpp:7111/7133 SOUND_GULP, 4833 FOLEY_FLOOP,
+    // 6986 SOUND_MINDCONTROLLED, Board.cpp:2055 FOLEY_PLANT
     assert_eq!(game_event_sound(GameEvent::WaveStart), Some("SOUND_AWOOGA"));
     assert_eq!(game_event_sound(GameEvent::FlagWave), Some("SOUND_SIREN"));
     assert_eq!(
@@ -36,6 +37,12 @@ fn game_events_map_to_the_cpp_samples() {
         Some("SOUND_BUZZER")
     );
     assert_eq!(game_event_sound(GameEvent::PlantEaten), Some("SOUND_GULP"));
+    assert_eq!(game_event_sound(GameEvent::ZombieEaten), Some("SOUND_GULP"));
+    assert_eq!(game_event_sound(GameEvent::Floop), Some("FOLEY_FLOOP"));
+    assert_eq!(
+        game_event_sound(GameEvent::MindControl),
+        Some("SOUND_MINDCONTROLLED")
+    );
     assert_eq!(game_event_sound(GameEvent::Planted), Some("FOLEY_PLANT"));
 }
 
@@ -52,6 +59,7 @@ fn sound_bank_resolves_the_wave_and_eat_samples() {
         "SOUND_SIREN",
         "SOUND_FINALWAVE",
         "SOUND_GULP",
+        "SOUND_MINDCONTROLLED",
         "SOUND_BUZZER",
         "SOUND_POINTS",
         "SOUND_DIRT_RISE",

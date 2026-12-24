@@ -800,6 +800,289 @@ fn a_gargantuar_never_bites_a_plant() {
 }
 
 // =====================================================================
+// Hypno-shroom
+// =====================================================================
+
+/// A normal zombie at the bite distance of the given plant, on its row.
+fn add_chewing_zombie(board: &mut Board, plant_index: usize, zombie_age: i32) -> usize {
+    let (plant_x, col, row) = {
+        let plant = board.plants.get_at(plant_index as u32).expect("plant");
+        (plant.x, plant.plant_col, plant.row)
+    };
+    let mut zombie = pvz_core::gameplay::initialize_zombie(
+        board,
+        ZombieType::ZombieNormal,
+        row,
+        0,
+        false,
+    );
+    zombie.pos_x = plant_x as f32 - 40.0;
+    zombie.pos_y = board.grid_to_pixel_y(col, row) as f32;
+    zombie.zombie_age = zombie_age;
+    let id = board.add_zombie(zombie).expect("zombie");
+    id.index() as usize
+}
+
+#[test]
+fn an_awake_hypnoshroom_hypnotises_the_zombie_that_bites_it() {
+    // ref: AnimateChewSound (4831-4843) + StartMindControlled (6984-7024)
+    let mut board = lawn(6);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedHypnoshroom,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    // a daytime hypno-shroom sleeps until something wakes it (coffee bean)
+    board
+        .plants
+        .get_at_mut(plant_index as u32)
+        .unwrap()
+        .is_asleep = false;
+    let zombie_id = add_chewing_zombie(&mut board, plant_index, 4);
+
+    let mut events = Vec::new();
+    assert_eq!(
+        zombie_eating(&mut board, zombie_id, &mut events),
+        Some(plant_index)
+    );
+
+    assert!(board.plants.get_at(plant_index as u32).unwrap().dead);
+    {
+        let zombie = board.zombies.get_at(zombie_id as u32).unwrap();
+        assert!(zombie.mind_controlled);
+        // ref: 4840-4842 -- mVelX = 0.17f, mAnimTicksPerFrame = 18
+        assert!((zombie.vel_x - 0.17).abs() < 1e-6);
+        assert_eq!(zombie.anim_ticks_per_frame, 18);
+        assert!(zombie.is_eating, "the C++ StartEating runs before the check");
+        // ref: 4837 -- AddPvzpParticle(mPosX + 60, mPosY + 40, mRenderOrder + 1)
+        let particle = board
+            .pending_particles
+            .last()
+            .expect("the mind-control particle request");
+        assert_eq!(
+            particle.effect,
+            pvz_core::enums::ParticleEffect::ParticleMindControl
+        );
+        assert_eq!(particle.x, zombie.pos_x + 60.0);
+        assert_eq!(particle.y, zombie.pos_y + 40.0);
+        assert_eq!(particle.render_order, zombie.render_order + 1);
+    }
+    // ref: 4833 FOLEY_FLOOP, then 6986 SOUND_MINDCONTROLLED
+    assert_eq!(events, vec![GameEvent::Floop, GameEvent::MindControl]);
+}
+
+#[test]
+fn a_sleeping_hypnoshroom_is_eaten_like_any_plant() {
+    // ref: EatPlant (7051-7065) -- the special-plant gate only skips an
+    // awake plant; a sleeping one is chewed normally.
+    let mut board = lawn(6);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedHypnoshroom,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    let before = board
+        .plants
+        .get_at(plant_index as u32)
+        .unwrap()
+        .plant_health;
+    assert!(
+        board.plants.get_at(plant_index as u32).unwrap().is_asleep,
+        "a hypno-shroom sleeps in the daytime"
+    );
+    let zombie_id = add_chewing_zombie(&mut board, plant_index, 4);
+
+    let mut events = Vec::new();
+    assert_eq!(
+        zombie_eating(&mut board, zombie_id, &mut events),
+        Some(plant_index)
+    );
+    let plant = board.plants.get_at(plant_index as u32).unwrap();
+    assert!(!plant.dead);
+    assert_eq!(plant.plant_health, before - 4);
+    let zombie = board.zombies.get_at(zombie_id as u32).unwrap();
+    assert!(!zombie.mind_controlled);
+    assert!(events.is_empty());
+}
+
+#[test]
+fn a_hypnotised_zombie_ignores_plants_and_walks_right() {
+    // ref: UpdateZombieEating (6876-6884) + IsWalkingBackwards (5074-5077)
+    let mut board = lawn(6);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPeashooter,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    let (plant_x, col, row) = {
+        let plant = board.plants.get_at(plant_index as u32).unwrap();
+        (plant.x, plant.plant_col, plant.row)
+    };
+    let mut zombie = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        row,
+        0,
+        false,
+    );
+    zombie.pos_x = plant_x as f32 - 40.0;
+    zombie.pos_y = board.grid_to_pixel_y(col, row) as f32;
+    zombie.mind_controlled = true;
+    zombie.vel_x = 0.17;
+    zombie.zombie_age = 4;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+
+    let mut events = Vec::new();
+    assert_eq!(
+        zombie_eating(&mut board, zombie_id.index() as usize, &mut events),
+        None
+    );
+    assert_eq!(
+        board.plants.get_at(plant_index as u32).unwrap().plant_health,
+        300,
+        "a hypnotised zombie does not eat plants"
+    );
+    assert!(!board.zombies.get_at(zombie_id.index()).unwrap().is_eating);
+
+    let mut walker = board.zombies.get_at(zombie_id.index()).unwrap().clone();
+    let x0 = walker.pos_x;
+    walker.update_zombie_walking();
+    assert!(walker.pos_x > x0, "a hypnotised zombie walks to the right");
+}
+
+#[test]
+fn a_hypnotised_zombie_bites_a_normal_zombie_and_bypasses_its_shield() {
+    // ref: FindZombieTarget (6443-6474) + EatZombie (7127-7135)
+    let mut board = lawn(6);
+    let mut victim = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        2,
+        0,
+        false,
+    );
+    victim.pos_x = 400.0;
+    victim.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    victim.shield_type = pvz_core::enums::ShieldType::ShieldtypeDoor;
+    victim.shield_health = 1100;
+    victim.shield_max_health = 1100;
+    let victim_health = victim.body_health;
+    let victim_id = board.add_zombie(victim).unwrap();
+
+    let mut attacker = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        2,
+        0,
+        false,
+    );
+    attacker.pos_x = 400.0;
+    attacker.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    attacker.mind_controlled = true;
+    attacker.zombie_age = 4;
+    let attacker_id = board.add_zombie(attacker).unwrap();
+
+    let mut events = Vec::new();
+    assert_eq!(
+        zombie_eating(&mut board, attacker_id.index() as usize, &mut events),
+        None
+    );
+    let victim_after = board.zombies.get_at(victim_id.index()).unwrap();
+    assert_eq!(victim_after.shield_health, 1100, "the bite bypasses the door");
+    assert_eq!(victim_after.body_health, victim_health - 4);
+    assert_eq!(
+        victim_after.just_got_shot_counter, 0,
+        "9U includes DAMAGE_DOESNT_CAUSE_FLASH"
+    );
+    assert!(
+        board
+            .zombies
+            .get_at(attacker_id.index())
+            .unwrap()
+            .is_eating
+    );
+    assert!(events.is_empty(), "no gulp before the body is gone");
+}
+
+#[test]
+fn an_ordinary_zombie_bites_a_hypnotised_zombie() {
+    // ref: 6454 -- the two sides bite each other, not just the charmed one
+    let mut board = lawn(6);
+    let mut charmed = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        2,
+        0,
+        false,
+    );
+    charmed.pos_x = 400.0;
+    charmed.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    charmed.mind_controlled = true;
+    let charmed_health = charmed.body_health;
+    let charmed_id = board.add_zombie(charmed).unwrap();
+
+    let mut zombie = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        2,
+        0,
+        false,
+    );
+    zombie.pos_x = 400.0;
+    zombie.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    zombie.zombie_age = 4;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+
+    let mut events = Vec::new();
+    assert_eq!(
+        zombie_eating(&mut board, zombie_id.index() as usize, &mut events),
+        None
+    );
+    assert_eq!(
+        board.zombies.get_at(charmed_id.index()).unwrap().body_health,
+        charmed_health - 4
+    );
+    assert!(board.zombies.get_at(zombie_id.index()).unwrap().is_eating);
+}
+
+#[test]
+fn a_hypnotised_zombie_drops_out_of_the_wave_health() {
+    // ref: TotalZombiesHealthInWave (Board.cpp:4879-4893)
+    let mut board = lawn(6);
+    let mut zombie = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        2,
+        3,
+        false,
+    );
+    zombie.pos_x = 400.0;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+    let before = pvz_core::gameplay::total_zombies_health_in_wave(&board, 3);
+    assert!(before > 0, "the wave counts an ordinary zombie");
+
+    board
+        .zombies
+        .get_at_mut(zombie_id.index())
+        .unwrap()
+        .mind_controlled = true;
+    assert_eq!(
+        pvz_core::gameplay::total_zombies_health_in_wave(&board, 3),
+        0,
+        "a hypnotised zombie no longer belongs to the enemy wave"
+    );
+}
+
+// =====================================================================
 // The wave counter and the level end
 // =====================================================================
 

@@ -853,16 +853,27 @@ pub fn placement_for(
         RenderItemKind::Zombie => {
             let zombie = board.zombies.get_at(item.index)?;
             let reanim = rd::zombie_reanim(zombie.zombie_type);
+            // ref: Zombie::UpdateReanim (5326-5362) -- a zombie walking
+            // backwards (a hypnotised zombie, a tunnelling digger, a yeti
+            // without its object) draws the body mirrored: the C++ shifts its
+            // origin 90 * mScaleZombie to the right and sets the overlay's
+            // horizontal scale negative. Without it a hypnotised zombie walks
+            // to the right while still facing left.
+            let backwards = is_walking_backwards(zombie);
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                x: zombie.pos_x,
+                x: if backwards {
+                    zombie.pos_x + 90.0
+                } else {
+                    zombie.pos_x
+                },
                 // ref: Zombie::UpdateReanim (5303-5358) -- the body reanimation
                 // is *not* placed on the logical position: it rides the row
                 // anchor, the per-type image nudge and the body lift. Drawing
                 // it on pos_y put every zombie on the row below its own.
                 y: zombie.pos_y + zombie_body_y_offset(zombie),
                 reanim_z_offset: 0,
-                scale_x: 1.0,
+                scale_x: if backwards { -1.0 } else { 1.0 },
                 scale_y: 1.0,
                 extra_layers: &[],
             })
@@ -1894,6 +1905,24 @@ mod tests {
             .expect("zombie item");
         let place = placement_for(&board, item, 0).expect("placement");
         assert!((place.y - (80.0 - 38.0)).abs() < 0.01, "y {}", place.y);
+    }
+
+    #[test]
+    fn a_hypnotised_zombie_is_placed_mirrored() {
+        // ref: Zombie::UpdateReanim (5326-5362) -- the 90 px shift and the
+        // negative horizontal scale a backwards walker's body gets.
+        let mut board = lawn_board();
+        let mut z = zombie(0, 700.0);
+        z.mind_controlled = true;
+        board.zombies.alloc(z).expect("slot");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Zombie)
+            .expect("zombie item");
+        let place = placement_for(&board, item, 0).expect("placement");
+        assert_eq!(place.scale_x, -1.0);
+        assert!((place.x - 790.0).abs() < 0.01, "x {}", place.x);
     }
 
     #[test]

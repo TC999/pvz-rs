@@ -3186,7 +3186,8 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
 ///
 /// // ref: the PlaySample/PlayFoley calls in Board.cpp:5227 (SOUND_AWOOGA),
 /// 5231 (SOUND_SIREN), 5245 (SOUND_FINALWAVE), 8479/8483 (SOUND_BUZZER),
-/// Zombie.cpp:7111 (SOUND_GULP) and Board.cpp:2055 (FOLEY_PLANT).
+/// Zombie.cpp:7111 (SOUND_GULP), 7133 (SOUND_GULP), 4833 (FOLEY_FLOOP),
+/// 6986 (SOUND_MINDCONTROLLED) and Board.cpp:2055 (FOLEY_PLANT).
 pub fn game_event_sound(event: pvz_core::gameplay::GameEvent) -> Option<&'static str> {
     use pvz_core::gameplay::GameEvent;
     match event {
@@ -3195,6 +3196,9 @@ pub fn game_event_sound(event: pvz_core::gameplay::GameEvent) -> Option<&'static
         GameEvent::FinalWave => Some("SOUND_FINALWAVE"),
         GameEvent::OutOfMoney => Some("SOUND_BUZZER"),
         GameEvent::PlantEaten => Some("SOUND_GULP"),
+        GameEvent::ZombieEaten => Some("SOUND_GULP"),
+        GameEvent::Floop => Some("FOLEY_FLOOP"),
+        GameEvent::MindControl => Some("SOUND_MINDCONTROLLED"),
         GameEvent::Planted => Some("FOLEY_PLANT"),
     }
 }

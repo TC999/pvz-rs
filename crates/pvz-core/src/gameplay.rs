@@ -20,8 +20,9 @@
 use crate::board::{Board, CursorPlant, CursorTool, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
 use crate::coin::{sun_scale, Coin};
 use crate::enums::{
-    AdviceType, CoinMotion, CoinType, GameMode, GridSquareType, HelmType, MessageStyle,
-    PlantingReason, SeedType, ShieldType, TutorialState, ZombieHeight, ZombiePhase, ZombieType,
+    AdviceType, CoinMotion, CoinType, DamageFlags, GameMode, GridSquareType, HelmType, MessageStyle,
+    ParticleEffect, PlantingReason, SeedType, ShieldType, TutorialState, ZombieHeight, ZombiePhase,
+    ZombieType,
 };
 use crate::level_init::{
     is_flag_wave, pick_row_for_new_zombie, rand_range_int, MAX_SUN_MONEY, SUN_COUNTDOWN,
@@ -31,7 +32,7 @@ use crate::level_init::{
 use crate::plant::{Plant, PlantState, GRAVEBUSTER_LANDING_TICKS, POTATO_ARM_DELAY};
 use crate::plant_table::{is_upgrade, plant_cost, plant_def};
 use crate::rect::Rect;
-use crate::zombie::Zombie;
+use crate::zombie::{Zombie, ZombieDamageFlags};
 
 /// ref: ZOMBIE_START_RANDOM_OFFSET (Zombie.cpp:48)
 pub const ZOMBIE_START_RANDOM_OFFSET: i32 = 40;
@@ -61,6 +62,12 @@ pub enum GameEvent {
     OutOfMoney,
     /// ref: SOUND_GULP -- a zombie finished a plant
     PlantEaten,
+    /// ref: PlaySample(SOUND_GULP) -- a zombie ate another zombie (EatZombie 7133)
+    ZombieEaten,
+    /// ref: PlayFoley(FOLEY_FLOOP) -- an awake hypno-shroom was chewed (4833)
+    Floop,
+    /// ref: PlaySample(SOUND_MINDCONTROLLED) -- a zombie was hypnotised (6986)
+    MindControl,
     /// ref: PlayFoley(FOLEY_PLANT) -- a seed went into the ground
     Planted,
 }
@@ -467,12 +474,29 @@ pub fn spawn_zombie_wave(board: &mut Board) {
 
 /// ref: TotalZombiesHealthInWave (Board.cpp) -- the live health of one wave.
 pub fn total_zombies_health_in_wave(board: &Board, wave: i32) -> i32 {
+    // ref: Board::TotalZombiesHealthInWave (4879-4893) -- a hypnotised
+    // zombie no longer counts towards its wave, nor do the dying, a bungee
+    // or the zombie a bungee is carrying; the shield counts for a fifth.
     let mut total = 0;
     for (_, zombie) in board.zombies.iter() {
-        if zombie.dead || zombie.from_wave != wave {
+        if zombie.dead {
             continue;
         }
-        total += zombie.body_health + zombie.helm_health + zombie.shield_health;
+        if zombie.from_wave == wave
+            && !zombie.mind_controlled
+            && !zombie.is_dead_or_dying()
+            && zombie.zombie_type != ZombieType::ZombieBungee
+            && zombie.related_zombie_id == 0
+        {
+            // C++: aTotalHealth += mBodyHealth + mHelmHealth +
+            // mShieldHealth * 0.2f + mFlyingHealth; the float result is
+            // truncated back to int on each accumulation.
+            let health = zombie.body_health as f32
+                + zombie.helm_health as f32
+                + zombie.shield_health as f32 * 0.2
+                + zombie.flying_health as f32;
+            total = (total as f32 + health) as i32;
+        }
     }
     total
 }
@@ -3335,17 +3359,41 @@ pub fn zombie_eating(
         return None;
     }
 
-    // ref: 6876-6884 -- a plant in the bite rect
-    let Some(plant_index) = find_plant_target(board, &zombie) else {
-        // ref: 6891-6894 -- nothing to bite: stop eating
-        if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
-            slot.stop_eating();
-        }
+    // ref: 6869-6874 -- a zombie of the other side in reach is bitten first:
+    // this is how a hypnotised zombie fights its former allies, and how they
+    // fight it back.
+    if let Some(target_index) = find_zombie_target(board, &zombie) {
+        eat_zombie(board, zombie_index, target_index, events);
         return None;
-    };
+    }
 
-    eat_plant(board, zombie_index, plant_index, events);
-    Some(plant_index)
+    // ref: 6876-6884 -- a hypnotised zombie no longer eats plants
+    if !zombie.mind_controlled {
+        if let Some(plant_index) = find_plant_target(board, &zombie) {
+            eat_plant(board, zombie_index, plant_index, events);
+            // ref: AnimateChewSound (4831-4843) -- the bite callback for an
+            // awake hypno-shroom: the plant dies and the chewer is hypnotised.
+            // The port has no reanimation timed events, so the trigger rides
+            // on the same bite tick as the bite itself.
+            let trigger = board
+                .plants
+                .get_at(plant_index as u32)
+                .is_some_and(|plant| {
+                    plant.seed_type == SeedType::SeedHypnoshroom && !plant.is_asleep
+                });
+            if trigger {
+                trigger_hypnoshroom(board, zombie_index, plant_index, events);
+            }
+            return Some(plant_index);
+        }
+    }
+
+    // ref: 6886-6889 -- iZombie's brain target (challenge layer) is not ported
+    // ref: 6891-6894 -- nothing to bite: stop eating
+    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+        slot.stop_eating();
+    }
+    None
 }
 
 /// ref: `UpdateZombiePolevaulter` (Zombie.cpp:1707-1795) -- the vault.
@@ -3508,9 +3556,19 @@ fn eat_plant(
     };
     let seed_type = plant.seed_type;
     let plant_state = plant.state;
+    let plant_is_asleep = plant.is_asleep;
 
-    // ref: 7051-7084 -- the instant-effect plants go off instead of being eaten
-    if matches!(
+    // ref: 7050 -- StartEating happens before the special-plant checks: a
+    // zombie that stops at an instant-effect plant still plays the eat loop.
+    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+        slot.start_eating();
+    }
+
+    // ref: 7051-7065 -- the instant-effect plants are not chewed while awake;
+    // a sleeping one (a hypno-shroom or ice-shroom in daylight) is still
+    // bitten normally. The same gate covers the invulnerable pot / lilypad
+    // and the squash's wind-up.
+    let guarded = matches!(
         seed_type,
         SeedType::SeedJalapeno
             | SeedType::SeedCherrybomb
@@ -3523,14 +3581,17 @@ fn eat_plant(
             | PlantState::LilypadInvulnerable
             | PlantState::SquashLook
             | PlantState::SquashPreLaunch
-    ) {
-        // the instant-effect abilities are their own batch; the zombie simply
-        // does not chew through them
+    );
+    if guarded && !plant_is_asleep {
         return;
     }
     if seed_type == SeedType::SeedPotatomine && plant_state != PlantState::Notready {
         return;
     }
+    // ref: 7071-7084 -- the blover and an awake ice-shroom go off instead of
+    // being chewed (the awake ice-shroom already returned above). Neither
+    // DoSpecial path is ported into the logic layer yet, so both fall through
+    // to the ordinary bite as before.
     // ref: 7086-7087 -- a chilled zombie chews at half rate
     let (chilled, age) = board
         .zombies
@@ -3539,11 +3600,6 @@ fn eat_plant(
         .unwrap_or((false, 0));
     if chilled && age % 2 == 1 {
         return;
-    }
-
-    // ref: 7050 -- start the eat animation
-    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
-        slot.start_eating();
     }
 
     // ref: 7099-7100 -- the bite
@@ -3561,6 +3617,176 @@ fn eat_plant(
         // ref: 7113-7114 -- the eaten-plant counter
         board.base.plants_eaten += 1;
         events.push(GameEvent::PlantEaten);
+    }
+}
+
+/// ref: Zombie::FindZombieTarget (6443-6474) -- the first zombie of the other
+/// side overlapping the bite rect by at least 20 px (or merely touching one
+/// that is already eating).
+fn find_zombie_target(board: &Board, zombie: &Zombie) -> Option<usize> {
+    if zombie.zombie_phase == ZombiePhase::PhaseDiggerTunneling {
+        return None;
+    }
+    let attack_rect = zombie.bite_rect();
+    for (id, other) in board.zombies.iter() {
+        if other.dead {
+            continue;
+        }
+        // ref: 6454 -- mind_controlled differs: only the other side is food
+        if zombie.mind_controlled == other.mind_controlled {
+            continue;
+        }
+        // ref: 6455 -- IsFlying() is the balloon's two flight phases, not the
+        // type: a balloon zombie that lost its balloon walks and can be eaten.
+        if matches!(
+            other.zombie_phase,
+            ZombiePhase::PhaseBalloonFlying | ZombiePhase::PhaseBalloonPopping
+        ) {
+            continue;
+        }
+        if matches!(
+            other.zombie_phase,
+            ZombiePhase::PhaseDiggerTunneling
+                | ZombiePhase::PhaseBungeeDiving
+                | ZombiePhase::PhaseBungeeDivingScreaming
+                | ZombiePhase::PhaseBungeeRising
+        ) {
+            continue;
+        }
+        if other.zombie_height == ZombieHeight::HeightGettingBungeeDropped
+            || other.is_dead_or_dying()
+            || other.row != zombie.row
+        {
+            continue;
+        }
+        let overlap = Rect::overlap(&attack_rect, &other.rect());
+        if overlap >= 20 || (overlap >= 0 && other.is_eating) {
+            return Some(id.index() as usize);
+        }
+    }
+    None
+}
+
+/// ref: Zombie::EatZombie (7127-7135) -- a bite on a zombie of the other side.
+fn eat_zombie(
+    board: &mut Board,
+    zombie_index: usize,
+    target_index: usize,
+    events: &mut Vec<GameEvent>,
+) {
+    // ref: 7129 -- TakeDamage(DAMAGE_PER_EAT, 9U): 9 is
+    // DAMAGE_BYPASSES_SHIELD (bit 0) + DAMAGE_DOESNT_CAUSE_FLASH (bit 3)
+    let mut flags = ZombieDamageFlags(0);
+    flags.set(DamageFlags::DamageBypassesShield);
+    flags.set(DamageFlags::DamageDoesntCauseFlash);
+    board.damage_zombie(target_index, DAMAGE_PER_EAT, flags.0);
+    // ref: 7130 -- StartEating
+    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+        slot.start_eating();
+    }
+    // ref: 7131-7134 -- the gulp once the bitten zombie's body is gone
+    if board
+        .zombies
+        .get_at(target_index as u32)
+        .is_some_and(|target| target.body_health <= 0)
+    {
+        events.push(GameEvent::ZombieEaten);
+    }
+}
+
+/// ref: Zombie::StartMindControlled (6984-7024) -- the logic half; the sound
+/// is reported as [GameEvent::MindControl].
+///
+/// The port's [Zombie] has no mFollowerZombieID array yet (the dancers have
+/// no behaviour here), so the dancer branches only drop the links the port
+/// does carry.
+pub fn start_mind_controlled(
+    board: &mut Board,
+    zombie_index: usize,
+    events: &mut Vec<GameEvent>,
+) {
+    // ref: 6986 PlaySample(SOUND_MINDCONTROLLED)
+    events.push(GameEvent::MindControl);
+    let Some(zombie) = board.zombies.get_at(zombie_index as u32) else {
+        return;
+    };
+    let zombie_type = zombie.zombie_type;
+    let related = zombie.related_zombie_id;
+    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+        // ref: 6987-6988 -- mMindControlled = true; mLastPortalX = -1 (the
+        // port's Zombie has no mLastPortalX field)
+        slot.mind_controlled = true;
+    }
+    match zombie_type {
+        ZombieType::ZombieDancer => {
+            // ref: 6990-6996 -- drop the follower links. mFollowerZombieID is
+            // not modelled on the port's Zombie, so there is nothing to clear.
+        }
+        ZombieType::ZombieBackupDancer => {
+            // ref: 6997-7014 -- remove this dancer from its leader's follower
+            // list (not modelled), then drop the back-link.
+            if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+                slot.related_zombie_id = 0;
+            }
+        }
+        _ => {
+            // ref: 7015-7023 -- unlink the pair only while the partner exists
+            if related != 0 {
+                let partner_exists = board
+                    .zombies
+                    .try_get(crate::data_array::DataArrayId(related))
+                    .is_some();
+                if partner_exists {
+                    if let Some(partner) = board
+                        .zombies
+                        .try_get_mut(crate::data_array::DataArrayId(related))
+                    {
+                        partner.related_zombie_id = 0;
+                    }
+                    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+                        slot.related_zombie_id = 0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// ref: Zombie::AnimateChewSound (4823-4843) / StartMindControlled
+/// (6984-7024) -- an awake hypno-shroom stops the chewer and hypnotises it.
+///
+/// The C++ runs this from the chewing reanimation's timed event; the port has
+/// no animation timeline, so the bite tick in `zombie_eating` runs it.
+fn trigger_hypnoshroom(
+    board: &mut Board,
+    zombie_index: usize,
+    plant_index: usize,
+    events: &mut Vec<GameEvent>,
+) {
+    // ref: 4833 PlayFoley(FOLEY_FLOOP)
+    events.push(GameEvent::Floop);
+    // ref: 4834 aPlant->Die()
+    if let Some(plant) = board.plants.get_at_mut(plant_index as u32) {
+        plant.die();
+    }
+    // ref: 4836 StartMindControlled()
+    start_mind_controlled(board, zombie_index, events);
+    // ref: 4837 AddPvzpParticle(mPosX + 60, mPosY + 40, mRenderOrder + 1,
+    // PARTICLE_MIND_CONTROL)
+    let Some((x, y, render_order)) = board.zombies.get_at(zombie_index as u32).map(|z| {
+        (z.pos_x + 60.0, z.pos_y + 40.0, z.render_order + 1)
+    }) else {
+        return;
+    };
+    board.add_particle(ParticleEffect::ParticleMindControl, x, y, render_order);
+    // ref: 4838 TrySpawnLevelAward()
+    let finished_adventure = board.finished_adventure;
+    crate::level_end::try_spawn_level_award(board, zombie_index, finished_adventure);
+    // ref: 4840-4842 -- mVelX = 0.17f, mAnimTicksPerFrame = 18, UpdateAnimSpeed
+    // (the port's walking cadence reads anim_ticks_per_frame directly)
+    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+        slot.vel_x = 0.17;
+        slot.anim_ticks_per_frame = 18;
     }
 }
 
