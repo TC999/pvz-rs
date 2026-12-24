@@ -926,7 +926,7 @@ impl AssetStore {
     /// This function therefore only does what needs the board: pruning a dead
     /// zombie's instance (its slot is reused by the next spawn) and seeding the
     /// death fade once the death animation has looped.
-    pub fn advance_entity_reanims(&mut self, board: &mut pvz_core::board::Board) {
+    pub fn advance_entity_reanims(&mut self, board: &mut pvz_core::board::Board) -> Vec<&'static str> {
         use pvz_core::reanim_defs as rd;
 
         // A dead zombie's per-entity reanimation instance is gone for good;
@@ -952,6 +952,69 @@ impl AssetStore {
         // lives in the per-entity instance; the fade counter and the reap live
         // in the core zombie update.
         self.drive_zombie_death_fades(board);
+        self.drive_zombie_chew_sounds(board)
+    }
+
+    /// ref: Zombie::Animate (4931-5010) -- the eat animation triggers its chew
+    /// foley when the body reanimation crosses the hand keyframes (aLeftHandTime
+    /// / aRightHandTime, 4951-4997). The core gate `zombie_chew_sound` picks the
+    /// foley from what is being chewed (AnimateChewSound, 4823-4877).
+    fn drive_zombie_chew_sounds(
+        &self,
+        board: &pvz_core::board::Board,
+    ) -> Vec<&'static str> {
+        use pvz_core::enums::ZombiePhase;
+        use pvz_core::reanim_defs as rd;
+
+        let mut sounds = Vec::new();
+        for index in 0..board.zombies.max_used_count() {
+            let Some(zombie) = board.zombies.get_at(index) else {
+                continue;
+            };
+            // ref: 4949 -- the chew timed events live in the mIsEating && mHasHead
+            // branch of Zombie::Animate
+            if zombie.dead || !zombie.is_eating || !zombie.has_head {
+                continue;
+            }
+            // ref: 4934-4941 -- these phases return before mAnimCounter advances
+            if matches!(
+                zombie.zombie_phase,
+                ZombiePhase::PhaseJackInTheBoxPopping
+                    | ZombiePhase::PhaseNewspaperMaddening
+                    | ZombiePhase::PhaseDiggerRising
+                    | ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe
+                    | ZombiePhase::PhaseDiggerRiseWithoutAxe
+                    | ZombiePhase::PhaseDiggerStunned
+            ) || zombie.is_immobilized()
+            {
+                continue;
+            }
+            let reanim_type = rd::zombie_reanim(zombie.zombie_type);
+            let Some(path) = rd::reanim_file(reanim_type) else {
+                continue;
+            };
+            let key = format!("{}#zombie:{}", path, index);
+            let Some(reanim) = self.reanim_instances.get(&key) else {
+                continue;
+            };
+            // Only the eating layer carries the hand keyframes; a zombie still
+            // playing its walk layer has no chew event yet.
+            if !reanim
+                .current_layer()
+                .is_some_and(|layer| layer.starts_with("anim_eat"))
+            {
+                continue;
+            }
+            let (left, right) = zombie_chew_hand_times(zombie.zombie_type);
+            if should_trigger_timed_event(reanim, left)
+                || should_trigger_timed_event(reanim, right)
+            {
+                if let Some(sound) = pvz_core::gameplay::zombie_chew_sound(board, zombie) {
+                    sounds.push(sound);
+                }
+            }
+        }
+        sounds
     }
 
     /// ref: UpdateDeath (Zombie.cpp:9280-9283) -- a dying zombie's body fades
@@ -992,5 +1055,32 @@ impl AssetStore {
                 }
             }
         }
+    }
+}
+
+/// ref: Zombie::Animate (4965-4991) -- the left / right hand keyframe fractions
+/// of the eat animation at which the chew foley fires.
+fn zombie_chew_hand_times(zombie_type: pvz_core::enums::ZombieType) -> (f32, f32) {
+    use pvz_core::enums::ZombieType as Z;
+    match zombie_type {
+        Z::ZombiePolevaulter => (0.38, 0.8),
+        Z::ZombieNewspaper | Z::ZombieLadder => (0.42, 0.42),
+        Z::ZombieJackInTheBox => (0.53, 0.53),
+        Z::ZombieBobsled => (0.33, 0.83),
+        Z::ZombieImp => (0.33, 0.79),
+        _ => (0.14, 0.68),
+    }
+}
+
+/// ref: Reanimation::ShouldTriggerTimedEvent (Reanimator.cpp:1297-1307) -- true
+/// when the animation crossed `event_time` this tick.
+fn should_trigger_timed_event(reanim: &pvz_reanim::Reanimation, event_time: f32) -> bool {
+    if reanim.frame_count == 0 || reanim.last_frame_time <= 0.0 || reanim.anim_rate <= 0.0 {
+        return false;
+    }
+    if reanim.anim_time >= reanim.last_frame_time {
+        event_time >= reanim.last_frame_time && event_time < reanim.anim_time
+    } else {
+        event_time >= reanim.last_frame_time || event_time < reanim.anim_time
     }
 }

@@ -3792,6 +3792,48 @@ pub fn start_mind_controlled(
     }
 }
 
+/// ref: Zombie::AnimateChewSound (4823-4877) -- which foley plays when the
+/// chewing animation's hand comes down on the plant.
+///
+/// The awake hypno-shroom branch (`FOLEY_FLOOP`, then the plant dies and the
+/// chewer flips side) is carried by the bite tick in `zombie_eating` /
+/// `trigger_hypnoshroom`; this reports the ordinary chewing foley for the
+/// shell's reanimation timed-event check (`Zombie::Animate` 4993-4997).
+pub fn zombie_chew_sound(board: &Board, zombie: &Zombie) -> Option<&'static str> {
+    // ref: 4825-4826 -- a snorkel surfacing to eat makes no chew sound yet
+    if zombie.zombie_phase == ZombiePhase::PhaseSnorkelUpToEat {
+        return None;
+    }
+    if let Some(plant_index) = find_plant_target(board, zombie) {
+        let Some(plant) = board.plants.get_at(plant_index as u32) else {
+            return None;
+        };
+        if plant.seed_type == SeedType::SeedHypnoshroom && !plant.is_asleep {
+            // ref: 4831-4843 -- FOLEY_FLOOP; the bite tick already pushes it
+            return None;
+        }
+        if plant.seed_type == SeedType::SeedGarlic {
+            // ref: 4844-4853 -- the yucky face: FOLEY_CHOMP. The port does not
+            // model mYuckyFace, so the first-bite-only gate is not applied.
+            return Some("FOLEY_CHOMP");
+        }
+        // ref: 4854-4864 -- the hard-shelled plants get the softer chomp
+        if matches!(
+            plant.seed_type,
+            SeedType::SeedWallnut | SeedType::SeedTallnut | SeedType::SeedPumpkinshell
+        ) {
+            return Some("FOLEY_CHOMP_SOFT");
+        }
+        return Some("FOLEY_CHOMP");
+    }
+    // ref: 4866-4876 -- nothing in reach: a hypnotised zombie chews softly
+    if zombie.mind_controlled {
+        Some("FOLEY_CHOMP_SOFT")
+    } else {
+        Some("FOLEY_CHOMP")
+    }
+}
+
 /// ref: Zombie::AnimateChewSound (4823-4843) / StartMindControlled
 /// (6984-7024) -- an awake hypno-shroom stops the chewer and hypnotises it.
 ///

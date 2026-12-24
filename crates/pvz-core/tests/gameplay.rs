@@ -2270,3 +2270,90 @@ fn a_jalapeno_strips_a_frozen_gargantuars_cold_effects() {
     assert_eq!(zombie.chilled_counter, 0, "the chill is gone");
     assert_eq!(zombie.ice_trap_counter, 0, "the ice block is gone");
 }
+
+// =====================================================================
+// Chew foley
+// =====================================================================
+
+#[test]
+fn the_chew_foley_follows_the_plant_being_chewed() {
+    // ref: AnimateChewSound (4823-4877)
+    use pvz_core::gameplay::zombie_chew_sound;
+
+    let mut board = lawn(1);
+    let plant_index = add_plant(&mut board, 2, 2, SeedType::SeedPeashooter, SeedType::SeedNone)
+        .expect("planted");
+    let zombie_index = add_chewing_zombie(&mut board, plant_index, 0);
+    let zombie = board
+        .zombies
+        .get_at(zombie_index as u32)
+        .expect("zombie")
+        .clone();
+    assert_eq!(zombie_chew_sound(&board, &zombie), Some("FOLEY_CHOMP"));
+
+    // ref: 4854-4864 -- the hard-shelled plants get the softer chomp
+    for seed in [
+        SeedType::SeedWallnut,
+        SeedType::SeedTallnut,
+        SeedType::SeedPumpkinshell,
+    ] {
+        let mut board = lawn(1);
+        let plant_index = add_plant(&mut board, 2, 2, seed, SeedType::SeedNone).expect("planted");
+        let zombie_index = add_chewing_zombie(&mut board, plant_index, 0);
+        let zombie = board
+            .zombies
+            .get_at(zombie_index as u32)
+            .expect("zombie")
+            .clone();
+        assert_eq!(
+            zombie_chew_sound(&board, &zombie),
+            Some("FOLEY_CHOMP_SOFT"),
+            "{seed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chewing_zombie_without_food_still_chomps() {
+    // ref: 4866-4876 -- nothing in reach: a hypnotised zombie chews softly
+    use pvz_core::gameplay::zombie_chew_sound;
+
+    let mut board = lawn(1);
+    let mut zombie = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieNormal,
+        2,
+        0,
+        false,
+    );
+    zombie.pos_x = 400.0;
+    assert_eq!(zombie_chew_sound(&board, &zombie), Some("FOLEY_CHOMP"));
+    zombie.mind_controlled = true;
+    assert_eq!(zombie_chew_sound(&board, &zombie), Some("FOLEY_CHOMP_SOFT"));
+}
+
+#[test]
+fn an_awake_hypnoshroom_chew_is_left_to_the_floop_trigger() {
+    // ref: 4825-4843 -- the snorkel surfacing and an awake hypno-shroom do not
+    // play the ordinary chomp here
+    use pvz_core::enums::ZombiePhase;
+    use pvz_core::gameplay::zombie_chew_sound;
+
+    let mut board = lawn(6);
+    let plant_index = add_plant(&mut board, 2, 2, SeedType::SeedHypnoshroom, SeedType::SeedNone)
+        .expect("planted");
+    board
+        .plants
+        .get_at_mut(plant_index as u32)
+        .unwrap()
+        .is_asleep = false;
+    let zombie_index = add_chewing_zombie(&mut board, plant_index, 0);
+    let mut zombie = board
+        .zombies
+        .get_at(zombie_index as u32)
+        .unwrap()
+        .clone();
+    assert_eq!(zombie_chew_sound(&board, &zombie), None);
+    zombie.zombie_phase = ZombiePhase::PhaseSnorkelUpToEat;
+    assert_eq!(zombie_chew_sound(&board, &zombie), None);
+}

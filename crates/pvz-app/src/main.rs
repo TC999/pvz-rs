@@ -555,10 +555,16 @@ impl App {
         // logic tick. Without this the zombies stand still even though their
         // positions move.
         if let Some(board) = self.scene.board.as_mut() {
-            self.assets.advance_entity_reanims(board);
+            // ref: Zombie::Animate (4993-4997) -- the chew foley fires when the
+            // eating reanimation's hand keyframe is crossed; the per-entity
+            // reanimations advanced this tick, so check the timed events here.
+            let chew_sounds = self.assets.advance_entity_reanims(board);
             // ref: Board::DrawGameObjects (Board.cpp:6191-6194) -- finished
             // charred corpse animations are removed from the render list.
             self.assets.retire_charred_reanims(board);
+            for sound in chew_sounds {
+                self.audio.play(sound);
+            }
         }
         // ref: LawnApp::UpdateReanimations (2630-2665) + UpdateCrazyDave
         // (2809-2883) -- Dave's reanimation is not a board entity, so nothing
