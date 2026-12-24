@@ -912,6 +912,51 @@ fn a_sleeping_hypnoshroom_is_eaten_like_any_plant() {
 }
 
 #[test]
+fn a_hypnotised_zombie_gets_a_normal_walking_speed_when_it_stops_eating() {
+    // ref: StopEating (6793-6815) -> StartWalkAnim (6747-6753) ->
+    // PickRandomSpeed (1165-1227) -- the 0.17 chew speed set by the trigger
+    // only lasts while the zombie is still in its eat loop.
+    let mut board = lawn(6);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedHypnoshroom,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    board
+        .plants
+        .get_at_mut(plant_index as u32)
+        .unwrap()
+        .is_asleep = false;
+    let zombie_id = add_chewing_zombie(&mut board, plant_index, 4);
+    let mut events = Vec::new();
+    zombie_eating(&mut board, zombie_id, &mut events);
+    assert_eq!(
+        board.zombies.get_at(zombie_id as u32).unwrap().vel_x,
+        0.17
+    );
+
+    // the next bite tick: the plant is gone and no enemy zombie is in reach,
+    // so the charmed zombie stops eating and starts walking again
+    board
+        .zombies
+        .get_at_mut(zombie_id as u32)
+        .unwrap()
+        .zombie_age = 8;
+    assert_eq!(zombie_eating(&mut board, zombie_id, &mut events), None);
+    let zombie = board.zombies.get_at(zombie_id as u32).unwrap();
+    assert!(!zombie.is_eating);
+    assert!(
+        (0.23..=0.37).contains(&zombie.vel_x),
+        "a normal walk speed, got {}",
+        zombie.vel_x
+    );
+    assert!(matches!(zombie.anim_ticks_per_frame, 12 | 15));
+}
+
+#[test]
 fn a_hypnotised_zombie_ignores_plants_and_walks_right() {
     // ref: UpdateZombieEating (6876-6884) + IsWalkingBackwards (5074-5077)
     let mut board = lawn(6);

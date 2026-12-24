@@ -3390,10 +3390,41 @@ pub fn zombie_eating(
 
     // ref: 6886-6889 -- iZombie's brain target (challenge layer) is not ported
     // ref: 6891-6894 -- nothing to bite: stop eating
+    stop_eating_and_walk(board, zombie_index);
+    None
+}
+
+/// ref: Zombie::StopEating (6793-6815) -> StartWalkAnim (6747-6753) ->
+/// PickRandomSpeed (1165-1227).
+///
+/// Stopping a meal restarts the walk animation, and the walk animation rerolls
+/// the zombie's speed. That reroll is what restores a hypnotised zombie from
+/// the slow 0.17 chew speed set at the hypno-shroom trigger (Zombie.cpp:4840)
+/// to an ordinary walk speed as soon as it starts walking again.
+fn stop_eating_and_walk(board: &mut Board, zombie_index: usize) {
+    let Some(zombie) = board.zombies.get_at(zombie_index as u32).cloned() else {
+        return;
+    };
+    if !zombie.is_eating {
+        return;
+    }
     if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
         slot.stop_eating();
     }
-    None
+    // ref: 6801-6806 -- the digger's tunnel and the snorkel never restart the
+    // walk animation from StopEating
+    if zombie.zombie_phase == ZombiePhase::PhaseDiggerTunneling
+        || zombie.zombie_type == ZombieType::ZombieSnorkel
+    {
+        return;
+    }
+    let Some(mut zombie) = board.zombies.get_at(zombie_index as u32).cloned() else {
+        return;
+    };
+    pick_random_speed(board, &mut zombie);
+    if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+        *slot = zombie;
+    }
 }
 
 /// ref: `UpdateZombiePolevaulter` (Zombie.cpp:1707-1795) -- the vault.
@@ -3783,7 +3814,10 @@ fn trigger_hypnoshroom(
     let finished_adventure = board.finished_adventure;
     crate::level_end::try_spawn_level_award(board, zombie_index, finished_adventure);
     // ref: 4840-4842 -- mVelX = 0.17f, mAnimTicksPerFrame = 18, UpdateAnimSpeed
-    // (the port's walking cadence reads anim_ticks_per_frame directly)
+    // (the port's walking cadence reads anim_ticks_per_frame directly). These
+    // are the chew-loop values: as soon as the zombie stops eating, the
+    // StopEating -> StartWalkAnim -> PickRandomSpeed path restores a normal
+    // walk speed, exactly like the original.
     if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
         slot.vel_x = 0.17;
         slot.anim_ticks_per_frame = 18;
