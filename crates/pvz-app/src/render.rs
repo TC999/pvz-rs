@@ -4208,10 +4208,73 @@ fn draw_board_entities(
             }
             _ => (idle_body_animation(), 0.0),
         };
-        let commands = match draw(store, &body_tag, body, speed, placement_overlay) {
+        let mut commands = match draw(store, &body_tag, body, speed, placement_overlay) {
             Some(commands) => commands,
             None => continue,
         };
+        // ref: Reanimation::DrawRenderGroup (Reanimator.cpp:937-949) -- an
+        // attached reanimation draws when its parent track is reached, so the
+        // flag zombie's flag belongs in the body's track order at
+        // `Zombie_flaghand` (under the body tracks that follow), not painted
+        // over the whole body afterwards.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Zombie
+            && board.zombies.get_at(item.index).is_some_and(|z| {
+                z.zombie_type == pvz_core::enums::ZombieType::ZombieFlag
+            })
+        {
+            if let Some(flag_path) = pvz_core::reanim_defs::reanim_file(
+                pvz_core::reanim_defs::ReanimationType::ReanimFlag,
+            ) {
+                let flag_tag = format!("zombie:{}:flag", item.index);
+                let overlay = track_attach_overlay(store, path, &body_tag, "Zombie_flaghand")
+                    .unwrap_or(placement_overlay);
+                let body_track = store
+                    .reanim_instance_by_key(&format!("{}#{}", path, body_tag))
+                    .and_then(|reanim| reanim.find_track_index("Zombie_flaghand"));
+                let flag_commands = if let Some(flag) = store.reanim_instance(
+                    flag_path,
+                    &flag_tag,
+                    "Zombie_flag",
+                    pvz_reanim::ReanimLoopType::Loop,
+                    15.0,
+                ) {
+                    // ref: AttachReanim (Zombie.cpp:591) -- the flag rides the hand track
+                    flag.overlay_matrix = overlay;
+                    // ref: AttachmentPropogateColor -- the flag takes the body's colour,
+                    // so a dying flag zombie fades with it
+                    let color = board
+                        .zombies
+                        .get_at(item.index)
+                        .map(pvz_ui::entity_anim::zombie_color)
+                        .unwrap_or(pvz_ui::entity_anim::EntityColor::WHITE);
+                    flag.color_override = color.color;
+                    flag.extra_additive_color = color.extra_additive;
+                    flag.enable_extra_additive_draw = color.enable_extra_additive;
+                    flag.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+                } else {
+                    Vec::new()
+                };
+                if !flag_commands.is_empty() {
+                    let insert_at = body_track
+                        .and_then(|index| {
+                            commands.iter().position(|command| {
+                                command.render_group == pvz_reanim::RENDER_GROUP_NORMAL
+                                    && command.track_index > index
+                            })
+                        })
+                        .or_else(|| {
+                            commands
+                                .iter()
+                                .rposition(|command| {
+                                    command.render_group == pvz_reanim::RENDER_GROUP_NORMAL
+                                })
+                                .map(|index| index + 1)
+                        })
+                        .unwrap_or(0);
+                    commands.splice(insert_at..insert_at, flag_commands);
+                }
+            }
+        }
         // ref: Zombie::DrawReanim (Zombie.cpp:5662-5666) -- the body of a
         // zombie rising out of a grave is clipped to the ground line until
         // it has climbed into view. `None` leaves the normal unclipped path.
@@ -4248,56 +4311,6 @@ fn draw_board_entities(
         // stem's current transform, not sit at the entity's placement. Drawing
         // the head at the same transform as the body is why the pea shooter's
         // stem swung while its head hung motionless in the air.
-        // ref: Zombie.cpp:581-597 -- the flag zombie's flag is a reanimation of
-        // its own (`REANIM_FLAG`), playing "Zombie_flag" in a loop at 15 fps and
-        // attached to the body's `Zombie_flaghand` track. Showing just that
-        // track (what the port did) leaves the hand holding nothing.
-        if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Zombie) {
-            let is_flag = board
-                .zombies
-                .get_at(item.index)
-                .is_some_and(|z| z.zombie_type == pvz_core::enums::ZombieType::ZombieFlag);
-            if is_flag {
-                if let Some(flag_path) = pvz_core::reanim_defs::reanim_file(
-                    pvz_core::reanim_defs::ReanimationType::ReanimFlag,
-                ) {
-                    let flag_tag = format!("zombie:{}:flag", item.index);
-                    let overlay = track_attach_overlay(store, path, &body_tag, "Zombie_flaghand")
-                        .unwrap_or(placement_overlay);
-                    if let Some(flag) = store.reanim_instance(
-                        flag_path,
-                        &flag_tag,
-                        "Zombie_flag",
-                        pvz_reanim::ReanimLoopType::Loop,
-                        15.0,
-                    ) {
-                        // ref: AttachReanim (Zombie.cpp:591) -- the flag rides
-                        // the hand track
-                        flag.overlay_matrix = overlay;
-                        // ref: AttachmentPropogateColor -- the flag takes the
-                        // body's colour, so a dying flag zombie fades with it
-                        let color = board
-                            .zombies
-                            .get_at(item.index)
-                            .map(pvz_ui::entity_anim::zombie_color)
-                            .unwrap_or(pvz_ui::entity_anim::EntityColor::WHITE);
-                        flag.color_override = color.color;
-                        flag.extra_additive_color = color.extra_additive;
-                        flag.enable_extra_additive_draw = color.enable_extra_additive;
-                        let commands = flag.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
-                        let sprite_of = |id: &str| store.sprite_of(id);
-                        pvz_render::build_reanim_list(
-                            list,
-                            &commands,
-                            &sprite_of,
-                            &canvas,
-                            pvz_render::DrawMode::Normal,
-                        );
-                    }
-                }
-            }
-        }
-
         if zombie_clip.is_some() {
             list.clip = previous_clip;
         }

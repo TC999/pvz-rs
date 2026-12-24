@@ -118,6 +118,34 @@ fn the_flag_zombie_carries_its_flag() {
 }
 
 #[test]
+fn the_flag_draws_between_the_hand_and_the_body_tracks_that_follow_it() {
+    // ref: Reanimation::DrawRenderGroup (Reanimator.cpp:937-949) -- the flag
+    // is attached to the body's Zombie_flaghand track, so it paints when that
+    // track comes up in definition order: after the hand and before the neck /
+    // head tracks that follow. Drawing it after the whole body put the flag
+    // on top of the zombie.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = board_session(&pak, vec![zombie(ZombieType::ZombieFlag)]);
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids = drawn_ids(&list);
+    let flag_at = ids
+        .iter()
+        .position(|id| id.contains("ZOMBIE_FLAGPOLE") || id.contains("ZOMBIE_FLAG1"))
+        .unwrap_or_else(|| panic!("the flag art is missing, got {ids:?}"));
+    let head_at = ids
+        .iter()
+        .position(|id| id.contains("ZOMBIE_HEAD"))
+        .unwrap_or_else(|| panic!("the body head is missing, got {ids:?}"));
+    assert!(
+        flag_at < head_at,
+        "the flag must sit under the body tracks after the hand: flag {flag_at}, head {head_at}, got {ids:?}"
+    );
+}
+
+#[test]
 fn the_pole_vaulter_holds_its_pole_until_the_vault() {
     let Some(pak) = pak() else {
         return;
