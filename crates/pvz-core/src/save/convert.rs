@@ -198,8 +198,13 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         // the roll accumulator is derived from the saved x, so a reloaded ball
         // picks up from its whole-pixel position
         roll_subpixel: 0.0,
-        // mTargetZombieID is a runtime handle; a reloaded tangle kelp grabs again
-        target_zombie_index: None,
+        // ref: SyncPlantTailPortable SyncEnumU32(mTargetZombieID) -- 0 means
+        // none, otherwise the zombie slot index + 1.
+        target_zombie_index: if tail.target_zombie_id == 0 {
+            None
+        } else {
+            Some(tail.target_zombie_id as usize - 1)
+        },
         target_x: tail.target_x,
         start_row: tail.start_row,
     }
@@ -224,6 +229,10 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
     tail.dead = plant.dead;
     tail.target_x = plant.target_x;
     tail.start_row = plant.start_row;
+    tail.target_zombie_id = plant
+        .target_zombie_index
+        .map(|index| (index as u32).wrapping_add(1))
+        .unwrap_or(0);
     let _ = object;
     // mPlantRect / mPlantAttackRect are cached copies of GetPlantRect and
     // GetPlantAttackRect, not the GameObject bounds — leave them untouched.

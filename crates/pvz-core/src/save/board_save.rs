@@ -1226,6 +1226,12 @@ fn plant_tail(p: &Plant) -> PlantTail {
     tail.dead = p.dead;
     tail.target_x = p.target_x;
     tail.start_row = p.start_row;
+    // ref: SyncPlantTailPortable SyncEnumU32(mTargetZombieID) -- encoded like
+    // the projectile's target id: 0 means none, otherwise slot index + 1.
+    tail.target_zombie_id = p
+        .target_zombie_index
+        .map(|index| (index as u32).wrapping_add(1))
+        .unwrap_or(0);
     tail.is_on_board = p.plant_col >= 0;
     tail
 }
@@ -1252,6 +1258,11 @@ fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
     plant.imitater_type = SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
     plant.target_x = tail.target_x;
     plant.start_row = tail.start_row;
+    plant.target_zombie_index = if tail.target_zombie_id == 0 {
+        None
+    } else {
+        Some(tail.target_zombie_id as usize - 1)
+    };
     plant
 }
 
