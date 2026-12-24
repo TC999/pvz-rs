@@ -1171,6 +1171,24 @@ pub fn zombie_reanim_scale(zombie: &pvz_core::zombie::Zombie) -> f32 {
     }
 }
 
+/// The offset the tangle kelp's attached grab reanimation sits at.
+///
+/// // ref: Plant::UpdateTanglekelp (Plant.cpp:1209-1220) -- the snorkel and
+/// the dolphin rider grab higher up their bodies; everyone else uses the
+/// default (-13, 15).
+pub fn tangle_kelp_grab_offset(
+    zombie: &pvz_core::zombie::Zombie,
+) -> (f32, f32) {
+    use pvz_core::enums::{ZombiePhase, ZombieType};
+    if zombie.zombie_type == ZombieType::ZombieSnorkel {
+        (-43.0, 55.0)
+    } else if zombie.zombie_phase == ZombiePhase::PhaseDolphinRiding {
+        (-20.0, 37.0)
+    } else {
+        (-13.0, 15.0)
+    }
+}
+
 /// ref: Zombie::IsWalkingBackwards (Zombie.cpp:5074-5107).
 pub fn is_walking_backwards(zombie: &pvz_core::zombie::Zombie) -> bool {
     use pvz_core::enums::{ZombieHeight, ZombiePhase, ZombieType::*};
@@ -1858,6 +1876,18 @@ mod tests {
         let mut z = zombie(0, 700.0);
         z.altitude = 30.0;
         assert!((zombie_draw_pos(&z).body_y + 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn tangle_kelp_grab_offsets_follow_the_special_zombies() {
+        // ref: Plant::UpdateTanglekelp (Plant.cpp:1209-1220)
+        let mut z = pvz_core::zombie::Zombie::default();
+        assert_eq!(tangle_kelp_grab_offset(&z), (-13.0, 15.0));
+        z.zombie_type = pvz_core::enums::ZombieType::ZombieSnorkel;
+        assert_eq!(tangle_kelp_grab_offset(&z), (-43.0, 55.0));
+        z.zombie_type = pvz_core::enums::ZombieType::ZombieDolphinRider;
+        z.zombie_phase = pvz_core::enums::ZombiePhase::PhaseDolphinRiding;
+        assert_eq!(tangle_kelp_grab_offset(&z), (-20.0, 37.0));
     }
 
     #[test]

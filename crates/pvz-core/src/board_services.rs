@@ -60,6 +60,14 @@ impl Board {
             offset_x -= 37.0;
             offset_y -= -8.0;
         }
+        // ref: 6907 -- the splash reanimation at 0.8 scale
+        self.add_splash_reanim(
+            m_x as f32 + offset_x,
+            m_y as f32 + offset_y,
+            zombie.render_order + 1,
+            0.8,
+            0.8,
+        );
         self.add_particle(
             crate::enums::ParticleEffect::ParticlePlantingPool,
             m_x as f32 + offset_x + 37.0,

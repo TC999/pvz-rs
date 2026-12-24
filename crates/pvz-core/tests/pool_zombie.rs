@@ -605,6 +605,7 @@ fn a_tangle_kelp_grabs_drags_under_and_takes_its_catch() {
     // ref: 1244-1252 -- countdown 20 is the big splash
     board.pending_particles.clear();
     board.pending_sounds.clear();
+    board.splash_reanims.clear();
     for _ in 0..30 {
         board.update(true);
     }
@@ -612,6 +613,11 @@ fn a_tangle_kelp_grabs_drags_under_and_takes_its_catch() {
     assert_eq!(plant.state_countdown, 20);
     assert!(has_pool_particle(&board));
     assert!(board.pending_sounds.contains(&"FOLEY_ZOMBIE_ENTERING_WATER"));
+    // ref: 1247-1248 -- REANIM_SPLASH at (mX - 23, mY + 7), scaled 1.3
+    assert_eq!(board.splash_reanims.len(), 1);
+    let splash = &board.splash_reanims[0];
+    assert_eq!((splash.x, splash.y), (380.0 - 23.0, pos_y + 7.0));
+    assert_eq!((splash.scale_x, splash.scale_y), (1.3, 1.3));
 
     // ref: 1254-1262 -- countdown 0 kills the kelp and its catch
     for _ in 0..20 {

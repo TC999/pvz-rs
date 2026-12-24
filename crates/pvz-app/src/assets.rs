@@ -1027,6 +1027,43 @@ impl AssetStore {
             }
         }
 
+        // ref: Plant::UpdateTanglekelp (Plant.cpp:1221) -- the grab reanim is
+        // attached to the zombie and dies with it. Drop the per-zombie
+        // instance as soon as no live tangle kelp holds that zombie, so a
+        // recycled slot does not replay the previous grab.
+        if let Some(path) = rd::reanim_file(rd::ReanimationType::ReanimTanglekelp) {
+            let prefix = format!("{}#zombie:", path);
+            let stale: Vec<String> = self
+                .reanim_instances
+                .keys()
+                .filter(|key| {
+                    let Some(rest) = key.strip_prefix(&prefix) else {
+                        return false;
+                    };
+                    let Some(index) = rest
+                        .strip_suffix(":tanglekelp")
+                        .and_then(|s| s.parse::<u32>().ok())
+                    else {
+                        return false;
+                    };
+                    let alive = board
+                        .zombies
+                        .get_at(index)
+                        .is_some_and(|zombie| !zombie.dead);
+                    let held = board.plants.iter().any(|(_, plant)| {
+                        !plant.dead
+                            && plant.seed_type == pvz_core::enums::SeedType::SeedTanglekelp
+                            && plant.target_zombie_index == Some(index as usize)
+                    });
+                    !(alive && held)
+                })
+                .cloned()
+                .collect();
+            for key in stale {
+                self.reanim_instances.remove(&key);
+            }
+        }
+
         // ref: UpdateDeath (Zombie.cpp:9280-9283) -- when the death animation
         // completes one loop the body fades out over 100 ticks. The reanimation
         // lives in the per-entity instance; the fade counter and the reap live

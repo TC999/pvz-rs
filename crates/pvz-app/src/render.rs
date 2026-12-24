@@ -4374,6 +4374,52 @@ fn draw_board_entities(
                 }
             }
         }
+        // ref: Plant::UpdateTanglekelp (Plant.cpp:1209-1227) -- the grab
+        // reanimation is attached to the zombie's attachment id, which the
+        // zombie moves to its own position every update (Zombie.cpp:4392).
+        // It draws after the body inside the zombie's render item, plays
+        // anim_grab once-and-hold at 24 fps, and is removed with the zombie.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Zombie {
+            if let Some(zombie) = board.zombies.get_at(item.index) {
+                let held_by_kelp = board.plants.iter().any(|(_, plant)| {
+                    !plant.dead
+                        && plant.seed_type == pvz_core::enums::SeedType::SeedTanglekelp
+                        && plant.target_zombie_index == Some(item.index as usize)
+                });
+                if held_by_kelp {
+                    if let Some(grab_path) = pvz_core::reanim_defs::reanim_file(
+                        pvz_core::reanim_defs::ReanimationType::ReanimTanglekelp,
+                    ) {
+                        let (offset_x, offset_y) =
+                            pvz_ui::entity_draw::tangle_kelp_grab_offset(zombie);
+                        let grab_tag = format!("zombie:{}:tanglekelp", item.index);
+                        let body_y =
+                            pvz_ui::entity_draw::zombie_draw_pos(zombie).body_y;
+                        if let Some(grab) = store.reanim_instance(
+                            grab_path,
+                            &grab_tag,
+                            "anim_grab",
+                            pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                            24.0,
+                        ) {
+                            let overlay = pvz_reanim::Matrix3::translation(
+                                zombie.pos_x
+                                    + offset_x
+                                    + board.offset_x as f32,
+                                zombie.pos_y
+                                    + pvz_core::zombie::row_y_anchor(zombie.zombie_type)
+                                    + offset_y
+                                    + body_y,
+                            );
+                            grab.overlay_matrix = overlay;
+                            commands.extend(
+                                grab.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL),
+                            );
+                        }
+                    }
+                }
+            }
+        }
         // ref: Zombie::DrawReanim (Zombie.cpp:5662-5666) -- the body of a
         // zombie rising out of a grave is clipped to the ground line until
         // it has climbed into view. `None` leaves the normal unclipped path.
@@ -5322,6 +5368,23 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
             if store.reanim_get_mut(path).is_none() {
                 store.reanim_mut_with(path, "Zombie_flag", pvz_reanim::ReanimLoopType::Loop, 15.0);
             }
+        }
+    }
+    // ref: Plant::UpdateTanglekelp (Plant.cpp:1221) -- the grab reanimation
+    // is REANIM_TANGLEKELP; resolve its art before the sprite table copy.
+    let has_kelp_grab = board.plants.iter().any(|(_, plant)| {
+        !plant.dead
+            && plant.seed_type == pvz_core::enums::SeedType::SeedTanglekelp
+            && plant
+                .target_zombie_index
+                .and_then(|index| board.zombies.get_at(index as u32))
+                .is_some_and(|zombie| !zombie.dead)
+    });
+    if has_kelp_grab {
+        if let Some(path) = pvz_core::reanim_defs::reanim_file(
+            pvz_core::reanim_defs::ReanimationType::ReanimTanglekelp,
+        ) {
+            let _ = store.reanim_whole(path);
         }
     }
     // ref: Zombie::DrawShadow / Projectile::DrawShadow -- the ground shadows

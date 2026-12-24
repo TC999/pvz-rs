@@ -1524,6 +1524,14 @@ impl Plant {
                     self.row,
                     0,
                 );
+                // ref: 1247-1248 -- the splash reanimation, scaled 1.3
+                board.add_splash_reanim(
+                    self.x as f32 - 23.0,
+                    self.y as f32 + 7.0,
+                    render_order,
+                    1.3,
+                    1.3,
+                );
                 board.add_particle(
                     crate::enums::ParticleEffect::ParticlePlantingPool,
                     self.x as f32 + 31.0,
