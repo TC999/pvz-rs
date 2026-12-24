@@ -142,26 +142,107 @@ pub fn fade_alpha(fade_in_counter: i32) -> i32 {
     fade_in_counter * 255 / FADE_IN_TICKS
 }
 
-/// ref: `PvzpDrawStringWrapped`'s word wrap, used by the note text.
+/// ref: `PvzpDrawStringWrapped`'s word wrap, used by the note and Dave's bubble.
 /// Returns the lines the text breaks into at `width` pixels.
+///
+/// The C++ helper skips `{...}` format/control words, wraps Latin text at
+/// spaces, wraps CJK text per character (auto-break chars), and never leaves
+/// closing punctuation at the start of a line.
 pub fn wrap_text(canvas: &dyn Canvas, text: &str, width: i32) -> Vec<String> {
+    enum Token {
+        Word(String),
+        Char(char),
+        Space,
+        Newline,
+    }
+
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '{' {
+            // ref: PvzpDrawStringWrappedHelper (PvzpStringFile.cpp:338-355) --
+            // a complete {control} word is consumed without drawing.
+            let mut closed = false;
+            for next in chars.by_ref() {
+                if next == '}' {
+                    closed = true;
+                    break;
+                }
+            }
+            if closed {
+                if !word.is_empty() {
+                    tokens.push(Token::Word(std::mem::take(&mut word)));
+                }
+                continue;
+            }
+            word.push('{');
+        } else if ch == '\n' {
+            if !word.is_empty() {
+                tokens.push(Token::Word(std::mem::take(&mut word)));
+            }
+            tokens.push(Token::Newline);
+        } else if ch.is_whitespace() {
+            if !word.is_empty() {
+                tokens.push(Token::Word(std::mem::take(&mut word)));
+            }
+            tokens.push(Token::Space);
+        } else if ch.is_ascii() {
+            word.push(ch);
+        } else {
+            if !word.is_empty() {
+                tokens.push(Token::Word(std::mem::take(&mut word)));
+            }
+            tokens.push(Token::Char(ch));
+        }
+    }
+    if !word.is_empty() {
+        tokens.push(Token::Word(word));
+    }
+
+    let is_closing = |ch: char| {
+        matches!(
+            ch,
+            ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '，' | '。' | '；' | '：'
+                | '！' | '？' | '、' | '）' | '』' | '」' | '】' | '》' | '…'
+        )
+    };
+    let is_opening = |ch: char| matches!(ch, '(' | '[' | '（' | '《' | '『' | '「' | '【' | '“');
+
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in text.split(' ') {
-        let candidate = if line.is_empty() {
-            word.to_string()
+    let place = |piece: &str, lines: &mut Vec<String>, line: &mut String| {
+        let candidate = format!("{line}{piece}");
+        let keep_together = piece.chars().all(is_closing)
+            || line.chars().last().is_some_and(is_opening);
+        if canvas.text_width(&candidate) <= width || line.is_empty() || keep_together {
+            *line = candidate;
         } else {
-            format!("{line} {word}")
-        };
-        if canvas.text_width(&candidate) <= width || line.is_empty() {
-            line = candidate;
-        } else {
-            lines.push(std::mem::take(&mut line));
-            line = word.to_string();
+            lines.push(line.trim_end().to_string());
+            line.clear();
+            line.push_str(piece);
+        }
+    };
+    for token in tokens {
+        match token {
+            Token::Newline => {
+                lines.push(line.trim_end().to_string());
+                line.clear();
+            }
+            Token::Space => {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+            }
+            Token::Word(piece) => place(&piece, &mut lines, &mut line),
+            Token::Char(ch) => {
+                let piece = ch.to_string();
+                place(&piece, &mut lines, &mut line);
+            }
         }
     }
     if !line.is_empty() {
-        lines.push(line);
+        lines.push(line.trim_end().to_string());
     }
     lines
 }
@@ -727,31 +808,31 @@ pub fn draw_screen(
         draw_reel(canvas, &screen.achievement_items, strings);
     } else {
         match award {
-        // ref: 308-313 -- the help note the selector opens
-        AwardType::AwardHelpZombienote => {
-            // ref: 310 -- DrawImage(image, x, y, w, h) stretches the backdrop
-            canvas.draw_image_scaled(IMAGE_BACKGROUND1, -700, -300, 2800, 1200);
-            canvas.draw_image(IMAGE_ZOMBIE_NOTE, 80, 80);
-            canvas.draw_image(IMAGE_ZOMBIE_NOTE_HELP, 131, 132);
-        }
-        // ref: 297-307 -- the credit roll's note (the roll itself is CreditScreen)
-        AwardType::AwardCreditsZombienote => {
-            // ref: 299-302 -- a blue colourize over the stretched boss backdrop
-            canvas.draw_image_scaled_tinted(
-                IMAGE_BACKGROUND6BOSS,
-                -900,
-                -400,
-                2800,
-                1200,
-                [0.49, 0.78, 1.0],
-                1.0,
-            );
-            canvas.fill_rect(
-                pvz_core::rect::Rect::new(0, 525, BOARD_WIDTH, BOARD_HEIGHT),
-                0x40_00_00_00,
-            );
-            canvas.draw_image(IMAGE_ZOMBIE_NOTE, 75, 60);
-        }
+            // ref: 308-313 -- the help note the selector opens
+            AwardType::AwardHelpZombienote => {
+                // ref: 310 -- DrawImage(image, x, y, w, h) stretches the backdrop
+                canvas.draw_image_scaled(IMAGE_BACKGROUND1, -700, -300, 2800, 1200);
+                canvas.draw_image(IMAGE_ZOMBIE_NOTE, 80, 80);
+                canvas.draw_image(IMAGE_ZOMBIE_NOTE_HELP, 131, 132);
+            }
+            // ref: 297-307 -- the credit roll's note (the roll itself is CreditScreen)
+            AwardType::AwardCreditsZombienote => {
+                // ref: 299-302 -- a blue colourize over the stretched boss backdrop
+                canvas.draw_image_scaled_tinted(
+                    IMAGE_BACKGROUND6BOSS,
+                    -900,
+                    -400,
+                    2800,
+                    1200,
+                    [0.49, 0.78, 1.0],
+                    1.0,
+                );
+                canvas.fill_rect(
+                    pvz_core::rect::Rect::new(0, 525, BOARD_WIDTH, BOARD_HEIGHT),
+                    0x40_00_00_00,
+                );
+                canvas.draw_image(IMAGE_ZOMBIE_NOTE, 75, 60);
+            }
             _ => draw_level_award(canvas, level, strings),
         }
     }

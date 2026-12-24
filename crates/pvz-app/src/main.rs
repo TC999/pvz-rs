@@ -81,41 +81,226 @@ struct App {
     last_click: Option<(Instant, (i32, i32))>,
 }
 
-/// The store's answers, collected while it drives its state machine.
-///
-/// // ref: the `mApp->` calls StoreScreen makes: PlaySample (547-612),
-/// WriteCurrentUserConfig (1075), GiveAchievement(Morticulturalist) (1071),
-/// AddCoins (PlayerInfo.cpp:301-305).
+/// Side effects the store host collected during one call.
 #[derive(Debug, Default)]
-struct StoreShell {
+struct StoreEffects {
     sounds: Vec<pvz_ui::store::StoreSound>,
+    stop_dave_voice: bool,
+    cursor_hand: Option<bool>,
     write_user: bool,
     morticulturalist: bool,
-    coins: i32,
 }
 
-impl pvz_ui::store::StoreResponses for StoreShell {
-    fn play_sound(&mut self, sound: pvz_ui::store::StoreSound) {
-        self.sounds.push(sound);
+/// The app's store host: the same object answers the store's reads and applies
+/// its side effects, so "advance Dave's line" updates the message index the
+/// store reads back on its next step (the C++ has both on LawnApp).
+struct StoreAppHost<'a> {
+    session: &'a mut pvz_app::scene::AppSession,
+    strings: &'a pvz_asset::StringTable,
+    effects: StoreEffects,
+    dave_voice_playing: bool,
+}
+
+impl pvz_ui::store::StoreContext for StoreAppHost<'_> {
+    fn is_trial_stage_locked(&self) -> bool {
+        self.session.trial_locked
     }
-    fn crazy_dave_talk(&mut self, _message_index: i32) {}
-    fn advance_crazy_dave_text(&mut self) -> bool {
+    fn has_finished_adventure(&self) -> bool {
+        self.session
+            .player
+            .as_ref()
+            .map(|p| p.finished_adventure > 0)
+            .unwrap_or(false)
+    }
+    fn player_level(&self) -> i32 {
+        self.session.player.as_ref().map(|p| p.level).unwrap_or(0)
+    }
+    fn coins(&self) -> i32 {
+        self.session.player.as_ref().map(|p| p.coins).unwrap_or(0)
+    }
+    fn purchase(&self, item: pvz_core::enums::StoreItem) -> u32 {
+        self.session
+            .player
+            .as_ref()
+            .and_then(|p| p.purchases.get(item as usize))
+            .copied()
+            .unwrap_or(0)
+    }
+    fn needs_magic_taco_reward(&self) -> bool {
+        self.session
+            .player
+            .as_ref()
+            .map(|p| p.needs_magic_taco_reward != 0)
+            .unwrap_or(false)
+    }
+    fn is_night(&self) -> bool {
+        self.session
+            .board
+            .as_ref()
+            .map(|b| b.base.background == pvz_core::enums::BackgroundType::Background2Night)
+            .unwrap_or(false)
+    }
+    fn cheat_keys(&self) -> bool {
+        self.session.cheat_keys
+    }
+    fn is_in_demo_mode(&self) -> bool {
         false
     }
-    fn crazy_dave_stop(&mut self) {}
-    fn set_cursor(&mut self, _hand: bool) {}
-    fn seed_bank_update_width(&mut self) {}
+    fn updates_since_open(&self) -> u32 {
+        self.session.scene_age.max(0) as u32
+    }
+    fn potted_plants(&self) -> &[pvz_core::save::player::PottedPlant] {
+        match self.session.player.as_ref() {
+            Some(p) => &p.potted_plants,
+            None => &[],
+        }
+    }
+    fn zen_garden_full(&self) -> bool {
+        self.potted_plants().len() >= 32
+    }
+    fn add_potted_plant(&mut self, plant: pvz_core::save::player::PottedPlant) {
+        if let Some(p) = self.session.player.as_mut() {
+            p.potted_plants.push(plant);
+        }
+    }
+    fn has_seed_type(&self, seed: pvz_core::enums::SeedType) -> bool {
+        <pvz_app::scene::AppSession as pvz_ui::seed_chooser::ChooserContext>::has_seed_type(
+            self.session, seed,
+        )
+    }
+    fn rand(&mut self, bound: i32) -> i32 {
+        if bound <= 0 {
+            0
+        } else {
+            self.session.app_rng.next_bounded(bound as u32) as i32
+        }
+    }
+    fn days_since_2000(&self) -> i32 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        (now / 86_400) as i32 - 10_957
+    }
+    fn now_time(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64
+    }
+    fn crazy_dave_state(&self) -> pvz_core::enums::CrazyDaveState {
+        self.session.crazy_dave.state
+    }
+    fn crazy_dave_message_index(&self) -> i32 {
+        self.session.crazy_dave.message_index
+    }
+    fn dave_voice_playing(&self) -> bool {
+        self.dave_voice_playing
+    }
+    fn last_mouse_local(&self) -> (i32, i32) {
+        self.session.pointer
+    }
+    fn set_purchase(&mut self, item: pvz_core::enums::StoreItem, value: u32) {
+        if let Some(p) = self.session.player.as_mut() {
+            let idx = item as usize;
+            if idx < p.purchases.len() {
+                p.purchases[idx] = value;
+            }
+        }
+    }
+    fn set_challenge_record(&mut self, index: usize, value: u32) {
+        if let Some(p) = self.session.player.as_mut() {
+            if index < p.challenge_records.len() {
+                p.challenge_records[index] = value;
+            }
+        }
+    }
+}
+
+impl pvz_ui::store::StoreResponses for StoreAppHost<'_> {
+    fn play_sound(&mut self, sound: pvz_ui::store::StoreSound) {
+        self.effects.sounds.push(sound);
+    }
+    fn crazy_dave_talk(&mut self, message_index: i32) {
+        self.session.talk_dave_index(message_index, self.strings);
+    }
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        self.session.advance_dave_text_index(self.strings)
+    }
+    fn crazy_dave_stop(&mut self) {
+        self.session.crazy_dave.stop_talking(false);
+        self.effects.stop_dave_voice = true;
+    }
+    fn set_cursor(&mut self, hand: bool) {
+        self.effects.cursor_hand = Some(hand);
+    }
+    fn seed_bank_update_width(&mut self) {
+        self.session.update_seed_bank_width();
+    }
     fn write_user_config(&mut self) {
-        self.write_user = true;
+        self.effects.write_user = true;
     }
     fn give_achievement_morticulturalist(&mut self) {
-        self.morticulturalist = true;
+        self.effects.morticulturalist = true;
     }
     fn add_coins(&mut self, amount: i32) {
-        self.coins += amount;
+        // ref: PlayerInfo::AddCoins (PlayerInfo.cpp:301-305)
+        if let Some(p) = self.session.player.as_mut() {
+            p.coins = (p.coins + amount).clamp(0, 99_999);
+        }
     }
-    fn crazy_dave_enter(&mut self) {}
-    fn set_needs_magic_taco_reward(&mut self, _value: bool) {}
+    fn crazy_dave_enter(&mut self) {
+        self.session.crazy_dave_enter();
+    }
+    fn set_needs_magic_taco_reward(&mut self, value: bool) {
+        if let Some(p) = self.session.player.as_mut() {
+            p.needs_magic_taco_reward = if value { 1 } else { 0 };
+        }
+    }
+}
+
+/// Minimal CoinBoard for the store's coin drops (the magic-taco diamond).
+struct StoreCoinBoard {
+    mode: pvz_core::enums::GameMode,
+    coins_delta: i32,
+    diamonds: i32,
+}
+
+impl pvz_core::coin::CoinBoard for StoreCoinBoard {
+    fn game_mode(&self) -> pvz_core::enums::GameMode {
+        self.mode
+    }
+    fn store_dialog_open(&self) -> bool {
+        true
+    }
+    fn crazy_dave_talking(&self) -> bool {
+        false
+    }
+    fn last_stand_onslaught(&self) -> bool {
+        false
+    }
+    fn add_sun_money(&mut self, _amount: i32) {}
+    fn add_money(&mut self, amount: i32) {
+        self.coins_delta += amount;
+    }
+    fn add_diamond(&mut self) {
+        self.diamonds += 1;
+    }
+    fn rand_range_f32(&mut self, min: f32, max: f32) -> f32 {
+        (min + max) * 0.5
+    }
+    fn on_level_award_collected(&mut self) {}
+    fn add_particle(
+        &mut self,
+        _effect: pvz_core::enums::ParticleEffect,
+        _x: f32,
+        _y: f32,
+        _render_order: i32,
+    ) {
+    }
+    fn is_first_coin_of_night_lesson(&self) -> bool {
+        false
+    }
 }
 
 impl App {
@@ -543,6 +728,9 @@ impl App {
         // ref: the PlaySample/PlayFoley/Music calls the scene collected --
         // route every sound/music event to the kira endpoint now
         self.apply_scene_events(&events);
+        // ref: StoreScreen::Update (640-791) -- the store is a dialog the C++
+        // widget manager ticks every frame; drive it from the shell here.
+        self.tick_store();
         // ref: EditWidget's blink counter -- the caret toggles on the logic
         // tick, not on the frame rate
         if let Some(dialog) = self.scene.new_user_dialog.as_mut() {
@@ -735,6 +923,9 @@ impl App {
                 let intent = self.scene.resolve_dialog(result);
                 if intent == pvz_app::scene::DialogIntent::Quit {
                     self.quit_requested = true;
+                }
+                if let pvz_app::scene::DialogIntent::StoreAnswer { accepted } = intent {
+                    self.store_answer(accepted);
                 }
             }
             return true;
@@ -945,10 +1136,22 @@ impl App {
                         return;
                     }
                 };
-                let mut responses = StoreShell::default();
-                screen.key_down(&mut self.scene, &mut responses, code);
+                let voice = self.store_voice_playing();
+                let (result, effects) = {
+                    let strings = self.assets.strings();
+                    let mut host = StoreAppHost {
+                        session: &mut self.scene,
+                        strings,
+                        effects: StoreEffects::default(),
+                        dave_voice_playing: voice,
+                    };
+                    screen.key_down_host(&mut host, code);
+                    (screen.result, host.effects)
+                };
                 self.scene.store = Some(screen);
-                self.finish_store(&responses);
+                self.apply_store_effects(effects);
+                self.sync_store_dialog();
+                self.handle_store_result(result);
             }
             Scene::Overlay(OverlayKind::Achievements) => {
                 // ref: 176-189 -- up/down scroll, escape leaves
@@ -1072,14 +1275,30 @@ impl App {
         let Some(mut screen) = self.scene.store.take() else {
             return;
         };
-        let mut responses = StoreShell::default();
-        let outcome = screen.mouse_down(&mut self.scene, &mut responses, mx, my);
+        screen.refresh_button_hover(mx, my);
+        let hit = screen.button_at(mx, my);
+        let voice = self.store_voice_playing();
+        let (outcome, effects) = {
+            let strings = self.assets.strings();
+            let mut host = StoreAppHost {
+                session: &mut self.scene,
+                strings,
+                effects: StoreEffects::default(),
+                dave_voice_playing: voice,
+            };
+            if let Some(id) = hit {
+                screen.set_button_down(id, true);
+                screen.button_press(&mut host, id);
+            }
+            let outcome = screen.mouse_down_host(&mut host, mx, my);
+            (outcome, host.effects)
+        };
         self.scene.store = Some(screen);
+        self.apply_store_effects(effects);
         if outcome != pvz_ui::store::MouseDownOutcome::Ignored {
             // ref: 958-960 -- a purchase asks the shell for the confirm box
             self.sync_store_dialog();
         }
-        self.finish_store(&responses);
     }
 
     /// A release on the store: the three buttons commit here.
@@ -1088,63 +1307,284 @@ impl App {
         let Some(mut screen) = self.scene.store.take() else {
             return;
         };
-        let mut responses = StoreShell::default();
         screen.refresh_button_hover(mx, my);
-        for (id, button) in [
-            (pvz_ui::store::StoreButtonId::Back, screen.back_button),
-            (pvz_ui::store::StoreButtonId::Prev, screen.prev_button),
-            (pvz_ui::store::StoreButtonId::Next, screen.next_button),
-        ] {
-            if !button.disabled
-                && mx >= button.x
-                && mx < button.x + button.width
-                && my >= button.y
-                && my < button.y + button.height
-            {
-                screen.button_depress(&mut self.scene, &mut responses, id);
-                break;
+        let hit = screen.button_at(mx, my);
+        let voice = self.store_voice_playing();
+        let (result, effects) = {
+            let strings = self.assets.strings();
+            let mut host = StoreAppHost {
+                session: &mut self.scene,
+                strings,
+                effects: StoreEffects::default(),
+                dave_voice_playing: voice,
+            };
+            // ButtonWidget commits on release only when the press was held on it.
+            let pressed = hit.filter(|id| match id {
+                pvz_ui::store::StoreButtonId::Back => screen.back_button.is_down,
+                pvz_ui::store::StoreButtonId::Prev => screen.prev_button.is_down,
+                pvz_ui::store::StoreButtonId::Next => screen.next_button.is_down,
+            });
+            screen.set_button_down(pvz_ui::store::StoreButtonId::Back, false);
+            screen.set_button_down(pvz_ui::store::StoreButtonId::Prev, false);
+            screen.set_button_down(pvz_ui::store::StoreButtonId::Next, false);
+            if let Some(id) = pressed {
+                screen.button_depress_host(&mut host, id);
+            }
+            (screen.result, host.effects)
+        };
+        self.scene.store = Some(screen);
+        self.apply_store_effects(effects);
+        self.handle_store_result(result);
+    }
+
+    /// Answer one of the store's pending boxes.
+    /// // ref: StoreScreen.cpp:958-1036
+    fn store_answer(&mut self, accepted: bool) {
+        let Some(mut screen) = self.scene.store.take() else {
+            return;
+        };
+        let voice = self.store_voice_playing();
+        let (result, effects) = {
+            let strings = self.assets.strings();
+            let mut host = StoreAppHost {
+                session: &mut self.scene,
+                strings,
+                effects: StoreEffects::default(),
+                dave_voice_playing: voice,
+            };
+            screen.answer_dialog_host(&mut host, accepted);
+            (screen.result, host.effects)
+        };
+        self.scene.store = Some(screen);
+        self.apply_store_effects(effects);
+        self.sync_store_dialog();
+        self.handle_store_result(result);
+    }
+
+    /// Act on a store result (the C++ WaitForResult callers).
+    fn handle_store_result(&mut self, result: pvz_ui::store::StoreResult) {
+        if result != pvz_ui::store::StoreResult::None {
+            // ref: StoreScreen::RemovedFromManager (809) -- the store kills
+            // Dave and stops his voice when the dialog goes away.
+            self.scene.crazy_dave.die();
+            for foley in [
+                pvz_app::audio::FoleyType::CrazyDaveShort,
+                pvz_app::audio::FoleyType::CrazyDaveLong,
+                pvz_app::audio::FoleyType::CrazyDaveExtraLong,
+                pvz_app::audio::FoleyType::CrazyDaveCrazy,
+            ] {
+                self.audio.stop_foley(foley);
             }
         }
-        let result = screen.result;
-        self.scene.store = Some(screen);
-        self.finish_store(&responses);
         match result {
             // ref: 834-835 -- Back closes the store
             pvz_ui::store::StoreResult::BackToMenu => {
                 self.scene.store = None;
-                self.scene.close_overlay();
+                let parent = self.scene.store_parent.take();
+                if self.scene.award_interlude {
+                    // the award's store interlude resumes the adventure
+                    self.scene.close_overlay();
+                } else if let Some(parent) = parent {
+                    self.scene.scene = parent;
+                    self.scene.scene_age = 0;
+                    if parent == pvz_app::scene::Scene::Selector {
+                        self.scene.sync_selector();
+                    }
+                    if parent == pvz_app::scene::Scene::SeedChoosing {
+                        self.audio
+                            .make_sure_music_playing(pvz_audio::MusicTune::ChooseYourSeeds);
+                    }
+                } else {
+                    self.scene.close_overlay();
+                }
             }
             // ref: 1017-1036 -- the tree-of-wisdom shortcut starts its board
             pvz_ui::store::StoreResult::GoToTreeNow => {
                 self.scene.store = None;
+                self.scene.store_parent = None;
+                // ref: the chooser/award callers kill the board/award screen first
+                self.scene.award = None;
+                self.scene.award_interlude = false;
                 self.scene.game_mode = pvz_core::enums::GameMode::GamemodeTreeOfWisdom;
                 self.scene.pre_new_game();
             }
             // ref: 781-785 -- the trial unlock returns to the menu
             pvz_ui::store::StoreResult::PurchasedFullVersion => {
                 self.scene.store = None;
-                self.scene.close_overlay();
+                self.scene.store_parent = None;
+                // ref: AwardScreen.cpp:531-536 -- KillAwardScreen then the
+                // selector, even when the store was an award interlude.
+                self.scene.award = None;
+                self.scene.award_interlude = false;
+                self.scene.scene = pvz_app::scene::Scene::Selector;
+                self.scene.scene_age = 0;
+                self.scene.sync_selector();
             }
             pvz_ui::store::StoreResult::None => {}
         }
     }
 
-    /// Apply what the store asked the shell for (sounds, the profile write, the
-    /// achievement) and open its pending box.
-    fn finish_store(&mut self, responses: &StoreShell) {
-        for sound in &responses.sounds {
-            tracing::debug!(?sound, "store sound");
+    /// Apply what the store host collected (sounds, cursor, profile write,
+    /// achievement, Dave's pending voice).
+    fn apply_store_effects(&mut self, effects: StoreEffects) {
+        for sound in &effects.sounds {
+            let name = match sound {
+                pvz_ui::store::StoreSound::ButtonClick => "SOUND_BUTTONCLICK",
+                pvz_ui::store::StoreSound::HatchbackClose => "SOUND_HATCHBACK_CLOSE",
+                pvz_ui::store::StoreSound::HatchbackOpen => "SOUND_HATCHBACK_OPEN",
+                pvz_ui::store::StoreSound::Diamond => "SOUND_DIAMOND",
+            };
+            self.audio.play(name);
         }
-        if responses.write_user {
+        if effects.stop_dave_voice {
+            for foley in [
+                pvz_app::audio::FoleyType::CrazyDaveShort,
+                pvz_app::audio::FoleyType::CrazyDaveLong,
+                pvz_app::audio::FoleyType::CrazyDaveExtraLong,
+                pvz_app::audio::FoleyType::CrazyDaveCrazy,
+            ] {
+                self.audio.stop_foley(foley);
+            }
+        }
+        if let Some(hand) = effects.cursor_hand {
+            if let Some(window) = self.window.as_ref() {
+                window.set_cursor(if hand {
+                    winit::window::CursorIcon::Pointer
+                } else {
+                    winit::window::CursorIcon::Default
+                });
+            }
+        }
+        if effects.write_user {
             self.scene.persist_player();
+            self.persist_current_user();
         }
-        if responses.morticulturalist {
+        if effects.morticulturalist {
             if let Some(player) = self.scene.player.as_mut() {
                 let id = pvz_ui::achievements::achievement_id::MORTICULTURALIST;
                 pvz_ui::achievements::give_achievement(&mut player.earned_achievements, id);
             }
         }
+        self.flush_dave_foley();
+    }
+
+    fn store_voice_playing(&self) -> bool {
+        self.audio
+            .is_foley_playing(pvz_app::audio::FoleyType::CrazyDaveShort)
+            || self
+                .audio
+                .is_foley_playing(pvz_app::audio::FoleyType::CrazyDaveLong)
+            || self
+                .audio
+                .is_foley_playing(pvz_app::audio::FoleyType::CrazyDaveExtraLong)
+    }
+
+    /// Play Dave's queued voice line once (CrazyDaveTalkMessage's PlayFoley).
+    fn flush_dave_foley(&mut self) {
+        use pvz_ui::crazy_dave::DaveFoley;
+        let foley = std::mem::replace(
+            &mut self.scene.crazy_dave.pending_foley,
+            DaveFoley::None,
+        );
+        let name = match foley {
+            DaveFoley::None => return,
+            DaveFoley::Short => "FOLEY_CRAZY_DAVE_SHORT",
+            DaveFoley::Long => "FOLEY_CRAZY_DAVE_LONG",
+            DaveFoley::ExtraLong => "FOLEY_CRAZY_DAVE_EXTRA_LONG",
+            DaveFoley::Crazy => "FOLEY_CRAZY_DAVE_CRAZY",
+            DaveFoley::Scream => "FOLEY_CRAZY_DAVE_SCREAM",
+            DaveFoley::Scream2 => "FOLEY_CRAZY_DAVE_SCREAM_2",
+        };
+        self.audio.play(name);
+    }
+
+    /// One tick of StoreScreen::Update (640-791), driven from the shell because
+    /// the store reads the string table and drives Dave. This was never called,
+    /// so store time stayed 0 and the page could not be interacted with.
+    fn tick_store(&mut self) {
+        if self.scene.scene
+            != pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Store)
+        {
+            return;
+        }
+        // ref: 642 -- the store holds Dave's title tune
+        self.audio
+            .make_sure_music_playing(pvz_audio::MusicTune::TitleCrazyDaveMainTheme);
+        // ref: 643 -- mApp->UpdateCrazyDave()
+        {
+            let pvz_app::scene::AppSession {
+                crazy_dave,
+                app_rng,
+                dave_loop_count,
+                ..
+            } = &mut self.scene;
+            let loop_count = *dave_loop_count;
+            let mut rand = |min: i32, max: i32| {
+                if max < min {
+                    return min;
+                }
+                min + app_rng.next_bounded((max - min + 1) as u32) as i32
+            };
+            crazy_dave.update(loop_count, &mut rand);
+        }
+        self.flush_dave_foley();
+
+        let Some(mut screen) = self.scene.store.take() else {
+            return;
+        };
+        // ref: 645-651 -- the overlay coins keep falling behind the boxes
+        {
+            let mut board = StoreCoinBoard {
+                mode: self.scene.game_mode,
+                coins_delta: 0,
+                diamonds: 0,
+            };
+            for coin in screen.coins.iter_mut() {
+                if coin.dead {
+                    continue;
+                }
+                let _ = coin.update(&mut board, true);
+            }
+            // Advance the coin reanimations too (the diamond the magic taco
+            // drops is a whole-definition reanimation).
+            for coin in screen.coins.iter() {
+                if coin.dead
+                    || pvz_ui::entity_draw::coin_visual(coin)
+                        != pvz_ui::entity_draw::CoinVisual::Reanim
+                {
+                    continue;
+                }
+                let path = pvz_core::reanim_defs::coin_reanim(coin.coin_type);
+                if let Some(path) = pvz_core::reanim_defs::reanim_file(path) {
+                    if let Some(reanim) = self.assets.reanim_whole(path) {
+                        reanim.update();
+                    }
+                }
+            }
+            screen.coins.retain(|coin| !coin.dead);
+            if let Some(player) = self.scene.player.as_mut() {
+                player.coins = (player.coins + board.coins_delta).clamp(0, 99_999);
+            }
+        }
+        let pointer = self.scene.pointer;
+        screen.refresh_button_hover(pointer.0, pointer.1);
+        let voice = self.store_voice_playing();
+        let effects = {
+            let strings = self.assets.strings();
+            let mut host = StoreAppHost {
+                session: &mut self.scene,
+                strings,
+                effects: StoreEffects::default(),
+                dave_voice_playing: voice,
+            };
+            screen.update_host(&mut host);
+            host.effects
+        };
+        let result = screen.result;
+        self.scene.store = Some(screen);
+        self.apply_store_effects(effects);
         self.sync_store_dialog();
+        self.handle_store_result(result);
     }
 
     /// Mirror the store's pending box onto the scene's modal dialog.
@@ -1162,45 +1602,74 @@ impl App {
                 return;
             }
         }
-        let (header, body, mode) = match pending {
+        let (header, body, footer, mode, labels) = match pending {
             pvz_ui::store::PendingStoreDialog::NotEnoughMoney => (
-                "[NOT_ENOUGH_MONEY]",
-                "[NOT_ENOUGH_MONEY_BODY]",
+                "[NOT_ENOUGH_MONEY]".to_string(),
+                "[CANNOT_AFFORD_ITEM]".to_string(),
+                "[DIALOG_BUTTON_OK]".to_string(),
                 pvz_ui::dialog::ButtonMode::Footer,
+                None,
             ),
             pvz_ui::store::PendingStoreDialog::PurchaseConfirm { .. } => (
-                "[BUY_THIS_ITEM]",
-                "[BUY_THIS_ITEM_BODY]",
+                "[BUY_ITEM_HEADER]".to_string(),
+                "[BUY_ITEM]".to_string(),
+                "".to_string(),
                 pvz_ui::dialog::ButtonMode::YesNo,
+                Some((
+                    "[DIALOG_BUTTON_YES]".to_string(),
+                    Some("[DIALOG_BUTTON_NO]".to_string()),
+                )),
             ),
-            pvz_ui::store::PendingStoreDialog::Upgraded { .. } => (
-                "[MORE_SLOTS]",
-                "[MORE_SLOTS_BODY]",
-                pvz_ui::dialog::ButtonMode::Footer,
-            ),
+            pvz_ui::store::PendingStoreDialog::Upgraded { new_slots } => {
+                let body = self
+                    .assets
+                    .strings()
+                    .translate("[NOW_YOU_CAN_CHOOSE_X_SEEDS]")
+                    .replace("%d", &new_slots.to_string());
+                (
+                    "[MORE_SLOTS]".to_string(),
+                    body,
+                    "[DIALOG_BUTTON_OK]".to_string(),
+                    pvz_ui::dialog::ButtonMode::Footer,
+                    None,
+                )
+            }
             pvz_ui::store::PendingStoreDialog::VisitTree => (
-                "[VISIT_TREE_HEADER]",
-                "[VISIT_TREE_BODY]",
+                "[VISIT_TREE_HEADER]".to_string(),
+                "[VISIT_TREE_BODY]".to_string(),
+                "".to_string(),
                 pvz_ui::dialog::ButtonMode::YesNo,
+                Some((
+                    "[DIALOG_BUTTON_YES]".to_string(),
+                    Some("[DIALOG_BUTTON_NO]".to_string()),
+                )),
             ),
             pvz_ui::store::PendingStoreDialog::FullVersionOnly => (
-                "[FULL_VERSION_ONLY]",
-                "[FULL_VERSION_ONLY_BODY]",
+                "[GET_FULL_VERSION_TITLE]".to_string(),
+                "[FULL_VERSION_TO_BUY]".to_string(),
+                "[DIALOG_BUTTON_OK]".to_string(),
                 pvz_ui::dialog::ButtonMode::Footer,
+                None,
             ),
             pvz_ui::store::PendingStoreDialog::BuyPvz => (
-                "[BUY_PVZ_HEADER]",
-                "[BUY_PVZ_BODY]",
+                "[BUY_PVZ_TITLE]".to_string(),
+                "[BUY_PVZ_BODY]".to_string(),
+                "".to_string(),
                 pvz_ui::dialog::ButtonMode::YesNo,
+                Some((
+                    "[GET_FULL_VERSION_YES_BUTTON]".to_string(),
+                    Some("[GET_FULL_VERSION_NO_BUTTON]".to_string()),
+                )),
             ),
         };
         let mut dialog = pvz_ui::dialog::LawnDialog::new(
             pvz_app::scene::MESSAGE_DIALOG_ID,
             header,
             body,
-            "",
+            footer,
             mode,
         );
+        dialog.button_labels = labels;
         dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
         self.scene.dialog = Some(pvz_app::scene::ModalDialog {
             dialog,
@@ -1881,6 +2350,9 @@ impl App {
                 let intent = self.scene.resolve_dialog(result);
                 if intent == pvz_app::scene::DialogIntent::Quit {
                     self.quit_requested = true;
+                }
+                if let pvz_app::scene::DialogIntent::StoreAnswer { accepted } = intent {
+                    self.store_answer(accepted);
                 }
             }
             return true;

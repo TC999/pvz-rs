@@ -698,13 +698,31 @@ pub fn draw_crazy_dave(
     rand: &mut dyn FnMut(i32) -> i32,
     strings: &dyn Fn(&str, &str) -> String,
 ) {
+    draw_crazy_dave_at(canvas, dave, context, (0, 0), rand, strings);
+}
+
+/// Draw Dave and his bubble shifted by `offset`. The store applies the
+/// C++'s `gCrazyDave.mTransX -= 42; mTransY += 68` transform to the whole
+/// DrawCrazyDave call.
+pub fn draw_crazy_dave_at(
+    canvas: &mut dyn Canvas,
+    dave: &CrazyDave,
+    context: DaveContext,
+    offset: (i32, i32),
+    rand: &mut dyn FnMut(i32) -> i32,
+    strings: &dyn Fn(&str, &str) -> String,
+) {
     if !dave.is_on_screen() {
         return;
     }
 
     // ref: 2891 -- the bubble only exists while a line is up
     if !dave.message_text.is_empty() {
-        let layout = context.bubble();
+        let mut layout = context.bubble();
+        layout.x += offset.0;
+        layout.y += offset.1;
+        layout.text_rect.0 += offset.0;
+        layout.text_rect.1 += offset.1;
         canvas.draw_image(layout.image, layout.x, layout.y);
 
         let (text, mut click_to_continue) = bubble_text(&dave.message_text);

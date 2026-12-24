@@ -20,7 +20,6 @@ use pvz_core::enums::BackgroundType;
 use pvz_render::{Canvas, RenderCanvas, RenderList};
 use pvz_ui::seed_chooser::ChooserContext;
 use pvz_ui::selector::SelectorButton;
-use pvz_ui::store::StoreContext;
 
 use crate::assets::AssetStore;
 use crate::scene::{AppSession, CutsceneReanim, OverlayKind, Scene};
@@ -1770,33 +1769,384 @@ fn draw_zen_garden(store: &mut AssetStore, list: &mut RenderList, canvas: Canvas
     pvz_ui::zen_draw::draw_zen_toolbar(&mut rc);
 }
 
-/// The store drawn through the render canvas bridge.
+/// The store drawn through the render canvas bridge. Stage order follows
+/// StoreScreen::Draw + the widget manager's children: backdrop/car/sign, Dave,
+/// items, HUD, buttons, then the overlay coins.
 fn draw_store_over(
+    session: &mut AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    use pvz_ui::store::StoreContext;
+    use pvz_ui::store_draw as sd;
+    let Some(mut screen) = session.store.take() else {
+        return;
+    };
+    let night = StoreContext::is_night(session);
+    // Precompute every translated label: the store stages borrow the asset
+    // store mutably for reanimations, so the draw closures cannot hold a
+    // borrow of the string table.
+    let (coming_soon, sold_out, upgrade_slots, page_template, back_label) = {
+        let strings = store.strings();
+        (
+            strings.translate("[COMING_SOON]"),
+            strings.translate("[SOLD_OUT]"),
+            strings.translate("[STORE_UPGRADE_SLOTS]"),
+            strings.translate("[STORE_PAGE]"),
+            strings.translate(&format!("[{}]", screen.back_button.label)),
+        )
+    };
+    let translate = |key: &str| -> String {
+        match key {
+            "[COMING_SOON]" => coming_soon.clone(),
+            "[SOLD_OUT]" => sold_out.clone(),
+            "[STORE_UPGRADE_SLOTS]" => upgrade_slots.clone(),
+            "[STORE_PAGE]" => page_template.clone(),
+            _ => {
+                if key == format!("[{}]", screen.back_button.label) {
+                    back_label.clone()
+                } else {
+                    key.to_string()
+                }
+            }
+        }
+    };
+
+    // 1. backdrop, car/hatch, sign
+    {
+        let sprite_of = |id: &str| store.sprite_of(id);
+        let sizes = |id: &str| store.size_of(id);
+        let fonts = |id: &str| store.font(id);
+        let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+        sd::draw_store_background(&mut rc, &screen, night);
+    }
+    // 2. Dave + the speech bubble, under the item layer
+    draw_store_dave(session, store, list, canvas);
+    // 3. the current page's eight slots (ref: 495-505 -- only while the hatch
+    // is open and not mid-animation)
+    for slot in 0..pvz_ui::store::MAX_PAGE_SPOTS {
+        if screen.hatch_timer != 0 || !screen.hatch_open {
+            break;
+        }
+        let item = screen.get_store_item_type(session, slot);
+        if item == pvz_core::enums::StoreItem::StoreItemInvalid
+            || screen.is_item_unavailable(session, item)
+        {
+            continue;
+        }
+        if pvz_ui::store::StoreScreen::is_potted_plant(item) {
+            draw_store_potted_icon(
+                store,
+                list,
+                canvas,
+                &screen.potted_plant_specs,
+                slot,
+            );
+            let sprite_of = |id: &str| store.sprite_of(id);
+            let sizes = |id: &str| store.size_of(id);
+            let fonts = |id: &str| store.font(id);
+            let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+            sd::draw_store_item_overlay(&mut rc, &screen, session, slot, item, &translate);
+        } else {
+            // Seed packets draw their plant portrait through the canvas hook.
+            let portraits = store_store_plant_portraits(store, session, &screen, &translate);
+            let sprite_of = |id: &str| store.sprite_of(id);
+            let sizes = |id: &str| store.size_of(id);
+            let fonts = |id: &str| store.font(id);
+            let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+            let portrait = |seed: pvz_core::enums::SeedType,
+                            x: f32,
+                            y: f32,
+                            scale: f32|
+             -> Option<Vec<pvz_reanim::DrawCommand>> {
+                let (_, commands) = portraits.iter().find(|(s, _)| *s == seed)?;
+                Some(placed_commands(commands, x, y, scale))
+            };
+            rc.portrait = Some(&portrait);
+            sd::draw_store_item_with(&mut rc, &screen, session, slot, item, &translate);
+        }
+    }
+    // 4. coin bank + page counter
+    let page_label = if screen.prev_button.disabled {
+        String::new()
+    } else {
+        sd::store_page_label(&screen, session, &translate)
+    };
+    {
+        let sprite_of = |id: &str| store.sprite_of(id);
+        let sizes = |id: &str| store.size_of(id);
+        let fonts = |id: &str| store.font(id);
+        let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+        sd::draw_store_hud(&mut rc, &screen, StoreContext::coins(session), &page_label);
+    }
+    // 5. the three plates
+    {
+        let sprite_of = |id: &str| store.sprite_of(id);
+        let sizes = |id: &str| store.size_of(id);
+        let fonts = |id: &str| store.font(id);
+        let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+        sd::draw_store_buttons(&mut rc, &screen, &translate);
+    }
+    // 6. StoreScreenOverlay's coins
+    draw_store_coins(&screen.coins, store, list, canvas);
+
+    // ref: 458 -- mDrawnOnce = true; the update's preload gate waits for one draw
+    screen.drawn_once = true;
+    session.store = Some(screen);
+}
+
+/// The seeds the store draws as packets / potted icons.
+fn store_plant_seeds() -> Vec<pvz_core::enums::SeedType> {
+    use pvz_core::enums::{SeedType, StoreItem};
+    let mut seeds = Vec::new();
+    for item in StoreItem::ALL {
+        let raw = item as i32;
+        if (0..=8).contains(&raw) {
+            if let Ok(seed) = SeedType::try_from(raw + 40) {
+                if !seeds.contains(&seed) {
+                    seeds.push(seed);
+                }
+            }
+        }
+    }
+    seeds.push(SeedType::SeedSprout);
+    seeds.push(SeedType::SeedFlowerpot);
+    seeds
+}
+
+/// Build the plant portraits the store's seed packets ask for.
+fn store_store_plant_portraits(
+    store: &mut AssetStore,
+    session: &AppSession,
+    screen: &pvz_ui::store::StoreScreen,
+    _translate: &dyn Fn(&str) -> String,
+) -> Vec<(pvz_core::enums::SeedType, Vec<pvz_reanim::DrawCommand>)> {
+    let mut seeds: Vec<pvz_core::enums::SeedType> = Vec::new();
+    for slot in 0..pvz_ui::store::MAX_PAGE_SPOTS {
+        let item = screen.get_store_item_type(session, slot);
+        if item == pvz_core::enums::StoreItem::StoreItemInvalid
+            || screen.is_item_unavailable(session, item)
+            || pvz_ui::store::StoreScreen::is_potted_plant(item)
+        {
+            continue;
+        }
+        if pvz_ui::store_draw::item_icon(item).is_some()
+            || item == pvz_core::enums::StoreItem::StoreItemPacketUpgrade
+        {
+            continue;
+        }
+        if let Ok(seed) = pvz_core::enums::SeedType::try_from(item as i32 + 40) {
+            if pvz_ui::draw_packet::draws_portrait(seed) && !seeds.contains(&seed) {
+                seeds.push(seed);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for seed in seeds {
+        if let Some(commands) = plant_portrait_commands(store, seed) {
+            out.push((seed, commands));
+        }
+    }
+    out
+}
+
+/// Draw Dave and his bubble inside the store: the C++ shifts the whole
+/// DrawCrazyDave call by (-42, +68) and uses the store bubble layout.
+fn draw_store_dave(
     session: &AppSession,
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
 ) {
-    let Some(screen) = session.store.as_ref() else {
+    if !session.crazy_dave.is_on_screen() {
         return;
-    };
-    let sprite_of = |id: &str| store.sprite_of(id);
-    let sizes = |id: &str| store.size_of(id);
-    let fonts = |id: &str| store.font(id);
-    let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    let mut items = [pvz_core::enums::StoreItem::StoreItemInvalid; 8];
-    for slot in 0..8i32 {
-        items[slot as usize] = screen.get_store_item_type(session, slot);
     }
-    pvz_ui::store_draw::draw_store(
-        &mut rc,
-        screen,
-        session,
-        items,
-        session.coins(),
-        "[STORE_PAGE]",
-        session.is_night(),
-    );
+    let caption = store
+        .strings()
+        .get_string("CLICK_TO_CONTINUE", "click to continue");
+    // ref: LawnApp::DrawCrazyDave (2885-2938) -- the bubble is painted first
+    // and the reanimation after it, so Dave stands in front of his bubble.
+    {
+        let sprite_of = |id: &str| store.sprite_of(id);
+        let sizes = |id: &str| store.size_of(id);
+        let fonts = |id: &str| store.font(id);
+        let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
+        let mut jitter = |bound: i32| (session.scene_age % bound.max(1)).min(1);
+        let strings = |key: &str, default: &str| {
+            if key == "CLICK_TO_CONTINUE" {
+                caption.clone()
+            } else {
+                default.to_string()
+            }
+        };
+        pvz_ui::crazy_dave::draw_crazy_dave_at(
+            &mut rc,
+            &session.crazy_dave,
+            pvz_ui::crazy_dave::DaveContext::Store,
+            (-42, 68),
+            &mut jitter,
+            &strings,
+        );
+    }
+    let dave_path =
+        pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave);
+    if let Some(path) = dave_path {
+        let anim = session.crazy_dave.anim;
+        let loop_type = match anim.loop_type {
+            pvz_ui::crazy_dave::DaveLoop::Loop => pvz_reanim::ReanimLoopType::Loop,
+            pvz_ui::crazy_dave::DaveLoop::PlayOnceAndHold => {
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold
+            }
+        };
+        let mouth = session.crazy_dave.mouth_override;
+        let color = session.crazy_dave.color_override;
+        let commands = {
+            let Some(reanim) = store.reanim_mut_with(path, anim.name, loop_type, anim.rate) else {
+                return;
+            };
+            if let Some(index) = reanim.find_track_index(pvz_ui::crazy_dave::TRACK_DAVE_MOUTHS) {
+                if let Some(instance) = reanim.track_instances.get_mut(index) {
+                    instance.image_override = mouth.map(str::to_string);
+                }
+            }
+            if let Some(rgba) = color {
+                reanim.color_override = rgba;
+            }
+            reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+        };
+        // ref: StoreScreen.cpp:490-493 -- gCrazyDave translate (-42, +68)
+        let placed = placed_commands(&commands, -42.0, 68.0, 1.0);
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &placed,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
+    }
+}
+
+/// Draw a potted marigold icon for a store slot. The C++ calls
+/// ZenGarden::DrawPottedPlantIcon -> DrawPottedPlant(0.7f, drawPot=true):
+/// the flower pot first, then the sprout.
+fn draw_store_potted_icon(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    spec: &pvz_core::save::player::PottedPlant,
+    slot: i32,
+) {
+    use pvz_core::enums::{PottedPlantAge, SeedType};
+    let (x, y) = pvz_ui::store::StoreScreen::store_position(slot);
+    let plant_seed = if spec.plant_age == PottedPlantAge::PlantageSprout {
+        SeedType::SeedSprout
+    } else {
+        spec.seed_type
+    };
+    // ref: DrawPottedPlant (ZenGarden.cpp:150-162) -- the pot draws with
+    // VARIATION_ZEN_GARDEN, i.e. the "anim_zengarden" layer.
+    let pot = {
+        let reanim_type = pvz_core::reanim_defs::plant_reanim(SeedType::SeedFlowerpot);
+        pvz_core::reanim_defs::reanim_file(reanim_type).and_then(|path| {
+            let layer = {
+                let reanim = store.reanim_mut_with(
+                    path,
+                    "anim_zengarden",
+                    pvz_reanim::ReanimLoopType::Loop,
+                    12.0,
+                )?;
+                if reanim.track_exists("anim_zengarden") {
+                    "anim_zengarden"
+                } else {
+                    "anim_idle"
+                }
+            };
+            let reanim = store.reanim_mut_with(
+                path,
+                layer,
+                pvz_reanim::ReanimLoopType::Loop,
+                12.0,
+            )?;
+            Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
+        })
+    };
+    let plant = plant_portrait_commands(store, plant_seed);
+    let facing_left = spec.facing == pvz_core::save::player::FacingDirection::FacingLeft;
+    // ref: 164-168 -- facing left mirrors the sprout around +80*scale
+    let (plant_x, plant_sx) = if facing_left {
+        (x as f32 + 80.0 * 0.7, -0.7f32)
+    } else {
+        (x as f32, 0.7f32)
+    };
+    for (commands, tx, ty, sx) in [
+        (pot, x as f32, y as f32 + 18.2f32, 0.7f32),
+        (plant, plant_x, y as f32, plant_sx),
+    ] {
+        let Some(commands) = commands else {
+            continue;
+        };
+        let mut transform = pvz_reanim::Matrix3::identity();
+        transform.m00 = sx;
+        transform.m11 = 0.7;
+        transform.m02 = tx;
+        transform.m12 = ty;
+        let placed: Vec<pvz_reanim::DrawCommand> = commands
+            .iter()
+            .map(|command| {
+                let mut out = command.clone();
+                out.matrix = pvz_reanim::Matrix3::multiply(&transform, &command.matrix);
+                out
+            })
+            .collect();
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &placed,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
+    }
+}
+
+/// StoreScreenOverlay::Draw -- the magic-taco diamond and friends.
+fn draw_store_coins(
+    coins: &[pvz_core::coin::Coin],
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    use pvz_ui::entity_draw::CoinVisual;
+    for coin in coins {
+        if coin.dead || pvz_ui::entity_draw::coin_visual(coin) != CoinVisual::Reanim {
+            continue;
+        }
+        let reanim_type = pvz_core::reanim_defs::coin_reanim(coin.coin_type);
+        let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) else {
+            continue;
+        };
+        let (dx, dy) = pvz_ui::entity_draw::coin_reanim_offset(coin.coin_type);
+        let commands = {
+            let Some(reanim) = store.reanim_whole(path) else {
+                continue;
+            };
+            let mut overlay = pvz_reanim::Matrix3::translation(coin.pos_x + dx, coin.pos_y + dy);
+            overlay.m00 = coin.scale;
+            overlay.m11 = coin.scale;
+            reanim.overlay_matrix = overlay;
+            reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+        };
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &commands,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
+    }
 }
 
 /// The almanac drawn through the render canvas bridge.
@@ -4582,11 +4932,23 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
                 pvz_ui::store_draw::IMAGE_STORE_BACKGROUND,
                 pvz_ui::store_draw::IMAGE_STORE_BACKGROUNDNIGHT,
                 pvz_ui::store_draw::IMAGE_STORE_CAR,
+                pvz_ui::store_draw::IMAGE_STORE_CAR_NIGHT,
                 pvz_ui::store_draw::IMAGE_STORE_CARCLOSED,
+                pvz_ui::store_draw::IMAGE_STORE_CARCLOSED_NIGHT,
                 pvz_ui::store_draw::IMAGE_STORE_HATCHBACKOPEN,
                 pvz_ui::store_draw::IMAGE_STORE_SIGN,
                 pvz_ui::store_draw::IMAGE_STORE_PRICETAG,
                 pvz_ui::store_draw::IMAGE_COINBANK,
+                pvz_ui::store_draw::IMAGE_SEEDPACKETFLASH,
+                pvz_ui::store_draw::IMAGE_STORE_MAINMENUBUTTON,
+                pvz_ui::store_draw::IMAGE_STORE_MAINMENUBUTTONHIGHLIGHT,
+                pvz_ui::store_draw::IMAGE_STORE_MAINMENUBUTTONDOWN,
+                pvz_ui::store_draw::IMAGE_STORE_PREVBUTTON,
+                pvz_ui::store_draw::IMAGE_STORE_PREVBUTTONHIGHLIGHT,
+                pvz_ui::store_draw::IMAGE_STORE_PREVBUTTONDISABLED,
+                pvz_ui::store_draw::IMAGE_STORE_NEXTBUTTON,
+                pvz_ui::store_draw::IMAGE_STORE_NEXTBUTTONHIGHLIGHT,
+                pvz_ui::store_draw::IMAGE_STORE_NEXTBUTTONDISABLED,
                 pvz_ui::draw_packet::IMAGE_SEEDS,
                 pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
             ] {
@@ -4596,6 +4958,7 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
                 pvz_ui::store_draw::FONT_BRIANNETOD12,
                 pvz_ui::store_draw::FONT_CONTINUUMBOLD14,
                 pvz_ui::store_draw::FONT_HOUSEOFTERROR16,
+                pvz_ui::store_draw::FONT_HOUSEOFTERROR20,
             ] {
                 store.ensure_font_decoded(font);
             }
@@ -4603,6 +4966,19 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
                 if let Some((image, _, _)) = pvz_ui::store_draw::item_icon(item) {
                     store.ensure_resolved(image);
                 }
+            }
+            // Seed packets and the potted-plant icon draw plant reanimations.
+            for seed in store_plant_seeds() {
+                if let Some(path) =
+                    pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::plant_reanim(seed))
+                {
+                    store.reanim_mut(path);
+                }
+            }
+            if let Some(path) = pvz_core::reanim_defs::reanim_file(
+                pvz_core::reanim_defs::coin_reanim(pvz_core::enums::CoinType::CoinDiamond),
+            ) {
+                store.reanim_whole(path);
             }
         }
         Scene::Overlay(OverlayKind::Help) => {

@@ -134,6 +134,9 @@ pub struct AppSession {
     pub almanac_state: pvz_ui::almanac::AlmanacState,
     /// the store screen (built when the selector's store door opens)
     pub store: Option<pvz_ui::store::StoreScreen>,
+    /// The scene the store dialog was opened over. C++ StoreScreen is a modal
+    /// dialog added on top of whatever was active; Back only removes it.
+    pub store_parent: Option<Scene>,
     /// the persisted settings (the options dialog reads/writes these)
     pub settings: pvz_core::settings::Settings,
     /// the running cutscene (None until LevelIntro)
@@ -201,6 +204,9 @@ pub struct AppSession {
     pub last_level_award: Option<pvz_core::enums::AwardType>,
     /// ref: mCrazyDaveState and friends (LawnApp.cpp:2452-2940)
     pub crazy_dave: pvz_ui::crazy_dave::CrazyDave,
+    /// ref: Sexy::Rand -- the app-level stream the store's chatter weights,
+    /// marigold variation and hatch shake draw from. Deterministic seed.
+    pub app_rng: pvz_core::rng::MTRand,
     /// ref: the Dave reanimation's mLoopCount, fed by the app layer
     pub dave_loop_count: i32,
     /// the challenge screen the minigame/puzzle/survival doors open
@@ -448,6 +454,7 @@ impl AppSession {
             almanac: Some(pvz_ui::almanac::AlmanacDialog::new()),
             almanac_state: pvz_ui::almanac::AlmanacState::default(),
             store: None,
+            store_parent: None,
             settings: pvz_core::settings::Settings::new(crate::paths::DEFAULT_REGISTRY_KEY),
             cutscene: None,
             scene: Scene::Title,
@@ -474,6 +481,7 @@ impl AppSession {
             zombies_won_time: 0,
             last_level_award: None,
             crazy_dave: pvz_ui::crazy_dave::CrazyDave::default(),
+            app_rng: pvz_core::rng::MTRand::default(),
             dave_loop_count: 0,
             challenge: None,
             dialog: None,
@@ -1555,6 +1563,7 @@ impl AppSession {
     /// level instead of returning to the selector.
     fn open_award_store(&mut self, intro: i32) {
         self.award_interlude = true;
+        self.store_parent = Some(Scene::Award);
         self.store = Some(pvz_ui::store::StoreScreen::new(
             self,
             pvz_ui::store::StoreIntro::Dialog(intro),
@@ -3610,7 +3619,9 @@ pub fn selector_button_clicked(
                     pvz_ui::store::StoreIntro::None,
                 ));
             }
+            session.store_parent = Some(Scene::Selector);
             session.scene = Scene::Overlay(OverlayKind::Store);
+            session.scene_age = 0;
             true
         }
         // ref: 1241-1244 -- the almanac dialog
@@ -4264,11 +4275,10 @@ impl AppSession {
                 self.sync_selector();
             }
             DialogIntent::StoreAnswer { accepted } => {
-                // ref: StoreScreen.cpp:958-1036 -- the store owns the answer
-                if let Some(mut screen) = self.store.take() {
-                    screen.answer_dialog(self, &mut NullStoreResponses, accepted);
-                    self.store = Some(screen);
-                }
+                // ref: StoreScreen.cpp:958-1036 -- the answer is applied by the
+                // shell's store host (main.rs) so its sounds, coins and Dave
+                // lines actually reach the app; here we only report the intent.
+                let _ = accepted;
             }
             _ => {}
         }
@@ -4563,7 +4573,17 @@ pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent
         return;
     }
     // ref: 773-780 -- mNeedsMagicTacoReward + level 35 -> store intro then
-    // adventure (the store intro is M6, so fall through to the adventure below)
+    // adventure
+    if session
+        .player
+        .as_ref()
+        .map(|p| p.needs_magic_taco_reward != 0)
+        .unwrap_or(false)
+        && session.level == 35
+    {
+        session.open_award_store(601);
+        return;
+    }
     // ref: 781-787 -- the zen tutorial (already gated at click time)
     if pvz_ui::selector::SelectorState::should_do_zen_tutorial_before_adventure(
         session.player.as_ref(),
@@ -4674,30 +4694,7 @@ impl DaveShell<'_> {
     /// original game does; the C++ substitutes into the raw key and lets the
     /// draw path translate it, so its substitutions never land.
     fn text(&self, index: i32) -> String {
-        let player_name = self
-            .session
-            .player
-            .as_ref()
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        let money = self.session.player.as_ref().map(|p| p.coins).unwrap_or(0);
-        let cost =
-            pvz_core::cutscene::packet_upgrade_cost(self.session.packet_upgrades().max(0) as u32);
-        let strings = self.strings;
-        let translate = |key: &str, default: &str| {
-            if strings.contains_key(key) {
-                strings.translate(key)
-            } else {
-                default.to_string()
-            }
-        };
-        pvz_ui::crazy_dave::crazy_dave_text(
-            index,
-            &player_name,
-            &money.to_string(),
-            &cost.to_string(),
-            &translate,
-        )
+        self.session.dave_message_text(index, self.strings)
     }
 }
 
@@ -4798,27 +4795,7 @@ impl pvz_core::cutscene::CutsceneDave for DaveShell<'_> {
 
     /// ref: 1620 -- `mBoard->mSeedBank->UpdateWidth()` after the upsell
     fn seed_bank_update_width(&mut self) {
-        let seeds = self.session.seeds_available();
-        let upgrades = self.session.packet_upgrades();
-        let Some(board) = self.session.board.as_mut() else {
-            return;
-        };
-        let packets = board.num_seeds_in_bank(upgrades, seeds);
-        board.seed_bank.update_width(packets);
-        let conveyor = board.has_conveyor_belt_seed_bank();
-        for (index, packet) in board
-            .seed_packets
-            .iter_mut()
-            .enumerate()
-            .take(packets.max(0) as usize)
-        {
-            packet.x = pvz_core::seed_bank::SeedBank::packet_position_x(
-                index as i32,
-                packets,
-                false,
-                conveyor,
-            );
-        }
+        self.session.update_seed_bank_width();
     }
 
     fn write_user_config(&mut self) {
@@ -4912,6 +4889,90 @@ impl pvz_core::cutscene::CutsceneDave for DaveShell<'_> {
 }
 
 impl AppSession {
+    /// ref: LawnApp::GetCrazyDaveText (2371-2379) -- the localized line with
+    /// the three substitutions, both money values formatted by GetMoneyString.
+    pub fn dave_message_text(&self, index: i32, strings: &pvz_asset::StringTable) -> String {
+        let player_name = self
+            .player
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let money = self.player.as_ref().map(|p| p.coins).unwrap_or(0);
+        let cost =
+            pvz_core::cutscene::packet_upgrade_cost(self.packet_upgrades().max(0) as u32);
+        let translate = |key: &str, default: &str| {
+            if strings.contains_key(key) {
+                strings.translate(key)
+            } else {
+                default.to_string()
+            }
+        };
+        pvz_ui::crazy_dave::crazy_dave_text(
+            index,
+            &player_name,
+            &pvz_ui::board_hud::get_money_string(money),
+            &pvz_ui::board_hud::get_money_string(cost),
+            &translate,
+        )
+    }
+
+    /// ref: LawnApp::CrazyDaveTalkIndex (2512-2517)
+    pub fn talk_dave_index(&mut self, index: i32, strings: &pvz_asset::StringTable) {
+        let text = self.dave_message_text(index, strings);
+        self.crazy_dave.talk_index(index, &text);
+        self.crazy_dave.message_index = index;
+    }
+
+    /// ref: LawnApp::AdvanceCrazyDaveText (2359-2369) -- step to the next
+    /// numbered line when it exists; returns false at the end of the script.
+    pub fn advance_dave_text_index(&mut self, strings: &pvz_asset::StringTable) -> bool {
+        let next = self.crazy_dave.message_index + 1;
+        let key = format!("[CRAZY_DAVE_{next}]");
+        if !strings.contains_key(&key) {
+            return false;
+        }
+        let text = self.dave_message_text(next, strings);
+        self.crazy_dave.talk_index(next, &text);
+        self.crazy_dave.message_index = next;
+        true
+    }
+
+    /// ref: mBoard->mSeedBank->UpdateWidth() (StoreScreen.cpp:977-980)
+    pub fn update_seed_bank_width(&mut self) {
+        let seeds = self.seeds_available();
+        let upgrades = self.packet_upgrades();
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        let packets = board.num_seeds_in_bank(upgrades, seeds);
+        board.seed_bank.update_width(packets);
+        let conveyor = board.has_conveyor_belt_seed_bank();
+        for (index, packet) in board
+            .seed_packets
+            .iter_mut()
+            .enumerate()
+            .take(packets.max(0) as usize)
+        {
+            packet.x = pvz_core::seed_bank::SeedBank::packet_position_x(
+                index as i32,
+                packets,
+                false,
+                conveyor,
+            );
+        }
+    }
+
+    /// ref: LawnApp::CrazyDaveEnter (2452-2472) -- the store is never a stormy
+    /// level intro, so the grey colour override stays off.
+    pub fn crazy_dave_enter(&mut self) {
+        let span = pvz_ui::crazy_dave::ENTER_BLINK_MAX - pvz_ui::crazy_dave::ENTER_BLINK_MIN + 1;
+        let roll = self.app_rng.next_bounded(span as u32) as i32;
+        let mut rand = |min: i32, max: i32| min + roll % (max - min + 1).max(1);
+        self.crazy_dave.enter(false, &mut rand);
+        self.crazy_dave.message_index = -1;
+        self.crazy_dave.message_text.clear();
+    }
+
     /// ref: LawnApp::CrazyDaveTalkIndex (2512-2517) -- start a numbered line.
     pub fn start_dave_dialog(&mut self, index: i32, strings: &pvz_asset::StringTable) {
         let mut shell = DaveShell {
@@ -5104,6 +5165,19 @@ impl AppSession {
         }
         if scene == Scene::Overlay(OverlayKind::Imitater) && self.imitater_dialog.is_none() {
             self.imitater_dialog = Some(pvz_ui::imitater_dialog::ImitaterDialog::new());
+        }
+        // ref: SeedChooserScreen.cpp:738-748 -- the chooser's store arrow
+        // opens the store over the picker with a "back to game" plate.
+        if scene == Scene::Overlay(OverlayKind::Store) {
+            self.store_parent = Some(Scene::SeedChoosing);
+            if self.store.is_none() {
+                let mut screen = pvz_ui::store::StoreScreen::new(self, pvz_ui::store::StoreIntro::None);
+                screen.back_button.label = "STORE_BACK_TO_GAME";
+                self.store = Some(screen);
+            } else if let Some(screen) = self.store.as_mut() {
+                screen.back_button.label = "STORE_BACK_TO_GAME";
+            }
+            self.scene_age = 0;
         }
         // ref: 750-756 -- the chooser's menu plate opens the options box over
         // the pick screen; remember who raised it so Back To Game returns here
@@ -5565,15 +5639,22 @@ impl pvz_ui::store::StoreContext for AppSession {
         pvz_ui::seed_chooser::ChooserContext::has_seed_type(self, seed)
     }
 
-    fn rand(&mut self, _bound: i32) -> i32 {
-        0
+    fn rand(&mut self, bound: i32) -> i32 {
+        if bound <= 0 {
+            return 0;
+        }
+        self.app_rng.next_bounded(bound as u32) as i32
     }
 
     fn days_since_2000(&self) -> i32 {
-        let now = std::time::SystemTime::now()
+        (self.now_time() / 86_400) as i32 - 10_957
+    }
+
+    fn now_time(&self) -> i64 {
+        std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        ((now.as_secs() / 86_400) as i64 - 10_957) as i32
+            .unwrap_or_default()
+            .as_secs() as i64
     }
 
     fn crazy_dave_state(&self) -> pvz_core::enums::CrazyDaveState {
@@ -5589,7 +5670,7 @@ impl pvz_ui::store::StoreContext for AppSession {
     }
 
     fn last_mouse_local(&self) -> (i32, i32) {
-        (0, 0)
+        self.pointer
     }
 
     fn set_purchase(&mut self, item: pvz_core::enums::StoreItem, value: u32) {

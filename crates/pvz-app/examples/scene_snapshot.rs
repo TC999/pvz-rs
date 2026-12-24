@@ -60,6 +60,22 @@ fn main() {
             }
         }
     }
+    // The store snapshot shows Dave and his bubble: wind his reanimation so
+    // the bubble/track images resolve and the pose is settled.
+    if which.starts_with("store") {
+        let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
+        let dave_path = pvz_core::reanim_defs::reanim_file(
+            pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave,
+        );
+        for _ in 0..90 {
+            let _ = pvz_app::render::build_frame(&mut session, &mut store, canvas);
+            if let Some(path) = dave_path {
+                if let Some(reanim) = store.reanim_get_mut(path) {
+                    reanim.update();
+                }
+            }
+        }
+    }
 
     // the board entity animations advance with the render ticks (`anim_walk`
     // starts at frame 0), so the snapshot winds them forward like the game loop
@@ -748,13 +764,41 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                 }
             }
         }
-        "store" => {
-            session.pre_new_game();
+        "store" | "store_zen" | "store_upgrades" => {
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.level = 50;
+            player.finished_adventure = 1;
+            player.coins = 12_345;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemPacketUpgrade as usize] = 1;
+            session.player = Some(player);
+            session.level = 50;
             session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Store);
-            session.store = Some(pvz_ui::store::StoreScreen::new(
+            let mut screen = pvz_ui::store::StoreScreen::new(
                 session,
                 pvz_ui::store::StoreIntro::None,
-            ));
+            );
+            // settle the sign and hatch so the snapshot shows the real page
+            screen.store_time = 160;
+            screen.drawn_once = true;
+            screen.hatch_open = true;
+            screen.hatch_timer = 0;
+            let dave_message = match which {
+                "store_zen" => {
+                    screen.page = pvz_core::enums::StorePages::StorePageZen1;
+                    screen.mouse_over_item =
+                        pvz_core::enums::StoreItem::StoreItemGoldWateringcan;
+                    2019
+                }
+                "store_upgrades" => {
+                    screen.page = pvz_core::enums::StorePages::StorePagePlantUpgrades;
+                    screen.mouse_over_item =
+                        pvz_core::enums::StoreItem::StoreItemPlantGatlingpea;
+                    2000
+                }
+                _ => 3100,
+            };
+            session.store = Some(screen);
+            session.start_dave_dialog(dave_message, store.strings());
         }
         // ref: LawnApp::DoNewOptions (610-618) -- the dialog is added *over*
         // the selector, so the snapshot has to settle the selector backdrop

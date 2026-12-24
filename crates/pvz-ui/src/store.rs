@@ -238,6 +238,11 @@ pub trait StoreContext {
     /// ref: the current days-since-2000 stamp (SaveGame clock contract);
     /// backends derive it from GetNowTime -> localtime (LawnCommon.cpp:175).
     fn days_since_2000(&self) -> i32;
+    /// ref: mApp->GetNowTime() (SexyAppBase.h:411-416) -- Unix seconds.
+    /// Stinky the Snail stamps this, not the day count.
+    fn now_time(&self) -> i64 {
+        self.days_since_2000() as i64 * 86_400
+    }
     /// ref: mApp->mCrazyDaveState
     fn crazy_dave_state(&self) -> CrazyDaveState;
     /// ref: mCrazyDaveMessageIndex (-1 when idle)
@@ -281,6 +286,137 @@ pub trait StoreResponses {
     fn crazy_dave_enter(&mut self);
     /// ref: 1116 -- mPlayerInfo->mNeedsMagicTacoReward = false
     fn set_needs_magic_taco_reward(&mut self, value: bool);
+}
+
+/// One object that provides both the store's reads and its side effects.
+///
+/// The app shell implements this directly: a response such as
+/// `advance_crazy_dave_text` mutates the same state `crazy_dave_message_index`
+/// reads back on the next step, matching the C++ where both live on LawnApp.
+pub trait StoreHost: StoreContext + StoreResponses {}
+
+impl<T: StoreContext + StoreResponses + ?Sized> StoreHost for T {}
+
+/// The split adapter behind the historical `(ctx, responses)` entry points.
+struct SplitHost<'a> {
+    ctx: &'a mut dyn StoreContext,
+    responses: &'a mut dyn StoreResponses,
+}
+
+impl StoreContext for SplitHost<'_> {
+    fn is_trial_stage_locked(&self) -> bool {
+        self.ctx.is_trial_stage_locked()
+    }
+    fn has_finished_adventure(&self) -> bool {
+        self.ctx.has_finished_adventure()
+    }
+    fn player_level(&self) -> i32 {
+        self.ctx.player_level()
+    }
+    fn coins(&self) -> i32 {
+        self.ctx.coins()
+    }
+    fn purchase(&self, item: StoreItem) -> u32 {
+        self.ctx.purchase(item)
+    }
+    fn needs_magic_taco_reward(&self) -> bool {
+        self.ctx.needs_magic_taco_reward()
+    }
+    fn is_night(&self) -> bool {
+        self.ctx.is_night()
+    }
+    fn cheat_keys(&self) -> bool {
+        self.ctx.cheat_keys()
+    }
+    fn is_in_demo_mode(&self) -> bool {
+        self.ctx.is_in_demo_mode()
+    }
+    fn updates_since_open(&self) -> u32 {
+        self.ctx.updates_since_open()
+    }
+    fn potted_plants(&self) -> &[PottedPlant] {
+        self.ctx.potted_plants()
+    }
+    fn zen_garden_full(&self) -> bool {
+        self.ctx.zen_garden_full()
+    }
+    fn add_potted_plant(&mut self, plant: PottedPlant) {
+        self.ctx.add_potted_plant(plant)
+    }
+    fn has_seed_type(&self, seed: SeedType) -> bool {
+        self.ctx.has_seed_type(seed)
+    }
+    fn rand(&mut self, bound: i32) -> i32 {
+        self.ctx.rand(bound)
+    }
+    fn days_since_2000(&self) -> i32 {
+        self.ctx.days_since_2000()
+    }
+    fn now_time(&self) -> i64 {
+        self.ctx.now_time()
+    }
+    fn crazy_dave_state(&self) -> CrazyDaveState {
+        self.ctx.crazy_dave_state()
+    }
+    fn crazy_dave_message_index(&self) -> i32 {
+        self.ctx.crazy_dave_message_index()
+    }
+    fn dave_voice_playing(&self) -> bool {
+        self.ctx.dave_voice_playing()
+    }
+    fn last_mouse_local(&self) -> (i32, i32) {
+        self.ctx.last_mouse_local()
+    }
+    fn set_purchase(&mut self, item: StoreItem, value: u32) {
+        self.ctx.set_purchase(item, value)
+    }
+    fn set_challenge_record(&mut self, index: usize, value: u32) {
+        self.ctx.set_challenge_record(index, value)
+    }
+}
+
+impl StoreResponses for SplitHost<'_> {
+    fn play_sound(&mut self, sound: StoreSound) {
+        self.responses.play_sound(sound)
+    }
+    fn crazy_dave_talk(&mut self, message_index: i32) {
+        self.responses.crazy_dave_talk(message_index)
+    }
+    fn advance_crazy_dave_text(&mut self) -> bool {
+        self.responses.advance_crazy_dave_text()
+    }
+    fn crazy_dave_stop(&mut self) {
+        self.responses.crazy_dave_stop()
+    }
+    fn set_cursor(&mut self, hand: bool) {
+        self.responses.set_cursor(hand)
+    }
+    fn seed_bank_update_width(&mut self) {
+        self.responses.seed_bank_update_width()
+    }
+    fn write_user_config(&mut self) {
+        self.responses.write_user_config()
+    }
+    fn give_achievement_morticulturalist(&mut self) {
+        self.responses.give_achievement_morticulturalist()
+    }
+    fn add_coins(&mut self, amount: i32) {
+        self.responses.add_coins(amount)
+    }
+    fn crazy_dave_enter(&mut self) {
+        self.responses.crazy_dave_enter()
+    }
+    fn set_needs_magic_taco_reward(&mut self, value: bool) {
+        self.responses.set_needs_magic_taco_reward(value)
+    }
+}
+
+/// Build the split adapter for one call.
+fn split_host<'a>(
+    ctx: &'a mut dyn StoreContext,
+    responses: &'a mut dyn StoreResponses,
+) -> SplitHost<'a> {
+    SplitHost { ctx, responses }
 }
 
 /// ref: the Sexy::SOUND_* ids the store plays
@@ -363,6 +499,8 @@ pub struct StoreButton {
     pub disabled: bool,
     pub mouse_visible: bool,
     pub is_over: bool,
+    /// ref: ButtonWidget::mIsDown -- held until the release
+    pub is_down: bool,
     pub label: &'static str,
 }
 
@@ -376,6 +514,7 @@ impl StoreButton {
             disabled: false,
             mouse_visible: true,
             is_over: false,
+            is_down: false,
             label,
         }
     }
@@ -489,9 +628,22 @@ impl StoreScreen {
 
     /// ref: 105-106 -- InitializePottedPlant + a random marigold variation
     fn roll_marigold_spec(&mut self, ctx: &mut dyn StoreContext) {
-        let mut rng = pvz_core::rng::MTRand::with_seed(ctx.rand(0x7FFF_FFFF) as u32);
-        self.potted_plant_specs
-            .initialize_potted_plant(SeedType::SeedMarigold, &mut rng);
+        // ref: PlayerInfo.cpp:314-329 -- InitializePottedPlant draws facing and
+        // feedings from the same Sexy::Rand stream as the variation below.
+        // Seeding a fresh MTRand from one ctx.rand call consumed the stream
+        // differently from the original.
+        self.potted_plant_specs = PottedPlant::default();
+        self.potted_plant_specs.seed_type = SeedType::SeedMarigold;
+        self.potted_plant_specs.draw_variation = DrawVariation::VariationNormal;
+        self.potted_plant_specs.facing = if ctx.rand_range_int(0, 1) == 0 {
+            pvz_core::save::player::FacingDirection::FacingRight
+        } else {
+            pvz_core::save::player::FacingDirection::FacingLeft
+        };
+        self.potted_plant_specs.plant_age = pvz_core::enums::PottedPlantAge::PlantageSprout;
+        self.potted_plant_specs.times_fed = 0;
+        self.potted_plant_specs.which_zen_garden = pvz_core::enums::GardenType::GardenMain;
+        self.potted_plant_specs.feedings_per_grow = ctx.rand_range_int(3, 5);
         // ref: RandRangeInt(VARIATION_MARIGOLD_WHITE, VARIATION_MARIGOLD_LIGHT_GREEN)
         self.potted_plant_specs.draw_variation = DrawVariation::try_from(ctx.rand_range_int(2, 12))
             .unwrap_or(DrawVariation::VariationMarigoldWhite);
@@ -654,12 +806,29 @@ impl StoreScreen {
 
     /// ref: EnableButtons (1166-1177)
     pub fn enable_buttons(&mut self, enable: bool) {
-        // the C++ gates the arrows on the page being shown (or the cheat)
-        // -- with an easy-buy cheat or a visible upgrades page they toggle
+        // Legacy force: toggles every button. The screen's own paths use
+        // enable_buttons_for, which keeps the C++ arrow gate.
         self.prev_button.mouse_visible = enable;
         self.prev_button.disabled = !enable;
         self.next_button.mouse_visible = enable;
         self.next_button.disabled = !enable;
+        self.back_button.mouse_visible = enable;
+        self.back_button.disabled = !enable;
+    }
+
+    /// ref: EnableButtons (1166-1177) -- the arrows only follow when easy
+    /// buying is on, the plant-upgrade page is visible, or the caller is
+    /// disabling them; the back plate always follows.
+    pub fn enable_buttons_for(&mut self, ctx: &dyn StoreContext, enable: bool) {
+        if self.easy_buying_cheat
+            || self.is_page_shown(ctx, StorePages::StorePagePlantUpgrades)
+            || !enable
+        {
+            self.prev_button.mouse_visible = enable;
+            self.prev_button.disabled = !enable;
+            self.next_button.mouse_visible = enable;
+            self.next_button.disabled = !enable;
+        }
         self.back_button.mouse_visible = enable;
         self.back_button.disabled = !enable;
     }
@@ -688,9 +857,20 @@ impl StoreScreen {
         responses: &mut dyn StoreResponses,
         item: StoreItem,
     ) -> PurchaseDecision {
+        let mut host = split_host(ctx, responses);
+        self.purchase_item_host(&mut host, item)
+    }
+
+    fn purchase_item_host(
+        &mut self,
+        host: &mut dyn StoreHost,
+        item: StoreItem,
+    ) -> PurchaseDecision {
+        // ref: 930 -- mApp->SetCursor(CURSOR_POINTER)
+        host.set_cursor(false);
         self.bubble_count_down = 0;
-        responses.crazy_dave_stop();
-        if !self.can_afford_item(ctx, item) {
+        host.crazy_dave_stop();
+        if !self.can_afford_item(host, item) {
             // ref: 936-943 -- the "not enough money" box
             self.wait_for_dialog = true;
             self.pending_dialog = Some(PendingStoreDialog::NotEnoughMoney);
@@ -709,6 +889,16 @@ impl StoreScreen {
         item: StoreItem,
         accepted: bool,
     ) {
+        let mut host = split_host(ctx, responses);
+        self.confirm_purchase_host(&mut host, item, accepted);
+    }
+
+    fn confirm_purchase_host(
+        &mut self,
+        host: &mut dyn StoreHost,
+        item: StoreItem,
+        accepted: bool,
+    ) {
         self.wait_for_dialog = false;
         self.pending_dialog = None;
         if !accepted {
@@ -716,7 +906,7 @@ impl StoreScreen {
         }
 
         // ref: 964
-        responses.add_coins(-self.get_item_cost(ctx, item));
+        host.add_coins(-self.get_item_cost(host, item));
 
         let mut show_upgraded_dialog: Option<i32> = None;
         let mut visit_tree_dialog = false;
@@ -724,54 +914,58 @@ impl StoreScreen {
 
         if item == StoreItem::StoreItemPacketUpgrade {
             // ref: 965-981
-            let new_count = ctx.purchase(item) + 1;
-            self.set_purchase(ctx, item, new_count);
+            let new_count = host.purchase(item) + 1;
+            self.set_purchase(host, item, new_count);
             show_upgraded_dialog = Some(new_count as i32 + 6);
-            responses.seed_bank_update_width();
+            // ref: 977-980 -- the bank width update runs after the MORE SLOTS
+            // box closes, in answer_dialog.
         } else if item == StoreItem::StoreItemBonusLawnMower {
             // ref: 982-985
-            let count = ctx.purchase(item);
-            self.set_purchase(ctx, item, count + 1);
+            let count = host.purchase(item);
+            self.set_purchase(host, item, count + 1);
         } else if item == StoreItem::StoreItemRake {
             // ref: 986-989 -- the rake purchase writes a 3 (used count)
-            self.set_purchase(ctx, item, 3);
+            self.set_purchase(host, item, 3);
         } else if item == StoreItem::StoreItemStinkyTheSnail {
             // ref: 990-995 -- stamp = now, 0 becomes 1 (never "not owned")
-            let stamp = ctx.days_since_2000().max(1) as u32;
-            self.set_purchase(ctx, item, stamp);
+            let mut stamp = host.now_time() as u32;
+            if stamp == 0 {
+                stamp = 1;
+            }
+            self.set_purchase(host, item, stamp);
         } else if item == StoreItem::StoreItemFertilizer || item == StoreItem::StoreItemBugSpray {
             // ref: 996-1003 -- counters live above PURCHASE_COUNT_OFFSET
-            let count = ctx.purchase(item);
+            let count = host.purchase(item);
             let base = if count < PURCHASE_COUNT_OFFSET {
                 PURCHASE_COUNT_OFFSET
             } else {
                 count
             };
-            self.set_purchase(ctx, item, base + 5);
+            self.set_purchase(host, item, base + 5);
         } else if item == StoreItem::StoreItemTreeFood {
             // ref: 1004-1011
-            let count = ctx.purchase(item);
+            let count = host.purchase(item);
             let base = if count < PURCHASE_COUNT_OFFSET {
                 PURCHASE_COUNT_OFFSET
             } else {
                 count
             };
-            self.set_purchase(ctx, item, base + 1);
+            self.set_purchase(host, item, base + 1);
         } else if item == StoreItem::StoreItemTreeOfWisdom {
             // ref: 1012-1037 -- mark owned + the challenge record, then ask
-            self.set_purchase(ctx, item, 1);
-            self.set_tree_challenge_record(ctx);
+            self.set_purchase(host, item, 1);
+            self.set_tree_challenge_record(host);
             visit_tree_dialog = true;
         } else if Self::is_potted_plant(item) {
             // ref: 1038-1044 -- hand the spec over, roll a fresh one, stamp today
-            let stamp = ctx.days_since_2000();
+            let stamp = host.days_since_2000();
             let spec = self.potted_plant_specs;
-            ctx.add_potted_plant(spec);
-            self.roll_marigold_spec(ctx);
-            self.set_purchase(ctx, item, stamp as u32);
+            host.add_potted_plant(spec);
+            self.roll_marigold_spec(host);
+            self.set_purchase(host, item, stamp as u32);
         } else {
             // ref: 1045-1049 -- the plain "owned" flag
-            self.set_purchase(ctx, item, 1);
+            self.set_purchase(host, item, 1);
         }
 
         // ref: 1051-1054
@@ -788,7 +982,7 @@ impl StoreScreen {
             self.wait_for_dialog = true;
             self.pending_dialog = Some(PendingStoreDialog::VisitTree);
         } else if firstaid_bubble {
-            self.set_bubble_text(ctx, responses, 3400, 800, false);
+            self.set_bubble_text_host(host, 3400, 800, false);
         }
 
         // ref: 1061-1073 -- Morticulturalist when every upgrade plant is owned.
@@ -797,14 +991,14 @@ impl StoreScreen {
         let item_is_plant = (0..=8).contains(&(item as i32));
         let all_plants_owned = (0..=8i32)
             .map(|offset| SeedType::try_from(offset + 40).unwrap_or(SeedType::SeedNone))
-            .all(|seed| ctx.has_seed_type(seed));
+            .all(|seed| host.has_seed_type(seed));
         if item_is_plant && all_plants_owned {
-            responses.give_achievement_morticulturalist();
-            self.set_bubble_text(ctx, responses, 4000, 800, false);
+            host.give_achievement_morticulturalist();
+            self.set_bubble_text_host(host, 4000, 800, false);
         }
 
         // ref: 1075
-        responses.write_user_config();
+        host.write_user_config();
     }
 
     /// The shell answered one of the pending dialogs.
@@ -814,6 +1008,11 @@ impl StoreScreen {
         responses: &mut dyn StoreResponses,
         accepted: bool,
     ) {
+        let mut host = split_host(ctx, responses);
+        self.answer_dialog_host(&mut host, accepted);
+    }
+
+    pub fn answer_dialog_host(&mut self, host: &mut dyn StoreHost, accepted: bool) {
         let Some(pending) = self.pending_dialog else {
             return;
         };
@@ -829,9 +1028,11 @@ impl StoreScreen {
                 // ref: 974-975
                 self.wait_for_dialog = false;
                 self.pending_dialog = None;
+                // ref: 977-980 -- if a board is up, re-measure the seed bank.
+                host.seed_bank_update_width();
             }
             PendingStoreDialog::PurchaseConfirm { item } => {
-                self.confirm_purchase(ctx, responses, item, accepted);
+                self.confirm_purchase_host(host, item, accepted);
             }
             PendingStoreDialog::VisitTree => {
                 // ref: 1028-1036
@@ -856,6 +1057,18 @@ impl StoreScreen {
         click_to_continue: bool,
     ) {
         responses.crazy_dave_talk(message_index);
+        self.bubble_count_down = time;
+        self.bubble_click_to_continue = click_to_continue;
+    }
+
+    fn set_bubble_text_host(
+        &mut self,
+        host: &mut dyn StoreHost,
+        message_index: i32,
+        time: i32,
+        click_to_continue: bool,
+    ) {
+        host.crazy_dave_talk(message_index);
         self.bubble_count_down = time;
         self.bubble_click_to_continue = click_to_continue;
     }
@@ -885,6 +1098,11 @@ impl StoreScreen {
         responses: &mut dyn StoreResponses,
         mouse: (i32, i32),
     ) {
+        let mut host = split_host(ctx, responses);
+        self.update_mouse_host(&mut host, mouse);
+    }
+
+    fn update_mouse_host(&mut self, host: &mut dyn StoreHost, mouse: (i32, i32)) {
         self.mouse_over_item = StoreItem::StoreItemInvalid;
         // ref: 550 -- the interactivity gate
         if self.store_time < 120
@@ -896,8 +1114,8 @@ impl StoreScreen {
         }
         let mut show_finger = false;
         for spot in 0..MAX_PAGE_SPOTS {
-            let item = self.get_store_item_type(ctx, spot);
-            if item != StoreItem::StoreItemInvalid && !self.is_item_unavailable(ctx, item) {
+            let item = self.get_store_item_type(host, spot);
+            if item != StoreItem::StoreItemInvalid && !self.is_item_unavailable(host, item) {
                 let (item_x, item_y) = Self::store_position(spot);
                 // ref: 560 -- the 50x87 hit rect
                 if mouse.0 >= item_x
@@ -906,16 +1124,24 @@ impl StoreScreen {
                     && mouse.1 < item_y + 87
                 {
                     self.mouse_over_item = item;
-                    let message =
-                        hover_message(item, ctx.purchase(StoreItem::StoreItemPacketUpgrade));
+                    let message = hover_message(
+                        item,
+                        host.purchase(StoreItem::StoreItemPacketUpgrade),
+                    );
                     if message != -1 {
-                        self.set_bubble_text(ctx, responses, message, 100, false);
+                        // ref: 601-603 -- the same line only refreshes its timer;
+                        // a different line restarts Dave's talk.
+                        if host.crazy_dave_message_index() != message {
+                            self.set_bubble_text_host(host, message, 100, false);
+                        } else {
+                            self.bubble_count_down = 100;
+                        }
                     }
                     // ref: 604
-                    show_finger = self.is_full_version_only(ctx, item)
-                        || (!self.is_item_sold_out(ctx, item)
-                            && !self.is_item_unavailable(ctx, item)
-                            && !self.is_coming_soon(ctx, item));
+                    show_finger = self.is_full_version_only(host, item)
+                        || (!self.is_item_sold_out(host, item)
+                            && !self.is_item_unavailable(host, item)
+                            && !self.is_coming_soon(host, item));
                     break;
                 }
             }
@@ -925,25 +1151,30 @@ impl StoreScreen {
             || self.prev_button.is_over
             || self.next_button.is_over
             || show_finger;
-        responses.set_cursor(hand);
+        host.set_cursor(hand);
     }
 
     /// ref: Update (640-791)
     pub fn update(&mut self, ctx: &mut dyn StoreContext, responses: &mut dyn StoreResponses) {
+        let mut host = split_host(ctx, responses);
+        self.update_host(&mut host);
+    }
+
+    pub fn update_host(&mut self, host: &mut dyn StoreHost) {
         // ref: 653-654 -- a modal freezes the world
         if self.wait_for_dialog {
             return;
         }
 
         // ref: 656-665 -- Dave enters on the first frames
-        if ctx.crazy_dave_state() == CrazyDaveState::CrazyDaveOff {
-            let should_preload = if ctx.is_in_demo_mode() {
-                ctx.updates_since_open() >= 2
+        if host.crazy_dave_state() == CrazyDaveState::CrazyDaveOff {
+            let should_preload = if host.is_in_demo_mode() {
+                host.updates_since_open() >= 2
             } else {
                 self.drawn_once
             };
             if should_preload {
-                self.store_preload(responses);
+                self.store_preload_host(host);
             }
             return;
         }
@@ -951,38 +1182,42 @@ impl StoreScreen {
         self.store_time += 1;
 
         // ref: 668-777 -- hatch, intro dialog, bubble countdown, ambient chat
-        if ctx.crazy_dave_state() != CrazyDaveState::CrazyDaveOff
-            && ctx.crazy_dave_state() != CrazyDaveState::CrazyDaveEntering
+        if host.crazy_dave_state() != CrazyDaveState::CrazyDaveOff
+            && host.crazy_dave_state() != CrazyDaveState::CrazyDaveEntering
         {
             if self.hatch_timer > 0 {
                 self.hatch_timer -= 1;
+                // ref: 673-678 + 715-720 -- each button follows the car shake
+                self.offset_buttons(-self.shake_x, -self.shake_y);
                 // ref: 696-713 -- the simplified shake (the C++ dead code block
                 // 680-694 collapses to: shake Y while the hatch bangs, 0 after)
                 if self.hatch_timer == 0 {
-                    self.enable_buttons(true);
+                    self.enable_buttons_for(host, true);
                     self.shake_x = 0;
                     self.shake_y = 0;
                 } else {
                     self.shake_x = 0;
                     self.shake_y = if self.hatch_timer > 35 {
-                        ctx.rand_range_int(1, 3)
+                        host.rand_range_int(1, 3)
                     } else {
                         0
                     };
                 }
+                self.offset_buttons(self.shake_x, self.shake_y);
             } else if self.start_dialog != -1 {
                 // ref: 722-726
-                self.set_bubble_text(ctx, responses, self.start_dialog, 0, true);
+                let dialog = self.start_dialog;
+                self.set_bubble_text_host(host, dialog, 0, true);
                 self.start_dialog = -1;
             } else if !self.bubble_click_to_continue {
                 if self.bubble_count_down > 0 {
                     self.bubble_count_down -= 1;
                     if self.bubble_count_down == 0 {
                         // ref: 734-744 -- hold at 1 while Dave's voice plays
-                        if ctx.dave_voice_playing() {
+                        if host.dave_voice_playing() {
                             self.bubble_count_down = 1;
                         } else {
-                            responses.crazy_dave_stop();
+                            host.crazy_dave_stop();
                         }
                     }
                 } else {
@@ -995,38 +1230,49 @@ impl StoreScreen {
                             if self.previous_ambient_speech_index == message {
                                 *w = 0;
                             } else if i == 3 {
-                                *w = if ctx.has_finished_adventure() { 20 } else { 0 };
+                                *w = if host.has_finished_adventure() { 20 } else { 0 };
                             }
                         }
-                        let picked = self.pick_weighted(ctx, &weights);
+                        let picked = self.pick_weighted(host, &weights);
                         let message = 2015 + picked as i32;
                         self.previous_ambient_speech_index = message;
-                        self.set_bubble_text(ctx, responses, message, 800, false);
-                        self.ambient_speech_count_down = ctx.rand_range_int(500, 1000);
+                        self.set_bubble_text_host(host, message, 800, false);
+                        self.ambient_speech_count_down = host.rand_range_int(500, 1000);
                     }
                 }
             }
         }
 
-        let mouse = ctx.last_mouse_local();
-        self.update_mouse(ctx, responses, mouse);
+        let mouse = host.last_mouse_local();
+        self.update_mouse_host(host, mouse);
 
         // ref: 781-785 -- trial unlock while open
         if self.can_interact_with_buttons()
             && self.trial_locked_when_store_opened
-            && !ctx.is_trial_stage_locked()
+            && !host.is_trial_stage_locked()
         {
             self.purchased_full_version = true;
             self.result = StoreResult::PurchasedFullVersion;
         }
     }
 
+    fn offset_buttons(&mut self, dx: i32, dy: i32) {
+        for button in [
+            &mut self.back_button,
+            &mut self.prev_button,
+            &mut self.next_button,
+        ] {
+            button.x += dx;
+            button.y += dy;
+        }
+    }
+
     /// ref: PvzpPickFromWeightedArray (PvzpCommon.cpp:118-143) -- Sexy::Rand
     /// based; the ctx rand is that stream.
-    fn pick_weighted(&self, ctx: &mut dyn StoreContext, weights: &[i32]) -> usize {
+    fn pick_weighted(&self, host: &mut dyn StoreHost, weights: &[i32]) -> usize {
         let total: i32 = weights.iter().sum();
         debug_assert!(total > 0);
-        let mut roll = ctx.rand(total);
+        let mut roll = host.rand(total);
         for (i, w) in weights.iter().enumerate() {
             roll -= *w;
             if roll < 0 {
@@ -1040,6 +1286,10 @@ impl StoreScreen {
     /// the store only reports the gate.
     pub fn store_preload(&mut self, responses: &mut dyn StoreResponses) {
         responses.crazy_dave_enter();
+    }
+
+    fn store_preload_host(&mut self, host: &mut dyn StoreHost) {
+        host.crazy_dave_enter();
         // ref: 620-632 -- PreloadPlantResources(garlic + the upgrade plants)
         // is renderer-side; CrazyDaveEnter is the only logic half here.
     }
@@ -1058,6 +1308,11 @@ impl StoreScreen {
         responses: &mut dyn StoreResponses,
         id: StoreButtonId,
     ) {
+        let mut host = split_host(ctx, responses);
+        self.button_depress_host(&mut host, id);
+    }
+
+    pub fn button_depress_host(&mut self, host: &mut dyn StoreHost, id: StoreButtonId) {
         match id {
             StoreButtonId::Back => {
                 // ref: 834-835
@@ -1065,10 +1320,10 @@ impl StoreScreen {
             }
             StoreButtonId::Prev | StoreButtonId::Next => {
                 self.hatch_timer = 50;
-                responses.play_sound(StoreSound::HatchbackClose);
+                host.play_sound(StoreSound::HatchbackClose);
                 self.bubble_count_down = 0;
-                responses.crazy_dave_stop();
-                self.enable_buttons(false);
+                host.crazy_dave_stop();
+                self.enable_buttons_for(host, false);
                 loop {
                     if id == StoreButtonId::Prev {
                         let prev = StorePages::try_from(self.page as i32 - 1)
@@ -1086,7 +1341,7 @@ impl StoreScreen {
                                 .unwrap_or(StorePages::StorePageSlotUpgrades);
                         }
                     }
-                    if self.is_page_shown(ctx, self.page) {
+                    if self.is_page_shown(host, self.page) {
                         break;
                     }
                 }
@@ -1101,15 +1356,20 @@ impl StoreScreen {
         responses: &mut dyn StoreResponses,
         key: u32,
     ) {
+        let mut host = split_host(ctx, responses);
+        self.key_down_host(&mut host, key);
+    }
+
+    pub fn key_down_host(&mut self, host: &mut dyn StoreHost, key: u32) {
         const KEYCODE_ESCAPE: u32 = 0x1B;
         const KEYCODE_SPACE: u32 = 0x20;
         const KEYCODE_RETURN: u32 = 0x0D;
         if key == KEYCODE_ESCAPE {
-            self.button_depress(ctx, responses, StoreButtonId::Back);
+            self.button_depress_host(host, StoreButtonId::Back);
             return;
         }
         if self.bubble_click_to_continue && (key == KEYCODE_SPACE || key == KEYCODE_RETURN) {
-            self.advance_crazy_dave_dialog(ctx, responses);
+            self.advance_crazy_dave_dialog_host(host);
         }
     }
 
@@ -1119,38 +1379,43 @@ impl StoreScreen {
         ctx: &mut dyn StoreContext,
         responses: &mut dyn StoreResponses,
     ) {
+        let mut host = split_host(ctx, responses);
+        self.advance_crazy_dave_dialog_host(&mut host);
+    }
+
+    pub fn advance_crazy_dave_dialog_host(&mut self, host: &mut dyn StoreHost) {
         if !self.bubble_click_to_continue {
             return;
         }
         // ref: 1086-1091 -- the store intro pops the hatch
-        if ctx.crazy_dave_message_index() == 3100 {
+        if host.crazy_dave_message_index() == 3100 {
             self.hatch_timer = 150;
             self.hatch_open = true;
-            responses.play_sound(StoreSound::HatchbackOpen);
+            host.play_sound(StoreSound::HatchbackOpen);
         }
-        if !responses.advance_crazy_dave_text() {
-            responses.crazy_dave_stop();
+        if !host.advance_crazy_dave_text() {
+            host.crazy_dave_stop();
             self.bubble_click_to_continue = false;
             self.bubble_count_down = 500;
             if self.hatch_timer == 0 {
-                self.enable_buttons(true);
+                self.enable_buttons_for(host, true);
             }
         } else {
-            let index = ctx.crazy_dave_message_index();
-            self.set_bubble_text(ctx, responses, index, 0, true);
+            let index = host.crazy_dave_message_index();
+            self.set_bubble_text_host(host, index, 0, true);
         }
 
         // ref: 1107-1127 -- the message side effects
-        let message = ctx.crazy_dave_message_index();
+        let message = host.crazy_dave_message_index();
         if message == 303 || message == 606 || message == 2601 {
             self.hatch_timer = 150;
             self.hatch_open = true;
-            responses.play_sound(StoreSound::HatchbackOpen);
+            host.play_sound(StoreSound::HatchbackOpen);
         } else if message == 603 {
             // ref: 1114-1123 -- the magic taco diamond
-            responses.set_needs_magic_taco_reward(false);
-            responses.write_user_config();
-            responses.play_sound(StoreSound::Diamond);
+            host.set_needs_magic_taco_reward(false);
+            host.write_user_config();
+            host.play_sound(StoreSound::Diamond);
             let mut coin = Coin::default();
             coin.initialize(
                 80.0,
@@ -1163,7 +1428,7 @@ impl StoreScreen {
             self.coins.push(coin);
         } else if message == 902 || message == 1002 {
             // ref: 1124-1127
-            responses.add_coins(100);
+            host.add_coins(100);
         }
     }
 
@@ -1175,21 +1440,31 @@ impl StoreScreen {
         x: i32,
         y: i32,
     ) -> MouseDownOutcome {
+        let mut host = split_host(ctx, responses);
+        self.mouse_down_host(&mut host, x, y)
+    }
+
+    pub fn mouse_down_host(
+        &mut self,
+        host: &mut dyn StoreHost,
+        x: i32,
+        y: i32,
+    ) -> MouseDownOutcome {
         if self.bubble_click_to_continue {
-            self.advance_crazy_dave_dialog(ctx, responses);
+            self.advance_crazy_dave_dialog_host(host);
             return MouseDownOutcome::BubbleAdvanced;
         }
         if !self.can_interact_with_buttons() {
             return MouseDownOutcome::Ignored;
         }
         for spot in 0..MAX_PAGE_SPOTS {
-            let item = self.get_store_item_type(ctx, spot);
+            let item = self.get_store_item_type(host, spot);
             if item == StoreItem::StoreItemInvalid {
                 continue;
             }
             let (item_x, item_y) = Self::store_position(spot);
             if x >= item_x && x < item_x + 50 && y >= item_y && y < item_y + 87 {
-                if self.is_full_version_only(ctx, item) {
+                if self.is_full_version_only(host, item) {
                     // ref: 1146-1151
                     self.wait_for_dialog = true;
                     self.pending_dialog = Some(PendingStoreDialog::FullVersionOnly);
@@ -1201,11 +1476,11 @@ impl StoreScreen {
                     self.pending_dialog = Some(PendingStoreDialog::BuyPvz);
                     return MouseDownOutcome::DialogOpened;
                 }
-                if !self.is_item_sold_out(ctx, item)
-                    && !self.is_item_unavailable(ctx, item)
-                    && !self.is_coming_soon(ctx, item)
+                if !self.is_item_sold_out(host, item)
+                    && !self.is_item_unavailable(host, item)
+                    && !self.is_coming_soon(host, item)
                 {
-                    let _ = self.purchase_item(ctx, responses, item);
+                    let _ = self.purchase_item_host(host, item);
                     return MouseDownOutcome::PurchaseStarted;
                 }
                 return MouseDownOutcome::Ignored;
@@ -1216,9 +1491,32 @@ impl StoreScreen {
 
     /// Refresh is_over for all three buttons from a store-local point.
     pub fn refresh_button_hover(&mut self, x: i32, y: i32) {
-        self.back_button.is_over = self.back_button.contains(x, y);
-        self.prev_button.is_over = self.prev_button.contains(x, y);
-        self.next_button.is_over = self.next_button.contains(x, y);
+        self.back_button.is_over = self.back_button.mouse_visible && self.back_button.contains(x, y);
+        self.prev_button.is_over = self.prev_button.mouse_visible && self.prev_button.contains(x, y);
+        self.next_button.is_over = self.next_button.mouse_visible && self.next_button.contains(x, y);
+    }
+
+    /// Which button a store-local point is on (disabled/hidden plates do not answer).
+    pub fn button_at(&self, x: i32, y: i32) -> Option<StoreButtonId> {
+        for (id, button) in [
+            (StoreButtonId::Back, &self.back_button),
+            (StoreButtonId::Prev, &self.prev_button),
+            (StoreButtonId::Next, &self.next_button),
+        ] {
+            if !button.disabled && button.mouse_visible && button.contains(x, y) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// ref: ButtonWidget::MouseDown/MouseUp -- the pressed state.
+    pub fn set_button_down(&mut self, id: StoreButtonId, down: bool) {
+        match id {
+            StoreButtonId::Back => self.back_button.is_down = down,
+            StoreButtonId::Prev => self.prev_button.is_down = down,
+            StoreButtonId::Next => self.next_button.is_down = down,
+        }
     }
 }
 

@@ -29,6 +29,7 @@ struct FakeStore {
     dave_voice: bool,
     mouse: (i32, i32),
     days: i32,
+    now_time: i64,
     rand_values: Vec<i32>,
     rand_index: usize,
 }
@@ -52,6 +53,7 @@ impl FakeStore {
             dave_voice: false,
             mouse: (-1, -1),
             days: 6_979, // 2019-03-04-ish; any stable value
+            now_time: 1_700_000_000,
             rand_values: Vec::new(),
             rand_index: 0,
         }
@@ -130,6 +132,9 @@ impl StoreContext for FakeStore {
     }
     fn days_since_2000(&self) -> i32 {
         self.days
+    }
+    fn now_time(&self) -> i64 {
+        self.now_time
     }
     fn crazy_dave_state(&self) -> CrazyDaveState {
         self.dave_state
@@ -449,13 +454,19 @@ fn packet_upgrade_buys_slots_and_updates_the_bank() {
     s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemPacketUpgrade, true);
     assert_eq!(app.purchase(StoreItem::StoreItemPacketUpgrade), 1);
     assert_eq!(rec.coin_delta, -75, "the first upgrade costs 75");
-    assert_eq!(rec.bank_width_updates, 1, "the bank re-measures");
+    assert_eq!(
+        rec.bank_width_updates, 0,
+        "the bank re-measures after the MORE SLOTS box closes"
+    );
     assert_eq!(
         s.pending_dialog,
         Some(PendingStoreDialog::Upgraded { new_slots: 7 }),
         "NOW_YOU_CAN_CHOOSE_X_SEEDS shows 6+1"
     );
     assert_eq!(rec.writes, 1, "profile persisted");
+    s.answer_dialog(&mut app, &mut rec, true);
+    assert_eq!(rec.bank_width_updates, 1, "the bank re-measures");
+    assert!(s.pending_dialog.is_none());
 }
 
 #[test]
@@ -512,7 +523,8 @@ fn rake_purchase_writes_three_and_stinky_stamps_the_clock() {
     s.confirm_purchase(&mut app, &mut rec, StoreItem::StoreItemStinkyTheSnail, true);
     assert_eq!(
         app.purchase(StoreItem::StoreItemStinkyTheSnail),
-        app.days as u32
+        app.now_time as u32,
+        "ref: 990-995 -- the snail stamps GetNowTime() seconds"
     );
 }
 

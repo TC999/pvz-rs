@@ -496,6 +496,12 @@ impl AudioSystem {
         self.foley.stop_foley(foley_type);
     }
 
+    /// ref: PvzpSoundSystem::IsFoleyPlaying -- the store's bubble holds while
+    /// Dave's voice line is still audible.
+    pub fn is_foley_playing(&self, foley_type: FoleyType) -> bool {
+        self.foley.is_foley_playing(foley_type)
+    }
+
     /// ref: the scene's music cues (WIN/LOSE/STOP).
     pub fn music(&mut self, name: &str) {
         match name {
