@@ -1919,14 +1919,75 @@ fn almanac_zombie_commands(
         "anim_idle"
     };
     let tag = format!("{tag_prefix}:{}", zombie_type as i32);
-    let reanim =
-        store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)?;
-    apply_zombie_layers(reanim, &zombie, &[]);
-    if freeze {
-        // the C++ cache is one still frame; the live showcase keeps animating
-        reanim.anim_time = 0.0;
+    let mut commands = {
+        let reanim =
+            store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)?;
+        apply_zombie_layers(reanim, &zombie, &[]);
+        if freeze {
+            // the C++ cache is one still frame; the live showcase keeps animating
+            reanim.anim_time = 0.0;
+        }
+        let mut commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+        // ref: Zombie::DrawReanim (5748-5787) -- a zombie holding a shield
+        // draws its shield group after the body, and a newspaper / door /
+        // ladder also draws the over-shield arms group last. Without these
+        // passes the newspaper's paper, the screen door and the holding arms
+        // stayed in render groups 1 and 3 and never reached the almanac.
+        use pvz_core::enums::ShieldType;
+        if zombie.shield_type != ShieldType::ShieldtypeNone {
+            commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_SHIELD));
+            if matches!(
+                zombie.shield_type,
+                ShieldType::ShieldtypeNewspaper
+                    | ShieldType::ShieldtypeDoor
+                    | ShieldType::ShieldtypeLadder
+            ) {
+                commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_OVER_SHIELD));
+            }
+        }
+        commands
+    };
+    // ref: Zombie.cpp:587-591 + MakeCachedZombieFrame 285-291 -- the flag
+    // zombie's flag is a separate REANIM_FLAG instance playing Zombie_flag,
+    // attached to the body's Zombie_flaghand track. Showing only the hand
+    // track leaves the zombie holding nothing.
+    if zombie_type == ZombieType::ZombieFlag {
+        if let Some(flag_path) =
+            pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimFlag)
+        {
+            let attach = {
+                let body = store.reanim_instance(
+                    path,
+                    &tag,
+                    layer,
+                    pvz_reanim::ReanimLoopType::Loop,
+                    12.0,
+                )?;
+                let index = body.find_track_index("Zombie_flaghand")?;
+                body.attachment_overlay_matrix(index)
+            };
+            let flag_tag = format!("{tag_prefix}:{}:flag", zombie_type as i32);
+            if let Some(flag) = store.reanim_instance(
+                flag_path,
+                &flag_tag,
+                "Zombie_flag",
+                pvz_reanim::ReanimLoopType::Loop,
+                15.0,
+            ) {
+                if freeze {
+                    flag.anim_time = 0.0;
+                }
+                let mut flag_commands = flag.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+                for command in &mut flag_commands {
+                    command.matrix = pvz_reanim::Matrix3::multiply(&attach, &command.matrix);
+                }
+                // ref: MakeCachedZombieFrame 285-292 -- the cached frame paints
+                // the flag before the body so the hand/arm sits over the pole
+                flag_commands.extend(commands);
+                commands = flag_commands;
+            }
+        }
     }
-    let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
     if commands.is_empty() {
         None
     } else {
@@ -4441,6 +4502,22 @@ fn preload_almanac_reanims(session: &AppSession, store: &mut AssetStore) {
         };
         let tag = format!("{tag_prefix}:{}", zombie_type as i32);
         let _ = store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0);
+        // ref: Zombie.cpp:587-591 -- the flag itself is a separate REANIM_FLAG
+        // instance; its art has to be registered before the sprite snapshot too
+        if zombie_type == ZombieType::ZombieFlag {
+            if let Some(flag_path) = pvz_core::reanim_defs::reanim_file(
+                pvz_core::reanim_defs::ReanimationType::ReanimFlag,
+            ) {
+                let flag_tag = format!("{tag_prefix}:{}:flag", zombie_type as i32);
+                let _ = store.reanim_instance(
+                    flag_path,
+                    &flag_tag,
+                    "Zombie_flag",
+                    pvz_reanim::ReanimLoopType::Loop,
+                    15.0,
+                );
+            }
+        }
     };
     match dialog.open_page {
         pvz_ui::almanac::AlmanacPage::AlmanacPageIndex => {

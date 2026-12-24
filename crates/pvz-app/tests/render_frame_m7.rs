@@ -804,3 +804,50 @@ fn the_almanac_draws_revealed_zombie_windows_and_the_showcase() {
         "the plant showcase draws (got {reanim_ids:?})"
     );
 }
+
+/// The gear the almanac used to lose: the flag zombie's flag is a separate
+/// reanimation attached to the hand, and the newspaper / screen door live in
+/// the zombie's shield render groups.
+/// // ref: Zombie.cpp:587-591 + Zombie::DrawReanim 5748-5787
+#[test]
+fn the_almanac_shows_the_flag_paper_and_screen_door_gear() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let cases = [
+        (
+            pvz_core::enums::ZombieType::ZombieFlag,
+            "IMAGE_REANIM_ZOMBIE_FLAG",
+        ),
+        (
+            pvz_core::enums::ZombieType::ZombieNewspaper,
+            "IMAGE_REANIM_ZOMBIE_PAPER",
+        ),
+        (
+            pvz_core::enums::ZombieType::ZombieDoor,
+            "IMAGE_REANIM_ZOMBIE_SCREENDOOR",
+        ),
+    ];
+    for (zombie, expected) in cases {
+        let mut store = AssetStore::open(Some(&pak));
+        let mut session = AppSession::new(None, false, false);
+        let mut player = pvz_core::save::player::PlayerInfo::new();
+        player.name = "Dave".into();
+        player.finished_adventure = 1;
+        player.level = 50;
+        session.player = Some(player);
+        session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Almanac {
+            seed: pvz_core::enums::SeedType::SeedNone,
+            zombie: -1,
+        });
+        if let Some(dialog) = session.almanac.as_mut() {
+            dialog.show_zombie(zombie);
+        }
+        let list = render::build_frame(&mut session, &mut store, canvas());
+        let ids = drawn_ids(&list);
+        assert!(
+            ids.iter().any(|id| id.starts_with(expected)),
+            "{zombie:?} must draw its gear ({expected}) (got {ids:?})"
+        );
+    }
+}
