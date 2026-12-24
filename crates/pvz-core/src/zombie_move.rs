@@ -468,7 +468,7 @@ impl Zombie {
     /// The per-type action branches (UpdateZombieBungee, UpdateZombiePogo,
     /// UpdateZombiePool, UpdateZombieHighGround, ...) have no port yet;
     /// they are listed in the comments below so the gap is visible.
-    pub fn update(&mut self, board: &mut dyn ZombieBoard) {
+    pub fn update(&mut self, board: &mut dyn ZombieBoard, zombie_index: usize) {
         match self.zombie_phase {
             // ref: 4325-4328 -- the burning zombie runs the burn animation
             ZombiePhase::PhaseZombieBurned => {
@@ -490,7 +490,7 @@ impl Zombie {
                 // the cut scene's street props (ZOMBIE_WAVE_CUTSCENE/UI) are
                 // off-board, so they play their reanim but never walk
                 if self.is_on_board() {
-                    self.update_playing(board);
+                    self.update_playing(board, zombie_index);
                 }
             }
         }
@@ -516,7 +516,7 @@ impl Zombie {
 
     /// ref: Zombie::UpdatePlaying (Zombie.cpp:4576-4700) -- the live zombie's
     /// per-tick work.
-    pub fn update_playing(&mut self, board: &mut dyn ZombieBoard) {
+    pub fn update_playing(&mut self, board: &mut dyn ZombieBoard, zombie_index: usize) {
         // ref: 4340-4343 -- the phase counter ticks down while the zombie is
         // not frozen. It is what times the pole vaulter's jump (the C++ reads
         // the jump animation's clock instead; see `phase_counter`).
@@ -557,7 +557,7 @@ impl Zombie {
             // ref: 4644 -- UpdateActions (4428-4478): the per-height and
             // per-type branches. The pole vaulter's vault is the one ported so
             // far; it runs before the position update, exactly like the C++.
-            board.update_zombie_actions(self);
+            board.update_zombie_actions(zombie_index, self);
             // ref: 4645-4649 -- UpdateZombiePosition (with its GetPosY side
             // effects), then CheckForHighGround.
             self.update_zombie_position_on_board(&*board);
@@ -655,7 +655,7 @@ pub trait ZombieBoard {
     /// which the C++ runs before the position update. The pole vaulter's jump
     /// is the only one ported so far; a board without plants (the tests) keeps
     /// the default no-op.
-    fn update_zombie_actions(&mut self, _zombie: &mut Zombie) {}
+    fn update_zombie_actions(&mut self, _zombie_index: usize, _zombie: &mut Zombie) {}
     /// ref: Zombie::CheckForPool (6920-6960) -- the board half needs the pool
     /// square test, the ice-trap counter, the splash particles and the walk
     /// speed reroll; a board without a pool (the tests) does nothing.
@@ -891,7 +891,7 @@ mod tests {
         z.ice_trap_counter = 1;
         z.chilled_counter = 1;
         let mut board = ReleaseBoard { released: 0 };
-        z.update_playing(&mut board);
+        z.update_playing(&mut board, 0);
         assert_eq!(z.ice_trap_counter, 0);
         assert_eq!(z.chilled_counter, 0, "the chill ticks down alongside");
         assert_eq!(

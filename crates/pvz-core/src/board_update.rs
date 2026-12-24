@@ -409,7 +409,7 @@ impl Board {
             if !scene_playing && zombie.is_on_board() && !winner {
                 continue;
             }
-            zombie.update(self);
+            zombie.update(self, index as usize);
             // ref: Zombie.cpp:4507-4514 -- UpdateActions runs the dancer branches
             // inside UpdatePlaying; the core keeps the board-owned half here
             // because the summon writes new zombies into the board. Only a

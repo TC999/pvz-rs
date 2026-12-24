@@ -2508,8 +2508,11 @@ pub fn mouse_down_with_tool(
         return (ClickOutcome::Dropped, effects);
     };
     // ref: 4007-4011 -- the shovel takes the plant out
-    if let Some(plant) = board.plants.get_at_mut(index as u32) {
-        plant.die();
+    if let Some(mut plant) = board.plants.get_at(index as u32).cloned() {
+        plant.die(board);
+        if let Some(slot) = board.plants.get_at_mut(index as u32) {
+            *slot = plant;
+        }
     }
     board.base.plants_shoveled = board.base.plants_shoveled.wrapping_add(1);
     board.pending_sounds.push("FOLEY_USE_SHOVEL");
@@ -3354,14 +3357,16 @@ impl Zombie {
         )
     }
 
-    /// ref: IsTangleKelpTarget -- dragged under by a tangle kelp.
+    /// ref: IsTangleKelpTarget -- dragged under by a tangle kelp. The full
+    /// check (including the live kelp's target id) lives on the board; this
+    /// is only the height half.
     pub fn is_tangle_kelp_target(&self) -> bool {
         self.zombie_height == ZombieHeight::HeightDraggedUnder
     }
 
     /// ref: CheckIfPreyCaught (6817-6857) -- the types and phases that never
     /// bite.
-    pub fn can_bite(&self) -> bool {
+    pub fn can_bite(&self, board: &Board, zombie_index: usize) -> bool {
         if matches!(
             self.zombie_type,
             ZombieType::ZombieBungee
@@ -3373,7 +3378,10 @@ impl Zombie {
         ) {
             return false;
         }
-        if self.is_flying() || !self.has_head || self.is_tangle_kelp_target() {
+        if self.is_flying()
+            || !self.has_head
+            || board.zombie_is_tangle_kelp_target(zombie_index)
+        {
             return false;
         }
         if matches!(
@@ -3426,7 +3434,7 @@ pub fn zombie_eating(
     events: &mut Vec<GameEvent>,
 ) -> Option<usize> {
     let zombie = board.zombies.get_at(zombie_index as u32)?.clone();
-    if !zombie.can_bite() {
+    if !zombie.can_bite(board, zombie_index) {
         return None;
     }
     // ref: 6859-6867 -- the bite cadence, doubled while chilled
@@ -3640,10 +3648,14 @@ fn zombie_water_splash(
     board.pending_sounds.push(sound);
 }
 
-pub fn update_zombie_dolphin_rider(board: &mut Board, zombie: &mut Zombie) {
+pub fn update_zombie_dolphin_rider(
+    board: &mut Board,
+    zombie_index: usize,
+    zombie: &mut Zombie,
+) {
     use ZombieHeight::*;
     use ZombiePhase::*;
-    if zombie.is_tangle_kelp_target() {
+    if board.zombie_is_tanglekelp_plant_target(zombie_index) {
         return;
     }
     let backwards = zombie.is_walking_backwards();
@@ -3680,7 +3692,7 @@ pub fn update_zombie_dolphin_rider(board: &mut Board, zombie: &mut Zombie) {
                 pick_random_speed(board, zombie);
                 return;
             }
-            if zombie.has_head && !zombie.is_tangle_kelp_target() {
+            if zombie.has_head && !board.zombie_is_tanglekelp_plant_target(zombie_index) {
                 if let Some(_plant_index) = find_plant_target(board, zombie, PlantAttack::Vault) {
                     // ref: 1860-1872 -- a plant in vault range starts the jump
                     board.pending_sounds.push("FOLEY_DOLPHIN_BEFORE_JUMPING");
@@ -4548,8 +4560,11 @@ fn trigger_hypnoshroom(
     // ref: 4833 PlayFoley(FOLEY_FLOOP)
     events.push(GameEvent::Floop);
     // ref: 4834 aPlant->Die()
-    if let Some(plant) = board.plants.get_at_mut(plant_index as u32) {
-        plant.die();
+    if let Some(mut plant) = board.plants.get_at(plant_index as u32).cloned() {
+        plant.die(board);
+        if let Some(slot) = board.plants.get_at_mut(plant_index as u32) {
+            *slot = plant;
+        }
     }
     // ref: 4836 StartMindControlled()
     start_mind_controlled(board, zombie_index, events);

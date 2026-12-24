@@ -621,3 +621,74 @@ fn a_tangle_kelp_grabs_drags_under_and_takes_its_catch() {
     let z = board.zombies.get_at(zombie_index as u32).expect("zombie").clone();
     assert!(z.dead || z.is_dead_or_dying(), "the victim dies with loot");
 }
+
+#[test]
+fn a_grabbed_swimmer_counts_as_a_kelp_target_before_it_is_dragged_under() {
+    // ref: Zombie::IsTangleKelpTarget (Zombie.cpp:8424-8440) -- the grabbed
+    // zombie is a kelp target from the grab tick on, not only once its
+    // height turns HEIGHT_DRAGGED_UNDER. That keeps the other plants off it
+    // and stops butter from taking on a zombie that is already doomed.
+    use pvz_core::plant::{Plant, PlantBoard, PlantState};
+    use pvz_core::projectile::ProjectileBoard;
+
+    let mut board = pool_board(22);
+    let (col, row) = first_pool_square(&board);
+    let pos_y = board.pos_y_based_on_row(400.0, row);
+    let mut z = zombie(400.0, row, pos_y);
+    z.in_pool = true;
+    z.altitude = -40.0;
+    let zombie_index = board.zombies.alloc(z).expect("zombie").index() as usize;
+    let mut kelp = Plant::new(SeedType::SeedTanglekelp, row, col, 380, pos_y as i32);
+    kelp.state = PlantState::Ready;
+    let plant_index = board.plants.alloc(kelp).expect("kelp").index() as usize;
+
+    board.update(true);
+    let kelp = board.plants.get_at(plant_index as u32).expect("kelp").clone();
+    assert_eq!(kelp.state, PlantState::TanglekelpGrabbing);
+    let z = board.zombies.get_at(zombie_index as u32).expect("zombie").clone();
+    assert_ne!(
+        z.zombie_height,
+        ZombieHeight::HeightDraggedUnder,
+        "the drag only starts at countdown 50"
+    );
+    assert!(board.zombie_is_tangle_kelp_target(zombie_index));
+    let snapshot = PlantBoard::zombies(&board);
+    let entry = snapshot
+        .iter()
+        .find(|entry| entry.index == zombie_index)
+        .expect("the zombie is in the snapshot");
+    assert!(entry.is_tangle_kelp_target, "the plant target sees the grab");
+
+    // squash cannot pick the grabbed zombie
+    let squash = Plant::new(SeedType::SeedSquash, row, col, 300, pos_y as i32);
+    assert_eq!(squash.find_squash_target(&mut board), None);
+    // butter does not take on the grabbed zombie
+    ProjectileBoard::apply_butter(&mut board, zombie_index);
+    assert_eq!(
+        board.zombies.get_at(zombie_index as u32).unwrap().buttered_counter,
+        0
+    );
+}
+
+#[test]
+fn killing_a_tangle_kelp_takes_its_catch_with_it() {
+    // ref: Plant::Die (Plant.cpp:4931-4940) -- any death (a shovel, a blast)
+    // kills the zombie the kelp holds, not only the countdown running out.
+    use pvz_core::plant::{Plant, PlantState};
+
+    let mut board = pool_board(22);
+    let (col, row) = first_pool_square(&board);
+    let pos_y = board.pos_y_based_on_row(400.0, row);
+    let mut z = zombie(400.0, row, pos_y);
+    z.in_pool = true;
+    z.altitude = -40.0;
+    let zombie_index = board.zombies.alloc(z).expect("zombie").index() as usize;
+    let mut kelp = Plant::new(SeedType::SeedTanglekelp, row, col, 380, pos_y as i32);
+    kelp.state = PlantState::TanglekelpGrabbing;
+    kelp.state_countdown = 50;
+    kelp.target_zombie_index = Some(zombie_index);
+    let mut kelp = kelp;
+    kelp.die(&mut board);
+    let z = board.zombies.get_at(zombie_index as u32).expect("zombie");
+    assert!(z.dead, "DieWithLoot removes the held zombie with the kelp");
+}

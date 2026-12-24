@@ -21,6 +21,27 @@ use crate::zombie::{Zombie, ZombieDamageFlags};
 use crate::zombie_move::ZombieBoard;
 
 impl Board {
+    /// ref: Zombie::IsTangleKelpTarget (Zombie.cpp:8424-8440) -- a zombie is
+    /// a tangle kelp target while it is being dragged under, or while a live
+    /// tangle kelp on the board names it in mTargetZombieID.
+    pub fn zombie_is_tangle_kelp_target(&self, zombie_index: usize) -> bool {
+        let Some(zombie) = self.zombies.get_at(zombie_index as u32) else {
+            return false;
+        };
+        zombie.zombie_height == ZombieHeight::HeightDraggedUnder
+            || self.zombie_is_tanglekelp_plant_target(zombie_index)
+    }
+
+    /// ref: Zombie::IsTanglekelpTarget (Zombie.cpp:1797-1810) -- the
+    /// plant-only half (no height check), used by the dolphin rider.
+    pub fn zombie_is_tanglekelp_plant_target(&self, zombie_index: usize) -> bool {
+        self.plants.iter().any(|(_, plant)| {
+            !plant.dead
+                && plant.seed_type == SeedType::SeedTanglekelp
+                && plant.target_zombie_index == Some(zombie_index)
+        })
+    }
+
     /// ref: Zombie::PoolSplash (Zombie.cpp:6897-6918) -- the splash particle,
     /// the splash reanimation and the water foley.
     ///
@@ -101,11 +122,9 @@ impl PlantBoard for Board {
                 zombie_type: z.zombie_type,
                 phase: z.zombie_phase,
                 has_head: z.has_head,
-                // ref: IsTanglekelpTarget (Zombie.cpp:8424-8440) -- the
-                // full check needs the tangle kelp plant's target id, which
-                // the plant layer does not carry yet; the height check is the
-                // half that does not need it.
-                is_tangle_kelp_target: z.zombie_height == ZombieHeight::HeightDraggedUnder,
+                // ref: IsTangleKelpTarget (Zombie.cpp:8424-8440) -- either
+                // dragged under or held by a live tangle kelp's target id.
+                is_tangle_kelp_target: self.zombie_is_tangle_kelp_target(index),
                 is_eating: z.is_eating,
                 is_immobilized: z.is_immobilized(),
                 in_pool: z.in_pool,
@@ -351,17 +370,21 @@ impl PlantBoard for Board {
     fn kill_all_plants_near_doom(&mut self, plant_col: i32, row: i32) {
         // ref: Plant::KillAllPlantsNearDoom (Plant.cpp:4278-4289) -- every
         // live plant sharing the doom shroom's own square dies with it.
-        for index in 0..self.plants.max_used_count() {
-            let Some(plant) = self.plants.get_at(index) else {
+        let doomed: Vec<u32> = self
+            .plants
+            .iter()
+            .filter(|(_, plant)| {
+                !plant.dead && plant.row == row && plant.plant_col == plant_col
+            })
+            .map(|(id, _)| id.index())
+            .collect();
+        for index in doomed {
+            let Some(mut plant) = self.plants.get_at(index).cloned() else {
                 continue;
             };
-            if plant.dead {
-                continue;
-            }
-            if plant.row == row && plant.plant_col == plant_col {
-                if let Some(slot) = self.plants.get_at_mut(index) {
-                    slot.die();
-                }
+            plant.die(self);
+            if let Some(slot) = self.plants.get_at_mut(index) {
+                *slot = plant;
             }
         }
     }
@@ -552,7 +575,11 @@ impl ZombieBoard for Board {
         Board::is_high_ground_at_pixel(self, pixel_x, pixel_y, row)
     }
 
-    fn update_zombie_actions(&mut self, zombie: &mut crate::zombie::Zombie) {
+    fn update_zombie_actions(
+        &mut self,
+        zombie_index: usize,
+        zombie: &mut crate::zombie::Zombie,
+    ) {
         // ref: 4438-4441 -- UpdateActions' pool height branch
         if (matches!(
             zombie.zombie_height,
@@ -583,7 +610,7 @@ impl ZombieBoard for Board {
         }
         // ref: 4463-4470 -- the dolphin rider and the snorkel action branches
         if zombie.zombie_type == crate::enums::ZombieType::ZombieDolphinRider {
-            crate::gameplay::update_zombie_dolphin_rider(self, zombie);
+            crate::gameplay::update_zombie_dolphin_rider(self, zombie_index, zombie);
         }
         if zombie.zombie_type == crate::enums::ZombieType::ZombieSnorkel {
             crate::gameplay::update_zombie_snorkel(self, zombie);
@@ -736,9 +763,34 @@ impl ProjectileBoard for Board {
     }
 
     fn apply_butter(&mut self, zombie_index: usize) {
-        // ref: theZombie->ApplyButter()
+        // ref: Zombie::ApplyButter (Zombie.cpp:8517-8556)
+        let Some(zombie) = self.zombies.get_at(zombie_index as u32) else {
+            return;
+        };
+        if !zombie.has_head || !zombie.can_be_frozen() {
+            return;
+        }
+        if matches!(
+            zombie.zombie_type,
+            crate::enums::ZombieType::ZombieZamboni | crate::enums::ZombieType::ZombieBoss
+        ) || self.zombie_is_tangle_kelp_target(zombie_index)
+            || zombie.is_bobsled_team_with_sled()
+            || zombie.is_flying()
+        {
+            return;
+        }
+        let pogo_altitude = if zombie.zombie_type == crate::enums::ZombieType::ZombiePogo
+            && zombie.on_high_ground
+        {
+            crate::constants::HIGH_GROUND_HEIGHT as f32
+        } else {
+            0.0
+        };
         if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
-            zombie.buttered_counter = zombie.buttered_counter.max(1);
+            zombie.buttered_counter = 400;
+            if zombie.zombie_type == crate::enums::ZombieType::ZombiePogo {
+                zombie.altitude = pogo_altitude;
+            }
         }
     }
 
@@ -878,7 +930,9 @@ impl MowerBoard for Board {
                 phase: z.zombie_phase,
                 has_head: z.has_head,
                 effected_by_damage: Board::zombie_effected_by_damage(z),
-                is_tangle_kelp_target: false,
+                // ref: LawnMower.cpp:220 -- IsTangleKelpTarget skips a
+                // zombie the kelp already holds.
+                is_tangle_kelp_target: self.zombie_is_tangle_kelp_target(index),
                 // ref: LawnMower.cpp:223 -- the C++ compares
                 // `GetLawnMowerAttackRect()` against `GetZombieRect()`, which
                 // is what `Zombie::rect()` returns (the 42x115 body box).

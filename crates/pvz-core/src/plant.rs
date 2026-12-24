@@ -1373,7 +1373,7 @@ impl Plant {
                 (self.y + 80) as f32,
                 self.render_order + 4,
             );
-            self.die();
+            self.die(board);
             // ref: 1127 -- mBoard->DropLootPiece(mX + 40, mY, 12)
             board.drop_loot_piece(self.x + 40, self.y, 12);
         }
@@ -1532,14 +1532,10 @@ impl Plant {
                 );
                 board.queue_sound("FOLEY_ZOMBIE_ENTERING_WATER");
             }
-            // ref: 1254-1262 -- the plant and its catch die together
+            // ref: 1254-1262 -- the plant and its catch die together;
+            // Plant::Die itself takes the tangle kelp's target with it.
             if self.state_countdown == 0 {
-                self.die();
-                if target_alive {
-                    if let Some(index) = self.target_zombie_index {
-                        board.die_with_loot(index);
-                    }
-                }
+                self.die(board);
             }
         }
     }
@@ -1753,7 +1749,7 @@ impl Plant {
                                 1.0,
                                 1.0,
                             );
-                            self.die();
+                            self.die(board);
                         } else {
                             // ref: 1563-1569 -- thump, shake, dust
                             self.state = PlantState::SquashDoneFalling;
@@ -1771,7 +1767,7 @@ impl Plant {
                     }
                 } else if self.state_countdown == 0 {
                     // ref: 1573-1579
-                    self.die();
+                    self.die(board);
                 }
             }
             _ => {}
@@ -1844,7 +1840,7 @@ impl Plant {
                     pos_y as f32,
                     crate::enums::RenderLayer::RenderLayerTop as i32,
                 );
-                self.die();
+                self.die(board);
             }
             SeedType::SeedDoomshroom => {
                 // ref: 4322-4334 -- SOUND_DOOMSHROOM, a 250 px blast reaching
@@ -1869,14 +1865,14 @@ impl Plant {
                     crate::enums::RenderLayer::RenderLayerTop as i32,
                 );
                 board.add_a_crater(self.plant_col, self.row, 18000);
-                self.die();
+                self.die(board);
             }
             SeedType::SeedJalapeno => {
                 // ref: 4336-4348 -- DoFwoosh + BurnRow, then the plant is gone
                 board.queue_sound("FOLEY_JALAPENO_IGNITE");
                 board.queue_sound("FOLEY_JUICY");
                 board.burn_row(self.row, self.seed_type);
-                self.die();
+                self.die(board);
             }
             // ref: 4360-4369 -- FOLEY_FROZEN, IceZombies, then the plant is gone
             SeedType::SeedIceshroom => {
@@ -1888,7 +1884,7 @@ impl Plant {
                     pos_y as f32,
                     crate::enums::RenderLayer::RenderLayerTop as i32,
                 );
-                self.die();
+                self.die(board);
             }
             // ref: 4371-4385 -- the potato mine blast, centred 20 px left of the
             // plant's own centre, with the effect drawn back at the middle
@@ -1917,7 +1913,7 @@ impl Plant {
                     blast_y as f32,
                     order,
                 );
-                self.die();
+                self.die(board);
             }
             // ref: 4387-4400 -- the coffee bean wakes the sleeping plant under
             // it, starts its crumble animation and plays the coffee foley.
@@ -1933,10 +1929,18 @@ impl Plant {
         }
     }
 
-    /// ref: Plant::Die (4931-4964) -- the logic half. The view half (removing
-    /// the reanimation, the ladder it holds up) rides on `dead`: the board
-    /// skips a dead plant and the draw path drops it.
-    pub fn die(&mut self) {
+    /// ref: Plant::Die (4931-4964) -- the logic half. A tangle kelp on the
+    /// board takes its catch with it (DieWithLoot on mTargetZombieID); the
+    /// view half (removing the reanimation, the ladder it holds up) rides on
+    /// `dead`: the board skips a dead plant and the draw path drops it.
+    pub fn die(&mut self, board: &mut dyn PlantBoard) {
+        if self.plant_col >= 0 && self.seed_type == SeedType::SeedTanglekelp {
+            if let Some(index) = self.target_zombie_index {
+                if board.zombies().iter().any(|z| z.index == index) {
+                    board.die_with_loot(index);
+                }
+            }
+        }
         self.dead = true;
     }
 
@@ -2009,7 +2013,7 @@ impl Plant {
                 SeedType::SeedPotatomine => self.update_potato(board),
                 SeedType::SeedChomper => self.update_chomper(board),
                 SeedType::SeedGravebuster => self.update_grave_buster(board),
-                SeedType::SeedInstantCoffee => self.update_coffee_bean(),
+                SeedType::SeedInstantCoffee => self.update_coffee_bean(board),
                 SeedType::SeedIceshroom => self.update_ice_shroom(),
                 SeedType::SeedDoomshroom => self.update_doom_shroom(board),
                 SeedType::SeedTanglekelp => self.update_tanglekelp(board),
@@ -2084,7 +2088,7 @@ impl Plant {
             self.roll_subpixel -= step;
         }
         if self.x > crate::constants::BOARD_WIDTH {
-            self.die();
+            self.die(board);
             return;
         }
 
@@ -2149,7 +2153,7 @@ impl Plant {
                         0,
                     ),
                 );
-                self.die();
+                self.die(board);
                 return;
             }
 
@@ -2270,9 +2274,9 @@ impl Plant {
     /// dies when its body reanimation's loop count turns positive. The
     /// reanim/ anim_crumble span is 15 frames at 22 fps: loop count reaches 1
     /// on the 69th 100 Hz update (15 / (0.01 * 22) = 68.18).
-    fn update_coffee_bean(&mut self) {
+    fn update_coffee_bean(&mut self, board: &mut dyn PlantBoard) {
         if self.state == PlantState::DoingSpecial && self.state_countdown == 0 {
-            self.die();
+            self.die(board);
         }
     }
 }
