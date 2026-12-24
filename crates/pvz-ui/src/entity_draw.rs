@@ -864,6 +864,7 @@ pub fn placement_for(
         RenderItemKind::Zombie => {
             let zombie = board.zombies.get_at(item.index)?;
             let reanim = rd::zombie_reanim(zombie.zombie_type);
+            let draw = zombie_draw_pos(zombie);
             // ref: Zombie::UpdateReanim (5303-5362) -- the body reanim is
             // drawn at mScaleZombie (0.8 for the dancer and its backup
             // dancers), mirrored when it faces the other way, and shifted so
@@ -886,7 +887,17 @@ pub fn placement_for(
             }
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                x: zombie.pos_x + 30.0 * (1.0 - scale) + if opposite { 90.0 * scale } else { 0.0 },
+                // ref: UpdateReanim 5305-5358 -- anOffsetX starts at
+                // mImageOffsetX + 15 and SetPosition adds 30 - 30*scale;
+                // the C++ graphics frame translates by the integer mX, so the
+                // absolute position is mX + mImageOffsetX + 15 + the scale /
+                // mirror shifts. Leaving out the +15 (and GetDrawPos' type
+                // x-nudges) drew every zombie 15 px left of the original.
+                x: (zombie.pos_x as i32) as f32
+                    + draw.image_offset_x
+                    + 15.0
+                    + 30.0 * (1.0 - scale)
+                    + if opposite { 90.0 * scale } else { 0.0 },
                 // ref: Zombie::UpdateReanim (5303-5358) -- the body reanimation
                 // is *not* placed on the logical position: it rides the row
                 // anchor, the per-type image nudge and the body lift. Drawing
@@ -1901,6 +1912,29 @@ mod tests {
     }
 
     #[test]
+    fn a_rising_zombie_draws_at_the_cpp_body_origin() {
+        use pvz_core::enums::ZombiePhase;
+        // ref: Zombie::RiseFromGrave 8188 puts mPosX at
+        // GridToPixelX(col) - 25; Zombie::UpdateReanim 5305-5358 then draws
+        // the body at mPosX + 15 (plus 30*(1-scale)). At column 2 row 2,
+        // GridToPixelX = 200, so the visible body origin is 190, not 175.
+        let mut board = lawn_board();
+        let mut z = zombie(2, 175.0);
+        z.pos_y = 280.0;
+        z.zombie_phase = ZombiePhase::PhaseRisingFromGrave;
+        z.altitude = -200.0;
+        z.phase_counter = 150;
+        let id = board.zombies.alloc(z).expect("zombie slot");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Zombie && i.index == id.index())
+            .expect("zombie item");
+        let place = placement_for(&board, item, 0).expect("placement");
+        assert!((place.x - 190.0).abs() < 0.01, "x {}", place.x);
+    }
+
+    #[test]
     fn a_zombie_body_draws_above_its_board_row() {
         // ref: Zombie::GetPosYBasedOnRow (7999-8024) spawns a zombie 30 px
         // above the board's row line, and Zombie::UpdateReanim (5303-5358)
@@ -1952,7 +1986,7 @@ mod tests {
             .expect("zombie item");
         let place = placement_for(&board, item, 0).expect("placement");
         assert_eq!(place.scale_x, -1.0);
-        assert!((place.x - 790.0).abs() < 0.01, "x {}", place.x);
+        assert!((place.x - 805.0).abs() < 0.01, "x {}", place.x);
     }
 
     fn zombie_placement(
@@ -1990,7 +2024,7 @@ mod tests {
         );
         assert_eq!(place.scale_x, 0.8);
         assert_eq!(place.scale_y, 0.8);
-        assert!((place.x - 706.0).abs() < 0.01, "x {}", place.x);
+        assert!((place.x - 721.0).abs() < 0.01, "x {}", place.x);
         assert!((place.y - 66.0).abs() < 0.01, "y {}", place.y);
 
         let backup = zombie_placement(
@@ -2001,7 +2035,7 @@ mod tests {
         );
         assert_eq!(backup.scale_x, 0.8);
         assert_eq!(backup.scale_y, 0.8);
-        assert!((backup.x - 706.0).abs() < 0.01, "x {}", backup.x);
+        assert!((backup.x - 721.0).abs() < 0.01, "x {}", backup.x);
         assert!((backup.y - 66.0).abs() < 0.01, "y {}", backup.y);
     }
 
@@ -2020,7 +2054,7 @@ mod tests {
         );
         assert_eq!(dancing_in.scale_x, 0.8);
         assert_eq!(dancing_in.scale_y, 0.8);
-        assert!((dancing_in.x - 706.0).abs() < 0.01, "x {}", dancing_in.x);
+        assert!((dancing_in.x - 721.0).abs() < 0.01, "x {}", dancing_in.x);
 
         let eating = zombie_placement(
             ZombieType::ZombieDancer,
@@ -2029,7 +2063,7 @@ mod tests {
             false,
         );
         assert_eq!(eating.scale_x, 0.8);
-        assert!((eating.x - 706.0).abs() < 0.01, "x {}", eating.x);
+        assert!((eating.x - 721.0).abs() < 0.01, "x {}", eating.x);
 
         let controlled = zombie_placement(
             ZombieType::ZombieDancer,
@@ -2038,7 +2072,7 @@ mod tests {
             true,
         );
         assert_eq!(controlled.scale_x, -0.8);
-        assert!((controlled.x - 778.0).abs() < 0.01, "x {}", controlled.x);
+        assert!((controlled.x - 793.0).abs() < 0.01, "x {}", controlled.x);
 
         let controlled_normal = zombie_placement(
             ZombieType::ZombieDancer,
@@ -2048,7 +2082,7 @@ mod tests {
         );
         assert_eq!(controlled_normal.scale_x, -0.8);
         assert!(
-            (controlled_normal.x - 778.0).abs() < 0.01,
+            (controlled_normal.x - 793.0).abs() < 0.01,
             "x {}",
             controlled_normal.x
         );
@@ -2064,7 +2098,7 @@ mod tests {
         );
         assert_eq!(place.scale_x, 1.0);
         assert_eq!(place.scale_y, 1.0);
-        assert!((place.x - 700.0).abs() < 0.01, "x {}", place.x);
+        assert!((place.x - 715.0).abs() < 0.01, "x {}", place.x);
         assert!((place.y - 42.0).abs() < 0.01, "y {}", place.y);
     }
 
