@@ -246,6 +246,14 @@ pub struct Board {
     pub charred_reanims: Vec<CharredReanim>,
     /// Next id handed to a `CharredReanim` (runtime-only).
     pub next_charred_id: u32,
+    /// One-shot splash reanimations the plant logic asked for (the squash
+    /// drowning in a pool, the tangle kelp's big splash). The core records
+    /// the `mApp->AddReanimation(..., REANIM_SPLASH)` request; the shell owns
+    /// the live reanimation instance and retires the entry when it ends.
+    /// Runtime-only, never serialized.
+    pub splash_reanims: Vec<SplashReanim>,
+    /// Next id handed to a `SplashReanim` (runtime-only).
+    pub next_splash_id: u32,
 }
 
 /// One live charred-corpse reanimation on the board.
@@ -256,6 +264,24 @@ pub struct CharredReanim {
     pub id: u32,
     /// The descriptor `Zombie::ApplyBurn` produced.
     pub corpse: crate::zombie::CharredCorpse,
+}
+
+/// One live `REANIM_SPLASH` reanimation on the board.
+///
+/// // ref: the `mApp->AddReanimation(x, y, order, REANIM_SPLASH)` calls in
+/// Plant::UpdateSquash (Plant.cpp:1555) and Plant::UpdateTanglekelp
+/// (1247). The C++ starts a bare reanimation; the port keeps its descriptor
+/// on the board so the draw list can sort it at its render order and the
+/// shell can retire the instance once it plays out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplashReanim {
+    /// Stable id the shell keys its `Reanimation` instance with.
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub render_order: i32,
+    pub scale_x: f32,
+    pub scale_y: f32,
 }
 
 /// One `AddPvzpParticle` the logic performed.
@@ -405,6 +431,8 @@ impl Board {
             pending_almanac_defeats: Vec::new(),
             charred_reanims: Vec::new(),
             next_charred_id: 0,
+            splash_reanims: Vec::new(),
+            next_splash_id: 0,
         }
     }
 

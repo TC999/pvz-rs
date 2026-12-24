@@ -171,6 +171,13 @@ pub struct PlantTargetZombie {
     /// ref: mOnHighGround -- Plant::DoRowAreaDamage (Plant.cpp:691) only
     /// hits zombies that share the plant's high-ground state.
     pub on_high_ground: bool,
+    /// ref: IsWalkingBackwards (Zombie.cpp:5074-5102) -- the squash target
+    /// check lets a backtracking zombie pass even when its left edge is left
+    /// of the plant.
+    pub walking_backwards: bool,
+    /// ref: IsBobsledTeamWithSled (Zombie.cpp:7068) -- a bobsled team with
+    /// its sled is skipped by FindSquashTarget.
+    pub bobsled_with_sled: bool,
 }
 
 /// Board view for plant behavior.
@@ -247,6 +254,55 @@ pub trait PlantBoard {
     /// buster is chewing on (Plant.cpp:1118). Returns whether a live grave is
     /// still there.
     fn grave_stone_at(&self, grid_x: i32, grid_y: i32) -> bool;
+
+    /// ref: Board::PixelToGridXKeepOnBoard (Board.cpp:8800-8804) -- the column
+    /// the squash's target x falls in.
+    fn pixel_to_grid_x_keep_on_board(&self, _x: i32, _y: i32) -> i32 {
+        0
+    }
+    /// ref: Board::GridToPixelX (Board.cpp:8846-8861) -- the squash's origin
+    /// column for the rising curve.
+    fn grid_to_pixel_x(&self, grid_x: i32, _grid_y: i32) -> i32 {
+        grid_x * 80 + crate::constants::LAWN_XMIN
+    }
+    /// ref: Board::GridToPixelY (Board.cpp:8879-8922) -- the squash's origin
+    /// row baseline and landing y.
+    fn grid_to_pixel_y(&self, _grid_x: i32, grid_y: i32) -> i32 {
+        grid_y * 100 + crate::constants::LAWN_YMIN
+    }
+    /// ref: Board::IsPoolSquare -- a squash landing in the pool drowns.
+    fn is_pool_square(&self, _grid_x: i32, _row: i32) -> bool {
+        false
+    }
+    /// ref: Board::ShakeBoard (Board.cpp:9428-9433) -- the landing thump.
+    fn shake_board(&mut self, _amount_x: i32, _amount_y: i32) {}
+    /// ref: Board::StageHasRoof -- the dust anchor is 69 on the roof, 80 on
+    /// the lawn (Plant.cpp:1568).
+    fn stage_has_roof(&self) -> bool {
+        false
+    }
+    /// ref: mApp->AddReanimation(..., REANIM_SPLASH) -- the squash's pool
+    /// landing and the tangle kelp's final splash. The core records the
+    /// request; the shell owns the live reanimation.
+    fn add_splash_reanim(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _render_order: i32,
+        _scale_x: f32,
+        _scale_y: f32,
+    ) {
+    }
+    /// ref: Zombie::ZombieTargetLeadX (Zombie.cpp:3932-3952) -- where the
+    /// zombie's center will be in `time` seconds. The default is the current
+    /// rect center; the board overrides it with the live zombie.
+    fn zombie_target_lead_x(&self, zombie_index: usize, _time: f32) -> f32 {
+        self.zombies()
+            .into_iter()
+            .find(|z| z.index == zombie_index)
+            .map(|z| z.rect.x as f32 + z.rect.width as f32 / 2.0)
+            .unwrap_or(0.0)
+    }
     /// ref: aGraveStone->GridItemDie(); mBoard->mGravesCleared++ -- the grave
     /// buster finishes its meal (Plant.cpp:1118-1123). Returns true when a
     /// grave was actually destroyed.
@@ -427,6 +483,16 @@ pub const CHOMPER_SWALLOW_TICKS: i32 = 234;
 /// (`mStateCountdown = 4000`).
 pub const CHOMPER_DIGEST_TICKS: i32 = 4000;
 
+/// ref: Plant::UpdateSquash (Plant.cpp:1483-1580) -- the squash's timed
+/// beats, in the C++'s order: look at the target for 80 ticks, crouch for
+/// 45, rise toward it for 50, fall for 10 (the 1800-damage slam lands at
+/// countdown 5), then hold the landed pose for 100 before dying.
+pub const SQUASH_LOOK_TICKS: i32 = 80;
+pub const SQUASH_PRE_LAUNCH_TICKS: i32 = 45;
+pub const SQUASH_RISING_TICKS: i32 = 50;
+pub const SQUASH_FALLING_TICKS: i32 = 10;
+pub const SQUASH_DONE_TICKS: i32 = 100;
+
 /// ref: IsBouncingPogo (Zombie.cpp:1425-1428) -- the inclusive phase range the
 /// chomper uses to tell "in the air" from "on the lawn". Repeated here because
 /// the plant layer only gets the zombie's phase snapshot.
@@ -481,6 +547,13 @@ pub struct Plant {
     /// (`ZombieGetID` / `ZombieTryToGet`). Runtime-only: the save tail does
     /// not carry it, and a reloaded plant simply grabs again.
     pub target_zombie_index: Option<usize>,
+    /// ref: mTargetX -- the squash's landing x (Plant.cpp:1494, 1517). The
+    /// save tail carries it as `target_x`.
+    pub target_x: i32,
+    /// ref: mStartRow -- the row the plant was placed in, used by the squash
+    /// rising curve (Plant.cpp:1532-1533). The save tail carries it as
+    /// `start_row`.
+    pub start_row: i32,
 }
 
 impl Plant {
@@ -510,6 +583,8 @@ impl Plant {
             do_special_countdown: 0,
             roll_subpixel: 0.0,
             target_zombie_index: None,
+            target_x: -1,
+            start_row: row,
         }
     }
 
@@ -1468,6 +1543,240 @@ impl Plant {
             }
         }
     }
+
+    /// ref: Plant::FindSquashTarget (Plant.cpp:1424-1481) -- the squash's
+    /// own target picker. A zombie qualifies when it is in the squash's row
+    /// (or is the boss), still has a head, is not already held by a tangle
+    /// kelp and can be hurt by the squash. The squash cannot catch a
+    /// pole-vaulter mid-vault/starting-vault, a snorkel or dolphin mid-pool
+    /// entry, a dolphin rider, or a bobsled team still carrying its sled.
+    ///
+    /// The reach is measured against the plant's attack rect: a zombie
+    /// counts up to 70 px (110 while eating) outside it, and further when it
+    /// walks backwards or is one of the fast/hopping types. The zombie the
+    /// squash is already aiming at wins immediately; otherwise the closest
+    /// one is kept.
+    pub fn find_squash_target(&self, board: &mut dyn PlantBoard) -> Option<usize> {
+        let attack_rect = self.attack_rect(PlantWeapon::Primary, board);
+        let scary_potter = crate::challenge_defs::is_scary_potter_level(board.game_mode());
+        let mut closest: Option<usize> = None;
+        let mut closest_range = 0i32;
+
+        for z in board.zombies() {
+            if z.row != self.row && z.zombie_type != ZombieType::ZombieBoss {
+                continue;
+            }
+            if !z.has_head
+                || z.is_tangle_kelp_target
+                || !board.zombie_effects_damage(z.index, self.seed_type)
+            {
+                continue;
+            }
+
+            let zombie_rect = z.rect;
+            let phase_ok = if z.phase == ZombiePhase::PhasePolevaulterPreVault {
+                zombie_rect.x < self.x + 20
+            } else {
+                !matches!(
+                    z.phase,
+                    ZombiePhase::PhasePolevaulterInVault
+                        | ZombiePhase::PhaseSnorkelIntoPool
+                        | ZombiePhase::PhaseDolphinIntoPool
+                        | ZombiePhase::PhaseDolphinRiding
+                        | ZombiePhase::PhaseDolphinInJump
+                ) && !z.bobsled_with_sled
+            };
+            if !phase_ok {
+                continue;
+            }
+
+            let range = -Rect::overlap(&attack_rect, &zombie_rect);
+            if range > if z.is_eating { 110 } else { 70 } {
+                continue;
+            }
+
+            let mut plant_x = attack_rect.x;
+            if matches!(
+                z.phase,
+                ZombiePhase::PhasePolevaulterPostVault
+                    | ZombiePhase::PhasePolevaulterPreVault
+                    | ZombiePhase::PhaseDolphinWalkingInPool
+            ) || matches!(z.zombie_type, ZombieType::ZombieImp | ZombieType::ZombieFootball)
+                || scary_potter
+            {
+                plant_x = attack_rect.x - 60;
+            }
+
+            if z.walking_backwards || zombie_rect.x + zombie_rect.width >= plant_x {
+                if self.target_zombie_index == Some(z.index) {
+                    return Some(z.index);
+                }
+                if closest.is_none() || range < closest_range {
+                    closest = Some(z.index);
+                    closest_range = range;
+                }
+            }
+        }
+
+        closest
+    }
+
+    /// ref: Plant::DoSquashDamage (Plant.cpp:1404-1422) -- the squash's
+    /// 1800-damage slam: every live zombie on its row (or the boss) that can
+    /// be hurt by the squash and overlaps its attack rect (with 20 px of
+    /// grace for the football zombie) takes 1800 with flags 18
+    /// (DAMAGE_HITS_SHIELD_AND_BODY | DAMAGE_DOESNT_LEAVE_BODY).
+    pub fn do_squash_damage(&mut self, board: &mut dyn PlantBoard) {
+        let attack_rect = self.attack_rect(PlantWeapon::Primary, board);
+        let targets: Vec<usize> = board
+            .zombies()
+            .into_iter()
+            .filter(|z| {
+                (z.row == self.row || z.zombie_type == ZombieType::ZombieBoss)
+                    && board.zombie_effects_damage(z.index, self.seed_type)
+            })
+            .filter(|z| {
+                let grace = if z.zombie_type == ZombieType::ZombieFootball {
+                    -20
+                } else {
+                    0
+                };
+                Rect::overlap(&attack_rect, &z.rect) > grace
+            })
+            .map(|z| z.index)
+            .collect();
+        for index in targets {
+            // ref: 1418 -- TakeDamage(1800, 18U)
+            board.damage_zombie_with_flags(index, 1800, 18);
+        }
+    }
+
+    /// ref: Plant::UpdateSquash (Plant.cpp:1483-1580) -- the squash's state
+    /// machine. It spots a target in NOTREADY, looks at it for 80 ticks,
+    /// crouches for 45, leaps toward the target's lead position (at 30 ticks
+    /// ahead), slams 1800 damage 5 ticks into the fall, and then either
+    /// drowns in a pool square or lands with a board shake + dust puff and
+    /// disappears after 100 more ticks.
+    ///
+    /// The animation swaps (anim_lookleft/anim_lookright, anim_jumpup,
+    /// anim_jumpdown) are view-side; the timing they carry is the state
+    /// countdown here.
+    pub fn update_squash(&mut self, board: &mut dyn PlantBoard) {
+        match self.state {
+            PlantState::Notready => {
+                if let Some(index) = self.find_squash_target(board) {
+                    // ref: 1493-1498
+                    self.target_zombie_index = Some(index);
+                    let lead_x = board.zombie_target_lead_x(index, 0.0);
+                    self.target_x = (lead_x - self.width as f32 / 2.0) as i32;
+                    self.state = PlantState::SquashLook;
+                    self.state_countdown = SQUASH_LOOK_TICKS;
+                    board.queue_sound("FOLEY_SQUASH_HMM");
+                }
+            }
+            PlantState::SquashLook => {
+                if self.state_countdown <= 0 {
+                    // ref: 1505-1507
+                    self.state = PlantState::SquashPreLaunch;
+                    self.state_countdown = SQUASH_PRE_LAUNCH_TICKS;
+                }
+            }
+            PlantState::SquashPreLaunch => {
+                if self.state_countdown <= 0 {
+                    // ref: 1514-1522
+                    if let Some(index) = self.find_squash_target(board) {
+                        let lead_x = board.zombie_target_lead_x(index, 30.0);
+                        self.target_x = (lead_x - self.width as f32 / 2.0) as i32;
+                    }
+                    self.state = PlantState::SquashRising;
+                    self.state_countdown = SQUASH_RISING_TICKS;
+                    self.render_order = crate::board::Board::make_render_order(
+                        crate::enums::RenderLayer::RenderLayerParticle,
+                        self.row,
+                        0,
+                    );
+                }
+            }
+            PlantState::SquashRising
+            | PlantState::SquashFalling
+            | PlantState::SquashDoneFalling => {
+                // ref: 1527-1528 -- where it will land and on which column
+                let target_col =
+                    board.pixel_to_grid_x_keep_on_board(self.target_x, self.y);
+                let dest_y = board.grid_to_pixel_y(target_col, self.row) + 8;
+
+                if self.state == PlantState::SquashRising {
+                    // ref: 1530-1540 -- leap from the original square toward
+                    // the target, 120 px above the landing line
+                    self.x = animate_curve(
+                        SQUASH_RISING_TICKS,
+                        20,
+                        self.state_countdown,
+                        board.grid_to_pixel_x(self.plant_col, self.start_row),
+                        self.target_x,
+                        PvzpCurves::CurveEaseInOut,
+                    );
+                    self.y = animate_curve(
+                        SQUASH_RISING_TICKS,
+                        20,
+                        self.state_countdown,
+                        board.grid_to_pixel_y(self.plant_col, self.start_row),
+                        dest_y - 120,
+                        PvzpCurves::CurveEaseInOut,
+                    );
+                    if self.state_countdown == 0 {
+                        self.state = PlantState::SquashFalling;
+                        self.state_countdown = SQUASH_FALLING_TICKS;
+                    }
+                } else if self.state == PlantState::SquashFalling {
+                    // ref: 1542-1571 -- straight down; the slam lands at 5
+                    self.y = animate_curve(
+                        SQUASH_FALLING_TICKS,
+                        0,
+                        self.state_countdown,
+                        dest_y - 120,
+                        dest_y,
+                        PvzpCurves::CurveLinear,
+                    );
+                    if self.state_countdown == 5 {
+                        self.do_squash_damage(board);
+                    }
+                    if self.state_countdown == 0 {
+                        if board.is_pool_square(target_col, self.row) {
+                            // ref: 1553-1559 -- a splash and it drowns
+                            board.queue_sound("FOLEY_SPLAT");
+                            board.queue_sound("SOUND_ZOMBIESPLASH");
+                            board.add_splash_reanim(
+                                self.x as f32 - 11.0,
+                                self.y as f32 + 20.0,
+                                self.render_order + 1,
+                                1.0,
+                                1.0,
+                            );
+                            self.die();
+                        } else {
+                            // ref: 1563-1569 -- thump, shake, dust
+                            self.state = PlantState::SquashDoneFalling;
+                            self.state_countdown = SQUASH_DONE_TICKS;
+                            board.shake_board(1, 4);
+                            board.queue_sound("FOLEY_THUMP");
+                            let offset_y = if board.stage_has_roof() { 69.0 } else { 80.0 };
+                            board.add_particle(
+                                crate::enums::ParticleEffect::ParticleDustSquash,
+                                self.x as f32 + 40.0,
+                                self.y as f32 + offset_y,
+                                self.render_order + 4,
+                            );
+                        }
+                    }
+                } else if self.state_countdown == 0 {
+                    // ref: 1573-1579
+                    self.die();
+                }
+            }
+            _ => {}
+        }
+    }
     /// ref: Plant::UpdateIceShroom (Plant.cpp:1603-1610) -- an awake
     /// ice-shroom arms its fuse on its first update; the shared DoSpecial
     /// countdown then runs it down and fires the freeze 100 ticks later. A
@@ -1704,7 +2013,8 @@ impl Plant {
                 SeedType::SeedIceshroom => self.update_ice_shroom(),
                 SeedType::SeedDoomshroom => self.update_doom_shroom(board),
                 SeedType::SeedTanglekelp => self.update_tanglekelp(board),
-                // ref: UpdateSquash / UpdateDoomShroom / UpdateBlover /
+                SeedType::SeedSquash => self.update_squash(board),
+                // ref: UpdateDoomShroom / UpdateBlover /
                 // UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateUmbrella /
                 // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
@@ -2013,6 +2323,14 @@ mod tests {
         doom_plant_kills: Vec<(i32, i32)>,
         /// (grid_x, grid_y, counter) craters the doom shroom added
         craters: Vec<(i32, i32, i32)>,
+        /// (x, y, order, scale_x, scale_y) splash reanimations requested
+        splashes: Vec<(f32, f32, i32, f32, f32)>,
+        /// (amount_x, amount_y) board shakes requested
+        shakes: Vec<(i32, i32)>,
+        /// whether the board's squares are pool water
+        pool_square: bool,
+        /// whether the stage has a roof
+        roof: bool,
     }
 
     impl TestBoard {
@@ -2049,6 +2367,10 @@ mod tests {
                 loot_pieces: Vec::new(),
                 doom_plant_kills: Vec::new(),
                 craters: Vec::new(),
+                splashes: Vec::new(),
+                shakes: Vec::new(),
+                pool_square: false,
+                roof: false,
             }
         }
 
@@ -2071,6 +2393,8 @@ mod tests {
                 helm_type: crate::enums::HelmType::HelmtypeNone,
                 shield_type: crate::enums::ShieldType::ShieldtypeNone,
                 on_high_ground: false,
+                walking_backwards: false,
+                bobsled_with_sled: false,
             }
         }
     }
@@ -2190,6 +2514,41 @@ mod tests {
 
         fn die_with_loot(&mut self, zombie_index: usize) {
             self.looted.push(zombie_index);
+        }
+
+        fn pixel_to_grid_x_keep_on_board(&self, x: i32, _y: i32) -> i32 {
+            ((x - crate::constants::LAWN_XMIN) / 80).max(0)
+        }
+
+        fn grid_to_pixel_x(&self, grid_x: i32, _grid_y: i32) -> i32 {
+            grid_x * 80 + crate::constants::LAWN_XMIN
+        }
+
+        fn grid_to_pixel_y(&self, _grid_x: i32, grid_y: i32) -> i32 {
+            grid_y * 100 + crate::constants::LAWN_YMIN
+        }
+
+        fn is_pool_square(&self, _grid_x: i32, _row: i32) -> bool {
+            self.pool_square
+        }
+
+        fn shake_board(&mut self, amount_x: i32, amount_y: i32) {
+            self.shakes.push((amount_x, amount_y));
+        }
+
+        fn stage_has_roof(&self) -> bool {
+            self.roof
+        }
+
+        fn add_splash_reanim(
+            &mut self,
+            x: f32,
+            y: f32,
+            render_order: i32,
+            scale_x: f32,
+            scale_y: f32,
+        ) {
+            self.splashes.push((x, y, render_order, scale_x, scale_y));
         }
 
         fn ground_pixel_y(&self, _row: i32) -> i32 {
@@ -2799,5 +3158,191 @@ mod tests {
                 && *order == crate::enums::RenderLayer::RenderLayerTop as i32
         }));
         assert!(shroom.dead, "the doom shroom removes itself");
+    }
+
+    #[test]
+    fn squash_looks_leaps_slams_and_lands_with_shake_and_dust() {
+        // ref: Plant::FindSquashTarget / UpdateSquash / DoSquashDamage
+        // (Plant.cpp:1404-1580). A zombie at (150, 80) is in reach of a
+        // squash at (100, 80); the squash looks for 80 ticks, crouches for
+        // 45, rises for 50, falls for 10 (1800 damage at 5), lands with a
+        // 12-tick board shake and dust, then dies 100 ticks later.
+        let mut board = TestBoard::new();
+        board.zombies = vec![TestBoard::zombie(1, 150, 0)];
+        let mut squash = Plant::new(SeedType::SeedSquash, 0, 0, 100, 80);
+
+        squash.update(&mut board);
+        assert_eq!(squash.state, PlantState::SquashLook);
+        assert_eq!(squash.state_countdown, SQUASH_LOOK_TICKS);
+        assert_eq!(squash.target_zombie_index, Some(1));
+        assert_eq!(squash.target_x, 130, "rect center 170 - width/2 40");
+        assert!(board.sounds.contains(&"FOLEY_SQUASH_HMM"));
+
+        for _ in 0..SQUASH_LOOK_TICKS {
+            squash.update(&mut board);
+        }
+        assert_eq!(squash.state, PlantState::SquashPreLaunch);
+        assert_eq!(squash.state_countdown, SQUASH_PRE_LAUNCH_TICKS);
+
+        for _ in 0..SQUASH_PRE_LAUNCH_TICKS {
+            squash.update(&mut board);
+        }
+        assert_eq!(squash.state, PlantState::SquashRising);
+        assert_eq!(squash.state_countdown, SQUASH_RISING_TICKS);
+        assert_eq!(
+            squash.render_order,
+            crate::board::Board::make_render_order(
+                crate::enums::RenderLayer::RenderLayerParticle,
+                0,
+                0
+            )
+        );
+
+        for _ in 0..SQUASH_RISING_TICKS {
+            squash.update(&mut board);
+        }
+        assert_eq!(squash.state, PlantState::SquashFalling);
+        assert_eq!(squash.state_countdown, SQUASH_FALLING_TICKS);
+        assert_eq!(squash.x, 130, "the leap ends on the target's column");
+        assert_eq!(squash.y, 88 - 120, "the leap ends 120 px above the landing line");
+
+        for _ in 0..5 {
+            squash.update(&mut board);
+        }
+        assert_eq!(squash.state_countdown, 5);
+        assert_eq!(
+            board.area_damage,
+            vec![(1, 1800, 18)],
+            "the slam runs TakeDamage(1800, 18) on the zombie under it"
+        );
+        assert!(!squash.dead, "the squash is still falling after the slam");
+
+        for _ in 0..5 {
+            squash.update(&mut board);
+        }
+        assert_eq!(squash.state, PlantState::SquashDoneFalling);
+        assert_eq!(squash.state_countdown, SQUASH_DONE_TICKS);
+        assert_eq!(squash.y, 88, "the fall ends on the landing line");
+        assert_eq!(board.shakes, vec![(1, 4)]);
+        assert!(board.sounds.contains(&"FOLEY_THUMP"));
+        assert!(board.particles.iter().any(|(effect, x, y, order)| {
+            *effect == crate::enums::ParticleEffect::ParticleDustSquash
+                && *x == 170.0
+                && *y == 168.0
+                && *order == squash.render_order + 4
+        }));
+        assert!(board.splashes.is_empty());
+
+        for _ in 0..SQUASH_DONE_TICKS {
+            squash.update(&mut board);
+        }
+        assert!(squash.dead, "the landed squash removes itself");
+    }
+
+    #[test]
+    fn squash_landing_in_the_pool_drowns_with_a_splash() {
+        // ref: 1551-1560 -- a pool square kills the squash with a splash,
+        // FOLEY_SPLAT and SOUND_ZOMBIESPLASH, and no thump/shake/dust.
+        let mut board = TestBoard::new();
+        board.pool_square = true;
+        board.zombies = vec![TestBoard::zombie(1, 150, 0)];
+        let mut squash = Plant::new(SeedType::SeedSquash, 0, 0, 100, 80);
+        for _ in 0..(1 + SQUASH_LOOK_TICKS + SQUASH_PRE_LAUNCH_TICKS + SQUASH_RISING_TICKS + SQUASH_FALLING_TICKS) {
+            squash.update(&mut board);
+        }
+        assert!(squash.dead, "the squash drowns instead of landing");
+        assert_eq!(squash.state, PlantState::SquashFalling);
+        assert!(board.sounds.contains(&"FOLEY_SPLAT"));
+        assert!(board.sounds.contains(&"SOUND_ZOMBIESPLASH"));
+        assert_eq!(board.splashes.len(), 1);
+        let (x, y, order, sx, sy) = board.splashes[0];
+        assert_eq!((x, y), (130.0 - 11.0, 88.0 + 20.0));
+        assert_eq!(order, squash.render_order + 1);
+        assert_eq!((sx, sy), (1.0, 1.0));
+        assert!(board.shakes.is_empty());
+        assert!(!board.sounds.contains(&"FOLEY_THUMP"));
+    }
+
+    #[test]
+    fn squash_target_rules_skip_held_headless_and_airborne_zombies() {
+        // ref: FindSquashTarget (Plant.cpp:1432-1478) -- headless, tangle
+        // kelp targets, vaulting pole-vaulters and bobsleds with sleds are
+        // skipped; eating zombies get the 110 px reach.
+        let squash = Plant::new(SeedType::SeedSquash, 0, 0, 100, 80);
+
+        let mut board = TestBoard::new();
+        let mut z = TestBoard::zombie(1, 150, 0);
+        z.has_head = false;
+        board.zombies = vec![z];
+        assert_eq!(squash.find_squash_target(&mut board), None);
+
+        let mut board = TestBoard::new();
+        let mut z = TestBoard::zombie(1, 150, 0);
+        z.is_tangle_kelp_target = true;
+        board.zombies = vec![z];
+        assert_eq!(squash.find_squash_target(&mut board), None);
+
+        let mut board = TestBoard::new();
+        let mut z = TestBoard::zombie(1, 150, 0);
+        z.phase = ZombiePhase::PhasePolevaulterInVault;
+        board.zombies = vec![z];
+        assert_eq!(squash.find_squash_target(&mut board), None);
+
+        let mut board = TestBoard::new();
+        let mut z = TestBoard::zombie(1, 150, 0);
+        z.bobsled_with_sled = true;
+        board.zombies = vec![z];
+        assert_eq!(squash.find_squash_target(&mut board), None);
+
+        // attack rect ends at x=165; zombie at 235 is 70 px away (in reach),
+        // at 236 it is 71 px away (out of reach) -- unless it is eating.
+        let mut board = TestBoard::new();
+        board.zombies = vec![TestBoard::zombie(1, 236, 0)];
+        assert_eq!(squash.find_squash_target(&mut board), None);
+        board.zombies[0].is_eating = true;
+        assert_eq!(squash.find_squash_target(&mut board), Some(1));
+    }
+
+    #[test]
+    fn squash_target_prefers_the_zombie_it_already_aims_at() {
+        // ref: 1466-1467 -- the current target returns immediately even when
+        // another zombie is closer.
+        let mut squash = Plant::new(SeedType::SeedSquash, 0, 0, 100, 80);
+        squash.target_zombie_index = Some(2);
+        let mut board = TestBoard::new();
+        board.zombies = vec![
+            TestBoard::zombie(1, 150, 0),
+            TestBoard::zombie(2, 160, 0),
+        ];
+        assert_eq!(squash.find_squash_target(&mut board), Some(2));
+    }
+
+    #[test]
+    fn squash_damage_spares_other_rows_but_hits_the_boss_and_football_grace() {
+        // ref: DoSquashDamage (Plant.cpp:1404-1422)
+        let mut board = TestBoard::new();
+        board.zombies = vec![
+            TestBoard::zombie(1, 100, 0),
+            TestBoard::zombie(2, 100, 1),
+        ];
+        let mut squash = Plant::new(SeedType::SeedSquash, 0, 0, 100, 80);
+        squash.do_squash_damage(&mut board);
+        assert_eq!(board.area_damage, vec![(1, 1800, 18)]);
+
+        // the boss is hit from any row; the football zombie gets 20 px grace
+        board.zombies = vec![
+            TestBoard::zombie(3, 100, 3),
+            TestBoard::zombie(4, 185, 0),
+        ];
+        board.zombies[0].zombie_type = ZombieType::ZombieBoss;
+        board.zombies[1].zombie_type = ZombieType::ZombieFootball;
+        // attack rect x 120..165, football rect x 185..225 overlaps 165..185
+        // by -20 -> passes the > -20? no: -20 is not > -20, so move it 1 px
+        board.zombies[1].rect.x = 184;
+        board.area_damage.clear();
+        squash.do_squash_damage(&mut board);
+        assert_eq!(board.area_damage.len(), 2);
+        assert!(board.area_damage.contains(&(3, 1800, 18)));
+        assert!(board.area_damage.contains(&(4, 1800, 18)));
     }
 }

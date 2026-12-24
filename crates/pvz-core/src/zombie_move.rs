@@ -128,6 +128,27 @@ impl Zombie {
         self.zombie_type == ZombieType::ZombieYeti && !self.has_object
     }
 
+    /// ref: Zombie::ZombieTargetLeadX (Zombie.cpp:3932-3952) -- where the
+    /// zombie's horizontal center will be after `time` seconds, used by the
+    /// squash to aim its leap. A chilled zombie predicts at the chilled
+    /// speed, a backwards walker flips the sign, and a zombie that cannot
+    /// walk (eating / immobilized / mid-action) predicts no movement.
+    pub fn zombie_target_lead_x(&self, time: f32) -> f32 {
+        let mut speed = self.vel_x;
+        if self.chilled_counter > 0 {
+            speed *= CHILLED_SPEED_FACTOR;
+        }
+        if self.is_walking_backwards() {
+            speed = -speed;
+        }
+        if self.zombie_not_walking() {
+            speed = 0.0;
+        }
+        let rect = self.rect();
+        let current_center = rect.x as f32 + rect.width as f32 / 2.0;
+        current_center - speed * time
+    }
+
     /// ref: UpdateZombieWalking (4104-4217). The reanimation track-velocity
     /// path needs the view; the logic layer uses `vel_x` directly (the
     /// Board's zombie registry wires track velocity in M5). Returns the new

@@ -200,6 +200,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         roll_subpixel: 0.0,
         // mTargetZombieID is a runtime handle; a reloaded tangle kelp grabs again
         target_zombie_index: None,
+        target_x: tail.target_x,
+        start_row: tail.start_row,
     }
 }
 
@@ -220,6 +222,8 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
     tail.eaten_flash_countdown = plant.eaten_flash_countdown;
     tail.do_special_countdown = plant.do_special_countdown;
     tail.dead = plant.dead;
+    tail.target_x = plant.target_x;
+    tail.start_row = plant.start_row;
     let _ = object;
     // mPlantRect / mPlantAttackRect are cached copies of GetPlantRect and
     // GetPlantAttackRect, not the GameObject bounds — leave them untouched.

@@ -1224,6 +1224,8 @@ fn plant_tail(p: &Plant) -> PlantTail {
     tail.do_special_countdown = p.do_special_countdown;
     tail.imitater_type = p.imitater_type as i32;
     tail.dead = p.dead;
+    tail.target_x = p.target_x;
+    tail.start_row = p.start_row;
     tail.is_on_board = p.plant_col >= 0;
     tail
 }
@@ -1248,6 +1250,8 @@ fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
     plant.wake_up_counter = tail.wake_up_counter;
     plant.do_special_countdown = tail.do_special_countdown;
     plant.imitater_type = SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
+    plant.target_x = tail.target_x;
+    plant.start_row = tail.start_row;
     plant
 }
 

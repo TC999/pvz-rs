@@ -225,6 +225,39 @@ impl Board {
             self.base.coin_bank_fade_count -= 1;
         }
 
+        // ref: Board.cpp:5744-5761 -- the board shake the squash's landing
+        // (and other thumps) trigger: 12 ticks of a bounce curve, flipping
+        // the x amount when the board RNG rolls 0, and resetting the offset
+        // when it finishes. The port keeps the cutscene pan and the shake in
+        // the same offset fields, like the C++ Widget::mX/mY.
+        if self.base.shake_counter > 0 {
+            self.base.shake_counter -= 1;
+            if self.base.shake_counter == 0 {
+                self.offset_x = 0;
+                self.offset_y = 0;
+            } else {
+                if self.rand.next_bounded(3) == 0 {
+                    self.base.shake_amount_x = -self.base.shake_amount_x;
+                }
+                self.offset_x = crate::curve::animate_curve(
+                    12,
+                    0,
+                    self.base.shake_counter,
+                    0,
+                    self.base.shake_amount_x,
+                    crate::enums::PvzpCurves::CurveBounce,
+                );
+                self.offset_y = crate::curve::animate_curve(
+                    12,
+                    0,
+                    self.base.shake_counter,
+                    0,
+                    self.base.shake_amount_y,
+                    crate::enums::PvzpCurves::CurveBounce,
+                );
+            }
+        }
+
         // ref: 9250-9270 -- UpdateGridItems: the grid items tick first
         self.update_grid_items(scene_playing);
 

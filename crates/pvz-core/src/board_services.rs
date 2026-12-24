@@ -119,6 +119,8 @@ impl PlantBoard for Board {
                 helm_type: z.helm_type,
                 shield_type: z.shield_type,
                 on_high_ground: z.on_high_ground,
+                walking_backwards: z.is_walking_backwards(),
+                bobsled_with_sled: z.is_bobsled_team_with_sled(),
             })
             .collect()
     }
@@ -415,6 +417,48 @@ impl PlantBoard for Board {
             return;
         };
         zombie.drag_under();
+    }
+
+    fn pixel_to_grid_x_keep_on_board(&self, x: i32, y: i32) -> i32 {
+        Board::pixel_to_grid_x_keep_on_board(self, x, y)
+    }
+
+    fn grid_to_pixel_x(&self, grid_x: i32, _grid_y: i32) -> i32 {
+        Board::grid_to_pixel_x(self, grid_x)
+    }
+
+    fn grid_to_pixel_y(&self, grid_x: i32, grid_y: i32) -> i32 {
+        Board::grid_to_pixel_y(self, grid_x, grid_y)
+    }
+
+    fn is_pool_square(&self, grid_x: i32, row: i32) -> bool {
+        Board::is_pool_square(self, grid_x, row)
+    }
+
+    fn shake_board(&mut self, amount_x: i32, amount_y: i32) {
+        Board::shake_board(self, amount_x, amount_y);
+    }
+
+    fn stage_has_roof(&self) -> bool {
+        self.stage.has_roof()
+    }
+
+    fn add_splash_reanim(
+        &mut self,
+        x: f32,
+        y: f32,
+        render_order: i32,
+        scale_x: f32,
+        scale_y: f32,
+    ) {
+        Board::add_splash_reanim(self, x, y, render_order, scale_x, scale_y);
+    }
+
+    fn zombie_target_lead_x(&self, zombie_index: usize, time: f32) -> f32 {
+        self.zombies
+            .get_at(zombie_index as u32)
+            .map(|z| z.zombie_target_lead_x(time))
+            .unwrap_or(0.0)
     }
 
     /// ref: `GridToPixelY(0, row)` (Board.cpp:8884-8902) -- the row's baseline
@@ -1038,6 +1082,37 @@ impl Board {
         let id = self.next_charred_id;
         self.next_charred_id = self.next_charred_id.wrapping_add(1);
         self.charred_reanims.push(CharredReanim { id, corpse });
+    }
+
+    /// Queue a one-shot `REANIM_SPLASH` animation at `(x, y)` on the given
+    /// render order. Mirrors `mApp->AddReanimation(..., REANIM_SPLASH)`
+    /// followed by the optional `OverrideScale`.
+    pub fn add_splash_reanim(
+        &mut self,
+        x: f32,
+        y: f32,
+        render_order: i32,
+        scale_x: f32,
+        scale_y: f32,
+    ) {
+        let id = self.next_splash_id;
+        self.next_splash_id = self.next_splash_id.wrapping_add(1);
+        self.splash_reanims.push(crate::board::SplashReanim {
+            id,
+            x,
+            y,
+            render_order,
+            scale_x,
+            scale_y,
+        });
+    }
+
+    /// ref: Board::ShakeBoard (Board.cpp:9428-9433) -- the squash's landing
+    /// thump shakes the board for 12 ticks.
+    pub fn shake_board(&mut self, shake_amount_x: i32, shake_amount_y: i32) {
+        self.base.shake_counter = 12;
+        self.base.shake_amount_x = shake_amount_x;
+        self.base.shake_amount_y = shake_amount_y;
     }
 
     /// Queue the ice-block shatter puff that `Zombie::UpdatePlaying` (4616)
