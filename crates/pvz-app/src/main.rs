@@ -556,6 +556,9 @@ impl App {
         // positions move.
         if let Some(board) = self.scene.board.as_mut() {
             self.assets.advance_entity_reanims(board);
+            // ref: Board::DrawGameObjects (Board.cpp:6191-6194) -- finished
+            // charred corpse animations are removed from the render list.
+            self.assets.retire_charred_reanims(board);
         }
         // ref: LawnApp::UpdateReanimations (2630-2665) + UpdateCrazyDave
         // (2809-2883) -- Dave's reanimation is not a board entity, so nothing

@@ -3886,6 +3886,13 @@ fn draw_board_entities(
             }
             continue;
         }
+        // ref: Board::DrawGameObjects (6441-6446) -- RENDER_ITEM_REANIMATION:
+        // a board-level one-shot reanimation (the charred corpse) draws itself
+        // through its own instance instead of the entity placement path.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Reanimation {
+            draw_charred_reanim(board, item.index, store, list, canvas);
+            continue;
+        }
         let Some(place) =
             pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
         else {
@@ -4932,6 +4939,60 @@ fn draw_crazy_dave_over(
     );
 }
 
+/// Draw one frame of a board-level charred-corpse reanimation.
+///
+/// // ref: Zombie::ApplyBurn (Zombie.cpp:8724-8802) creates the reanimation
+/// through `mApp->AddReanimation`; Board::DrawGameObjects (6441-6446) paints
+/// every live non-attachment reanimation at its `mRenderOrder`. The instance
+/// plays its whole definition once (`REANIM_PLAY_ONCE`) at the definition
+/// FPS scaled by the burn's `RandRangeFloat(0.9, 1.1)` and is no longer drawn
+/// once it marks itself dead.
+fn draw_charred_reanim(
+    board: &pvz_core::board::Board,
+    index: u32,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(entry) = board.charred_reanims.get(index as usize) else {
+        return;
+    };
+    let Some(path) = pvz_core::reanim_defs::reanim_file(entry.corpse.reanim_type) else {
+        return;
+    };
+    let tag = format!("charred:{}", entry.id);
+    let Some(reanim) = store.spawn_effect_reanim(
+        path,
+        &tag,
+        entry.corpse.anim_rate_factor,
+        entry.corpse.layer,
+        entry.corpse.blank_tracks,
+    ) else {
+        return;
+    };
+    if reanim.dead {
+        return;
+    }
+    // ref: SetPosition + OverrideScale (Reanimator.cpp:1118-1128) -- the
+    // overlay carries the charred position and the burned body's scale/mirror.
+    let mut overlay = pvz_reanim::Matrix3::translation(
+        entry.corpse.pos_x + board.offset_x as f32,
+        entry.corpse.pos_y,
+    );
+    overlay.m00 = entry.corpse.scale_x;
+    overlay.m11 = entry.corpse.scale_y;
+    reanim.overlay_matrix = overlay;
+    let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    pvz_render::build_reanim_list(
+        list,
+        &commands,
+        &sprite_of,
+        &canvas,
+        pvz_render::DrawMode::Normal,
+    );
+}
+
 /// Load every reanimation the board's entities draw with.
 ///
 /// Called before the sprite table is copied into the render list: a reanimation
@@ -4976,6 +5037,20 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
         // ref: Plant.cpp:165-167 / Zombie.cpp:905
         if store.reanim_get_mut(path).is_none() {
             store.reanim_mut_with(path, "anim_idle", pvz_reanim::ReanimLoopType::Loop, 12.0);
+        }
+    }
+    // ref: Board::DrawGameObjects (Board.cpp:6191-6204) -- the charred corpse
+    // reanimations are ordinary board reanimations; their definition (and
+    // every image it names) must be in the store before the sprite table is
+    // copied below, or the crumble draws nothing.
+    for item in &items {
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Reanimation {
+            if let Some(entry) = board.charred_reanims.get(item.index as usize) {
+                if let Some(path) = pvz_core::reanim_defs::reanim_file(entry.corpse.reanim_type) {
+                    let _ = store.reanim_whole(path);
+                    let _ = store.ensure_resolved("IMAGE_BLANK");
+                }
+            }
         }
     }
     // ref: Zombie.cpp:587-591 -- a flag zombie's flag is a separate

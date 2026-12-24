@@ -233,6 +233,29 @@ pub struct Board {
     /// core queues the types here and the shell drains them into
     /// `AlmanacState`. Runtime-only, never serialized.
     pub pending_almanac_defeats: Vec<crate::enums::ZombieType>,
+    /// The charred (burned) corpse animations the board is showing.
+    ///
+    /// // ref: Zombie::ApplyBurn (Zombie.cpp:8724-8802) -- the C++ spawns a
+    /// `REANIM_ZOMBIE_CHARRED*` through `mApp->AddReanimation`; it plays its
+    /// whole definition once (`REANIM_PLAY_ONCE`), then the effect system
+    /// frees it. The port keeps the descriptors on the board so the draw path
+    /// can sort them with the other render items at their `mRenderOrder`; the
+    /// shell owns the live `Reanimation` instances and prunes a finished
+    /// entry through its stable `id` (see [`CharredReanim`]). Runtime-only,
+    /// never serialized.
+    pub charred_reanims: Vec<CharredReanim>,
+    /// Next id handed to a `CharredReanim` (runtime-only).
+    pub next_charred_id: u32,
+}
+
+/// One live charred-corpse reanimation on the board.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharredReanim {
+    /// Stable id the shell keys its `Reanimation` instance with; the array
+    /// index shifts when an entry retires, the id does not.
+    pub id: u32,
+    /// The descriptor `Zombie::ApplyBurn` produced.
+    pub corpse: crate::zombie::CharredCorpse,
 }
 
 /// One `AddPvzpParticle` the logic performed.
@@ -361,6 +384,8 @@ impl Board {
             pending_particle_detaches: Vec::new(),
             pending_player_coins: 0,
             pending_almanac_defeats: Vec::new(),
+            charred_reanims: Vec::new(),
+            next_charred_id: 0,
         }
     }
 

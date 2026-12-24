@@ -71,7 +71,16 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
     // ref: PlayDeathAnim (9009-9027) -- a dying body plays its death track once
     // and holds the pose. The water variant is only present in the swimming
     // reanimations, so the caller falls back when the track is missing.
-    if zombie.is_dead_or_dying() {
+    // ref: 8705-8723 + 5677-5682 -- PHASE_ZOMBIE_BURNED freezes the *current*
+    // body animation (`SetAnimRate(0)`) and draws it as a black silhouette;
+    // it is not the death animation. Only the dying/mowered/dead bodies play
+    // the death track.
+    if zombie.dead
+        || matches!(
+            zombie.zombie_phase,
+            ZombiePhase::PhaseZombieDying | ZombiePhase::PhaseZombieMowered
+        )
+    {
         let layer = if zombie.in_pool {
             "anim_waterdeath"
         } else {
@@ -85,7 +94,9 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
     // ref: UpdateAnimSpeed (6651-6655) -- ice-trapped and buttered zombies
     // freeze their animation (ApplyAnimRate(0.0)). The layer is *not* reset,
     // so the walk/eat choice below still applies and only the rate is zeroed.
-    let frozen = zombie.ice_trap_counter > 0 || zombie.buttered_counter > 0;
+    let frozen = zombie.ice_trap_counter > 0
+        || zombie.buttered_counter > 0
+        || zombie.zombie_phase == ZombiePhase::PhaseZombieBurned;
 
     // ref: StartEating (6715-6745) + UpdateAnimSpeed (6663-6675)
     if zombie.is_eating {
@@ -955,6 +966,23 @@ mod tests {
         // a live zombie resets it to opaque
         z.zombie_fade = -1;
         assert!((zombie_color(&z).color[3] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_burned_zombie_keeps_its_layer_frozen_black() {
+        // ref: 8705-8723 + 5677-5682 -- PHASE_ZOMBIE_BURNED calls
+        // SetAnimRate(0) on the current body animation and paints it black;
+        // it does not switch to the death layer.
+        let mut z = zombie(ZombieType::ZombieNormal);
+        z.zombie_phase = ZombiePhase::PhaseZombieBurned;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_walk");
+        assert_eq!(anim.rate, Some(0.0), "the burned body is frozen");
+        let color = zombie_color(&z);
+        assert_eq!(color.color, [0.0, 0.0, 0.0, 1.0]);
+        // ... and the death layer stays the dying body's business
+        z.zombie_phase = ZombiePhase::PhaseZombieDying;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_death");
     }
 
     #[test]

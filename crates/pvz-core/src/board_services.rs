@@ -7,7 +7,7 @@
 //! talks to the board through a trait -- and this file is the board side of
 //! those calls.
 
-use crate::board::{Board, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
+use crate::board::{Board, CharredReanim, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
 use crate::coin::CoinBoard;
 use crate::enums::{
     CoinMotion, CoinType, DamageFlags, GameMode, PlantRowType, SeedType, ZombieHeight,
@@ -339,10 +339,7 @@ impl PlantBoard for Board {
         // death pipeline does both: `on_zombie_died` runs the award / loot
         // half, then the slot is marked dead so the zombie leaves the draw
         // list at once -- an eaten zombie gets no death animation.
-        Board::on_zombie_died(self, zombie_index, 0);
-        if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
-            slot.dead = true;
-        }
+        Board::die_with_loot(self, zombie_index);
     }
 
     /// ref: `GridToPixelY(0, row)` (Board.cpp:8884-8902) -- the row's baseline
@@ -869,6 +866,26 @@ impl GridItemBoard for Board {
 /// ref: Zombie::TakeBodyDamage (Zombie.cpp:7962-7967) -- the body health hit
 /// zero, so PlayDeathAnim and DropLoot run.
 impl Board {
+    /// ref: `Zombie::DieWithLoot` (Zombie.cpp:7320-7324) -- DieNoLoot plus
+    /// DropLoot: the body leaves the board the same tick with no death
+    /// animation, the award/loot still resolves. The planted-eaten path
+    /// (PlantBoard) and the burn path share it.
+    pub fn die_with_loot(&mut self, zombie_index: usize) {
+        self.on_zombie_died(zombie_index, 0);
+        if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+            slot.dead = true;
+        }
+    }
+
+    /// Queue a charred corpse animation (`Zombie::ApplyBurn`'s
+    /// `mApp->AddReanimation` call). Assigning the stable id is the board's
+    /// half; the shell owns the live reanimation and retires the entry.
+    pub fn add_charred_reanim(&mut self, corpse: crate::zombie::CharredCorpse) {
+        let id = self.next_charred_id;
+        self.next_charred_id = self.next_charred_id.wrapping_add(1);
+        self.charred_reanims.push(CharredReanim { id, corpse });
+    }
+
     /// Queue the ice-block shatter puff that `Zombie::UpdatePlaying` (4616)
     /// and `PlayDeathAnim` (8924) spawn: `AddAttachedParticle(75, 106,
     /// PARTICLE_ICE_TRAP_RELEASE)`, i.e. the zombie's own position plus
@@ -915,6 +932,27 @@ impl Board {
         if events.contains(&Ev::Died) {
             self.on_zombie_died(zombie_index, damage_flags);
         }
+        // ref: ApplyBurn (Zombie.cpp:8714-8721) -- the burned phase keeps the
+        // body on the board and only drops the loot; the 300-tick countdown
+        // in `Zombie::Update` ends it.
+        if events.contains(&Ev::Burned) {
+            crate::level_end::drop_loot(
+                self,
+                zombie_index,
+                self.finished_adventure,
+                self.packet_upgrades,
+            );
+        }
+        // ref: ApplyBurn (Zombie.cpp:8724-8802) -- the charred reanimation is
+        // created before DieWithLoot; the event order carries that (Charred
+        // is pushed first), so walk the list.
+        for event in events {
+            match event {
+                Ev::Charred(corpse) => self.add_charred_reanim(corpse.clone()),
+                Ev::DieWithLoot => self.die_with_loot(zombie_index),
+                _ => {}
+            }
+        }
     }
 
     /// The death pipeline the damage sites share.
@@ -933,8 +971,7 @@ impl Board {
     /// zombie simply vanishes. DropLoot still runs first, so the loot and the
     /// level award resolve exactly as before.
     pub fn on_zombie_died(&mut self, zombie_index: usize, damage_flags: u32) {
-        let hides_body =
-            damage_flags & (1 << DamageFlags::DamageDoesntLeaveBody as u32) != 0;
+        let hides_body = damage_flags & (1 << DamageFlags::DamageDoesntLeaveBody as u32) != 0;
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             // ref: 8935-8942 -- the gargantuar and the boss are the only
             // bodies the C++ still lets fall over.
@@ -1010,17 +1047,22 @@ impl Board {
     /// the kill itself out (a 1800+ health zombie only takes a big hit), so
     /// the death pipeline is driven by the event it returns.
     pub fn apply_burn_to_zombie(&mut self, zombie_index: usize) {
-        let died = match self.zombies.get_at_mut(zombie_index as u32) {
+        let events = match self.zombies.get_at_mut(zombie_index as u32) {
             Some(zombie) => {
                 let mut events = Vec::new();
-                zombie.apply_burn(&mut events);
-                events.contains(&crate::zombie::ZombieDamageEvent::Died)
+                zombie.apply_burn(&mut self.rand, &mut events);
+                events
             }
             None => return,
         };
-        if died {
-            self.on_zombie_died(zombie_index, 0);
+        if events.is_empty() {
+            return;
         }
+        // ref: ApplyBurn (Zombie.cpp:8661-8809) -- the 18 flags are the ones
+        // the C++ passes to TakeDamage on the healthy-survivor branch
+        // (HITS_SHIELD_AND_BODY | DOESNT_LEAVE_BODY); the event handler reads
+        // them only for the Died event that branch can produce.
+        self.handle_zombie_damage_events(zombie_index, &events, 18);
     }
 }
 

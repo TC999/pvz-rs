@@ -1322,8 +1322,10 @@ fn an_ordinary_zombie_loses_its_arm_before_its_head() {
 
 #[test]
 fn a_burn_kills_through_the_armour() {
-    // ref: Zombie::ApplyBurn (8661-8730) -- a 1800+ body survives the hit;
-    // everything else burns away without the cone/pail absorbing anything.
+    // ref: Zombie::ApplyBurn (8661-8802) -- a 1800+ body survives the hit;
+    // everything else leaves through DieWithLoot without the cone/pail
+    // absorbing anything, and an ordinary body leaves a charred corpse.
+    use pvz_core::zombie::ZombieDamageEvent as Ev;
     let mut zombie = pvz_core::zombie::Zombie {
         zombie_type: ZombieType::ZombiePail,
         helm_type: pvz_core::enums::HelmType::HelmtypePail,
@@ -1332,9 +1334,13 @@ fn a_burn_kills_through_the_armour() {
         ..pvz_core::zombie::Zombie::default()
     };
     let mut events = Vec::new();
-    zombie.apply_burn(&mut events);
-    assert!(events.contains(&pvz_core::zombie::ZombieDamageEvent::Died));
-    assert_eq!(zombie.body_health, 0);
+    zombie.apply_burn(&mut pvz_core::rng::MTRand::with_seed(7), &mut events);
+    assert!(events.contains(&Ev::DieWithLoot));
+    assert!(events.iter().any(|e| matches!(e, Ev::Charred(_))));
+    assert!(
+        !events.contains(&Ev::Died),
+        "the charred corpse replaces the falling-over death animation"
+    );
     assert_eq!(zombie.helm_health, 1100, "the pail never took the fire");
 
     let mut tough = pvz_core::zombie::Zombie {
@@ -1343,9 +1349,272 @@ fn a_burn_kills_through_the_armour() {
         ..pvz_core::zombie::Zombie::default()
     };
     let mut events = Vec::new();
-    tough.apply_burn(&mut events);
+    tough.apply_burn(&mut pvz_core::rng::MTRand::with_seed(7), &mut events);
     assert_eq!(tough.body_health, 1200, "a big body only takes 1800");
-    assert!(!events.contains(&pvz_core::zombie::ZombieDamageEvent::Died));
+    assert!(!events.contains(&Ev::Died));
+}
+
+#[test]
+fn a_burned_zombie_leaves_a_charred_corpse_by_type() {
+    // ref: Zombie::ApplyBurn (8726-8802) -- the charred reanimation type and
+    // position offsets vary with the zombie type.
+    use pvz_core::reanim_defs::ReanimationType;
+    use pvz_core::zombie::{CharredCorpse, ZombieDamageEvent as Ev};
+    let corpse_of = |zombie_type: ZombieType| -> CharredCorpse {
+        let mut zombie = pvz_core::zombie::Zombie {
+            zombie_type,
+            pos_x: 400.0,
+            pos_y: 80.0,
+            render_order: 1234,
+            ..pvz_core::zombie::Zombie::default()
+        };
+        let mut events = Vec::new();
+        zombie.apply_burn(&mut pvz_core::rng::MTRand::with_seed(11), &mut events);
+        events
+            .into_iter()
+            .find_map(|e| match e {
+                Ev::Charred(corpse) => Some(corpse),
+                _ => None,
+            })
+            .expect("an ordinary zombie leaves a charred corpse")
+    };
+
+    let normal = corpse_of(ZombieType::ZombieNormal);
+    assert_eq!(normal.reanim_type, ReanimationType::ReanimZombieCharred);
+    // C++ mPosY is 30 px above the port's row line, and the port's body
+    // placement drops the C++ +15 x origin shift: the corpse matches the
+    // port's zombie body frame instead of the raw C++ world point.
+    assert_eq!((normal.pos_x, normal.pos_y), (407.0, 40.0));
+    assert_eq!(normal.render_order, 1234);
+    assert_eq!((normal.scale_x, normal.scale_y), (1.0, 1.0));
+    assert!(normal.layer.is_none(), "the whole definition plays");
+    assert!(normal.blank_tracks.is_empty());
+    assert!((0.9..=1.1).contains(&normal.anim_rate_factor));
+
+    let imp = corpse_of(ZombieType::ZombieImp);
+    assert_eq!(imp.reanim_type, ReanimationType::ReanimZombieCharredImp);
+    assert_eq!((imp.pos_x, imp.pos_y), (401.0, 40.0));
+
+    let zamboni = corpse_of(ZombieType::ZombieZamboni);
+    assert_eq!(
+        zamboni.reanim_type,
+        ReanimationType::ReanimZombieCharredZamboni
+    );
+    // the port body placement drops the zamboni's +68 x nudge too
+    assert_eq!((zamboni.pos_x, zamboni.pos_y), (400.0, 24.0));
+
+    let catapult = corpse_of(ZombieType::ZombieCatapult);
+    assert_eq!(
+        catapult.reanim_type,
+        ReanimationType::ReanimZombieCharredCatapult
+    );
+    assert_eq!((catapult.pos_x, catapult.pos_y), (396.0, 20.0));
+
+    let gargantuar = corpse_of(ZombieType::ZombieGargantuar);
+    assert_eq!(
+        gargantuar.reanim_type,
+        ReanimationType::ReanimZombieCharredGargantuar
+    );
+    assert_eq!((gargantuar.pos_x, gargantuar.pos_y), (392.0, 30.0));
+    assert_eq!(gargantuar.blank_tracks, &["impblink", "imphead"][..]);
+
+    // the balloon's row anchor is another 30 px up, and the non-flying
+    // balloon adds its +31 y charred offset (ref: 8729-8732)
+    let balloon = corpse_of(ZombieType::ZombieBalloon);
+    assert_eq!((balloon.pos_x, balloon.pos_y), (407.0, 41.0));
+
+    // the pogo's row anchor is -46 instead of -30 (ref: GetPosYBasedOnRow)
+    let pogo = corpse_of(ZombieType::ZombiePogo);
+    assert_eq!((pogo.pos_x, pogo.pos_y), (407.0, 24.0));
+}
+
+#[test]
+fn a_burned_digger_uses_its_crumble_layer_and_mirror() {
+    // ref: 8738-8745 / 8767-8774 / 8796-8800 -- the digger gets its own
+    // charred reanimation; without the axe it plays anim_crumble_noaxe.
+    use pvz_core::enums::ZombiePhase;
+    use pvz_core::reanim_defs::ReanimationType;
+    use pvz_core::zombie::{CharredCorpse, ZombieDamageEvent as Ev};
+    let digger = |phase: ZombiePhase| -> CharredCorpse {
+        let mut zombie = pvz_core::zombie::Zombie {
+            zombie_type: ZombieType::ZombieDigger,
+            zombie_phase: phase,
+            pos_x: 400.0,
+            pos_y: 80.0,
+            ..pvz_core::zombie::Zombie::default()
+        };
+        let mut events = Vec::new();
+        zombie.apply_burn(&mut pvz_core::rng::MTRand::with_seed(3), &mut events);
+        events
+            .into_iter()
+            .find_map(|e| match e {
+                Ev::Charred(corpse) => Some(corpse),
+                _ => None,
+            })
+            .expect("the digger leaves a charred corpse")
+    };
+
+    let walking = digger(ZombiePhase::PhaseDiggerWalking);
+    assert_eq!(
+        walking.reanim_type,
+        ReanimationType::ReanimZombieCharredDigger
+    );
+    assert_eq!(walking.layer, Some("anim_crumble"));
+    // the digger walks backwards: +14 on its x and the -scale mirror with its
+    // +60 shift
+    assert_eq!((walking.pos_x, walking.pos_y), (481.0, 40.0));
+    assert_eq!(walking.scale_x, -1.0);
+
+    let no_axe = digger(ZombiePhase::PhaseDiggerWalkingWithoutAxe);
+    assert_eq!(no_axe.layer, Some("anim_crumble_noaxe"));
+    assert_eq!(no_axe.scale_x, 1.0, "no axe walk faces forward");
+    // not one of the backwards phases in IsWalkingBackwards, so no +14
+    assert_eq!((no_axe.pos_x, no_axe.pos_y), (407.0, 40.0));
+}
+
+#[test]
+fn a_burn_keeps_the_body_for_the_frozen_burn_phase_types() {
+    // ref: 8705-8723 -- bungee / yeti / zombotany / bobsled with sled / a
+    // flying balloon / a headless body freeze in PHASE_ZOMBIE_BURNED for 300
+    // ticks and drop loot only.
+    use pvz_core::enums::ZombiePhase;
+    use pvz_core::zombie::ZombieDamageEvent as Ev;
+    let burn = |mut zombie: pvz_core::zombie::Zombie| {
+        let mut events = Vec::new();
+        zombie.apply_burn(&mut pvz_core::rng::MTRand::with_seed(5), &mut events);
+        (zombie, events)
+    };
+
+    let bungee = pvz_core::zombie::Zombie {
+        zombie_type: ZombieType::ZombieBungee,
+        body_health: 500,
+        just_got_shot_counter: 12,
+        ..pvz_core::zombie::Zombie::default()
+    };
+    let (bungee, events) = burn(bungee);
+    assert_eq!(bungee.zombie_phase, ZombiePhase::PhaseZombieBurned);
+    assert_eq!(bungee.phase_counter, 300);
+    assert_eq!(bungee.just_got_shot_counter, 0, "the shot flash is cleared");
+    assert!(events.contains(&Ev::Burned));
+    assert!(!events.contains(&Ev::DieWithLoot));
+    assert!(!events.iter().any(|e| matches!(e, Ev::Charred(_))));
+
+    for zombie in [
+        pvz_core::zombie::Zombie {
+            zombie_type: ZombieType::ZombieYeti,
+            ..pvz_core::zombie::Zombie::default()
+        },
+        pvz_core::zombie::Zombie {
+            zombie_type: ZombieType::ZombiePeaHead,
+            ..pvz_core::zombie::Zombie::default()
+        },
+        pvz_core::zombie::Zombie {
+            zombie_type: ZombieType::ZombieBobsled,
+            has_object: true,
+            ..pvz_core::zombie::Zombie::default()
+        },
+        pvz_core::zombie::Zombie {
+            zombie_type: ZombieType::ZombieBalloon,
+            zombie_phase: ZombiePhase::PhaseBalloonFlying,
+            ..pvz_core::zombie::Zombie::default()
+        },
+        pvz_core::zombie::Zombie {
+            has_head: false,
+            ..pvz_core::zombie::Zombie::default()
+        },
+    ] {
+        let (zombie, events) = burn(zombie);
+        assert_eq!(zombie.zombie_phase, ZombiePhase::PhaseZombieBurned);
+        assert_eq!(zombie.phase_counter, 300);
+        assert!(events.contains(&Ev::Burned));
+        assert!(!events.contains(&Ev::DieWithLoot));
+    }
+}
+
+#[test]
+fn a_burn_of_a_dying_or_pool_zombie_just_removes_it() {
+    // ref: 8687-8704 -- a zombie already dying or in the pool cannot play the
+    // charred corpse; it leaves through DieWithLoot with no charred animation.
+    use pvz_core::enums::ZombiePhase;
+    use pvz_core::zombie::ZombieDamageEvent as Ev;
+    for (phase, in_pool) in [
+        (ZombiePhase::PhaseZombieDying, false),
+        (ZombiePhase::PhaseZombieNormal, true),
+        (ZombiePhase::PhaseDiggerTunneling, false),
+    ] {
+        let mut zombie = pvz_core::zombie::Zombie {
+            zombie_phase: phase,
+            in_pool,
+            ..pvz_core::zombie::Zombie::default()
+        };
+        let mut events = Vec::new();
+        zombie.apply_burn(&mut pvz_core::rng::MTRand::with_seed(9), &mut events);
+        assert!(events.contains(&Ev::DieWithLoot));
+        assert!(!events.iter().any(|e| matches!(e, Ev::Charred(_))));
+        assert!(!events.contains(&Ev::Burned));
+    }
+}
+
+#[test]
+fn a_burn_queues_the_charred_corpse_and_removes_the_zombie() {
+    // ref: 8724-8802 -- the board adds the charred reanimation and the zombie
+    // itself leaves at once (DieWithLoot) instead of playing anim_death.
+    use pvz_core::reanim_defs::ReanimationType;
+    let mut board = lawn(1);
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieNormal, 2, -1)
+        .expect("zombie") as u32;
+    let (pos_y, render_order) = {
+        let zombie = board.zombies.get_at_mut(index).expect("zombie");
+        zombie.pos_x = 500.0;
+        zombie.render_order = 12345;
+        (zombie.pos_y, zombie.render_order)
+    };
+    board.apply_burn_to_zombie(index as usize);
+    let zombie = board.zombies.get_at(index).expect("slot");
+    assert!(zombie.dead, "DieWithLoot removes the body at once");
+    assert_eq!(board.charred_reanims.len(), 1);
+    let entry = &board.charred_reanims[0];
+    assert_eq!(entry.id, 0);
+    assert_eq!(
+        entry.corpse.reanim_type,
+        ReanimationType::ReanimZombieCharred
+    );
+    assert_eq!(entry.corpse.render_order, render_order);
+    assert_eq!(
+        (entry.corpse.pos_x, entry.corpse.pos_y),
+        (507.0, pos_y - 40.0)
+    );
+}
+
+#[test]
+fn the_frozen_burn_body_dies_with_loot_after_three_hundred_ticks() {
+    // ref: UpdateBurn (4295-4302) -- PHASE_ZOMBIE_BURNED counts 300 ticks
+    // down, then DieWithLoot removes the body.
+    use pvz_core::enums::ZombiePhase;
+    let mut board = lawn(1);
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieNormal, 2, -1)
+        .expect("zombie") as u32;
+    let zombie = board.zombies.get_at_mut(index).expect("zombie");
+    zombie.pos_x = 500.0;
+    zombie.has_head = false;
+    board.apply_burn_to_zombie(index as usize);
+    let zombie = board.zombies.get_at(index).expect("slot");
+    assert_eq!(zombie.zombie_phase, ZombiePhase::PhaseZombieBurned);
+    assert_eq!(zombie.phase_counter, 300);
+    assert!(!zombie.dead, "the frozen body stays on the board");
+    for tick in 1..=300 {
+        board.update(true);
+        let alive = board
+            .zombies
+            .get_at(index)
+            .map(|z| !z.dead)
+            .unwrap_or(false);
+        if tick < 300 {
+            assert!(alive, "still burning at tick {tick}");
+        } else {
+            assert!(!alive, "DieWithLoot at tick 300");
+        }
+    }
 }
 
 // =====================================================================

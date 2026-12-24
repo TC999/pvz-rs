@@ -65,7 +65,7 @@ impl DamageRangeBits {
 }
 
 /// Events the damage pipeline emits for the view/sound layers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ZombieDamageEvent {
     ShieldHitSound,
     /// helm dropped (traffic cone/pail/football/digger/bobsled crash)
@@ -94,6 +94,68 @@ pub enum ZombieDamageEvent {
     /// ref: UpdatePlaying (4616) / PlayDeathAnim (8924) -- the ice block
     /// shatters (PARTICLE_ICE_TRAP_RELEASE at +75/+106 of the zombie).
     IceTrapReleased,
+    /// ref: ApplyBurn (Zombie.cpp:8687-8704, 8802) -- `DieWithLoot`: the body
+    /// leaves the board the same tick (no `anim_death`), then drops its loot.
+    /// The port's ordinary death path (`Died`) plays the falling-over anim,
+    /// so the burn needs its own marker.
+    DieWithLoot,
+    /// ref: ApplyBurn (Zombie.cpp:8726-8802) -- the charred body animation
+    /// (`mApp->AddReanimation(aCharredPosX, aCharredPosY, mRenderOrder,
+    /// aReanimType)`); the board queues it as a one-shot effect.
+    Charred(CharredCorpse),
+    /// ref: ApplyBurn (Zombie.cpp:8705-8723) -- a zombie that keeps its body
+    /// in `PHASE_ZOMBIE_BURNED` for 300 ticks (the body turns black). Only
+    /// the loot is dropped; the zombie itself is not removed yet.
+    Burned,
+}
+
+/// Where the C++ spawn anchor of a zombie type sits relative to the port's
+/// row line.
+///
+/// // ref: `Zombie::GetPosYBasedOnRow` (Zombie.cpp:7999-8024) -- the C++ spawns
+/// a zombie 30 px above the board row (60 above for the balloon, 46 for the
+/// pogo), and `mPosY` keeps that anchor. The port stores the row line itself
+/// in [`Zombie::pos_y`], so the draw side adds this offset back to recover the
+/// C++ `mPosY`.
+pub fn row_y_anchor(zombie_type: ZombieType) -> f32 {
+    match zombie_type {
+        ZombieType::ZombieBalloon => -60.0,
+        ZombieType::ZombiePogo => -46.0,
+        _ => -30.0,
+    }
+}
+
+/// The charred corpse `Zombie::ApplyBurn` leaves on the board.
+///
+/// // ref: Zombie.cpp:8672-8802 -- every branch the C++ takes before it calls
+/// `DieWithLoot`: the reanimation type per zombie type, the per-type position
+/// offsets, the `RandRangeFloat(0.9, 1.1)` rate scale, the scale/mirror
+/// override and the digger's layer / gargantuar's blanked tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharredCorpse {
+    /// ref: `aReanimType` -- `REANIM_ZOMBIE_CHARRED*`
+    pub reanim_type: crate::reanim_defs::ReanimationType,
+    /// ref: `aCharredPosX` after the per-type offsets and the scale/mirror
+    /// shifts on the overlay matrix.
+    pub pos_x: f32,
+    /// ref: `aCharredPosY` after the per-type offsets.
+    pub pos_y: f32,
+    /// ref: `mRenderOrder` -- the zombie's render order at the moment of the burn.
+    pub render_order: i32,
+    /// ref: `aCharredReanim->mAnimRate *= RandRangeFloat(0.9f, 1.1f)` -- the factor
+    /// applied on top of the definition's FPS (the bare `Reanimation` starts
+    /// at `mDefinition->mFPS`, Reanimator.cpp:404).
+    pub anim_rate_factor: f32,
+    /// ref: overlay matrix m00 (`OverrideScale`, negated when walking backwards)
+    pub scale_x: f32,
+    /// ref: overlay matrix m11
+    pub scale_y: f32,
+    /// ref: `SetFramesForLayer("anim_crumble" / "anim_crumble_noaxe")` -- `None`
+    /// keeps the whole definition as the frame span.
+    pub layer: Option<&'static str>,
+    /// ref: `SetImageOverride(track, IMAGE_BLANK)` -- the imp-less gargantuar
+    /// blanks its `impblink` and `imphead` tracks.
+    pub blank_tracks: &'static [&'static str],
 }
 
 /// Whether the flavour is the ordinary death or the mower's.
@@ -726,19 +788,31 @@ impl Zombie {
             && !self.is_bobsled_team_with_sled()
     }
 
-    /// ref: Zombie::ApplyBurn (Zombie.cpp:8661-8730) -- the area fire the
+    /// ref: Zombie::ApplyBurn (Zombie.cpp:8661-8809) -- the area fire the
     /// cherry bomb and the jalapeno use.
     ///
     /// A zombie tough enough to survive the blast (1800+ body health, or the
     /// boss, which never dies to a body hit) just takes a big damage hit.
-    /// Every other zombie burns away on the spot: the cold/butter state is
-    /// cleared, the body health drops to zero and the death pipeline runs.
-    /// The C++ parks the body in `PHASE_ZOMBIE_BURNED` for its charred death
-    /// animation; the port routes it through the ordinary `Died` event, which
-    /// is what actually reaps the entity (the burned phase has no update in
-    /// `zombie_move::update`, so a burned flag would leave the body on the
-    /// board forever).
-    pub fn apply_burn(&mut self, events: &mut Vec<ZombieDamageEvent>) {
+    /// Every other zombie branches three ways, in this order:
+    ///
+    /// * already dying / in the middle of an action the C++ cannot freeze /
+    ///   in the pool -> `DieWithLoot` (the body leaves at once),
+    /// * bungee, yeti, the zombotany heads, a bobsled team with its sled, a
+    ///   flying balloon or a headless body -> the body stays in
+    ///   `PHASE_ZOMBIE_BURNED` for 300 ticks with its animation frozen (the
+    ///   draw path paints it black) and only drops its loot,
+    /// * everything else -> a charred one-shot reanimation (`Charred`) plays
+    ///   at the body's spot while the zombie itself leaves through
+    ///   `DieWithLoot`.
+    ///
+    /// The port used to collapse all of these into `Died`, which made the
+    /// renderer play the ordinary head-leaving death animation instead of the
+    /// charred crumble the original shows.
+    pub fn apply_burn(
+        &mut self,
+        rng: &mut crate::rng::MTRand,
+        events: &mut Vec<ZombieDamageEvent>,
+    ) {
         if self.dead || self.zombie_phase == ZombiePhase::PhaseZombieBurned {
             return;
         }
@@ -747,13 +821,169 @@ impl Zombie {
             events.extend(self.take_damage(BURN_DAMAGE, ZombieDamageFlags(18)));
             return;
         }
-        // ref: 8678-8685 -- the ice trap, the butter and the chill are gone
-        self.ice_trap_counter = 0;
+        // ref: 8672-8676 -- a squash-headed zombie that already lost its
+        // special head removes that head reanimation first. The port has no
+        // separate special-head reanimation to remove.
+        // ref: 8678-8685 -- the ice block and the butter are gone. The zamboni
+        // smoke detachment and BungeeDropPlant are view / bungee halves the
+        // port does not model. The chill is *not* cleared here: the C++ only
+        // does that in Plant::BurnRow (Plant.cpp:4236), not for the cherry
+        // bomb's ApplyBurn call.
+        if self.ice_trap_counter > 0 {
+            self.remove_ice_trap();
+        }
         self.buttered_counter = self.buttered_counter.min(0);
-        self.chilled_counter = 0;
-        // ref: 8705-8723 -- the body is ash
-        self.body_health = 0;
-        events.push(ZombieDamageEvent::Died);
+
+        if matches!(
+            self.zombie_phase,
+            ZombiePhase::PhaseZombieDying
+                | ZombiePhase::PhasePolevaulterInVault
+                | ZombiePhase::PhaseImpGettingThrown
+                | ZombiePhase::PhaseRisingFromGrave
+                | ZombiePhase::PhaseDancerRising
+                | ZombiePhase::PhaseDolphinIntoPool
+                | ZombiePhase::PhaseDolphinInJump
+                | ZombiePhase::PhaseDolphinRiding
+                | ZombiePhase::PhaseSnorkelIntoPool
+                | ZombiePhase::PhaseDiggerTunneling
+                | ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe
+                | ZombiePhase::PhaseDiggerRising
+                | ZombiePhase::PhaseDiggerRiseWithoutAxe
+                | ZombiePhase::PhaseZombieMowered
+        ) || self.in_pool
+        {
+            // ref: 8687-8704 -- the body cannot play a charred animation from
+            // these poses; it leaves at once.
+            events.push(ZombieDamageEvent::DieWithLoot);
+        } else if matches!(
+            self.zombie_type,
+            ZombieType::ZombieBungee | ZombieType::ZombieYeti
+        ) || crate::challenge::is_zombotany(self.zombie_type)
+            || self.is_bobsled_team_with_sled()
+            // ref: IsFlying (Zombie.cpp:9575-9578) is phase-based: a balloon
+            // whose hat already popped still has the body type but is no
+            // longer flying.
+            || matches!(
+                self.zombie_phase,
+                ZombiePhase::PhaseBalloonFlying | ZombiePhase::PhaseBalloonPopping
+            )
+            || !self.has_head
+        {
+            // ref: 8705-8723 -- freeze the current animation (the draw path
+            // derives rate 0 from the burned phase), park the body for 300
+            // ticks and drop loot only.
+            self.zombie_phase = ZombiePhase::PhaseZombieBurned;
+            self.phase_counter = 300;
+            self.just_got_shot_counter = 0;
+            events.push(ZombieDamageEvent::Burned);
+        } else {
+            // ref: 8724-8802 -- the charred body animation, then DieWithLoot.
+            events.push(ZombieDamageEvent::Charred(self.charred_corpse(rng)));
+            events.push(ZombieDamageEvent::DieWithLoot);
+        }
+
+        // ref: 8805-8808 -- a bobsled team with its sled also burns its
+        // followers. The port's Zombie has no follower-id array yet (the same
+        // gap the dancer pair has), so only the leader branch above runs.
+    }
+
+    /// ref: Zombie::ApplyBurn (Zombie.cpp:8726-8802) -- the charred corpse
+    /// descriptor for this zombie.
+    fn charred_corpse(&self, rng: &mut crate::rng::MTRand) -> CharredCorpse {
+        use crate::reanim_defs::ReanimationType;
+        let mut reanim_type = ReanimationType::ReanimZombieCharred;
+        // ref: 8727-8728 -- aCharredPosX = mPosX + 22, aCharredPosY = mPosY - 10.
+        // The port's pos_y is the board row line, not the C++ mPosY anchor, so
+        // recover mPosY through the same row offset the zombie draw uses.
+        let mut pos_x = self.pos_x + 22.0;
+        let mut pos_y = self.pos_y + row_y_anchor(self.zombie_type) - 10.0;
+        match self.zombie_type {
+            ZombieType::ZombieBalloon => pos_y += 31.0,
+            ZombieType::ZombieImp => {
+                pos_x -= 6.0;
+                reanim_type = ReanimationType::ReanimZombieCharredImp;
+            }
+            ZombieType::ZombieDigger => {
+                if self.is_walking_backwards() {
+                    pos_x += 14.0;
+                }
+                reanim_type = ReanimationType::ReanimZombieCharredDigger;
+            }
+            ZombieType::ZombieZamboni => {
+                reanim_type = ReanimationType::ReanimZombieCharredZamboni;
+                pos_x += 61.0;
+                pos_y -= 16.0;
+            }
+            ZombieType::ZombieCatapult => {
+                reanim_type = ReanimationType::ReanimZombieCharredCatapult;
+                pos_x -= 36.0;
+                pos_y -= 20.0;
+            }
+            ZombieType::ZombieGargantuar | ZombieType::ZombieRedeyeGargantuar => {
+                reanim_type = ReanimationType::ReanimZombieCharredGargantuar;
+                pos_x -= 15.0;
+                pos_y -= 10.0;
+            }
+            _ => {}
+        }
+        // ref: 8781-8785 -- `mScaleZombie` (0.8 for the dancer pair, 0.5 in
+        // Little Trouble) is forced to 1.0 for the dancers here. The port has
+        // no per-zombie scale field (the draw path derives the dancer's 0.8
+        // and nothing else), so the charred scale is 1.0.
+        let scale = 1.0f32;
+        let mut layer = None;
+        let mut blank_tracks: &'static [&'static str] = &[];
+        if self.zombie_phase == ZombiePhase::PhaseDiggerWalkingWithoutAxe {
+            layer = Some("anim_crumble_noaxe");
+        } else if self.zombie_type == ZombieType::ZombieDigger {
+            layer = Some("anim_crumble");
+        } else if matches!(
+            self.zombie_type,
+            ZombieType::ZombieGargantuar | ZombieType::ZombieRedeyeGargantuar
+        ) && !self.has_object
+        {
+            // ref: 8775-8779 -- the imp-less gargantuar blanks its imp tracks.
+            blank_tracks = &["impblink", "imphead"];
+        }
+        // ref: UpdateReanim (5304-5358) draws the zombie body at
+        // `mPosX + 15 + <type x nudge> + 30 - 30s + opposite*90s`; the port's
+        // body placement (pvz-ui entity_draw::placement_for) drops the
+        // `15 + type nudge` part and draws at `pos_x + 30(1-s) + opposite*90s`.
+        // The charred reanimation is placed in world space, so in the port's
+        // frame its x has to drop that same body origin shift to sit where
+        // the zombie body stood.
+        let body_x_shift = 15.0
+            + match self.zombie_type {
+                ZombieType::ZombieCatapult => -25.0,
+                ZombieType::ZombiePolevaulter => -6.0,
+                ZombieType::ZombieZamboni => 68.0,
+                _ => 0.0,
+            };
+        pos_x -= body_x_shift;
+        // ref: 8787-8794 -- the overlay matrix shifts a shrunken body back
+        // onto its spot; with scale 1.0 this is a no-op.
+        pos_x += 20.0 - scale * 20.0;
+        pos_y += 120.0 - scale * 120.0;
+        let mut scale_x = scale;
+        // ref: 8796-8800 -- `IsWalkingBackwards()` flips the charred body
+        // and shifts it right by 60 * scale.
+        if self.is_walking_backwards() {
+            scale_x = -scale;
+            pos_x += 60.0 * scale;
+        }
+        // ref: 8766 -- `aCharredReanim->mAnimRate *= RandRangeFloat(0.9f, 1.1f)`
+        let anim_rate_factor = 0.9 + rng.next_f32(0.2);
+        CharredCorpse {
+            reanim_type,
+            pos_x,
+            pos_y,
+            render_order: self.render_order,
+            anim_rate_factor,
+            scale_x,
+            scale_y: scale,
+            layer,
+            blank_tracks,
+        }
     }
 
     /// ref: Zombie::RemoveIceTrap (Zombie.cpp:8373-8383) -- the logic half.

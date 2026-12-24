@@ -432,7 +432,10 @@ impl Zombie {
         match self.zombie_phase {
             // ref: 4325-4328 -- the burning zombie runs the burn animation
             ZombiePhase::PhaseZombieBurned => {
-                // UpdateBurn (4649-4680) -- the body burns down over time
+                // ref: UpdateBurn (4295-4302) -- the phase counter runs down;
+                // at zero the board's update loop runs DieWithLoot (the zombie
+                // cannot reach the board's die pipeline from its own update).
+                self.phase_counter -= 1;
             }
             // ref: 4329-4332 -- the mowed zombie
             ZombiePhase::PhaseZombieMowered => {

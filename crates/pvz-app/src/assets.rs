@@ -796,6 +796,107 @@ impl AssetStore {
         self.reanims.get_mut(path)
     }
 
+    /// Create (or fetch) a named instance of a one-shot board effect
+    /// reanimation (the charred zombie body).
+    ///
+    /// // ref: `LawnApp::AddReanimation` (LawnApp.cpp:2301-2304) +
+    /// `Reanimation::Reanimation` (Reanimator.cpp:309-333) -- a bare
+    /// allocation starts at the definition's FPS with loop type
+    /// `REANIM_PLAY_ONCE` and the whole definition as its frame span.
+    /// `SetFramesForLayer` narrows it to a named layer, and
+    /// `SetImageOverride` blanks tracks. The instance plays once and marks
+    /// itself `dead`; the board entry is retired by
+    /// [`Self::retire_charred_reanims`].
+    pub fn spawn_effect_reanim(
+        &mut self,
+        path: &str,
+        tag: &str,
+        rate_factor: f32,
+        layer: Option<&str>,
+        blank_tracks: &[&str],
+    ) -> Option<&mut pvz_reanim::Reanimation> {
+        let key = format!("{}#{}", path, tag);
+        if !self.reanim_instances.contains_key(&key) {
+            let def = match self.reanim_defs.get(path) {
+                Some(def) => def.clone(),
+                None => {
+                    let bytes = self.pak.as_ref()?.read(path)?;
+                    let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes).ok()?;
+                    self.reanim_defs.insert(path.to_string(), def.clone());
+                    def
+                }
+            };
+            let mut inst = pvz_reanim::Reanimation::new(def);
+            // ref: Reanimation.cpp:314 -- the C++ constructor default.
+            inst.loop_type = pvz_reanim::ReanimLoopType::PlayOnce;
+            // ref: ReanimationInitialize (404) -- mAnimRate = mDefinition->mFPS,
+            // then ApplyBurn (8766) multiplies it by RandRangeFloat(0.9, 1.1).
+            inst.anim_rate *= rate_factor;
+            if let Some(layer) = layer {
+                // ref: 8767-8774 -- SetFramesForLayer, loop type untouched.
+                inst.set_frames_for_layer(layer);
+            }
+            if !blank_tracks.is_empty() {
+                // ref: 8775-8779 -- SetImageOverride(track, IMAGE_BLANK).
+                let _ = self.ensure_resolved("IMAGE_BLANK");
+                for track in blank_tracks {
+                    inst.set_image_override(track, Some("IMAGE_BLANK"));
+                }
+            }
+            let ids: Vec<String> = inst
+                .definition
+                .tracks
+                .iter()
+                .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+                .collect();
+            for id in ids {
+                let _ = self.ensure_resolved(&id);
+            }
+            self.reanim_instances.insert(key.clone(), inst);
+        }
+        self.reanim_instances.get_mut(&key)
+    }
+
+    /// Drop the charred corpse entries whose one-shot animation finished,
+    /// together with their live instances.
+    ///
+    /// // ref: Board::DrawGameObjects (Board.cpp:6191-6194) skips `mDead`
+    /// reanimations and the effect system deletes them. The shell owns the
+    /// live `Reanimation`, so it retires both together; a corpse the draw
+    /// path has not created yet (no instance) stays for the next draw.
+    pub fn retire_charred_reanims(&mut self, board: &mut pvz_core::board::Board) {
+        let mut done: Vec<u32> = Vec::new();
+        let mut live: Vec<String> = Vec::new();
+        for entry in &board.charred_reanims {
+            let Some(path) = pvz_core::reanim_defs::reanim_file(entry.corpse.reanim_type) else {
+                continue;
+            };
+            let key = format!("{}#charred:{}", path, entry.id);
+            match self.reanim_instances.get(&key) {
+                Some(inst) if inst.dead => done.push(entry.id),
+                Some(_) => live.push(key),
+                // not drawn yet: keep the entry and let the draw create it
+                None => live.push(key),
+            }
+        }
+        // any `charred:` instance the current board does not reference is a
+        // leftover of a previous board (the ids restart per board)
+        let stale: Vec<String> = self
+            .reanim_instances
+            .keys()
+            .filter(|key| key.contains("#charred:") && !live.contains(key))
+            .cloned()
+            .collect();
+        for key in stale {
+            self.reanim_instances.remove(&key);
+        }
+        if !done.is_empty() {
+            board
+                .charred_reanims
+                .retain(|entry| !done.contains(&entry.id));
+        }
+    }
+
     /// Decode a batch of ids up front (the loader bar's tick advances over this
     /// list in the C++). Missing ids are skipped.
     pub fn preload(&mut self, ids: &[&str]) -> usize {

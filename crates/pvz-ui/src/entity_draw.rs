@@ -17,9 +17,9 @@
 //!   (Board.cpp:5926-5934). Addresses are not reproducible, so the port uses the
 //!   (kind, array index) pair, which is stable and deterministic — the replay
 //!   tests depend on that.
-//! * the particle/reanimation holders and the cursor preview are not modelled
-//!   yet; their item kinds exist so the table stays complete, but nothing emits
-//!   them today.
+//! * the particle holder and the cursor preview are not modelled yet; their
+//!   item kinds exist so the table stays complete. `Reanimation` is emitted
+//!   today for the board's charred corpse animations (`Board::charred_reanims`).
 
 use pvz_core::board::{Board, MAX_GRID_SIZE_Y};
 use pvz_core::enums::{GameMode, RenderLayer};
@@ -184,6 +184,17 @@ pub fn collect_render_items(board: &Board, facts: &RenderFacts) -> Vec<RenderIte
     }
 
     // projectiles + their shadows // ref: 6149-6162
+    // (the charred corpse animations join the list above the entities)
+    // ref: 6191-6204 -- every live, non-attachment `Reanimation` in the effect
+    // system ranks at its own `mRenderOrder` together with the entities.
+    for (index, reanim) in board.charred_reanims.iter().enumerate() {
+        items.push(RenderItem::new(
+            reanim.corpse.render_order,
+            RenderItemKind::Reanimation,
+            index as u32,
+        ));
+    }
+
     for (id, projectile) in board.projectiles.iter() {
         if projectile.dead {
             continue;
@@ -1107,12 +1118,7 @@ fn zombie_image_y_nudge(zombie_type: pvz_core::enums::ZombieType) -> f32 {
 /// difference back off. Without it the body reanimation draws 30 px low and the
 /// zombie visibly stands on the row below its own.
 pub fn zombie_row_y_offset(zombie: &pvz_core::zombie::Zombie) -> f32 {
-    use pvz_core::enums::ZombieType::*;
-    match zombie.zombie_type {
-        ZombieBalloon => -60.0,
-        ZombiePogo => -46.0,
-        _ => -30.0,
-    }
+    pvz_core::zombie::row_y_anchor(zombie.zombie_type)
 }
 
 /// Where a zombie's body reanimation origin draws, relative to `pos_y`.

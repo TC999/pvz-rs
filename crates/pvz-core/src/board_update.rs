@@ -176,7 +176,10 @@ pub fn zombie_drop_particles(
             | Ev::Died
             | Ev::BossThresholdExplosion
             | Ev::Chilled
-            | Ev::IceTrapReleased => {}
+            | Ev::IceTrapReleased
+            | Ev::DieWithLoot
+            | Ev::Burned
+            | Ev::Charred(_) => {}
         }
     }
     out
@@ -363,8 +366,17 @@ impl Board {
                 continue;
             }
             zombie.update(self);
+            // ref: Zombie::UpdateBurn (Zombie.cpp:4295-4302) -- the 300-tick
+            // countdown ends in DieWithLoot. The zombie's own update only
+            // ticks the counter; the board runs the death pipeline so the
+            // award / loot resolve with the board context.
+            let burned_out = zombie.zombie_phase == crate::enums::ZombiePhase::PhaseZombieBurned
+                && zombie.phase_counter == 0;
             if let Some(slot) = self.zombies.get_at_mut(index) {
                 *slot = zombie;
+            }
+            if burned_out {
+                self.die_with_loot(index as usize);
             }
         }
     }
