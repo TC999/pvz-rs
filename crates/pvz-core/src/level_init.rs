@@ -1329,11 +1329,17 @@ pub fn row_can_have_zombies(board: &Board, row: i32) -> bool {
 pub fn zombie_type_can_go_in_pool(zombie_type: ZombieType) -> bool {
     matches!(
         zombie_type,
-        ZombieType::ZombieDuckyTube
+        ZombieType::ZombieNormal
+            | ZombieType::ZombieTrafficCone
+            | ZombieType::ZombiePail
+            | ZombieType::ZombieFlag
             | ZombieType::ZombieSnorkel
-            | ZombieType::ZombieZamboni
-            | ZombieType::ZombieBobsled
             | ZombieType::ZombieDolphinRider
+            | ZombieType::ZombiePeaHead
+            | ZombieType::ZombieWallnutHead
+            | ZombieType::ZombieJalapenoHead
+            | ZombieType::ZombieGatlingHead
+            | ZombieType::ZombieTallnutHead
     )
 }
 

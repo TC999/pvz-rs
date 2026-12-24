@@ -21,6 +21,37 @@ use crate::zombie::{Zombie, ZombieDamageFlags};
 use crate::zombie_move::ZombieBoard;
 
 impl Board {
+    /// ref: Zombie::PoolSplash (Zombie.cpp:6897-6918) -- the splash particle,
+    /// the splash reanimation and the water foley.
+    ///
+    /// The port queues the PARTICLE_PLANTING_POOL request and the foley. The
+    /// REANIM_SPLASH reanimation (AddReanimation at mRenderOrder + 1, scale
+    /// 0.8) has no spawn path yet, so only its particle plays for now.
+    pub fn pool_splash(&mut self, zombie: &Zombie, in_to_pool_sound: bool) {
+        // ref: 6899-6908 -- mX / mY are the C++ integer positions; the port's
+        // pos_y is the row line, so the C++ mY is pos_y + row_y_anchor
+        let m_x = zombie.pos_x as i32;
+        let m_y = (zombie.pos_y + crate::zombie::row_y_anchor(zombie.zombie_type)) as i32;
+        let mut offset_x = 23.0f32;
+        let mut offset_y = 78.0f32;
+        if zombie.zombie_phase == crate::enums::ZombiePhase::PhaseSnorkelWalkingInPool {
+            // ref: 6901-6905
+            offset_x -= 37.0;
+            offset_y -= -8.0;
+        }
+        self.add_particle(
+            crate::enums::ParticleEffect::ParticlePlantingPool,
+            m_x as f32 + offset_x + 37.0,
+            m_y as f32 + offset_y + 42.0,
+            zombie.render_order + 1,
+        );
+        self.pending_sounds.push(if in_to_pool_sound {
+            "FOLEY_ZOMBIESPLASH"
+        } else {
+            "FOLEY_PLANT_WATER"
+        });
+    }
+
     /// The live zombies, in scan order.
     ///
     /// ref: the `for (Zombie* aZombie : mZombies)` loops -- the C++ iterates
@@ -369,6 +400,23 @@ impl PlantBoard for Board {
         Board::die_with_loot(self, zombie_index);
     }
 
+    fn zombie_pool_splash(&mut self, zombie_index: usize) {
+        let Some(zombie) = self.zombies.get_at(zombie_index as u32).cloned() else {
+            return;
+        };
+        if zombie.dead {
+            return;
+        }
+        self.pool_splash(&zombie, false);
+    }
+
+    fn drag_zombie_under(&mut self, zombie_index: usize) {
+        let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) else {
+            return;
+        };
+        zombie.drag_under();
+    }
+
     /// ref: `GridToPixelY(0, row)` (Board.cpp:8884-8902) -- the row's baseline
     /// y, which is what update_bowling compares the ball against.
     fn ground_pixel_y(&self, row: i32) -> i32 {
@@ -461,6 +509,17 @@ impl ZombieBoard for Board {
     }
 
     fn update_zombie_actions(&mut self, zombie: &mut crate::zombie::Zombie) {
+        // ref: 4438-4441 -- UpdateActions' pool height branch
+        if (matches!(
+            zombie.zombie_height,
+            crate::enums::ZombieHeight::HeightOutOfPool
+                | crate::enums::ZombieHeight::HeightInToPool
+        ) || zombie.in_pool)
+            && zombie.update_zombie_pool()
+        {
+            // ref: 3287 -- StartWalkAnim(0) picks the walk speed again
+            crate::gameplay::pick_random_speed(self, zombie);
+        }
         // ref: 4442-4445 -- UpdateActions' high-ground height branch
         if matches!(
             zombie.zombie_height,
@@ -469,6 +528,22 @@ impl ZombieBoard for Board {
         ) {
             zombie.update_zombie_high_ground();
         }
+        // ref: 4446-4449 -- UpdateActions' falling branch
+        if zombie.zombie_height == crate::enums::ZombieHeight::HeightFalling {
+            let high = self.is_high_ground_at_pixel(
+                zombie.pos_x as i32 + 75,
+                zombie.pos_y as i32,
+                zombie.row,
+            );
+            zombie.update_zombie_falling(high);
+        }
+        // ref: 4463-4470 -- the dolphin rider and the snorkel action branches
+        if zombie.zombie_type == crate::enums::ZombieType::ZombieDolphinRider {
+            crate::gameplay::update_zombie_dolphin_rider(self, zombie);
+        }
+        if zombie.zombie_type == crate::enums::ZombieType::ZombieSnorkel {
+            crate::gameplay::update_zombie_snorkel(self, zombie);
+        }
         // ref: 4455-4458 -- UpdateActions' pole vaulter branch
         if zombie.zombie_type == crate::enums::ZombieType::ZombiePolevaulter {
             crate::gameplay::update_zombie_polevaulter(self, zombie);
@@ -476,6 +551,58 @@ impl ZombieBoard for Board {
         // ref: 4475-4478 -- UpdateActions' newspaper branch
         if zombie.zombie_type == crate::enums::ZombieType::ZombieNewspaper {
             crate::gameplay::update_zombie_newspaper(self, zombie);
+        }
+    }
+
+    fn check_for_pool(&mut self, zombie: &mut crate::zombie::Zombie) {
+        use crate::enums::{ZombieHeight, ZombieType};
+        // ref: 6922-6933 -- only the zombies that can swim run this, and the
+        // dolphin rider / snorkel never use the generic walk-in transition
+        if !crate::level_init::zombie_type_can_go_in_pool(zombie.zombie_type) || zombie.is_flying() {
+            return;
+        }
+        if matches!(
+            zombie.zombie_type,
+            ZombieType::ZombieDolphinRider | ZombieType::ZombieSnorkel
+        ) {
+            return;
+        }
+        if matches!(
+            zombie.zombie_height,
+            ZombieHeight::HeightInToPool | ZombieHeight::HeightOutOfPool
+        ) {
+            return;
+        }
+
+        // ref: 6935-6938 -- both the front and the middle of the body must be
+        // on pool squares and the zombie has not walked past the pool yet
+        let zombie_x = zombie.pos_x as i32;
+        let is_pool_square =
+            self.is_pool_square(self.pixel_to_grid_x(zombie_x + 75), zombie.row)
+                && self.is_pool_square(self.pixel_to_grid_x(zombie_x + 45), zombie.row)
+                && zombie_x < 680;
+
+        if !zombie.in_pool && is_pool_square {
+            if self.base.ice_trap_counter > 0 {
+                // ref: 6942-6945 -- walking into a frozen pool traps the
+                // zombie in ice for the rest of the freeze
+                zombie.ice_trap_counter = self.base.ice_trap_counter;
+                let mut events = Vec::new();
+                zombie.apply_chill(true, &mut events);
+                if events.contains(&crate::zombie::ZombieDamageEvent::Chilled) {
+                    self.pending_sounds.push("FOLEY_FROZEN");
+                }
+            } else {
+                // ref: 6949-6951
+                zombie.zombie_height = ZombieHeight::HeightInToPool;
+                zombie.in_pool = true;
+                self.pool_splash(zombie, true);
+            }
+        } else if zombie.in_pool && !is_pool_square {
+            // ref: 6954-6958
+            zombie.zombie_height = ZombieHeight::HeightOutOfPool;
+            crate::gameplay::pick_random_speed(self, zombie);
+            self.pool_splash(zombie, false);
         }
     }
 

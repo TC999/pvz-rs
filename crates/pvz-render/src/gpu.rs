@@ -117,6 +117,9 @@ pub struct Renderer {
     pipeline_additive: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// The wrap-around sampler the pool caustic texture needs
+    /// (ref: mCausticImage->mRenderFlags |= RenderImageFlag_Repeat).
+    sampler_repeat: wgpu::Sampler,
     vertex_buf: wgpu::Buffer,
     /// room for this many vertices before the buffer is reallocated
     vertex_capacity: usize,
@@ -343,6 +346,14 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let sampler_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pvz-sprite-sampler-repeat"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        });
 
         let vertex_capacity = 4096;
         let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -368,6 +379,7 @@ impl Renderer {
             pipeline_additive,
             bind_group_layout,
             sampler,
+            sampler_repeat,
             vertex_buf,
             vertex_capacity,
             format,
@@ -386,11 +398,32 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
     ) {
+        self.upload_texture_with_repeat(device, queue, sprite, width, height, rgba, false);
+    }
+
+    /// Upload (or replace) a texture, choosing the wrap-around sampler for
+    /// textures flagged `repeat` (the pool caustics).
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_texture_with_repeat(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sprite: u32,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        repeat: bool,
+    ) {
+        let sampler = if repeat {
+            &self.sampler_repeat
+        } else {
+            &self.sampler
+        };
         let texture = upload_rgba(
             device,
             queue,
             &self.bind_group_layout,
-            &self.sampler,
+            sampler,
             width,
             height,
             rgba,
@@ -408,11 +441,11 @@ impl Renderer {
     pub fn batch_vertices(batch: &crate::Batch) -> Vec<GpuVertex> {
         let mut out = Vec::with_capacity(batch.quads.len() * 6);
         for batched in &batch.quads {
-            for vertex in crate::quad_triangles(&batched.quad) {
+            for (vertex, alpha) in batched.vertices() {
                 out.push(GpuVertex {
                     pos: vertex.pos,
                     uv: vertex.uv,
-                    alpha: batched.alpha,
+                    alpha,
                     tint: batched.tint,
                     whiten: batched.whiten,
                 });
@@ -486,11 +519,11 @@ impl Renderer {
             let start = scratch.len() as u32;
             let mut count = 0u32;
             for batched in &batch.quads {
-                for vertex in crate::quad_triangles(&batched.quad) {
+                for (vertex, alpha) in batched.vertices() {
                     scratch.push(GpuVertex {
                         pos: vertex.pos,
                         uv: vertex.uv,
-                        alpha: batched.alpha,
+                        alpha,
                         tint: batched.tint,
                         whiten: batched.whiten,
                     });
@@ -598,6 +631,7 @@ mod tests {
                     alpha: 1.0,
                     tint: [1.0, 0.5, 0.25],
                     whiten: 0.0,
+                    corners: None,
                 },
             ],
         };

@@ -198,6 +198,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         // the roll accumulator is derived from the saved x, so a reloaded ball
         // picks up from its whole-pixel position
         roll_subpixel: 0.0,
+        // mTargetZombieID is a runtime handle; a reloaded tangle kelp grabs again
+        target_zombie_index: None,
     }
 }
 

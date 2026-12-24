@@ -392,15 +392,23 @@ fn the_row_picker_never_returns_a_dirt_row() {
 
 #[test]
 fn a_pool_board_keeps_land_zombies_out_of_the_water() {
-    // ref: RowCanHaveZombieType (2502-2525)
+    // ref: RowCanHaveZombieType (2502-2525) + ZombieTypeCanGoInPool
+    // (Zombie.cpp:8277-8291). A normal zombie *can* enter the pool (it gets the
+    // ducky tube on the pool row), so past the wave-5 gate the pool row
+    // accepts it; a Gargantuar cannot swim and is kept out entirely.
     let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
     init_level(&mut board, &facts(GameMode::GamemodeAdventure, 22, true));
     board.base.current_wave = 6;
     assert_eq!(board.plant_row(2), PlantRowType::PlantrowPool);
-    assert!(!row_can_have_zombie_type(
+    assert!(row_can_have_zombie_type(
         &board,
         2,
         ZombieType::ZombieNormal
+    ));
+    assert!(!row_can_have_zombie_type(
+        &board,
+        2,
+        ZombieType::ZombieGargantuar
     ));
     assert!(row_can_have_zombie_type(
         &board,

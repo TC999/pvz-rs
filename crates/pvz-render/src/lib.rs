@@ -86,6 +86,9 @@ pub struct Sprite {
     /// Sprite-sheet grid. A cel is one cell of this grid.
     pub rows: u32,
     pub cols: u32,
+    /// ref: RenderImageFlag_Repeat -- the caustic texture samples past 1.0 and
+    /// repeats; every other shipped texture clamps its edge.
+    pub repeat: bool,
 }
 
 impl Sprite {
@@ -96,6 +99,7 @@ impl Sprite {
             height,
             rows: 1,
             cols: 1,
+            repeat: false,
         }
     }
 
@@ -103,6 +107,12 @@ impl Sprite {
     pub fn with_grid(mut self, rows: u32, cols: u32) -> Self {
         self.rows = rows.max(1);
         self.cols = cols.max(1);
+        self
+    }
+
+    /// Sample the texture with wrap-around addressing.
+    pub fn with_repeat(mut self, repeat: bool) -> Self {
+        self.repeat = repeat;
         self
     }
 
@@ -194,7 +204,29 @@ pub struct BatchedQuad {
     /// FILTER_EFFECT_WHITE), Reanimator.cpp:779/803 -- the overlay pass draws a
     /// white copy of the image so the tint fully replaces the sprite colour.
     pub whiten: f32,
+    /// Per-corner UV / alpha / triangle split overrides.
+    ///
+    /// Most draws are an affine rectangle blit, where the quad's own UV rect
+    /// and the shared alpha are exact. The pool water mesh is the exception:
+    /// the C++ feeds 6 vertices per cell with their own UVs, per-vertex alpha
+    /// and a fixed TL-BR diagonal (`DrawTrianglesTex`, PoolEffect.cpp:210-279),
+    /// so the batch needs a way to carry that without changing [Quad].
+    pub corners: Option<CornerData>,
 }
+
+/// Per-corner overrides for a [BatchedQuad].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CornerData {
+    /// UV for the four corners in [Quad::corners] order (BL, BR, TR, TL).
+    pub uv: [[f32; 2]; 4],
+    /// Alpha for the same corners; multiplied by [BatchedQuad::alpha].
+    pub alpha: [f32; 4],
+    /// Two triangles as corner indices (each 0..=3).
+    pub triangles: [[u8; 3]; 2],
+}
+
+/// The corner order [quad_triangles] walks: BL, BR, TR, BL, TR, TL.
+pub const QUAD_TRIANGLE_CORNERS: [usize; 6] = [0, 1, 2, 0, 2, 3];
 
 impl BatchedQuad {
     /// An untinted quad.
@@ -204,7 +236,41 @@ impl BatchedQuad {
             alpha,
             tint: [1.0, 1.0, 1.0],
             whiten: 0.0,
+            corners: None,
         }
+    }
+
+    /// The six vertices this quad expands into, with the per-corner overrides
+    /// applied. The default path is exactly [quad_triangles] with the shared
+    /// alpha; a corner override supplies its own UV, alpha and triangle split.
+    pub fn vertices(&self) -> [(Vertex, f32); 6] {
+        let mut out = [(Vertex { pos: [0.0, 0.0], uv: [0.0, 0.0] }, self.alpha); 6];
+        match self.corners {
+            Some(corners) => {
+                let mut slot = 0;
+                for triangle in corners.triangles {
+                    for index in triangle {
+                        let corner = index as usize;
+                        let pos = self.quad.corners[corner.min(3)];
+                        out[slot] = (
+                            Vertex {
+                                pos: [pos.0, pos.1],
+                                uv: corners.uv[corner.min(3)],
+                            },
+                            self.alpha * corners.alpha[corner.min(3)],
+                        );
+                        slot += 1;
+                    }
+                }
+            }
+            None => {
+                let default = quad_triangles(&self.quad);
+                for (slot, vertex) in default.iter().enumerate() {
+                    out[slot] = (*vertex, self.alpha);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -268,6 +334,10 @@ pub fn quad_from_rects(dest: [(f32, f32); 2], src: [(f32, f32); 2], texture: (u3
 pub struct RenderList {
     pub sprites: Vec<Sprite>,
     pub batches: Vec<Batch>,
+    /// Sprite indices whose pixel data changed this frame and must be
+    /// re-uploaded even when the GPU already holds an older copy (the pool
+    /// caustic texture is regenerated every drawn frame).
+    pub refresh_sprites: Vec<u32>,
     /// The inset 4:3 viewport the frame targets, in surface pixels
     /// (x, y, w, h).
     ///
@@ -332,7 +402,7 @@ impl RenderList {
         tint: [f32; 3],
         draw_mode: DrawMode,
     ) {
-        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode, 0.0);
+        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode, 0.0, None);
     }
 
     /// Append a quad that samples the whitened variant of its texture.
@@ -349,7 +419,7 @@ impl RenderList {
         tint: [f32; 3],
         draw_mode: DrawMode,
     ) {
-        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode, 1.0);
+        self.push_batched(Some(sprite), quad, alpha, tint, draw_mode, 1.0, None);
     }
 
     /// Append a solid-colour quad, the way `Graphics::FillRect` draws.
@@ -358,9 +428,33 @@ impl RenderList {
     /// borrowing the `IMAGE_BLANK` placeholder -- that image ships as a fully
     /// transparent alpha mask, and sampling it would paint nothing.
     pub fn push_solid(&mut self, quad: Quad, alpha: f32, tint: [f32; 3]) {
-        self.push_batched(None, quad, alpha, tint, DrawMode::Normal, 0.0);
+        self.push_batched(None, quad, alpha, tint, DrawMode::Normal, 0.0, None);
     }
 
+    /// Append a quad with per-corner UV/alpha and triangle split.
+    ///
+    /// // ref: Graphics::DrawTrianglesTex (PoolEffect.cpp:262-279) -- the pool
+    /// water mesh is a 15x5 grid whose corners carry individually animated UVs
+    /// and a per-vertex shade.
+    pub fn push_corners(
+        &mut self,
+        sprite: u32,
+        quad: Quad,
+        corners: CornerData,
+        tint: [f32; 3],
+        draw_mode: DrawMode,
+    ) {
+        self.push_batched(Some(sprite), quad, 1.0, tint, draw_mode, 0.0, Some(corners));
+    }
+
+    /// Mark a sprite's pixels as changed this frame.
+    pub fn refresh_sprite(&mut self, sprite: u32) {
+        if !self.refresh_sprites.contains(&sprite) {
+            self.refresh_sprites.push(sprite);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn push_batched(
         &mut self,
         sprite: Option<u32>,
@@ -369,12 +463,14 @@ impl RenderList {
         tint: [f32; 3],
         draw_mode: DrawMode,
         whiten: f32,
+        corners: Option<CornerData>,
     ) {
         let batched = BatchedQuad {
             quad,
             alpha,
             tint,
             whiten,
+            corners,
         };
         let clip = self.clip;
         match self.batches.last_mut() {
@@ -1274,5 +1370,59 @@ mod tests {
         let drawn = build_reanim_list(&mut list, &[command], &sprite_of, &canvas, DrawMode::Normal);
         assert_eq!(drawn, 1);
         assert_eq!(list.batches[0].draw_mode, DrawMode::Additive);
+    }
+
+    #[test]
+    fn per_corner_data_overrides_uv_alpha_and_triangle_split() {
+        let quad = Quad {
+            corners: [(0.0, 10.0), (10.0, 10.0), (10.0, 0.0), (0.0, 0.0)],
+            uv: CelUv { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 },
+        };
+        let batched = BatchedQuad {
+            quad,
+            alpha: 2.0,
+            tint: [1.0, 1.0, 1.0],
+            whiten: 0.0,
+            corners: Some(CornerData {
+                uv: [[0.0, 1.0], [1.0, 1.0], [2.0, 0.0], [0.0, 0.0]],
+                alpha: [0.25, 0.5, 0.75, 1.0],
+                triangles: [[3, 0, 1], [3, 1, 2]],
+            }),
+        };
+        let vertices = batched.vertices();
+        // TL (corner 3), BL (0), BR (1), TL, BR, TR (2)
+        assert_eq!(vertices[0].0.pos, [0.0, 0.0]);
+        assert_eq!(vertices[0].0.uv, [0.0, 0.0]);
+        assert_eq!(vertices[0].1, 2.0);
+        assert_eq!(vertices[1].0.pos, [0.0, 10.0]);
+        assert_eq!(vertices[1].0.uv, [0.0, 1.0]);
+        assert_eq!(vertices[1].1, 0.5);
+        assert_eq!(vertices[2].0.pos, [10.0, 10.0]);
+        assert_eq!(vertices[2].1, 1.0);
+        assert_eq!(vertices[5].0.pos, [10.0, 0.0]);
+        assert_eq!(vertices[5].0.uv, [2.0, 0.0]);
+        assert_eq!(vertices[5].1, 1.5);
+    }
+
+    #[test]
+    fn push_corners_and_refresh_sprites_are_recorded() {
+        let mut list = RenderList::new();
+        let sprite = list.add_sprite(Sprite::new("CAUSTIC", 128, 64).with_repeat(true));
+        assert!(list.sprites[sprite as usize].repeat);
+        let quad = Quad {
+            corners: [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+            uv: CelUv { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 },
+        };
+        let corners = CornerData {
+            uv: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            alpha: [1.0, 1.0, 1.0, 1.0],
+            triangles: [[0, 1, 2], [0, 2, 3]],
+        };
+        list.push_corners(sprite, quad, corners, [1.0, 1.0, 1.0], DrawMode::Normal);
+        list.refresh_sprite(sprite);
+        list.refresh_sprite(sprite);
+        assert_eq!(list.batches.len(), 1);
+        assert!(list.batches[0].quads[0].corners.is_some());
+        assert_eq!(list.refresh_sprites, vec![sprite]);
     }
 }

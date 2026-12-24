@@ -471,6 +471,46 @@ impl AssetStore {
         self.ensure_decoded(id)
     }
 
+    /// Install or replace a runtime-generated texture under `id`.
+    ///
+    /// The pool caustic layer is a 128x64 texture rebuilt every drawn frame
+    /// (ref: PoolEffect::mCausticImage, PoolEffect.cpp:45-53). It is not a
+    /// manifest resource, so it gets its own stable sprite index the first
+    /// time it is installed; the sprite keeps `repeat` set so UVs past 1.0
+    /// tile like the C++ `RenderImageFlag_Repeat` texture.
+    pub fn set_dynamic_texture(
+        &mut self,
+        id: &str,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> u32 {
+        let index = match self.sprite_index.get(id) {
+            Some(index) => *index,
+            None => {
+                let index = self.sprites.len() as u32;
+                self.sprites
+                    .push(Sprite::new(id, width, height).with_repeat(true));
+                self.sprite_index.insert(id.to_string(), index);
+                index
+            }
+        };
+        let sprite = &mut self.sprites[index as usize];
+        sprite.width = width;
+        sprite.height = height;
+        sprite.repeat = true;
+        self.sizes.insert(id.to_string(), (width, height));
+        self.textures.insert(
+            index,
+            Texture {
+                rgba: rgba.to_vec(),
+                width,
+                height,
+            },
+        );
+        index
+    }
+
     /// The decoded texture for a sprite index.
     pub fn texture(&self, sprite: u32) -> Option<&Texture> {
         self.textures.get(&sprite)

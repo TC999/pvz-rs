@@ -714,6 +714,47 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
     // onto it would collapse to a one-pixel quad instead of denting the armour.
     preload_damage_art(store);
 
+    // ref: Board::DrawBackdrop (5907-5910) + PoolEffect.cpp -- the pool water
+    // mesh and its per-frame caustic texture. The caustic sprite is generated
+    // here, before the sprite table snapshot, so the list can reference it.
+    if let Some(board) = session.board.as_ref() {
+        if board.stage.has_pool() {
+            for id in [
+                pvz_ui::pool_effect::IMAGE_POOL,
+                pvz_ui::pool_effect::IMAGE_POOL_BASE,
+                pvz_ui::pool_effect::IMAGE_POOL_BASE_NIGHT,
+                pvz_ui::pool_effect::IMAGE_POOL_SHADING,
+                pvz_ui::pool_effect::IMAGE_POOL_SHADING_NIGHT,
+                pvz_ui::pool_effect::IMAGE_POOL_CAUSTIC_EFFECT,
+            ] {
+                store.ensure_resolved(id);
+            }
+            // ref: PoolEffectInitialize (55-66) -- pull the 256x256 grayscale
+            // table out of the decoded source texture once
+            if !session.pool_effect.caustic_source_ready() {
+                if let Some(source) =
+                    store.sprite_of(pvz_ui::pool_effect::IMAGE_POOL_CAUSTIC_EFFECT)
+                {
+                    if let Some(texture) = store.texture(source) {
+                        let (width, height) = (texture.width, texture.height);
+                        let rgba = texture.rgba.clone();
+                        session
+                            .pool_effect
+                            .set_caustic_source(&rgba, width, height);
+                    }
+                }
+            }
+            // ref: PoolEffectDraw (274) -- UpdateWaterEffect runs on every draw
+            session.pool_effect.update_water_effect();
+            store.set_dynamic_texture(
+                pvz_ui::pool_effect::IMAGE_POOL_CAUSTIC_DYNAMIC,
+                pvz_ui::pool_effect::CAUSTIC_WIDTH as u32,
+                pvz_ui::pool_effect::CAUSTIC_HEIGHT as u32,
+                &session.pool_effect.caustic_rgba,
+            );
+        }
+    }
+
     // 2. mirror the store's sprite table into the list, so an id resolves to the
     //    same index the texture cache uses
     let mut list = RenderList::new();
@@ -1933,7 +1974,7 @@ fn almanac_zombie_commands(
     let mut commands = {
         let reanim =
             store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)?;
-        apply_zombie_layers(reanim, &zombie, &[]);
+        apply_zombie_layers(reanim, &zombie, &[], false);
         if freeze {
             // the C++ cache is one still frame; the live showcase keeps animating
             reanim.anim_time = 0.0;
@@ -2589,6 +2630,18 @@ fn draw_board(
         }
     }
 
+    // ref: Board::DrawBackdrop (5907-5910) -- StageHasPool paints the animated
+    // water over the blank pool hole in the backdrop, before the challenge
+    // backdrop and the entities
+    if session
+        .board
+        .as_ref()
+        .map(|board| board.stage.has_pool())
+        .unwrap_or(false)
+    {
+        draw_pool_effect(session, store, list, canvas);
+    }
+
     // ref: Board::DrawBackdrop (5919) -> Challenge::DrawBackdrop (2137-2156) --
     // the wall-nut bowling foul line is painted over the lawn, under the
     // entities. Adventure 1-5 is a bowling level, so the original shows this
@@ -3174,6 +3227,7 @@ pub fn apply_zombie_layers(
     reanim: &mut pvz_reanim::Reanimation,
     zombie: &pvz_core::zombie::Zombie,
     available_art: &[&'static str],
+    on_pool_row: bool,
 ) {
     use pvz_core::enums::ShieldType;
     use pvz_core::enums::ZombieType as Z;
@@ -3256,9 +3310,7 @@ pub fn apply_zombie_layers(
             reanim.assign_render_group_to_track("Zombie_flaghand", RENDER_GROUP_NORMAL);
             reanim.assign_render_group_to_track("Zombie_innerarm_screendoor", RENDER_GROUP_NORMAL);
         }
-        Z::ZombieDuckyTube => {
-            reanim.assign_render_group_to_prefix("Zombie_duckytube", RENDER_GROUP_NORMAL);
-        }
+        Z::ZombieDuckyTube => {}
         Z::ZombiePolevaulter => {
             // ref: DropPole (Zombie.cpp:3478-3486) -- once the pole is used the
             // inner arm, the hand and the pole itself disappear (the C++ hides
@@ -3274,6 +3326,30 @@ pub fn apply_zombie_layers(
             }
         }
         _ => {}
+    }
+
+    // ref: Zombie::LoadPlainZombieReanim (Zombie.cpp:1023-1030) -- every plain
+    // zombie standing on a pool row wears the ducky tube (mPlantRow == POOL,
+    // except the cut-scene prop wave), not just the dedicated DUCKY_TUBE type
+    // (which is mostly a preview type). Without this the ordinary pool-row
+    // walker kept the blanket-hidden tube group and walked on water bare.
+    let plain_zombie = matches!(
+        zombie.zombie_type,
+        Z::ZombieNormal
+            | Z::ZombieFlag
+            | Z::ZombieTrafficCone
+            | Z::ZombiePail
+            | Z::ZombieDoor
+            | Z::ZombieDuckyTube
+            | Z::ZombiePeaHead
+            | Z::ZombieWallnutHead
+            | Z::ZombieJalapenoHead
+            | Z::ZombieGatlingHead
+            | Z::ZombieSquashHead
+            | Z::ZombieTallnutHead
+    );
+    if zombie.zombie_type == Z::ZombieDuckyTube || (on_pool_row && plain_zombie) {
+        reanim.assign_render_group_to_prefix("Zombie_duckytube", RENDER_GROUP_NORMAL);
     }
 
     // the damage art: the cracked accessory, the lost head and the lost arm
@@ -4103,7 +4179,13 @@ fn draw_board_entities(
                 // accessory groups are re-applied every frame because the layer
                 // switches (walk/eat/death) rebuild the render groups
                 if let Some(zombie) = board.zombies.get_at(item.index) {
-                    apply_zombie_layers(reanim, zombie, &zombie_art);
+                    // ref: Zombie::LoadPlainZombieReanim 1023 -- pool-row
+                    // zombies wear the ducky tube unless they are cut-scene props
+                    let on_pool_row = zombie.from_wave
+                        != pvz_core::level_end::ZOMBIE_WAVE_CUTSCENE
+                        && board.plant_row(zombie.row)
+                            == pvz_core::enums::PlantRowType::PlantrowPool;
+                    apply_zombie_layers(reanim, zombie, &zombie_art, on_pool_row);
                     // ref: StartEating (6740-6743) -- an eating screen-door
                     // zombie lets go of the door arm so the mouth is free
                     if zombie.zombie_type == pvz_core::enums::ZombieType::ZombieDoor
@@ -5709,6 +5791,96 @@ fn push_image_rect_at(
         [1.0, 1.0, 1.0],
         1.0,
     );
+}
+
+/// The animated pool water. // ref: Board::DrawBackdrop (5907-5910)
+fn draw_pool_effect(
+    session: &AppSession,
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    let Some((pool_width, pool_height)) = store.size_of(pvz_ui::pool_effect::IMAGE_POOL) else {
+        return;
+    };
+    let night = board.stage.is_night;
+    let frame = session
+        .pool_effect
+        .frame(pool_width as f32, pool_height as f32, night);
+    let offset_x = board.offset_x as f32;
+    let (base_id, shading_id) = if night {
+        (
+            pvz_ui::pool_effect::IMAGE_POOL_BASE_NIGHT,
+            pvz_ui::pool_effect::IMAGE_POOL_SHADING_NIGHT,
+        )
+    } else {
+        (
+            pvz_ui::pool_effect::IMAGE_POOL_BASE,
+            pvz_ui::pool_effect::IMAGE_POOL_SHADING,
+        )
+    };
+    push_pool_layer(store, list, canvas, base_id, &frame.base, offset_x);
+    push_pool_layer(store, list, canvas, shading_id, &frame.shading, offset_x);
+    let caustic_id = pvz_ui::pool_effect::IMAGE_POOL_CAUSTIC_DYNAMIC;
+    let before = list.quad_count();
+    push_pool_layer(store, list, canvas, caustic_id, &frame.caustic, offset_x);
+    if list.quad_count() != before {
+        if let Some(sprite) = store.sprite_of(caustic_id) {
+            // the caustic texture changes every drawn frame, so the shell must
+            // re-upload it instead of trusting the cached GPU copy
+            list.refresh_sprite(sprite);
+        }
+    }
+}
+
+/// Append one pool layer's cells as per-corner quads.
+///
+/// // ref: Graphics::DrawTrianglesTex (PoolEffect.cpp:262-279) -- each cell is
+/// TL,BL,BR + TL,BR,TR (`POOL_TRIANGLES`), which is the TL-BR diagonal.
+fn push_pool_layer(
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    image: &str,
+    quads: &[pvz_ui::pool_effect::PoolQuad],
+    offset_x: f32,
+) {
+    let Some(sprite) = store.sprite_of(image) else {
+        return;
+    };
+    if list.sprites.get(sprite as usize).is_none() {
+        return;
+    }
+    for cell in quads {
+        let corners = cell.corners.map(|(x, y)| {
+            let ndc = canvas.to_ndc(x + offset_x, y);
+            (ndc[0], ndc[1])
+        });
+        let quad = pvz_render::Quad {
+            corners,
+            uv: pvz_render::CelUv {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 1.0,
+                v1: 1.0,
+            },
+        };
+        let corners = pvz_render::CornerData {
+            uv: cell.uv,
+            alpha: cell.alpha,
+            triangles: pvz_ui::pool_effect::POOL_TRIANGLES,
+        };
+        list.push_corners(
+            sprite,
+            quad,
+            corners,
+            [1.0, 1.0, 1.0],
+            pvz_render::DrawMode::Normal,
+        );
+    }
 }
 
 #[cfg(test)]

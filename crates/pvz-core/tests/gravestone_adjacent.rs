@@ -228,6 +228,23 @@ fn pool_grave_rise_queues_seaweed_and_splash() {
         .iter()
         .filter(|p| p.effect == ParticleEffect::ParticleZombieSeaweed)
         .all(|p| p.x == 0.0 && p.y == 0.0 && p.render_order == 0));
+    // ref: RiseFromGrave 8211-8239 -- every seaweed system is attached to a
+    // body track (head/cone/bucket, outer arm, ducky tube), not left at (0,0)
+    let tracks: Vec<_> = board
+        .pending_particles
+        .iter()
+        .filter(|p| p.effect == ParticleEffect::ParticleZombieSeaweed)
+        .map(|p| p.track.expect("seaweed rides a body track"))
+        .collect();
+    assert!(tracks.iter().any(|t| t.track == "Zombie_outerarm_upper"
+        && t.offset_x == 5.0
+        && t.offset_y == 5.0));
+    assert!(tracks.iter().any(|t| t.track == "Zombie_duckytube"
+        && t.offset_x == 77.0
+        && t.offset_y == 20.0));
+    assert!(tracks
+        .iter()
+        .any(|t| matches!(t.track, "anim_head1" | "anim_cone" | "anim_bucket")));
     assert_eq!(
         board
             .pending_sounds

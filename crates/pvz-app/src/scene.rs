@@ -98,6 +98,22 @@ pub enum SceneExit {
 // =====================================================================
 
 /// Everything the scene machine owns between frames.
+///
+/// One particle system riding a zombie body-reanimation track.
+///
+/// // ref: Reanimation::AttachParticleToTrack (Reanimator.cpp:1011-1019) -- the
+/// shell records the track and offset when the system spawns; every tick it
+/// resolves the track's current matrix and moves the system there
+/// (`sync_particle_tracks`, `ParticleHolder::move_system_to`).
+#[derive(Debug, Clone)]
+pub struct ParticleTrackAttachment {
+    pub system_id: u32,
+    pub zombie_index: u32,
+    pub track: &'static str,
+    pub offset_x: f32,
+    pub offset_y: f32,
+}
+
 pub struct AppSession {
     /// the active profile (C++ mPlayerInfo); loaded from users.dat at startup
     pub player: Option<PlayerInfo>,
@@ -291,6 +307,10 @@ pub struct AppSession {
     pub particles: pvz_particle::ParticleHolder,
     /// the parsed `particles/*.xml` definitions, keyed by lower-cased pak path
     pub particle_defs: std::collections::HashMap<String, pvz_particle::ParticleDefinition>,
+    /// ref: `LawnApp::mPoolEffect` -- the app-wide pool water animation state
+    /// (the `mPoolCounter` phase and the regenerated 128x64 caustic texture).
+    /// Shared by the board, the almanac's water-plant page and the credits.
+    pub pool_effect: pvz_ui::pool_effect::PoolEffect,
     /// The live systems the board attached to a GameObject handle, as
     /// `(attachment id, effect, system id)`.
     ///
@@ -300,6 +320,8 @@ pub struct AppSession {
     /// what makes the award coin's bounce arrow vanish when the coin is picked
     /// up (Coin.cpp:1225-1227).
     pub particle_attachments: Vec<(u32, pvz_particle::ParticleEffect, u32)>,
+    /// Live particle systems that follow a zombie reanimation track.
+    pub particle_tracks: Vec<ParticleTrackAttachment>,
 }
 
 /// One screen-space reanimation the intro added.
@@ -491,7 +513,9 @@ impl AppSession {
             starting_game_counter: 0,
             particles: pvz_particle::ParticleHolder::new(),
             particle_attachments: Vec::new(),
+            particle_tracks: Vec::new(),
             particle_defs: std::collections::HashMap::new(),
+            pool_effect: pvz_ui::pool_effect::PoolEffect::new(),
         }
     }
 
@@ -2726,6 +2750,10 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
     if pending_chooser_tick && session.chooser.is_some() {
         session.tick_chooser();
     }
+    // ref: Board::Update (5772-5781) -- the board's pool clock and its
+    // persistent pool-sparkly particle. Runs after the scene tick so it sees
+    // the board this tick produced; non-board scenes are a no-op.
+    session.update_pool_effect();
 }
 
 impl AppSession {
@@ -3142,11 +3170,79 @@ impl AppSession {
     /// One tick of every live particle system.
     /// // ref: `PvzpParticleSystem::Update` (737-752), driven from `Board::Update`
     pub fn update_particles(&mut self) -> bool {
+        self.sync_pool_sparkly_freeze();
         if self.particles.is_empty() {
             return false;
         }
         self.particles.update();
         true
+    }
+
+    /// ref: `LawnApp::mPoolEffect->mPoolCounter++` (Board.cpp:5772-5775) --
+    /// the water only animates while the stage has a pool, nothing is frozen
+    /// by an Ice-shroom, the zombies-won cut scene is not up, a survival
+    /// repick is not running and the board is not time-stopped.
+    ///
+    /// Also spawns the persistent `PARTICLE_POOL_SPARKLY` system once per
+    /// `BACKGROUND_3_POOL` board (Board.cpp:5776-5781).
+    pub fn update_pool_effect(&mut self) {
+        let Some(board) = self.board.as_ref() else {
+            return;
+        };
+        let has_pool = board.stage.has_pool();
+        let ice_trapped = board.base.ice_trap_counter != 0;
+        let time_stopped = board.base.time_stop_counter > 0;
+        let background = board.base.background;
+        let sparkly_id = board.base.pool_sparkly_particle_id;
+        let sparkly_pending = board
+            .pending_particles
+            .iter()
+            .any(|request| request.effect == pvz_core::enums::ParticleEffect::ParticlePoolSparkly);
+        let survival_repick = pvz_core::cutscene::is_survival_repick(
+            board.is_survival_mode(),
+            board.challenge.survival_stage,
+            self.scene == Scene::LevelIntro,
+        );
+        let zombies_won = self.scene == Scene::ZombiesWon;
+        if has_pool && !ice_trapped && !zombies_won && !survival_repick && !time_stopped {
+            self.pool_effect.advance();
+        }
+        // ref: 5776-5781 -- only the day pool backdrop gets the sparkles
+        if background == pvz_core::enums::BackgroundType::Background3Pool
+            && sparkly_id == 0
+            && !sparkly_pending
+            && !time_stopped
+        {
+            if let Some(board) = self.board.as_mut() {
+                let order = pvz_core::board::Board::make_render_order(
+                    pvz_core::enums::RenderLayer::RenderLayerGround,
+                    2,
+                    0,
+                );
+                board.add_particle(
+                    pvz_core::enums::ParticleEffect::ParticlePoolSparkly,
+                    450.0,
+                    295.0,
+                    order,
+                );
+            }
+        }
+    }
+
+    /// ref: Board::Update (5658-5668) + Board::FreezeEffectsForCutscene
+    /// (1222-1236) -- the pool sparkly particles pause while the pool is
+    /// ice-trapped and during the zombies-won cut scene, and resume when the
+    /// trap counter reaches zero.
+    fn sync_pool_sparkly_freeze(&mut self) {
+        let Some(board) = self.board.as_ref() else {
+            return;
+        };
+        let id = board.base.pool_sparkly_particle_id;
+        if id == 0 {
+            return;
+        }
+        let frozen = board.base.ice_trap_counter != 0 || self.scene == Scene::ZombiesWon;
+        self.particles.set_dont_update(id, frozen);
     }
 
     /// Turn the logic's queued `AddPvzpParticle` calls into real systems.
@@ -3167,10 +3263,28 @@ impl AppSession {
         for request in requests {
             let spawned =
                 self.spawn_particle(request.effect, request.x, request.y, request.render_order);
+            // ref: Board.cpp:5779-5780 -- the persistent pool sparkly particle
+            // handle is stored on the board (`mPoolSparklyParticleID`)
+            if request.effect == pvz_particle::ParticleEffect::ParticlePoolSparkly {
+                if let (Some(id), Some(board)) = (spawned, self.board.as_mut()) {
+                    board.base.pool_sparkly_particle_id = id;
+                }
+            }
             // ref: AttachParticle -- remember which system this handle owns
             if let (Some(attachment), Some(id)) = (request.attachment, spawned) {
                 self.particle_attachments
                     .push((attachment, request.effect, id));
+            }
+            // ref: Reanimation::AttachParticleToTrack (Reanimator.cpp:1011-1019)
+            // -- a track-attached system follows its zombie's body reanimation
+            if let (Some(track), Some(system_id)) = (request.track, spawned) {
+                self.particle_tracks.push(ParticleTrackAttachment {
+                    system_id,
+                    zombie_index: track.zombie_index,
+                    track: track.track,
+                    offset_x: track.offset_x,
+                    offset_y: track.offset_y,
+                });
             }
         }
         for detach in detaches {
@@ -3208,6 +3322,114 @@ impl AppSession {
         for (_, _, id) in std::mem::take(&mut self.particle_attachments) {
             self.particles.die_by_id(id);
         }
+        // ref: Reanimation::ReanimationDie (Reanimator.cpp:1098-1111) --
+        // every track attachment dies with its reanimation, taking the
+        // track-attached particle systems with it
+        for attachment in std::mem::take(&mut self.particle_tracks) {
+            self.particles.die_by_id(attachment.system_id);
+        }
+    }
+
+    /// Move every track-attached particle system onto its zombie reanimation
+    /// track for the current animation frame.
+    ///
+    /// // ref: Reanimation::Update (Reanimator.cpp:516-521) +
+    /// GetAttachmentOverlayMatrix (1021-1034) + Attachment::SetMatrix
+    /// (Attachment.cpp) -- an attachment's position is the track's current
+    /// transformed base-pose point, with the reanimation's overlay matrix
+    /// applied. `AttachmentOverlayMatrix` already implements that product on
+    /// the reanimation side.
+    pub fn sync_particle_tracks(&mut self, assets: &mut crate::assets::AssetStore) {
+        if self.particle_tracks.is_empty() {
+            return;
+        }
+        let Some(board) = self.board.as_ref() else {
+            for attachment in std::mem::take(&mut self.particle_tracks) {
+                self.particles.die_by_id(attachment.system_id);
+            }
+            return;
+        };
+        let board_offset = board.offset_x as f32;
+        let main_counter = board.base.main_counter as i32;
+        let mut keep = Vec::with_capacity(self.particle_tracks.len());
+        for attachment in std::mem::take(&mut self.particle_tracks) {
+            if !self.particles.has_system(attachment.system_id) {
+                continue;
+            }
+            let Some(zombie) = board.zombies.get_at(attachment.zombie_index) else {
+                // the zombie slot is gone: its reanimation died, so the
+                // track-attached system dies with it (ReanimationDie 1098-1111)
+                self.particles.die_by_id(attachment.system_id);
+                continue;
+            };
+            if zombie.dead {
+                // ref: Zombie::DieNoLoot (Zombie.cpp:7419-7426) removes the
+                // body reanimation; the seaweed must vanish with the body
+                // instead of staying painted on the lawn
+                self.particles.die_by_id(attachment.system_id);
+                continue;
+            }
+            // the body placement is the same one the draw path uses: the
+            // reanimation overlay matrix is translation(x + board offset, y)
+            // with the entity's scale
+            let item = pvz_ui::entity_draw::RenderItem {
+                z: 0,
+                kind: pvz_ui::entity_draw::RenderItemKind::Zombie,
+                index: attachment.zombie_index,
+                boss_part: 0,
+            };
+            let Some(place) =
+                pvz_ui::entity_draw::placement_for(board, &item, main_counter)
+            else {
+                keep.push(attachment);
+                continue;
+            };
+            let Some(path) = place.reanim else {
+                keep.push(attachment);
+                continue;
+            };
+            let tag = format!("zombie:{}", attachment.zombie_index);
+            let key = format!("{}#{}", path, tag);
+            if assets.reanim_instance_by_key(&key).is_none() {
+                // the draw path has not created the instance yet (the zombie
+                // was just spawned); seed it with the idle layer so the track
+                // matrices are usable this very tick
+                assets.reanim_instance(
+                    path,
+                    &tag,
+                    "anim_idle",
+                    pvz_reanim::ReanimLoopType::Loop,
+                    12.0,
+                );
+            }
+            let mut overlay = pvz_reanim::Matrix3::translation(place.x + board_offset, place.y);
+            overlay.m00 = place.scale_x;
+            overlay.m11 = place.scale_y;
+            let Some(reanim) = assets.reanim_instance_by_key(&key) else {
+                continue;
+            };
+            reanim.overlay_matrix = overlay;
+            let Some(track_index) = reanim.find_track_index(attachment.track) else {
+                keep.push(attachment);
+                continue;
+            };
+            // ref: AttachParticleToTrack 1015-1018 -- the stored point is the
+            // offset pushed through the track's base-pose matrix
+            let base = reanim
+                .get_track_base_pose_matrix(track_index)
+                .apply(attachment.offset_x, attachment.offset_y);
+            let matrix = reanim.attachment_overlay_matrix(track_index);
+            let (world_x, world_y) = matrix.apply(base.0, base.1);
+            // particle systems live in board space; draw_particles adds the
+            // board offset again, so take it out of the reanimation's world x
+            self.particles.move_system_to(
+                attachment.system_id,
+                world_x - board_offset,
+                world_y,
+            );
+            keep.push(attachment);
+        }
+        self.particle_tracks = keep;
     }
 }
 

@@ -298,6 +298,14 @@ pub trait PlantBoard {
     /// counts for the level award and drops its loot.
     fn die_with_loot(&mut self, zombie_index: usize);
 
+    /// ref: Zombie::PoolSplash(false) (Zombie.cpp:6897-6918) -- the tangle
+    /// kelp's grab splashes the water under its target.
+    fn zombie_pool_splash(&mut self, _zombie_index: usize) {}
+
+    /// ref: Zombie::DragUnder (Zombie.cpp:3072-3077) -- the tangle kelp's
+    /// victim stops eating and sinks under the water.
+    fn drag_zombie_under(&mut self, _zombie_index: usize) {}
+
     // =================================================================
     // Wall-nut bowling (Plant::UpdateBowling, Plant.cpp:2361-2511)
     // =================================================================
@@ -469,6 +477,10 @@ pub struct Plant {
     /// tick (see [`BOWLING_ROLL_SPEED`]), so the port accumulates the sub-pixel
     /// remainder here and moves the integer `x` by whole steps.
     pub roll_subpixel: f32,
+    /// ref: Plant::mTargetZombieID -- the zombie the tangle kelp grabbed
+    /// (`ZombieGetID` / `ZombieTryToGet`). Runtime-only: the save tail does
+    /// not carry it, and a reloaded plant simply grabs again.
+    pub target_zombie_index: Option<usize>,
 }
 
 impl Plant {
@@ -497,6 +509,7 @@ impl Plant {
             wake_up_counter: 0,
             do_special_countdown: 0,
             roll_subpixel: 0.0,
+            target_zombie_index: None,
         }
     }
 
@@ -1400,6 +1413,61 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::UpdateTanglekelp (Plant.cpp:1197-1264) -- the tangle kelp
+    /// grabs the first swimmer in reach, sinks it 50 ticks later and drags
+    /// itself under with it.
+    ///
+    /// The attached grab reanimation (`AddAttachedReanim`, 1221-1227) is a
+    /// view-side effect with no analogue in the logic layer.
+    pub fn update_tanglekelp(&mut self, board: &mut dyn PlantBoard) {
+        if self.state != PlantState::TanglekelpGrabbing {
+            if let Some(zombie_index) =
+                self.find_target_zombie(board, self.row, PlantWeapon::Primary)
+            {
+                // ref: 1204-1207
+                board.queue_sound("FOLEY_FLOOP");
+                self.state = PlantState::TanglekelpGrabbing;
+                self.state_countdown = 100;
+                board.zombie_pool_splash(zombie_index);
+                self.target_zombie_index = Some(zombie_index);
+            }
+        } else {
+            let target_alive = self
+                .target_zombie_index
+                .is_some_and(|index| board.zombies().iter().any(|z| z.index == index));
+            // ref: 1234-1242 -- halfway through, the victim is dragged under
+            if self.state_countdown == 50 && target_alive {
+                if let Some(index) = self.target_zombie_index {
+                    board.drag_zombie_under(index);
+                    board.zombie_pool_splash(index);
+                }
+            }
+            // ref: 1244-1252 -- the splash twenty ticks before the end
+            if self.state_countdown == 20 {
+                let render_order = crate::board::Board::make_render_order(
+                    crate::enums::RenderLayer::RenderLayerParticle,
+                    self.row,
+                    0,
+                );
+                board.add_particle(
+                    crate::enums::ParticleEffect::ParticlePlantingPool,
+                    self.x as f32 + 31.0,
+                    self.y as f32 + 64.0,
+                    render_order,
+                );
+                board.queue_sound("FOLEY_ZOMBIE_ENTERING_WATER");
+            }
+            // ref: 1254-1262 -- the plant and its catch die together
+            if self.state_countdown == 0 {
+                self.die();
+                if target_alive {
+                    if let Some(index) = self.target_zombie_index {
+                        board.die_with_loot(index);
+                    }
+                }
+            }
+        }
+    }
     /// ref: Plant::UpdateIceShroom (Plant.cpp:1603-1610) -- an awake
     /// ice-shroom arms its fuse on its first update; the shared DoSpecial
     /// countdown then runs it down and fires the freeze 100 ticks later. A
@@ -1635,6 +1703,7 @@ impl Plant {
                 SeedType::SeedInstantCoffee => self.update_coffee_bean(),
                 SeedType::SeedIceshroom => self.update_ice_shroom(),
                 SeedType::SeedDoomshroom => self.update_doom_shroom(board),
+                SeedType::SeedTanglekelp => self.update_tanglekelp(board),
                 // ref: UpdateSquash / UpdateDoomShroom / UpdateBlover /
                 // UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateUmbrella /

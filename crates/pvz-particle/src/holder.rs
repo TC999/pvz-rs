@@ -158,6 +158,11 @@ pub struct ParticleSystem {
     pub definition: ParticleDefinition,
     pub emitters: Vec<crate::emitter::ParticleEmitter>,
     pub dead: bool,
+    /// ref: `PvzpParticleSystem::mDontUpdate` -- frozen systems keep their
+    /// particles but do not advance (the pool sparkly particles stop while
+    /// the pool is frozen by an Ice-shroom, Plant.cpp:4213-4217, and during
+    /// the zombies-won cut scene, Board.cpp:1222-1236).
+    pub dont_update: bool,
     pub render_order: i32,
     pub x: f32,
     pub y: f32,
@@ -255,6 +260,7 @@ impl ParticleHolder {
             definition,
             emitters,
             dead: false,
+            dont_update: false,
             render_order,
             x,
             y,
@@ -276,6 +282,16 @@ impl ParticleHolder {
         true
     }
 
+    /// Set one system's `DontUpdate` flag.
+    /// // ref: `mApp->ParticleTryToGet(id)->mDontUpdate = ...`
+    pub fn set_dont_update(&mut self, id: u32, flag: bool) -> bool {
+        let Some(system) = self.systems.iter_mut().find(|system| system.id == id) else {
+            return false;
+        };
+        system.dont_update = flag;
+        true
+    }
+
     /// The id of the system currently at `index`, if any.
     pub fn system_id_at(&self, index: usize) -> Option<u32> {
         self.systems.get(index).map(|system| system.id)
@@ -290,7 +306,7 @@ impl ParticleHolder {
     /// every caller.
     pub fn update(&mut self) {
         for system in self.systems.iter_mut() {
-            if system.dead {
+            if system.dead || system.dont_update {
                 continue;
             }
             let x = system.x;
@@ -329,6 +345,51 @@ impl ParticleHolder {
             emitter.system_center[0] += dx;
             emitter.system_center[1] += dy;
         }
+    }
+
+    /// Whether a system with this id is still alive.
+    pub fn has_system(&self, id: u32) -> bool {
+        self.systems.iter().any(|system| system.id == id)
+    }
+
+    /// Move one system to an absolute position, like the C++
+    /// `PvzpParticleSystem::SystemMove(theX, theY)` (PvzpParticle.cpp:1088-1114):
+    /// the emitter centres and every live particle shift by the delta, unless
+    /// the emitter is flagged `ParticlesDontFollow`.
+    pub fn move_system_to(&mut self, id: u32, x: f32, y: f32) -> bool {
+        let Some(system) = self.systems.iter_mut().find(|system| system.id == id) else {
+            return false;
+        };
+        // read the flags first so the emitters borrow stays simple
+        let dont_follow: Vec<bool> = system
+            .emitters
+            .iter()
+            .map(|emitter| {
+                system
+                    .definition
+                    .emitters
+                    .get(emitter.def_index)
+                    .map(|def| {
+                        def.has_flag(crate::def::particle_flag::PARTICLES_DONT_FOLLOW)
+                    })
+                    .unwrap_or(false)
+            })
+            .collect();
+        for (emitter, dont_follow) in system.emitters.iter_mut().zip(dont_follow) {
+            let dx = x - emitter.system_center[0];
+            let dy = y - emitter.system_center[1];
+            if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
+                continue;
+            }
+            emitter.system_center = [x, y];
+            if !dont_follow {
+                for particle in emitter.particles.iter_mut() {
+                    particle.position[0] += dx;
+                    particle.position[1] += dy;
+                }
+            }
+        }
+        true
     }
 
     /// ref: `ParticleSystemDie` (313-323)
@@ -485,5 +546,51 @@ mod tests {
         let _ = index;
     }
 
+    #[test]
+    fn system_move_to_shifts_centres_and_live_particles() {
+        let definition =
+            crate::def::parse_definition(SCREEN_FLASH).expect("the shipped flash definition");
+        let mut holder = ParticleHolder::new();
+        let id = holder
+            .add_system(
+                ParticleEffect::ParticleScreenFlash,
+                definition,
+                400.0,
+                300.0,
+                0,
+                7,
+            )
+            .expect("the holder takes the system");
+        let before: Vec<[f32; 2]> = holder
+            .systems()
+            .iter()
+            .flat_map(|system| system.emitters.iter())
+            .flat_map(|emitter| emitter.particles.iter())
+            .map(|particle| particle.position)
+            .collect();
+        assert!(!before.is_empty(), "the flash spawns at once");
+        assert!(holder.has_system(id));
+        assert!(holder.move_system_to(id, 300.0, 250.0));
+        let system = holder
+            .systems()
+            .iter()
+            .find(|system| system.id == id)
+            .expect("the system is alive");
+        for emitter in &system.emitters {
+            assert_eq!(emitter.system_center, [300.0, 250.0]);
+        }
+        let after: Vec<[f32; 2]> = system
+            .emitters
+            .iter()
+            .flat_map(|emitter| emitter.particles.iter())
+            .map(|particle| particle.position)
+            .collect();
+        for (before, after) in before.iter().zip(after.iter()) {
+            // moved by (-100, -50) with the emitter centre
+            assert!((after[0] - before[0] + 100.0).abs() < 1e-3, "{before:?} -> {after:?}");
+            assert!((after[1] - before[1] + 50.0).abs() < 1e-3, "{before:?} -> {after:?}");
+        }
+        assert!(!holder.move_system_to(id.wrapping_add(100), 0.0, 0.0));
+    }
     const SCREEN_FLASH: &str = include_str!("../tests/fixtures/particles/ScreenFlash.xml");
 }

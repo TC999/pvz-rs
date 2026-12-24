@@ -273,6 +273,25 @@ pub struct ParticleRequest {
     /// system to this handle so a matching detach can kill it, the way the
     /// C++ attachment owns the system it spawned.
     pub attachment: Option<u32>,
+    /// A zombie body-reanimation track the system follows, when the C++
+    /// attached it with `Reanimation::AttachParticleToTrack` instead of a
+    /// plain coordinate (the rise-from-grave seaweed).
+    pub track: Option<ParticleTrack>,
+}
+
+/// A particle system that follows a zombie's body reanimation track.
+///
+/// // ref: Reanimation::AttachParticleToTrack (Reanimator.cpp:1011-1019) +
+/// Zombie::RiseFromGrave's pool branch (Zombie.cpp:8211-8239)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleTrack {
+    /// the zombie slot whose body reanimation carries the track
+    pub zombie_index: u32,
+    /// the track name, e.g. `anim_head1`, `anim_cone`, `Zombie_duckytube`
+    pub track: &'static str,
+    /// the offset in the track's base-pose space
+    pub offset_x: f32,
+    pub offset_y: f32,
 }
 
 /// One `AttachmentDetachCrossFadeParticleType` the logic performed.
@@ -622,6 +641,7 @@ impl Board {
             y,
             render_order,
             attachment: None,
+            track: None,
         });
     }
 
@@ -641,6 +661,36 @@ impl Board {
             y,
             render_order,
             attachment: Some(attachment),
+            track: None,
+        });
+    }
+
+    /// Queue a particle system attached to a zombie reanimation track.
+    ///
+    /// // ref: Reanimation::AttachParticleToTrack (Reanimator.cpp:1011-1019) --
+    /// the C++ creates the system at (0, 0) and stores the track + offset; the
+    /// shell follows the track every frame. The request carries the same data
+    /// so the domain layer can resolve it without the reanimation.
+    pub fn add_track_particle(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        zombie_index: u32,
+        track: &'static str,
+        offset_x: f32,
+        offset_y: f32,
+    ) {
+        self.pending_particles.push(ParticleRequest {
+            effect,
+            x: 0.0,
+            y: 0.0,
+            render_order: 0,
+            attachment: None,
+            track: Some(ParticleTrack {
+                zombie_index,
+                track,
+                offset_x,
+                offset_y,
+            }),
         });
     }
 

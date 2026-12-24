@@ -725,18 +725,37 @@ pub fn rise_zombie_from_grave(board: &mut Board, zombie_index: usize, grid_x: i3
     // below are in that C++ mPosY space.
     let cpp_pos_y = pos_y - 30.0;
     if in_pool {
-        // ref: 8210-8239 -- three PARTICLE_ZOMBIE_SEAWEED systems. The C++
-        // creates them at (0,0,0) and then attaches each to a body track;
-        // the core queues the same AddPvzpParticle requests (track
-        // attachment stays a view-only detail).
-        for _ in 0..3 {
-            board.add_particle(
-                crate::enums::ParticleEffect::ParticleZombieSeaweed,
-                0.0,
-                0.0,
-                0,
-            );
-        }
+        // ref: 8210-8239 -- three PARTICLE_ZOMBIE_SEAWEED systems, each
+        // attached to a body track: the head (cone / bucket on the two
+        // helmeted types), the outer arm and the ducky tube. They must follow
+        // the track: creating them at (0, 0) without the attachment leaves the
+        // seaweed stuck at the top-left of the board.
+        let zombie_type = board
+            .zombies
+            .get_at(zombie_index as u32)
+            .map(|zombie| zombie.zombie_type)
+            .unwrap_or(ZombieType::ZombieNormal);
+        let (head_track, head_x, head_y) = match zombie_type {
+            ZombieType::ZombieTrafficCone => ("anim_cone", 37.0, 20.0),
+            ZombieType::ZombiePail => ("anim_bucket", 37.0, 20.0),
+            _ => ("anim_head1", 30.0, 20.0),
+        };
+        let seaweed = crate::enums::ParticleEffect::ParticleZombieSeaweed;
+        board.add_track_particle(seaweed, zombie_index as u32, head_track, head_x, head_y);
+        board.add_track_particle(
+            seaweed,
+            zombie_index as u32,
+            "Zombie_outerarm_upper",
+            5.0,
+            5.0,
+        );
+        board.add_track_particle(
+            seaweed,
+            zombie_index as u32,
+            "Zombie_duckytube",
+            77.0,
+            20.0,
+        );
         // ref: 8241 -- PoolSplash(false)
         let render_order = board
             .zombies
@@ -949,7 +968,7 @@ pub fn spawn_zombies_from_graves(board: &mut Board) {
 }
 
 /// ref: Zombie::PickRandomSpeed (1165-1224)
-fn pick_random_speed(board: &mut Board, zombie: &mut Zombie) {
+pub(crate) fn pick_random_speed(board: &mut Board, zombie: &mut Zombie) {
     use ZombiePhase::*;
     use ZombieType::*;
     let speed = if zombie.zombie_phase == PhaseSnorkelWalkingInPool {
@@ -3429,7 +3448,7 @@ pub fn zombie_eating(
 
     // ref: 6876-6884 -- a hypnotised zombie no longer eats plants
     if !zombie.mind_controlled {
-        if let Some(plant_index) = find_plant_target(board, &zombie) {
+        if let Some(plant_index) = find_plant_target(board, &zombie, PlantAttack::Chew) {
             eat_plant(board, zombie_index, plant_index, events);
             // ref: AnimateChewSound (4831-4843) -- the bite callback for an
             // awake hypno-shroom: the plant dies and the chewer is hypnotised.
@@ -3511,7 +3530,7 @@ pub fn update_zombie_polevaulter(board: &mut Board, zombie: &mut Zombie) {
         && zombie.zombie_height == HeightZombieNormal
     {
         // ref: 1711-1737 -- something in vaulting range: jump over it
-        let Some(plant_index) = find_plant_target(board, zombie) else {
+        let Some(plant_index) = find_plant_target(board, zombie, PlantAttack::Vault) else {
             return;
         };
         let Some(plant) = board.plants.get_at(plant_index as u32) else {
@@ -3538,7 +3557,7 @@ pub fn update_zombie_polevaulter(board: &mut Board, zombie: &mut Zombie) {
     let in_bonk_window =
         elapsed * 10 >= POLEVAULTER_JUMP_TICKS * 6 && elapsed * 10 <= POLEVAULTER_JUMP_TICKS * 7;
     if in_bonk_window {
-        if let Some(plant_index) = find_plant_target(board, zombie) {
+        if let Some(plant_index) = find_plant_target(board, zombie, PlantAttack::Vault) {
             let tall = board
                 .plants
                 .get_at(plant_index as u32)
@@ -3576,6 +3595,251 @@ pub fn update_zombie_polevaulter(board: &mut Board, zombie: &mut Zombie) {
         zombie.zombie_attack_rect = Rect::new(50, 0, 20, 115);
         // ref: 1785 -- StartWalkAnim(0); see the tall-nut branch above
         pick_random_speed(board, zombie);
+    }
+}
+
+/// ref: `UpdateZombieDolphinRider` (Zombie.cpp:1812-1931) -- the dolphin
+/// rider's pool entry, ride, jump and exit.
+///
+/// The C++ keys its phase changes off the body reanimation's clock
+/// (`ShouldTriggerTimedEvent` / `mLoopCount`). The logic layer has no
+/// reanimation, so the same instants are counted in `phase_counter` using the
+/// layer frame counts read from the shipped files:
+/// * `anim_jumpinpool`: 45 frames at 16 fps -> 281.25 ticks per loop; the
+///   0.56 timed event fires on the 158th tick, the loop completes on the
+///   282nd;
+/// * `anim_dolphinjump`: 23 frames at 10 fps -> 230 ticks per loop; the 0.3
+///   event fires on tick 70 and the 0.49 event on tick 113.
+pub const DOLPHIN_INTO_POOL_TICKS: i32 = 282;
+pub const DOLPHIN_INTO_POOL_SPLASH_TICK: i32 = 158;
+pub const DOLPHIN_JUMP_TICKS: i32 = 230;
+pub const DOLPHIN_JUMP_BONK_TICK: i32 = 70;
+pub const DOLPHIN_JUMP_SPLASH_TICK: i32 = 113;
+/// ref: DOLPHIN_JUMP_TIME (Zombie.cpp:61) -- the altitude curve's duration
+pub const DOLPHIN_JUMP_TIME: i32 = 120;
+
+/// Queue the pool-entry particle + foley of the dolphin/snorkel paths.
+/// // ref: Zombie.cpp:1831-1834, 1897-1900, 1952-1955
+fn zombie_water_splash(
+    board: &mut Board,
+    zombie: &Zombie,
+    particle_dx: f32,
+    particle_dy: f32,
+    sound: &'static str,
+) {
+    // C++ mX/mY are the truncated integer position; the port's pos_y is the
+    // row line, so the C++ mY is pos_y + row_y_anchor
+    let m_x = zombie.pos_x as i32 as f32;
+    let m_y = (zombie.pos_y + crate::zombie::row_y_anchor(zombie.zombie_type)) as i32 as f32;
+    board.add_particle(
+        ParticleEffect::ParticlePlantingPool,
+        m_x + particle_dx,
+        m_y + particle_dy,
+        zombie.render_order + 1,
+    );
+    board.pending_sounds.push(sound);
+}
+
+pub fn update_zombie_dolphin_rider(board: &mut Board, zombie: &mut Zombie) {
+    use ZombieHeight::*;
+    use ZombiePhase::*;
+    if zombie.is_tangle_kelp_target() {
+        return;
+    }
+    let backwards = zombie.is_walking_backwards();
+    match zombie.zombie_phase {
+        PhaseDolphinWalking if !backwards => {
+            // ref: 1818-1825 -- at the pool's right lip the rider jumps in
+            let x = zombie.pos_x as i32;
+            if x > 700 && x <= 720 {
+                zombie.zombie_phase = PhaseDolphinIntoPool;
+                zombie.phase_counter = DOLPHIN_INTO_POOL_TICKS;
+            }
+        }
+        PhaseDolphinIntoPool => {
+            let elapsed = DOLPHIN_INTO_POOL_TICKS - zombie.phase_counter;
+            if elapsed == DOLPHIN_INTO_POOL_SPLASH_TICK {
+                // ref: 1829-1835 -- the splash at 0.56 of the jump
+                zombie_water_splash(board, zombie, -46.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
+            }
+            if zombie.phase_counter <= 0 {
+                // ref: 1837-1844 -- the loop ends: the rider is riding
+                zombie.pos_x -= 70.0;
+                zombie.zombie_phase = PhaseDolphinRiding;
+                zombie.in_pool = true;
+                zombie.zombie_attack_rect = Rect::new(-29, 0, 70, 115);
+            }
+        }
+        PhaseDolphinRiding => {
+            if (zombie.pos_x as i32) <= 10 {
+                // ref: 1848-1858 -- reaches the house side: dismount and stand
+                zombie.altitude = -40.0;
+                zombie.zombie_height = HeightOutOfPool;
+                zombie.zombie_phase = PhaseDolphinWalking;
+                board.pool_splash(zombie, false);
+                pick_random_speed(board, zombie);
+                return;
+            }
+            if zombie.has_head && !zombie.is_tangle_kelp_target() {
+                if let Some(_plant_index) = find_plant_target(board, zombie, PlantAttack::Vault) {
+                    // ref: 1860-1872 -- a plant in vault range starts the jump
+                    board.pending_sounds.push("FOLEY_DOLPHIN_BEFORE_JUMPING");
+                    board.pending_sounds.push("FOLEY_PLANT_WATER");
+                    zombie.vel_x = 0.5;
+                    zombie.zombie_phase = PhaseDolphinInJump;
+                    zombie.phase_counter = DOLPHIN_JUMP_TICKS;
+                }
+            }
+        }
+        PhaseDolphinInJump => {
+            let elapsed = DOLPHIN_JUMP_TICKS - zombie.phase_counter;
+            // ref: 1878 -- the jump arc rises 0..10 px over 120 ticks
+            zombie.altitude =
+                (elapsed.clamp(0, DOLPHIN_JUMP_TIME) as f32 / DOLPHIN_JUMP_TIME as f32) * 10.0;
+            let mut jump_ends = false;
+            if elapsed == DOLPHIN_JUMP_BONK_TICK {
+                // ref: 1881-1894 -- a tall-nut stops the jump dead
+                if let Some(plant_index) = find_plant_target(board, zombie, PlantAttack::Vault) {
+                    let tallnut = board
+                        .plants
+                        .get_at(plant_index as u32)
+                        .filter(|plant| plant.seed_type == SeedType::SeedTallnut)
+                        .map(|plant| (plant.x, plant.y));
+                    if let Some((plant_x, plant_y)) = tallnut {
+                        board.pending_sounds.push("FOLEY_BONK");
+                        jump_ends = true;
+                        board.add_particle(
+                            ParticleEffect::ParticleTallNutBlock,
+                            plant_x as f32 + 60.0,
+                            plant_y as f32 - 20.0,
+                            zombie.render_order + 1,
+                        );
+                        zombie.zombie_height = HeightFalling;
+                        zombie.pos_x = plant_x as f32 + 25.0;
+                        zombie.altitude = 30.0;
+                    }
+                }
+            } else if elapsed == DOLPHIN_JUMP_SPLASH_TICK {
+                // ref: 1895-1902 -- the landing splash at 0.49
+                zombie_water_splash(board, zombie, -26.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
+                zombie.vel_x = 0.0;
+            } else if elapsed >= DOLPHIN_JUMP_TICKS {
+                // ref: 1903-1908 -- the loop ends: land inside the pool
+                jump_ends = true;
+                zombie.pos_x -= 94.0;
+                zombie.altitude = 0.0;
+            }
+            if jump_ends {
+                // ref: 1910-1916
+                zombie.zombie_attack_rect = Rect::new(30, 0, 30, 115);
+                zombie.zombie_rect = Rect::new(20, 0, 42, 115);
+                zombie.zombie_phase = PhaseDolphinWalkingInPool;
+                pick_random_speed(board, zombie);
+            }
+        }
+        PhaseDolphinWalkingInPool => {
+            // ref: 1918-1930 -- swims to the house end and climbs out
+            let x = zombie.pos_x as i32;
+            if (x <= 10 && !backwards) || (x > 680 && backwards) {
+                zombie.altitude = -40.0;
+                zombie.zombie_height = HeightOutOfPool;
+                zombie.zombie_phase = PhaseDolphinWalkingWithoutDolphin;
+                board.pool_splash(zombie, false);
+                pick_random_speed(board, zombie);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// ref: `UpdateZombieSnorkel` (Zombie.cpp:1933-2029) -- the snorkel's dive,
+/// underwater walk and surfacing to eat.
+///
+/// Tick instants from the shipped layers: `anim_jumpinpool` is 19 frames at
+/// 16 fps (118.75 ticks per loop; the 0.83 event fires on tick 99 and the loop
+/// completes on tick 119); `anim_uptoeat` is 12 frames at 24 fps (50 ticks).
+pub const SNORKEL_INTO_POOL_TICKS: i32 = 119;
+pub const SNORKEL_INTO_POOL_SPLASH_TICK: i32 = 99;
+pub const SNORKEL_UP_TO_EAT_TICKS: i32 = 50;
+
+pub fn update_zombie_snorkel(board: &mut Board, zombie: &mut Zombie) {
+    use ZombieHeight::*;
+    use ZombiePhase::*;
+    let backwards = zombie.is_walking_backwards();
+    match zombie.zombie_phase {
+        PhaseSnorkelWalking if !backwards => {
+            // ref: 1936-1944
+            let x = zombie.pos_x as i32;
+            if x > 700 && x <= 720 {
+                zombie.vel_x = 0.2;
+                zombie.zombie_phase = PhaseSnorkelIntoPool;
+                zombie.phase_counter = SNORKEL_INTO_POOL_TICKS;
+            }
+        }
+        PhaseSnorkelIntoPool => {
+            let elapsed = SNORKEL_INTO_POOL_TICKS - zombie.phase_counter;
+            // ref: 1948 -- altitude follows the jump-in animation 0..10 px
+            zombie.altitude =
+                (elapsed.max(0) as f32 / SNORKEL_INTO_POOL_TICKS as f32) * 10.0;
+            if elapsed == SNORKEL_INTO_POOL_SPLASH_TICK {
+                // ref: 1950-1956 -- splash at 0.83
+                zombie_water_splash(board, zombie, -10.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
+            }
+            if zombie.phase_counter <= 0 {
+                // ref: 1958-1963 -- the loop ends: the snorkel swims
+                zombie.zombie_phase = PhaseSnorkelWalkingInPool;
+                zombie.in_pool = true;
+            }
+        }
+        PhaseSnorkelWalkingInPool => {
+            if !zombie.has_head {
+                // ref: 1967-1970 -- TakeDamage(1800, 9U) runs in the board's
+                // zombie loop (it needs the slot index)
+            } else if (zombie.pos_x as i32) <= 25 && !backwards {
+                // ref: 1971-1980 -- surfaces at the house end
+                zombie.altitude = -90.0;
+                zombie.pos_x -= 15.0;
+                zombie.zombie_phase = PhaseSnorkelWalking;
+                zombie.zombie_height = HeightOutOfPool;
+                board.pool_splash(zombie, false);
+                pick_random_speed(board, zombie);
+            } else if (zombie.pos_x as i32) > 640 && backwards {
+                // ref: 1981-1990 -- the mind-controlled swimmer exits backwards
+                zombie.altitude = -90.0;
+                zombie.pos_x += 15.0;
+                zombie.zombie_phase = PhaseSnorkelWalking;
+                zombie.zombie_height = HeightOutOfPool;
+                board.pool_splash(zombie, false);
+                pick_random_speed(board, zombie);
+            } else if zombie.is_eating {
+                // ref: 1991-1995 -- surfaces to eat
+                zombie.zombie_phase = PhaseSnorkelUpToEat;
+                zombie.phase_counter = SNORKEL_UP_TO_EAT_TICKS;
+            }
+        }
+        PhaseSnorkelUpToEat => {
+            if !zombie.is_eating {
+                // ref: 2000-2004 -- the plant is gone: dive back down
+                zombie.zombie_phase = PhaseSnorkelDownFromEat;
+                zombie.phase_counter = SNORKEL_UP_TO_EAT_TICKS;
+            } else if zombie.phase_counter <= 0 {
+                // ref: 2005-2009 -- the up-to-eat loop completes
+                zombie.zombie_phase = PhaseSnorkelEatingInPool;
+            }
+        }
+        PhaseSnorkelEatingInPool => {
+            if !zombie.is_eating {
+                // ref: 2013-2017
+                zombie.zombie_phase = PhaseSnorkelDownFromEat;
+                zombie.phase_counter = SNORKEL_UP_TO_EAT_TICKS;
+            }
+        }
+        PhaseSnorkelDownFromEat if zombie.phase_counter <= 0 => {
+            // ref: 2019-2027
+            zombie.zombie_phase = PhaseSnorkelWalkingInPool;
+            pick_random_speed(board, zombie);
+        }
+        _ => {}
     }
 }
 
@@ -3906,20 +4170,105 @@ pub fn update_zombie_dancer(board: &mut Board, index: usize, zombie: &mut Zombie
         }
     }
 }
+/// Which attack the target search runs for.
+/// // ref: enum ZombieAttackType (Zombie.h:34)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlantAttack {
+    /// ref: ATTACKTYPE_CHEW -- the ordinary bite
+    Chew,
+    /// ref: ATTACKTYPE_VAULT -- the pole vaulter / dolphin rider
+    Vault,
+}
+
 /// ref: Zombie::FindPlantTarget (6422-6441) -- the first plant of the row
-/// overlapping the bite rect by at least 20 px.
-fn find_plant_target(board: &Board, zombie: &Zombie) -> Option<usize> {
+/// overlapping the attack rect by at least 20 px that the zombie can target.
+fn find_plant_target(board: &Board, zombie: &Zombie, attack: PlantAttack) -> Option<usize> {
     let attack_rect = zombie.bite_rect();
     for (id, plant) in board.plants.iter() {
         if plant.dead || plant.row != zombie.row {
             continue;
         }
         let plant_rect = plant.plant_rect();
-        if Rect::overlap(&attack_rect, &plant_rect) >= 20 {
+        if Rect::overlap(&attack_rect, &plant_rect) >= 20
+            && can_target_plant(board, zombie, id.index() as usize, attack)
+        {
             return Some(id.index() as usize);
         }
     }
     None
+}
+
+/// ref: Zombie::CanTargetPlant (Zombie.cpp:6343-6420) -- the close-range
+/// target rules that matter to the pool and the common lawn plants.
+pub(crate) fn can_target_plant(
+    board: &Board,
+    zombie: &Zombie,
+    plant_index: usize,
+    attack: PlantAttack,
+) -> bool {
+    let Some(plant) = board.plants.get_at(plant_index as u32) else {
+        return false;
+    };
+    if plant.dead {
+        return false;
+    }
+    // ref: 6345-6346 -- bowling levels have no plant targets except vaults
+    if board.is_wallnut_bowling_level() && attack != PlantAttack::Vault {
+        return false;
+    }
+    // ref: 6348-6349
+    if plant.not_on_ground() || plant.seed_type == SeedType::SeedTanglekelp {
+        return false;
+    }
+    // ref: 6351-6352 -- a zombie on land never targets a plant in the pool
+    if !zombie.in_pool && board.is_pool_square(plant.plant_col, plant.row) {
+        return false;
+    }
+    // ref: 6354-6357 -- the digger only eats a potato mine that is still armed
+    if zombie.zombie_phase == ZombiePhase::PhaseDiggerTunneling {
+        return plant.seed_type == SeedType::SeedPotatomine
+            && plant.state == crate::plant::PlantState::Notready;
+    }
+    // ref: 6359-6367 -- spiky plants are only eaten by the gargantuar/zamboni
+    // or when the square is in the pool or carries a flower pot
+    if crate::plant_table::is_spiky(plant.seed_type) {
+        let flower_pot = board.plants.iter().any(|(_, other)| {
+            !other.dead
+                && other.row == plant.row
+                && other.plant_col == plant.plant_col
+                && other.seed_type == SeedType::SeedFlowerpot
+                && !other.not_on_ground()
+        });
+        return matches!(
+            zombie.zombie_type,
+            ZombieType::ZombieGargantuar
+                | ZombieType::ZombieRedeyeGargantuar
+                | ZombieType::ZombieZamboni
+        ) || board.is_pool_square(plant.plant_col, plant.row)
+            || flower_pot;
+    }
+    // ref: 6401-6408 -- Chew only reaches the top plant in eating order
+    let on_lawn = board.plants_on_lawn(plant.plant_col, plant.row);
+    if attack == PlantAttack::Chew {
+        let top = on_lawn
+            .pumpkin_plant
+            .or(on_lawn.normal_plant)
+            .or(on_lawn.under_plant);
+        if let Some(top) = top {
+            if top != plant_index && can_target_plant(board, zombie, top, attack) {
+                return false;
+            }
+        }
+    }
+    // ref: 6410-6417 -- Vault only reaches the normal-position plant
+    if attack == PlantAttack::Vault {
+        if let Some(top) = on_lawn.normal_plant {
+            if top != plant_index && can_target_plant(board, zombie, top, attack) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// ref: Zombie::EatPlant (7026-7125) -- the logic half.
@@ -4155,7 +4504,7 @@ pub fn zombie_chew_sound(board: &Board, zombie: &Zombie) -> Option<&'static str>
     if zombie.zombie_phase == ZombiePhase::PhaseSnorkelUpToEat {
         return None;
     }
-    if let Some(plant_index) = find_plant_target(board, zombie) {
+    if let Some(plant_index) = find_plant_target(board, zombie, PlantAttack::Chew) {
         let Some(plant) = board.plants.get_at(plant_index as u32) else {
             return None;
         };

@@ -282,6 +282,27 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                 board.base.background = BackgroundType::Background1Day;
             }
         }
+        // the day pool lawn: the backdrop's pool hole is painted by the
+        // animated PoolEffect water (ref: Board.cpp:5907-5910)
+        "board_pool" => {
+            session.scene = Scene::Playing;
+            session.level = 21;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            // the snapshot skips the intro's pan; a settled board sits at 0
+            if let Some(board) = session.board.as_mut() {
+                board.offset_x = 0;
+            }
+        }
+        "board_pool_night" => {
+            session.scene = Scene::Playing;
+            session.level = 31;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.offset_x = 0;
+            }
+        }
         // a resumed level: the board paints behind the saved-game box
         "board_continue" => {
             session.scene = Scene::Playing;
@@ -1067,8 +1088,13 @@ fn rasterise(list: &RenderList, store: &AssetStore, pixels: &mut [u8]) -> usize 
                 let Some(texture) = store.texture(sprite) else {
                     continue;
                 };
+                let repeat = list
+                    .sprites
+                    .get(sprite as usize)
+                    .map(|sprite| sprite.repeat)
+                    .unwrap_or(false);
                 for quad in &batch.quads {
-                    blend_quad(quad, texture, pixels);
+                    blend_quad(quad, texture, pixels, repeat);
                     drawn += 1;
                 }
             }
@@ -1101,15 +1127,16 @@ fn blend_solid(quad: &pvz_render::BatchedQuad, pixels: &mut [u8]) {
     }
 }
 
+/// NDC -> pixels, y down.
+fn to_px(x: f32, y: f32) -> (f32, f32) {
+    (
+        ((x + 1.0) * 0.5 * WIDTH as f32).clamp(0.0, WIDTH as f32),
+        ((1.0 - y) * 0.5 * HEIGHT as f32).clamp(0.0, HEIGHT as f32),
+    )
+}
+
 /// The pixel bounds a canvas-space quad covers.
 fn quad_pixel_bounds(quad: &Quad) -> (i32, i32, i32, i32) {
-    // NDC -> pixels, y down
-    let to_px = |x: f32, y: f32| {
-        (
-            ((x + 1.0) * 0.5 * WIDTH as f32).clamp(0.0, WIDTH as f32),
-            ((1.0 - y) * 0.5 * HEIGHT as f32).clamp(0.0, HEIGHT as f32),
-        )
-    };
     let (x0, y0) = to_px(quad.corners[0].0, quad.corners[0].1);
     let (x1, y1) = to_px(quad.corners[2].0, quad.corners[2].1);
     (
@@ -1124,7 +1151,37 @@ fn blend_quad(
     quad: &pvz_render::BatchedQuad,
     texture: &pvz_app::assets::Texture,
     pixels: &mut [u8],
+    repeat: bool,
 ) {
+    // A per-corner quad (the pool water mesh): rasterise its two triangles
+    // with interpolated UVs and per-corner alpha. Everything else keeps the
+    // cheap axis-aligned path below.
+    if let Some(corners) = quad.corners {
+        let px = quad.quad.corners.map(|(x, y)| to_px(x, y));
+        for triangle in corners.triangles {
+            let index = [
+                triangle[0] as usize,
+                triangle[1] as usize,
+                triangle[2] as usize,
+            ];
+            blend_triangle(
+                px[index[0]],
+                px[index[1]],
+                px[index[2]],
+                corners.uv[index[0]],
+                corners.uv[index[1]],
+                corners.uv[index[2]],
+                corners.alpha[index[0]] * quad.alpha,
+                corners.alpha[index[1]] * quad.alpha,
+                corners.alpha[index[2]] * quad.alpha,
+                quad.tint,
+                texture,
+                pixels,
+                repeat,
+            );
+        }
+        return;
+    }
     let Quad { uv, .. } = quad.quad;
     let (left, top, right, bottom) = quad_pixel_bounds(&quad.quad);
     let width = (right - left).max(1) as f32;
@@ -1136,6 +1193,11 @@ fn blend_quad(
             let fy = (py as f32 + 0.5 - top as f32) / height;
             let u = uv.u0 + (uv.u1 - uv.u0) * fx;
             let v = uv.v0 + (uv.v1 - uv.v0) * fy;
+            let (u, v) = if repeat {
+                (u.rem_euclid(1.0), v.rem_euclid(1.0))
+            } else {
+                (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+            };
             let tx = ((u * texture.width as f32) as i32).clamp(0, texture.width as i32 - 1);
             let ty = ((v * texture.height as f32) as i32).clamp(0, texture.height as i32 - 1);
             let si = ((ty * texture.width as i32 + tx) * 4) as usize;
@@ -1151,6 +1213,75 @@ fn blend_quad(
                 let src = sample[c] as f32 * quad.tint[c];
                 let dst = pixels[di + c] as f32;
                 pixels[di + c] = (src * src_a + dst * (1.0 - src_a)).clamp(0.0, 255.0) as u8;
+            }
+            pixels[di + 3] = 255;
+        }
+    }
+}
+
+/// Rasterise one triangle with barycentric-interpolated UVs and alpha.
+#[allow(clippy::too_many_arguments)]
+fn blend_triangle(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    uv0: [f32; 2],
+    uv1: [f32; 2],
+    uv2: [f32; 2],
+    a0: f32,
+    a1: f32,
+    a2: f32,
+    tint: [f32; 3],
+    texture: &pvz_app::assets::Texture,
+    pixels: &mut [u8],
+    repeat: bool,
+) {
+    let edge = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> f32 {
+        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+    };
+    let area = edge(p0, p1, p2);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    let min_x = p0.0.min(p1.0).min(p2.0).floor().max(0.0) as i32;
+    let min_y = p0.1.min(p1.1).min(p2.1).floor().max(0.0) as i32;
+    let max_x = p0.0.max(p1.0).max(p2.0).ceil().min(WIDTH as f32) as i32;
+    let max_y = p0.1.max(p1.1).max(p2.1).ceil().min(HEIGHT as f32) as i32;
+    for py in min_y..max_y {
+        for px in min_x..max_x {
+            let c = (px as f32 + 0.5, py as f32 + 0.5);
+            let w0 = edge(p1, p2, c) / area;
+            let w1 = edge(p2, p0, c) / area;
+            let w2 = edge(p0, p1, c) / area;
+            if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                continue;
+            }
+            let u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
+            let v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
+            let alpha = w0 * a0 + w1 * a1 + w2 * a2;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let (su, sv) = if repeat {
+                (u.rem_euclid(1.0), v.rem_euclid(1.0))
+            } else {
+                (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+            };
+            let tx = ((su * texture.width as f32) as i32).clamp(0, texture.width as i32 - 1);
+            let ty = ((sv * texture.height as f32) as i32).clamp(0, texture.height as i32 - 1);
+            let si = ((ty * texture.width as i32 + tx) * 4) as usize;
+            let Some(sample) = texture.rgba.get(si..si + 4) else {
+                continue;
+            };
+            let src_a = (sample[3] as f32 / 255.0) * alpha;
+            if src_a <= 0.0 {
+                continue;
+            }
+            let di = ((py as u32 * WIDTH + px as u32) * 4) as usize;
+            for ch in 0..3 {
+                let src = sample[ch] as f32 * tint[ch];
+                let dst = pixels[di + ch] as f32;
+                pixels[di + ch] = (src * src_a + dst * (1.0 - src_a)).clamp(0.0, 255.0) as u8;
             }
             pixels[di + 3] = 255;
         }

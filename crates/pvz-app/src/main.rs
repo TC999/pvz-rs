@@ -566,6 +566,10 @@ impl App {
                 self.audio.play(sound);
             }
         }
+        // ref: Reanimation::Update (Reanimator.cpp:516-521) -- a particle system
+        // attached to a body track follows the track once the reanimation has
+        // advanced for this tick
+        self.scene.sync_particle_tracks(&mut self.assets);
         // ref: LawnApp::UpdateReanimations (2630-2665) + UpdateCrazyDave
         // (2809-2883) -- Dave's reanimation is not a board entity, so nothing
         // advanced it and his `mLoopCount` stayed 0, which is the value
@@ -2583,21 +2587,29 @@ impl ApplicationHandler for App {
                     });
 
                     // lazy texture upload: a sprite uploads the first time a
-                    // finished list references it
+                    // finished list references it; a sprite the list marks as
+                    // refreshed (the pool caustic texture) re-uploads every frame
                     for index in 0..list.sprites.len() as u32 {
-                        if state.renderer.has_texture(index) {
+                        let refresh = list.refresh_sprites.contains(&index);
+                        if state.renderer.has_texture(index) && !refresh {
                             continue;
                         }
                         let Some(texture) = self.assets.texture(index) else {
                             continue;
                         };
-                        state.renderer.upload_texture(
+                        let repeat = list
+                            .sprites
+                            .get(index as usize)
+                            .map(|sprite| sprite.repeat)
+                            .unwrap_or(false);
+                        state.renderer.upload_texture_with_repeat(
                             &state.device,
                             &state.queue,
                             index,
                             texture.width,
                             texture.height,
                             &texture.rgba,
+                            repeat,
                         );
                     }
                     state

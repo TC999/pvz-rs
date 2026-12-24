@@ -308,7 +308,7 @@ fn a_plain_zombie_hides_every_optional_layer() {
     };
     let zombie = pvz_core::zombie::Zombie::default();
     // no damage art is passed here: this test only pins the accessory groups
-    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[]);
+    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[], false);
 
     // every optional part is in the hidden group now
     for prefix in [
@@ -363,7 +363,7 @@ fn a_cone_zombie_shows_its_cone() {
     zombie.helm_type = pvz_core::enums::HelmType::HelmtypeTrafficCone;
     zombie.helm_health = 370;
     zombie.helm_max_health = 370;
-    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[]);
+    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[], false);
 
     let mut any_visible = false;
     for (idx, track) in reanim.definition.tracks.iter().enumerate() {
@@ -556,4 +556,47 @@ fn the_sod_roll_plays_its_whole_definition_and_the_cap_travels() {
         after > start + 100.0,
         "the cap rolls right with the animation: {start} -> {after}"
     );
+}
+
+/// A plain zombie standing on a pool row wears the ducky tube.
+///
+/// // ref: Zombie::LoadPlainZombieReanim (Zombie.cpp:1023-1030) -- the pool-row
+/// zombies of an adventure pool level are ordinary normal/cone/pail types;
+/// the tube is shown by the row, not only by the dedicated DUCKY_TUBE type.
+#[test]
+fn a_plain_zombie_on_a_pool_row_wears_its_ducky_tube() {
+    use pvz_core::enums::ZombieType;
+    use pvz_reanim::RENDER_GROUP_NORMAL;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let path = pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(
+        ZombieType::ZombieNormal,
+    ))
+    .expect("the zombie reanimation");
+    let Some(reanim) = store.reanim_mut(path) else {
+        return;
+    };
+    let zombie = pvz_core::zombie::Zombie::default();
+    let draws_tube = |reanim: &mut pvz_reanim::Reanimation| {
+        reanim
+            .draw_commands(RENDER_GROUP_NORMAL)
+            .iter()
+            .any(|command| command.image.as_deref() == Some("IMAGE_REANIM_ZOMBIE_DUCKYTUBE"))
+    };
+
+    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[], true);
+    assert!(draws_tube(reanim), "a pool-row zombie wears the ducky tube");
+    pvz_app::render::apply_zombie_layers(reanim, &zombie, &[], false);
+    assert!(!draws_tube(reanim), "a lawn zombie stays without the tube");
+
+    // an explicit DUCKY_TUBE type shows it even off the pool row
+    let ducky = pvz_core::zombie::Zombie {
+        zombie_type: ZombieType::ZombieDuckyTube,
+        ..Default::default()
+    };
+    pvz_app::render::apply_zombie_layers(reanim, &ducky, &[], false);
+    assert!(draws_tube(reanim), "the DUCKY_TUBE type wears the tube");
 }

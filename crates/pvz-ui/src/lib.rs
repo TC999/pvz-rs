@@ -19,6 +19,7 @@ pub mod event;
 pub mod imitater_dialog;
 pub mod message;
 pub mod options_draw;
+pub mod pool_effect;
 pub mod seed_bank_draw;
 pub mod seed_chooser;
 pub mod seed_chooser_draw;

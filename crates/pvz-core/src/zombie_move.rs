@@ -421,6 +421,13 @@ impl Zombie {
         self.is_eating = false;
     }
 
+    /// ref: Zombie::DragUnder (Zombie.cpp:3072-3077) -- the tangle kelp's
+    /// victim: stop eating and sink further under the water.
+    pub fn drag_under(&mut self) {
+        self.zombie_height = ZombieHeight::HeightDraggedUnder;
+        self.stop_eating();
+    }
+
     /// The zombie's per-tick logic -- the dispatcher the board calls.
     ///
     /// ref: Zombie::Update (Zombie.cpp:4304-4390). The C++ branches on the
@@ -533,7 +540,66 @@ impl Zombie {
             // ref: 4645-4649 -- UpdateZombiePosition (with its GetPosY side
             // effects), then CheckForHighGround.
             self.update_zombie_position_on_board(&*board);
+            // ref: 4647 -- CheckForPool runs between the position update and
+            // CheckForHighGround
+            board.check_for_pool(self);
             self.check_for_high_ground(&*board);
+        }
+    }
+
+    /// ref: Zombie::UpdateZombiePool (3262-3294) -- the pool height
+    /// transitions: sinking into the pool to -40 * scale, rising out of it to
+    /// zero, and the tangle kelp dragging the body further under.
+    ///
+    /// Returns true when the pool entry finished and the C++ calls
+    /// `StartWalkAnim(0)` (which picks the walk speed).
+    pub fn update_zombie_pool(&mut self) -> bool {
+        match self.zombie_height {
+            ZombieHeight::HeightOutOfPool => {
+                self.altitude += 1.0;
+                if self.zombie_type == ZombieType::ZombieSnorkel {
+                    self.altitude += 1.0;
+                }
+                if self.altitude >= 0.0 {
+                    self.altitude = 0.0;
+                    self.zombie_height = ZombieHeight::HeightZombieNormal;
+                    self.in_pool = false;
+                }
+                false
+            }
+            ZombieHeight::HeightInToPool => {
+                self.altitude -= 1.0;
+                let depth = -40.0 * crate::zombie::scale_zombie(self.zombie_type);
+                if self.altitude <= depth {
+                    self.altitude = depth;
+                    self.zombie_height = ZombieHeight::HeightZombieNormal;
+                    return true;
+                }
+                false
+            }
+            ZombieHeight::HeightDraggedUnder => {
+                self.altitude -= 1.0;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// ref: Zombie::UpdateZombieFalling (3322-3340) -- fall one pixel a tick
+    /// until the ground (or the high-ground step) is reached.
+    pub fn update_zombie_falling(&mut self, on_high_ground: bool) {
+        self.altitude -= 1.0;
+        if self.zombie_phase == ZombiePhase::PhasePolevaulterPreVault {
+            self.altitude -= 1.0;
+        }
+        let ground = if on_high_ground {
+            crate::constants::HIGH_GROUND_HEIGHT as f32
+        } else {
+            0.0
+        };
+        if self.altitude <= ground {
+            self.altitude = ground;
+            self.zombie_height = ZombieHeight::HeightZombieNormal;
         }
     }
 
@@ -569,6 +635,10 @@ pub trait ZombieBoard {
     /// is the only one ported so far; a board without plants (the tests) keeps
     /// the default no-op.
     fn update_zombie_actions(&mut self, _zombie: &mut Zombie) {}
+    /// ref: Zombie::CheckForPool (6920-6960) -- the board half needs the pool
+    /// square test, the ice-trap counter, the splash particles and the walk
+    /// speed reroll; a board without a pool (the tests) does nothing.
+    fn check_for_pool(&mut self, _zombie: &mut Zombie) {}
     /// ref: Zombie::UpdatePlaying (Zombie.cpp:4613-4617) -- the ice block
     /// shatters when the trap timer runs out; the C++ spawns
     /// PARTICLE_ICE_TRAP_RELEASE attached at (+75, +106). A board without

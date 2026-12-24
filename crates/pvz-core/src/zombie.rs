@@ -125,6 +125,17 @@ pub fn row_y_anchor(zombie_type: ZombieType) -> f32 {
     }
 }
 
+/// ref: `Zombie::mScaleZombie` (Zombie.cpp:206 / 648-666) -- the dancing
+/// zombie and its backups draw at 0.8; everything else at 1.0. (The 0.5
+/// little-trouble scaling at 871-878 belongs to a mode the port does not
+/// model yet.)
+pub fn scale_zombie(zombie_type: ZombieType) -> f32 {
+    match zombie_type {
+        ZombieType::ZombieDancer | ZombieType::ZombieBackupDancer => 0.8,
+        _ => 1.0,
+    }
+}
+
 /// The charred corpse `Zombie::ApplyBurn` leaves on the board.
 ///
 /// // ref: Zombie.cpp:8672-8802 -- every branch the C++ takes before it calls
@@ -1029,7 +1040,7 @@ impl Zombie {
     /// ref: Zombie::ApplyChill (Zombie.cpp:7519-7537) -- the first chill
     /// plays FOLEY_FROZEN; a snow pea's chill lasts 1000 ticks, an ice-shroom
     /// freeze 2000.
-    fn apply_chill(&mut self, from_ice: bool, events: &mut Vec<ZombieDamageEvent>) {
+    pub(crate) fn apply_chill(&mut self, from_ice: bool, events: &mut Vec<ZombieDamageEvent>) {
         if !self.can_be_chilled() {
             return;
         }

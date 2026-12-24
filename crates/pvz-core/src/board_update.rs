@@ -413,6 +413,15 @@ impl Board {
             if burned_out {
                 self.die_with_loot(index as usize);
             }
+            // ref: Zombie.cpp:1967-1970 -- a headless snorkel still in the pool
+            // takes the death blow; it needs the slot index this loop owns
+            if self.zombies.get_at(index).is_some_and(|zombie| {
+                zombie.zombie_type == crate::enums::ZombieType::ZombieSnorkel
+                    && zombie.zombie_phase == crate::enums::ZombiePhase::PhaseSnorkelWalkingInPool
+                    && !zombie.has_head
+            }) {
+                self.damage_zombie(index as usize, 1800, 9);
+            }
         }
     }
 
