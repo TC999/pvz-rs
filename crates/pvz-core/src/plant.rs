@@ -255,6 +255,14 @@ pub trait PlantBoard {
     /// grave buster makes (Plant.cpp:1127).
     fn drop_loot_piece(&mut self, x: i32, y: i32, drop_factor: i32);
 
+    /// ref: `Plant::KillAllPlantsNearDoom` (Plant.cpp:4278-4289) -- the doom
+    /// shroom blast kills every plant sharing its own square.
+    fn kill_all_plants_near_doom(&mut self, plant_col: i32, row: i32);
+
+    /// ref: `mBoard->AddACrater(mPlantCol, mRow)->mGridItemCounter = 18000`
+    /// (Plant.cpp:4330) -- the doom shroom leaves a crater on its square.
+    fn add_a_crater(&mut self, grid_x: i32, grid_y: i32, counter: i32);
+
     /// ref: mBoard->KillAllZombiesInRadius (Board.cpp:9292-9340) -- an area
     /// plant hands its blast to the board, which owns the zombie array and
     /// the damage-range test. Returns how many zombies the blast caught (the
@@ -1404,16 +1412,35 @@ impl Plant {
         }
     }
 
+    /// ref: `Plant::UpdateDoomShroom` (Plant.cpp:1583-1601) -- an awake doom
+    /// shroom lights its fuse on the first update (the same 100-tick fuse the
+    /// ice-shroom uses), plays the reverse-explosion foley and switches its
+    /// body animation to `anim_explode` at 23 fps. A sleeping one (daytime
+    /// lawn before a coffee bean wakes it) stays untouched.
+    pub fn update_doom_shroom(&mut self, board: &mut dyn PlantBoard) {
+        if self.is_asleep || self.state == PlantState::DoingSpecial {
+            return;
+        }
+        self.state = PlantState::DoingSpecial;
+        self.do_special_countdown = 100;
+        // ref: 1594-1600 -- anim_explode / 23 fps / play-once-and-hold and
+        // the three head shake overrides are derived by the draw path from
+        // the special state; the only core-visible side effect is the foley.
+        board.queue_sound("FOLEY_REVERSE_EXPLOSION");
+    }
+
     /// ref: Plant::DoSpecial (4291-4404) -- the instant-effect plants.
     ///
     /// The area blasts the port can resolve: the cherry bomb catches
     /// everything in a 115 px circle around itself (one row up and one down),
     /// the jalapeno burns its whole row, the ice-shroom freezes the lawn and
     /// the potato mine blows up a 60 px circle centred 20 px left of itself.
-    /// All four remove the plant afterwards.
+    /// The doom-shroom blasts a 250 px circle over three rows each way, kills
+    /// the plants on its own square, leaves a crater and removes itself too.
+    /// All of them remove the plant afterwards.
     ///
-    /// Not ported yet (the branches of the same switch): blover, doom-shroom,
-    /// umbrella leaf.
+    /// Not ported yet (the branches of the same switch): blover, umbrella
+    /// leaf.
     pub fn do_special(&mut self, board: &mut dyn PlantBoard) {
         // ref: 4293-4295 -- the blast is centred on the plant's own rect
         let pos_x = self.x + self.width / 2;
@@ -1440,6 +1467,31 @@ impl Plant {
                     pos_y as f32,
                     crate::enums::RenderLayer::RenderLayerTop as i32,
                 );
+                self.die();
+            }
+            SeedType::SeedDoomshroom => {
+                // ref: 4322-4334 -- SOUND_DOOMSHROOM, a 250 px blast reaching
+                // three rows each way (every damage range), the plants on its
+                // own square die, the Doom particle, a crater lasting 18000
+                // ticks, and the shroom itself is gone.
+                board.queue_sound("SOUND_DOOMSHROOM");
+                board.kill_all_zombies_in_radius(
+                    self.row,
+                    pos_x,
+                    pos_y,
+                    250,
+                    3,
+                    true,
+                    self.seed_type,
+                );
+                board.kill_all_plants_near_doom(self.plant_col, self.row);
+                board.add_particle(
+                    crate::enums::ParticleEffect::ParticleDoom,
+                    pos_x as f32,
+                    pos_y as f32,
+                    crate::enums::RenderLayer::RenderLayerTop as i32,
+                );
+                board.add_a_crater(self.plant_col, self.row, 18000);
                 self.die();
             }
             SeedType::SeedJalapeno => {
@@ -1582,6 +1634,7 @@ impl Plant {
                 SeedType::SeedGravebuster => self.update_grave_buster(board),
                 SeedType::SeedInstantCoffee => self.update_coffee_bean(),
                 SeedType::SeedIceshroom => self.update_ice_shroom(),
+                SeedType::SeedDoomshroom => self.update_doom_shroom(board),
                 // ref: UpdateSquash / UpdateDoomShroom / UpdateBlover /
                 // UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateUmbrella /
@@ -1887,6 +1940,10 @@ mod tests {
         graves_cleared: i32,
         /// DropLootPiece drop factors the grave buster asked for
         loot_pieces: Vec<i32>,
+        /// (plant_col, row) squares the doom shroom blasted
+        doom_plant_kills: Vec<(i32, i32)>,
+        /// (grid_x, grid_y, counter) craters the doom shroom added
+        craters: Vec<(i32, i32, i32)>,
     }
 
     impl TestBoard {
@@ -1921,6 +1978,8 @@ mod tests {
                 grave_pos: None,
                 graves_cleared: 0,
                 loot_pieces: Vec::new(),
+                doom_plant_kills: Vec::new(),
+                craters: Vec::new(),
             }
         }
 
@@ -2050,6 +2109,14 @@ mod tests {
 
         fn drop_loot_piece(&mut self, _x: i32, _y: i32, drop_factor: i32) {
             self.loot_pieces.push(drop_factor);
+        }
+
+        fn kill_all_plants_near_doom(&mut self, plant_col: i32, row: i32) {
+            self.doom_plant_kills.push((plant_col, row));
+        }
+
+        fn add_a_crater(&mut self, grid_x: i32, grid_y: i32, counter: i32) {
+            self.craters.push((grid_x, grid_y, counter));
         }
 
         fn die_with_loot(&mut self, zombie_index: usize) {
@@ -2614,5 +2681,54 @@ mod tests {
             sunflower.eaten_flash_countdown, 0,
             "the flash decays and the plant returns to its normal colour"
         );
+    }
+
+    #[test]
+    fn doom_shroom_arms_its_fuse_when_awake_and_plays_the_reverse_foley() {
+        // ref: UpdateDoomShroom (Plant.cpp:1583-1601) -- awake: special state,
+        // 100-tick fuse, reverse-explosion foley; asleep: nothing.
+        let mut board = TestBoard::new();
+        let mut asleep = Plant::new(SeedType::SeedDoomshroom, 2, 2, 200, 280);
+        asleep.set_sleeping(true);
+        asleep.update_doom_shroom(&mut board);
+        assert_eq!(asleep.do_special_countdown, 0);
+        assert_ne!(asleep.state, PlantState::DoingSpecial);
+        assert!(board.sounds.is_empty());
+
+        let mut awake = Plant::new(SeedType::SeedDoomshroom, 2, 2, 200, 280);
+        awake.state = PlantState::Ready;
+        awake.update_doom_shroom(&mut board);
+        assert_eq!(awake.state, PlantState::DoingSpecial);
+        assert_eq!(awake.do_special_countdown, 100);
+        assert!(board.sounds.contains(&"FOLEY_REVERSE_EXPLOSION"));
+
+        // the guard keeps a second update from re-arming the fuse
+        awake.do_special_countdown = 50;
+        awake.update_doom_shroom(&mut board);
+        assert_eq!(awake.do_special_countdown, 50);
+    }
+
+    #[test]
+    fn doom_shroom_special_blasts_three_rows_kills_its_square_and_leaves_a_crater() {
+        // ref: DoSpecial (Plant.cpp:4322-4334) -- SOUND_DOOMSHROOM, radius 250
+        // over three rows each way (burn), KillAllPlantsNearDoom, ParticleDoom,
+        // a 18000-tick crater on its own square, then Die.
+        let mut board = TestBoard::new();
+        let mut shroom = Plant::new(SeedType::SeedDoomshroom, 3, 2, 280, 280);
+        shroom.state = PlantState::DoingSpecial;
+        let (pos_x, pos_y) = (shroom.x + shroom.width / 2, shroom.y + shroom.height / 2);
+        shroom.do_special(&mut board);
+        assert!(board.sounds.contains(&"SOUND_DOOMSHROOM"));
+        // Plant::new(row=3, col=2, ...)
+        assert_eq!(board.blasts, vec![(3, pos_x, pos_y, 250, 3, true)]);
+        assert_eq!(board.doom_plant_kills, vec![(2, 3)]);
+        assert_eq!(board.craters, vec![(2, 3, 18000)]);
+        assert!(board.particles.iter().any(|(effect, x, y, order)| {
+            *effect == crate::enums::ParticleEffect::ParticleDoom
+                && *x == pos_x as f32
+                && *y == pos_y as f32
+                && *order == crate::enums::RenderLayer::RenderLayerTop as i32
+        }));
+        assert!(shroom.dead, "the doom shroom removes itself");
     }
 }

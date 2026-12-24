@@ -226,7 +226,7 @@ impl Board {
         }
 
         // ref: 9250-9270 -- UpdateGridItems: the grid items tick first
-        self.update_grid_items();
+        self.update_grid_items(scene_playing);
 
         // ref: 4953-5001 -- UpdateGameObjects: the six entity arrays
         self.update_plants();
@@ -302,7 +302,7 @@ impl Board {
     }
 
     /// ref: UpdateGridItems (Board.cpp:9250-9274)
-    fn update_grid_items(&mut self) {
+    fn update_grid_items(&mut self, scene_playing: bool) {
         for index in 0..self.grid_items.max_used_count() {
             let Some(mut item) = self.grid_items.get_at(index).cloned() else {
                 continue;
@@ -319,6 +319,17 @@ impl Board {
                 && item.grid_item_counter < 100
             {
                 item.grid_item_counter += 1;
+            }
+            // ref: Board::UpdateGridItems (Board.cpp:9261-9271) -- a crater's
+            // counter ticks only while the level is playing; at zero the item
+            // is removed (GridItemDie).
+            if item.grid_item_type == crate::enums::GridItemType::GriditemCrater && scene_playing {
+                if item.grid_item_counter > 0 {
+                    item.grid_item_counter -= 1;
+                }
+                if item.grid_item_counter == 0 {
+                    item.dead = true;
+                }
             }
             item.update(self, &mut NoGridItemView);
             self.write_back_grid_item(index, item);

@@ -3344,6 +3344,87 @@ fn projectile_static_image(t: pvz_core::enums::ProjectileType) -> Option<&'stati
 ///
 /// The award is the clickable object that ends a won level, so it has to be
 /// visible: the port used to skip it entirely because it is not a reanimation.
+/// ref: `GridItem::DrawCrater` (GridItem.cpp:240-312) -- the doom shroom's
+/// crater: a static image cel 8 px left / 40 px below the grid origin. The
+/// image and cel column depend on pool/night/roof and the fade
+/// (`counter < 9000`); a counter under 25 fades the alpha out linearly.
+fn draw_crater(
+    board: &pvz_core::board::Board,
+    item: &pvz_core::grid_item::GridItem,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    use pvz_core::enums::PvzpCurves;
+    let mut x = board.grid_to_pixel_x(item.grid_x) as f32 - 8.0;
+    let mut y = board.grid_to_pixel_y(item.grid_x, item.grid_y) as f32 + 40.0;
+    let mut alpha = 1.0f32;
+    if item.grid_item_counter < 25 {
+        let a = pvz_core::curve::animate_curve(
+            25,
+            0,
+            item.grid_item_counter,
+            255,
+            0,
+            PvzpCurves::CurveLinear,
+        );
+        alpha = a as f32 / 255.0;
+    }
+    let fading = item.grid_item_counter < 9000;
+    let mut image = "IMAGE_CRATER";
+    let mut cel_col = 0;
+    if board.is_pool_square(item.grid_x, item.grid_y) {
+        image = if board.stage.is_night {
+            "IMAGE_CRATER_WATER_NIGHT"
+        } else {
+            "IMAGE_CRATER_WATER_DAY"
+        };
+        if fading {
+            cel_col = 1;
+        }
+        // ref: 272-275 -- the water crater sways, period 200 frames
+        const CRATER_ANIM_PERIOD: i32 = 200;
+        let a_pos = item.grid_y as f32 * std::f32::consts::PI
+            + item.grid_x as f32 * std::f32::consts::PI * 0.25;
+        let a_time = (board.base.main_counter as i32).rem_euclid(CRATER_ANIM_PERIOD) as f32
+            * (std::f32::consts::PI * 2.0 / CRATER_ANIM_PERIOD as f32);
+        y += (a_pos + a_time).sin() * 2.0;
+    } else if board.stage.has_roof {
+        if item.grid_x < 5 {
+            image = "IMAGE_CRATER_ROOF_LEFT";
+            x += 16.0;
+            y -= 16.0;
+        } else {
+            image = "IMAGE_CRATER_ROOF_CENTER";
+            x += 18.0;
+            y -= 9.0;
+        }
+        if fading {
+            cel_col = 1;
+        }
+    } else if board.stage.is_night {
+        cel_col = 1;
+        if fading {
+            image = "IMAGE_CRATER_FADING";
+        }
+    } else if fading {
+        image = "IMAGE_CRATER_FADING";
+    }
+    let Some(sprite) = store.ensure_resolved(image) else {
+        return;
+    };
+    pvz_render::push_image_cel(
+        list,
+        sprite,
+        &canvas,
+        x + board.offset_x as f32,
+        y,
+        cel_col,
+        [1.0, 1.0, 1.0],
+        alpha,
+    );
+}
+
 /// ref: GridItem::DrawGraveStone (GridItem.cpp:157-199) -- draws a
 /// gravestone from the two tombstone image sheets: the stone cel clipped to
 /// its current rise height, then the dirt mound in front.
@@ -3815,6 +3896,12 @@ fn draw_board_entities(
             if let Some(grid_item) = board.grid_items.get_at(item.index) {
                 if grid_item.grid_item_type == pvz_core::enums::GridItemType::GriditemGravestone {
                     draw_grave_stone(board, grid_item, store, list, canvas);
+                    continue;
+                }
+                // ref: GridItem::DrawCrater (GridItem.cpp:240-312) -- the blaze
+                // crater is a static image cel, not a reanimation.
+                if grid_item.grid_item_type == pvz_core::enums::GridItemType::GriditemCrater {
+                    draw_crater(board, grid_item, store, list, canvas);
                     continue;
                 }
             }
@@ -5100,6 +5187,24 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
     if has_gravestone {
         let _ = store.ensure_resolved("IMAGE_TOMBSTONES");
         let _ = store.ensure_resolved("IMAGE_TOMBSTONE_MOUNDS");
+    }
+    // ref: GridItem::DrawCrater (GridItem.cpp:240-312) -- the crater art must
+    // be in the sprite table before the copy; which of the six images draws
+    // depends on the stage / pool and the fade state, so resolve them all.
+    let has_crater = board.grid_items.iter().any(|(_, item)| {
+        !item.dead && item.grid_item_type == pvz_core::enums::GridItemType::GriditemCrater
+    });
+    if has_crater {
+        for id in [
+            "IMAGE_CRATER",
+            "IMAGE_CRATER_FADING",
+            "IMAGE_CRATER_ROOF_LEFT",
+            "IMAGE_CRATER_ROOF_CENTER",
+            "IMAGE_CRATER_WATER_DAY",
+            "IMAGE_CRATER_WATER_NIGHT",
+        ] {
+            let _ = store.ensure_resolved(id);
+        }
     }
     // ref: Projectile::Draw -- a projectile drawn as a static sprite (the pea
     // family) has no reanimation, so its image has to be registered here or the

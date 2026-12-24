@@ -1806,6 +1806,7 @@ fn the_instant_plants_leave_their_blast_particles() {
     let cases = [
         (SeedType::SeedCherrybomb, ParticleEffect::ParticlePowie),
         (SeedType::SeedIceshroom, ParticleEffect::ParticleIceTrap),
+        (SeedType::SeedDoomshroom, ParticleEffect::ParticleDoom),
         (SeedType::SeedPotatomine, ParticleEffect::ParticlePotatoMine),
     ];
     for (seed, expected) in cases {
@@ -2038,6 +2039,200 @@ fn a_sleeping_ice_shroom_waits_for_the_coffee_bean() {
             .unwrap_or(true),
         "the woken ice-shroom fires its fuse"
     );
+}
+
+#[test]
+fn an_awake_doom_shroom_explodes_after_a_hundred_ticks_and_leaves_a_crater() {
+    use pvz_core::enums::{GridItemType, ParticleEffect};
+    use pvz_core::plant::{Plant, PlantState};
+    // ref: UpdateDoomShroom (1583-1601) + DoSpecial (4322-4334) +
+    // UpdateGridItems (9261-9271).
+    let mut board = lawn(1);
+    board.stage.is_night = true; // a nocturnal doom shroom stays awake at night
+    let plant_index = add_plant(&mut board, 2, 2, SeedType::SeedDoomshroom, SeedType::SeedNone)
+        .expect("the doom shroom planted");
+    let (plant_x, plant_col, row) = {
+        let p = board.plants.get_at(plant_index as u32).expect("planted");
+        (p.x + p.width / 2, p.plant_col, p.row)
+    };
+    let same_square = board
+        .plants
+        .alloc(Plant::new(SeedType::SeedSunflower, row, plant_col, 1, 1))
+        .expect("same square")
+        .index();
+    let other_square = board
+        .plants
+        .alloc(Plant::new(SeedType::SeedSunflower, row, plant_col + 2, 1, 1))
+        .expect("other square")
+        .index();
+
+    let near;
+    let two_rows_away;
+    let far;
+    {
+        let add_at = |board: &mut Board, r: i32, x: f32| -> usize {
+            let mut z = pvz_core::gameplay::initialize_zombie(
+                board,
+                ZombieType::ZombieNormal,
+                r,
+                1,
+                false,
+            );
+            z.pos_x = x;
+            board.zombies.alloc(z).expect("zombie").index() as usize
+        };
+        near = add_at(&mut board, row, plant_x as f32 - 10.0);
+        two_rows_away = add_at(&mut board, row - 2, plant_x as f32 - 10.0);
+        far = add_at(&mut board, row, plant_x as f32 + 420.0);
+    }
+
+    board.update(true);
+    {
+        let plant = board.plants.get_at(plant_index as u32).expect("planted");
+        assert_eq!(plant.state, PlantState::DoingSpecial);
+        // UpdateDoomShroom sets 100 and the shared countdown ticks once on the
+        // same update (2556 -> 2582-2589).
+        assert_eq!(plant.do_special_countdown, 99, "a 100-tick fuse is armed");
+        assert!(!plant.dead);
+    }
+    assert!(board.pending_sounds.contains(&"FOLEY_REVERSE_EXPLOSION"));
+    assert!(!board.pending_sounds.contains(&"SOUND_DOOMSHROOM"), "the blast waits for its fuse");
+
+    for _ in 0..99 {
+        board.update(true);
+    }
+    assert!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(true),
+        "the doom shroom removes itself"
+    );
+    assert!(board.pending_sounds.contains(&"SOUND_DOOMSHROOM"));
+    assert!(board
+        .pending_particles
+        .iter()
+        .any(|p| p.effect == ParticleEffect::ParticleDoom));
+    assert!(
+        board
+            .zombies
+            .get_at(near as u32)
+            .map(|z| z.dead)
+            .unwrap_or(true),
+        "the zombie in the blast is killed"
+    );
+    assert!(
+        board
+            .zombies
+            .get_at(two_rows_away as u32)
+            .map(|z| z.dead)
+            .unwrap_or(true),
+        "the three-row band reaches two rows away"
+    );
+    assert!(
+        board
+            .zombies
+            .get_at(far as u32)
+            .map(|z| !z.dead)
+            .unwrap_or(false),
+        "the zombie outside the 250 px radius survives"
+    );
+    assert!(
+        board
+            .plants
+            .get_at(same_square)
+            .map(|p| p.dead)
+            .unwrap_or(true),
+        "KillAllPlantsNearDoom kills the same-square plant"
+    );
+    assert!(
+        board
+            .plants
+            .get_at(other_square)
+            .map(|p| !p.dead)
+            .unwrap_or(false),
+        "a plant on another square survives"
+    );
+
+    let crater = board
+        .grid_item_at_type(GridItemType::GriditemCrater, plant_col, row)
+        .expect("the blast leaves a crater on the plant's square");
+    let crater_index = crater.index();
+    assert_eq!(
+        board.grid_items.get_at(crater_index).expect("crater").grid_item_counter,
+        18000
+    );
+    assert_eq!(
+        board.can_plant_at(plant_col, row, SeedType::SeedSunflower),
+        PlantingReason::PlantingNotOnCrater,
+        "a crater blocks planting"
+    );
+
+    // the crater counter ticks only while the level is playing and removes the
+    // item at zero (Board.cpp:9261-9271)
+    board
+        .grid_items
+        .get_at_mut(crater_index)
+        .expect("crater")
+        .grid_item_counter = 2;
+    board.update(false);
+    assert_eq!(
+        board.grid_items.get_at(crater_index).expect("crater").grid_item_counter,
+        2,
+        "not playing: the crater counter freezes"
+    );
+    board.update(true);
+    assert_eq!(
+        board.grid_items.get_at(crater_index).expect("crater").grid_item_counter,
+        1
+    );
+    board.update(true);
+    assert!(
+        board
+            .grid_items
+            .get_at(crater_index)
+            .map(|c| c.dead)
+            .unwrap_or(true),
+        "counter 0 removes the crater"
+    );
+}
+
+#[test]
+fn a_sleeping_doom_shroom_waits_for_the_coffee_bean() {
+    use pvz_core::plant::PlantState;
+    // ref: UpdateDoomShroom (1585) -- asleep keeps the fuse unlit; the
+    // wake-up counter wakes it and that tick arms the 100-tick fuse.
+    let mut board = lawn(1);
+    let plant_index = add_plant(&mut board, 2, 2, SeedType::SeedDoomshroom, SeedType::SeedNone)
+        .expect("the doom shroom planted");
+    assert!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .expect("planted")
+            .is_asleep,
+        "daylight puts the doom shroom to sleep"
+    );
+    for _ in 0..20 {
+        board.update(true);
+    }
+    {
+        let plant = board.plants.get_at(plant_index as u32).expect("planted");
+        assert_eq!(plant.do_special_countdown, 0, "asleep: no fuse");
+        assert!(!plant.dead);
+    }
+    board
+        .plants
+        .get_at_mut(plant_index as u32)
+        .expect("planted")
+        .wake_up_counter = 1;
+    board.update(true);
+    let plant = board.plants.get_at(plant_index as u32).expect("planted");
+    assert!(!plant.is_asleep, "the wake-up counter woke it");
+    assert_eq!(plant.state, PlantState::DoingSpecial);
+    assert_eq!(plant.do_special_countdown, 99);
+    assert!(board.pending_sounds.contains(&"FOLEY_REVERSE_EXPLOSION"));
 }
 
 #[test]

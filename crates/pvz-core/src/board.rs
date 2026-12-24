@@ -490,6 +490,25 @@ impl Board {
         self.grid_items.alloc(item).ok()
     }
 
+    /// ref: Board::AddACrater (Board.cpp:463-471) -- the doom shroom's blast
+    /// crater: a ground-layer grid item on its own square. The caller sets the
+    /// counter (18000 for a doom shroom, Plant.cpp:4330); UpdateGridItems
+    /// counts it down and removes the item at zero (Board.cpp:9261-9271).
+    pub fn add_a_crater(
+        &mut self,
+        grid_x: i32,
+        grid_y: i32,
+    ) -> Option<crate::data_array::DataArrayId> {
+        let item = GridItem {
+            grid_item_type: GridItemType::GriditemCrater,
+            render_order: Self::make_render_order(RenderLayer::RenderLayerGround, grid_y, 1),
+            grid_x,
+            grid_y,
+            ..Default::default()
+        };
+        self.grid_items.alloc(item).ok()
+    }
+
     /// ref: Board::AddGraveStones (Board.cpp:484-518) -- drop up to
     /// `the_count` stones on one column, re-checking CanAddGraveStoneAt each
     /// draw (rejection keeps the same count to place). The caller supplies

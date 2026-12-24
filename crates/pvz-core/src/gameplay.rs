@@ -1381,6 +1381,15 @@ impl Board {
                 PlantingReason::PlantingNotOnGrave
             };
         }
+        // ref: Board::CanPlantAt (Board.cpp:2759-2762) -- a blast crater
+        // blocks every plant (the grave buster / coffee bean branches above
+        // already returned).
+        if self
+            .grid_item_at_type(crate::enums::GridItemType::GriditemCrater, grid_x, grid_y)
+            .is_some()
+        {
+            return PlantingReason::PlantingNotOnCrater;
+        }
         if matches!(
             seed_type,
             SeedType::SeedLilypad | SeedType::SeedTanglekelp | SeedType::SeedSeashroom

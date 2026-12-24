@@ -272,6 +272,12 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
         return BodyAnimation::new("anim_explode", PlayOnceAndHold, 12.0);
     }
 
+    // ref: UpdateDoomShroom (1583-1601) -- the awake doom shroom lights its
+    // fuse from its own update and switches to anim_explode at 23 fps.
+    if plant.do_special_countdown > 0 && plant.seed_type == SeedType::SeedDoomshroom {
+        return BodyAnimation::new("anim_explode", PlayOnceAndHold, 23.0);
+    }
+
     // ref: 732-818 -- the shooting animation. The pea family animates its head
     // reanimation instead (see `plant_head_animation`), so the body keeps
     // idling for those types.
@@ -1319,5 +1325,18 @@ mod tests {
         assert_eq!(plant_body_animation(&bomb).layer, "anim_explode");
         bomb.do_special_countdown = 0;
         assert_eq!(plant_body_animation(&bomb).layer, "anim_idle");
+    }
+
+    #[test]
+    fn a_doom_shroom_plays_its_explosion_animation_at_23_fps() {
+        // ref: UpdateDoomShroom (Plant.cpp:1594-1596) -- SetFramesForLayer
+        // ("anim_explode"), rate 23, REANIM_PLAY_ONCE_AND_HOLD.
+        let mut doom = plant(SeedType::SeedDoomshroom);
+        assert_eq!(plant_body_animation(&doom).layer, "anim_idle");
+        doom.do_special_countdown = 100;
+        let anim = plant_body_animation(&doom);
+        assert_eq!(anim.layer, "anim_explode");
+        assert_eq!(anim.rate, Some(23.0));
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
     }
 }

@@ -315,6 +315,33 @@ impl PlantBoard for Board {
         crate::level_end::drop_loot_piece(self, x, y, drop_factor, packet_upgrades);
     }
 
+    fn kill_all_plants_near_doom(&mut self, plant_col: i32, row: i32) {
+        // ref: Plant::KillAllPlantsNearDoom (Plant.cpp:4278-4289) -- every
+        // live plant sharing the doom shroom's own square dies with it.
+        for index in 0..self.plants.max_used_count() {
+            let Some(plant) = self.plants.get_at(index) else {
+                continue;
+            };
+            if plant.dead {
+                continue;
+            }
+            if plant.row == row && plant.plant_col == plant_col {
+                if let Some(slot) = self.plants.get_at_mut(index) {
+                    slot.die();
+                }
+            }
+        }
+    }
+
+    fn add_a_crater(&mut self, grid_x: i32, grid_y: i32, counter: i32) {
+        // ref: Plant.cpp:4330 -- AddACrater(...)->mGridItemCounter = 18000
+        if let Some(id) = Board::add_a_crater(self, grid_x, grid_y) {
+            if let Some(item) = self.grid_items.get_at_mut(id.index()) {
+                item.grid_item_counter = counter;
+            }
+        }
+    }
+
     fn queue_sound(&mut self, sound: &'static str) {
         self.pending_sounds.push(sound);
     }
