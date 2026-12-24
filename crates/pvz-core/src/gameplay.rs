@@ -56,6 +56,11 @@ pub enum GameEvent {
     WaveStart,
     /// ref: SOUND_SIREN -- a flag wave
     FlagWave,
+    /// ref: SOUND_HUGE_WAVE -- the huge-wave warning (Board.cpp:5280)
+    HugeWave,
+    /// ref: AddReanimation(REANIM_FINAL_WAVE) -- the FINAL WAVE banner
+    /// (Board.cpp:5220), which has no sound of its own
+    FinalWaveBanner,
     /// ref: SOUND_FINALWAVE
     FinalWave,
     /// ref: SOUND_BUZZER -- TakeSunMoney failed
@@ -252,13 +257,20 @@ fn initialize_coin_motion(board: &mut Board, coin: &mut Coin) {
     coin.render_order = Board::coin_render_order(coin.coin_type);
 }
 /// ref: UpdateZombieSpawning (5235-5379).
-pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
+///
+/// Returns the advice-line writes the C++ makes on the way (the huge-wave
+/// banner and its clear) as tutorial effects, like `update_tutorial`.
+pub fn update_zombie_spawning(
+    board: &mut Board,
+    events: &mut Vec<GameEvent>,
+) -> Vec<TutorialEffect> {
+    let mut effects = Vec::new();
     // ref: 5237-5238 -- the upsell and intro boards never spawn
     if matches!(
         board.game_mode,
         GameMode::GamemodeUpsell | GameMode::GamemodeIntro
     ) {
-        return;
+        return effects;
     }
 
     // ref: 5240-5247 -- the final-wave fanfare counter
@@ -278,12 +290,12 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
             | TutorialState::TutorialLevel1RefreshPeashooter
             | TutorialState::TutorialSlotMachinePull
     ) {
-        return;
+        return effects;
     }
 
     // ref: 5255-5256 -- the award stops the waves
     if board.base.level_award_spawned {
-        return;
+        return effects;
     }
 
     // ref: 5258-5265 -- the final wave arms a 200-tick grave-rise timer; at
@@ -299,13 +311,21 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
     if board.base.huge_wave_countdown > 0 {
         board.base.huge_wave_countdown -= 1;
         if board.base.huge_wave_countdown == 0 {
+            // ref: 5272 -- the warning is dropped as the wave lands
+            if let Some(effect) = clear_advice(board, AdviceType::AdviceHugeWave) {
+                effects.push(effect);
+            }
             next_wave_coming(board, events);
             board.base.zombie_countdown = 1;
         } else {
             if board.base.huge_wave_countdown == 725 {
-                events.push(GameEvent::FlagWave);
+                // ref: 5278-5281 -- SOUND_HUGE_WAVE, then fall through to the
+                // normal wave clock (the C++ only returns in the else branch)
+                events.push(GameEvent::HugeWave);
+            } else {
+                // ref: 5284-5301 -- the day/night music bursts are not wired
+                return effects;
             }
-            return;
         }
     }
 
@@ -315,18 +335,18 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
         if board.is_whack_a_zombie_level() {
             crate::challenge::whack_a_zombie_spawning_on_board(board, events);
         }
-        return;
+        return effects;
     }
 
     // ref: 5309-5323 -- the level is over when the last wave is out
     if board.base.current_wave == board.base.num_waves && !board.is_survival_mode() {
-        return;
+        return effects;
     }
 
     // ref: 5325-5333 -- the countdown
     board.base.zombie_countdown -= 1;
     if board.base.current_wave == board.base.num_waves && board.is_survival_mode() {
-        return;
+        return effects;
     }
 
     // ref: 5335-5338 -- a wiped-out wave pulls the next one forward
@@ -347,8 +367,26 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
 
     // ref: 5339-5349 -- the flag wave raises its banner first
     if board.base.zombie_countdown == 5 && flag {
+        // ref: 5342-5345 -- ClearAdviceImmediately, then DisplayAdviceAgain:
+        // the huge-wave banner replaces whatever line was up and re-arms
+        // mHelpDisplayed[ADVICE_HUGE_WAVE]
+        if let Some(effect) = clear_advice(board, AdviceType::AdviceNone) {
+            effects.push(effect);
+        }
+        let index = AdviceType::AdviceHugeWave as usize;
+        if let Some(shown) = board.base.help_displayed.get_mut(index) {
+            *shown = false;
+        }
+        if let Some(effect) = display_advice(
+            board,
+            "[ADVICE_HUGE_WAVE]",
+            MessageStyle::MessageStyleHugeWave,
+            AdviceType::AdviceHugeWave,
+        ) {
+            effects.push(effect);
+        }
         board.base.huge_wave_countdown = 750;
-        return;
+        return effects;
     }
     if board.base.zombie_countdown == 5 {
         next_wave_coming(board, events);
@@ -382,11 +420,20 @@ pub fn update_zombie_spawning(board: &mut Board, events: &mut Vec<GameEvent>) {
         }
         board.base.zombie_countdown_start = board.base.zombie_countdown;
     }
+    effects
 }
 
 /// ref: NextWaveComing (5214-5233)
 pub(crate) fn next_wave_coming(board: &mut Board, events: &mut Vec<GameEvent>) {
-    if board.base.current_wave + 1 == board.base.num_waves && !board.is_survival_mode() {
+    // ref: 5216-5223 -- the FINAL WAVE banner only in the modes that end on
+    // the last wave (not a survival repick stage, last stand, or a continuous
+    // challenge)
+    if board.base.current_wave + 1 == board.base.num_waves
+        && !board.is_survival_mode()
+        && board.game_mode != GameMode::GamemodeChallengeLastStand
+        && !board.is_continuous_challenge()
+    {
+        events.push(GameEvent::FinalWaveBanner);
         board.base.final_wave_sound_counter = 60;
     }
     if board.base.current_wave == 0 {

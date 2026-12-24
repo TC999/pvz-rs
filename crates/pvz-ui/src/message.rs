@@ -152,19 +152,19 @@ pub fn draw_message(canvas: &mut dyn Canvas, text: &str, style: MessageStyle, re
 mod tests {
     use super::*;
 
-    #[derive(Default)]
-    struct Recorder {
-        rects: Vec<(i32, i32, i32, i32)>,
-        texts: Vec<(String, i32, i32)>,
-    }
+        #[derive(Default)]
+        struct Recorder {
+            rects: Vec<(i32, i32, i32, i32)>,
+            texts: Vec<(String, i32, i32, u32)>,
+        }
 
     impl Canvas for Recorder {
         fn fill_rect(&mut self, r: pvz_core::rect::Rect, _c: u32) {
             self.rects.push((r.x, r.y, r.width, r.height));
         }
-        fn draw_text(&mut self, t: &str, x: i32, y: i32, _c: u32) {
-            self.texts.push((t.to_string(), x, y));
-        }
+            fn draw_text(&mut self, t: &str, x: i32, y: i32, _c: u32) {
+                self.texts.push((t.to_string(), x, y, _c));
+            }
         fn text_width(&self, t: &str) -> i32 {
             t.chars().count() as i32 * 6
         }
@@ -204,5 +204,22 @@ mod tests {
             750,
         );
         assert!(rec.rects.iter().any(|(_x, y, _w, _h)| *y == 300 && *y != 0));
+    }
+
+    #[test]
+    fn the_huge_wave_banner_draws_red_text_at_330_without_a_strip() {
+        // ref: MessageWidget::Draw (432-435) -- MESSAGE_STYLE_HUGE_WAVE:
+        // aPosY = 330, red, no translucent strip; the reanimated-glyph style
+        // still shows the red text
+        let mut rec = Recorder::default();
+        draw_message(&mut rec, "HUGE_WAVE", MessageStyle::MessageStyleHugeWave, 750);
+        assert!(rec.rects.is_empty(), "the huge-wave banner has no strip");
+        assert_eq!(rec.texts.len(), 1);
+        let (text, x, y, color) = &rec.texts[0];
+        assert_eq!(text, "HUGE_WAVE");
+        assert_eq!(*y, 330);
+        assert_eq!(*color, 0xFF_FF_00_00, "red");
+        let expected_x = (BOARD_WIDTH - text.chars().count() as i32 * 6) / 2;
+        assert_eq!(*x, expected_x, "centred on the board");
     }
 }

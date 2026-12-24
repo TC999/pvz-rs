@@ -308,7 +308,12 @@ fn whack_siren_plays_before_the_last_wave() {
     board.base.current_wave = 3;
     board.base.zombie_countdown = 6;
     update_zombie_spawning(&mut board, &mut events);
-    assert_eq!(events, vec![GameEvent::FlagWave]);
+    // ref: Board.cpp:5216-5222 -- the last wave also raises the FINAL WAVE
+    // banner; whack-a-zombie is not one of the excluded modes
+    assert_eq!(
+        events,
+        vec![GameEvent::FinalWaveBanner, GameEvent::FlagWave]
+    );
 }
 
 #[test]

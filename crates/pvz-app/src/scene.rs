@@ -262,6 +262,9 @@ pub struct AppSession {
     /// `(-BOARD_OFFSET, 0)`. It paints over the whole board, so it is kept
     /// apart from the intro's list.
     pub zombies_won_reanim: Option<CutsceneReanim>,
+    /// ref: Board::NextWaveComing (Board.cpp:5220) -- the FINAL WAVE banner
+    /// reanimation the board adds above the UI on the last wave.
+    pub final_wave_reanim: Option<CutsceneReanim>,
     /// ref: `MusicTitleScreenInit` runs once, on the first-draw transition
     /// (TitleScreen.cpp:228); the flag keeps the music event one-shot.
     pub title_music_started: bool,
@@ -326,6 +329,11 @@ pub struct CutsceneReanim {
     /// ref: `REANIM_PLAY_ONCE_AND_HOLD` for the sprouts; the sod roll and the
     /// banner play their whole definition on the default loop
     pub loop_once_and_hold: bool,
+    /// ref: `REANIM_PLAY_ONCE` -- the C++ `Reanimation` constructor's default
+    /// loop type; the FINAL WAVE banner plays once and dies rather than
+    /// looping. Unused by the other entries (they keep the shared instance's
+    /// loop type).
+    pub play_once: bool,
     /// ref: `SetFramesForLayer` (Reanimator.cpp:1061-1069) -- the named
     /// animation layer this instance plays. `None` plays the whole definition
     /// (the sod roll and the banner have no named layers).
@@ -468,6 +476,7 @@ impl AppSession {
             cutscene_reanims: Vec::new(),
             title_reanims: Vec::new(),
             zombies_won_reanim: None,
+            final_wave_reanim: None,
             title_music_started: false,
             message: pvz_core::message::Message::none(),
             // ref: Board::Board (Board.cpp:184) -- mToolTip starts hidden
@@ -921,6 +930,7 @@ impl AppSession {
         self.clear_particle_attachments();
         // the lost cut scene's brain graphic is screen-space (no board owns it)
         self.zombies_won_reanim = None;
+        self.final_wave_reanim = None;
         self.imitater_dialog = None;
         self.options_from_chooser = false;
         // ref: the level -> background map (LawnApp.cpp:2076-2155 maps
@@ -1537,6 +1547,7 @@ impl AppSession {
         self.board = None;
         self.cutscene = None;
         self.zombies_won_reanim = None;
+        self.final_wave_reanim = None;
         self.game_mode = GameMode::GamemodeAdventure;
         self.level = self.player.as_ref().map(|p| p.level).unwrap_or(1);
         self.pre_new_game();
@@ -1783,6 +1794,7 @@ fn spawn_title_sprout(session: &mut AppSession, index: usize, events: &mut Vec<S
         anim_time: 0.0,
         anim_rate: 18.0,
         loop_once_and_hold: true,
+        play_once: false,
         layer: None,
         track_color: None,
         shake_track: None,
@@ -1820,6 +1832,7 @@ pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::asse
         .iter_mut()
         .chain(session.title_reanims.iter_mut())
         .chain(session.zombies_won_reanim.iter_mut())
+        .chain(session.final_wave_reanim.iter_mut())
     {
         // Load on demand: the C++ loads the definition inside AddReanimation
         // (ReanimationInitialize, Reanimator.cpp:397-421), which is what makes
@@ -1830,10 +1843,32 @@ pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::asse
         if let Some(reanim) = assets.reanim_whole(entry.path) {
             configure_screen_reanim(reanim, entry, true);
             reanim.anim_time = entry.anim_time;
+            if entry.age == 0 {
+                // the shared per-path instance may still be dead from the
+                // previous level's one-shot (AddReanimation always starts a
+                // fresh Reanimation in the C++)
+                reanim.dead = false;
+                reanim.anim_time = entry.anim_time;
+                reanim.loop_count = 0;
+                reanim.last_frame_time = -1.0;
+            }
             reanim.update();
             entry.anim_time = reanim.anim_time;
         }
         entry.age = entry.age.saturating_add(1);
+    }
+    // ref: the reanimation holder prunes dead instances -- the FINAL WAVE
+    // banner plays once (REANIM_PLAY_ONCE) and is gone afterwards
+    if session.final_wave_reanim.is_some() {
+        let dead = session
+            .final_wave_reanim
+            .as_ref()
+            .and_then(|entry| assets.reanim_whole(entry.path))
+            .map(|reanim| reanim.dead)
+            .unwrap_or(false);
+        if dead {
+            session.final_wave_reanim = None;
+        }
     }
 }
 
@@ -1906,6 +1941,12 @@ pub fn configure_screen_reanim(
     // ref: 466 -- `REANIM_PLAY_ONCE_AND_HOLD`
     if entry.loop_once_and_hold {
         reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+    }
+    // ref: Reanimation::Reanimation (Reanimator.cpp:309-333) -- a bare
+    // AddReanimation starts REANIM_PLAY_ONCE; the FINAL WAVE banner relies on
+    // playing once and dying
+    if entry.play_once {
+        reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnce;
     }
     if let Some((track, color)) = entry.track_color {
         if let Some(idx) = reanim.find_track_index(track) {
@@ -2189,6 +2230,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                         anim_time: 0.0,
                         anim_rate: 0.0,
                         loop_once_and_hold: false,
+                        play_once: false,
                         layer: None,
                         track_color: None,
                         shake_track: None,
@@ -2212,6 +2254,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     anim_time: 0.0,
                     anim_rate: 0.0,
                     loop_once_and_hold: false,
+                    play_once: false,
                     layer: None,
                     track_color: None,
                     shake_track: None,
@@ -2370,7 +2413,10 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 // entity arrays; these are the level's timers.
                 board.base.main_counter = board.base.main_counter.wrapping_add(1);
                 pvz_core::gameplay::update_sun_spawning(board, true);
-                pvz_core::gameplay::update_zombie_spawning(board, &mut gameplay_events);
+                tutorial_effects.extend(pvz_core::gameplay::update_zombie_spawning(
+                    board,
+                    &mut gameplay_events,
+                ));
                 tutorial_effects.extend(pvz_core::gameplay::update_seed_packets(board));
                 // ref: Challenge::Update (1888-1914) -- a conveyor level runs
                 // its belt every playing tick. This is the only place a belt
@@ -2417,8 +2463,40 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // core reports the semantic events, the shell turns them into the
             // sample ids the audio backend plays.
             for gameplay_event in gameplay_events.drain(..) {
-                if let Some(sound) = game_event_sound(gameplay_event) {
-                    events.push(SceneEvent::Sound(sound));
+                match gameplay_event {
+                    // ref: Board.cpp:5220 -- AddReanimation(0, 30,
+                    // RENDER_LAYER_ABOVE_UI, REANIM_FINAL_WAVE): the banner
+                    // plays its whole definition once on the default loop type
+                    // (REANIM_PLAY_ONCE) and dies.
+                    pvz_core::gameplay::GameEvent::FinalWaveBanner => {
+                        if session.final_wave_reanim.is_none() {
+                            if let Some(path) = pvz_core::reanim_defs::reanim_file(
+                                pvz_core::reanim_defs::ReanimationType::ReanimFinalWave,
+                            ) {
+                                session.final_wave_reanim = Some(CutsceneReanim {
+                                    path,
+                                    x: 0.0,
+                                    y: 30.0,
+                                    age: 0,
+                                    scale_x: 1.0,
+                                    scale_y: 1.0,
+                                    anim_time: 0.0,
+                                    anim_rate: 0.0,
+                                    loop_once_and_hold: false,
+                                    play_once: true,
+                                    layer: None,
+                                    track_color: None,
+                                    shake_track: None,
+                                    shake_override: 0.0,
+                                });
+                            }
+                        }
+                    }
+                    other => {
+                        if let Some(sound) = game_event_sound(other) {
+                            events.push(SceneEvent::Sound(sound));
+                        }
+                    }
                 }
             }
 
@@ -2573,6 +2651,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                                 anim_time: 0.0,
                                 anim_rate: 12.0,
                                 loop_once_and_hold: true,
+                                play_once: false,
                                 layer: Some("ZombiesWon"),
                                 track_color: Some(("fullscreen", [0.0, 0.0, 0.0, 1.0])),
                                 shake_track: Some("ZombiesWon"),
@@ -3216,6 +3295,11 @@ pub fn game_event_sound(event: pvz_core::gameplay::GameEvent) -> Option<&'static
     match event {
         GameEvent::WaveStart => Some("SOUND_AWOOGA"),
         GameEvent::FlagWave => Some("SOUND_SIREN"),
+        // ref: Board.cpp:5280 -- the huge-wave warning sample
+        GameEvent::HugeWave => Some("SOUND_HUGE_WAVE"),
+        // ref: Board.cpp:5220 -- the FINAL WAVE banner is a reanimation, not a
+        // sample; the shell spawns it from the event instead
+        GameEvent::FinalWaveBanner => None,
         GameEvent::FinalWave => Some("SOUND_FINALWAVE"),
         GameEvent::OutOfMoney => Some("SOUND_BUZZER"),
         GameEvent::PlantEaten => Some("SOUND_GULP"),

@@ -29,6 +29,15 @@ fn game_events_map_to_the_cpp_samples() {
     assert_eq!(game_event_sound(GameEvent::WaveStart), Some("SOUND_AWOOGA"));
     assert_eq!(game_event_sound(GameEvent::FlagWave), Some("SOUND_SIREN"));
     assert_eq!(
+        game_event_sound(GameEvent::HugeWave),
+        Some("SOUND_HUGE_WAVE")
+    );
+    assert_eq!(
+        game_event_sound(GameEvent::FinalWaveBanner),
+        None,
+        "the FINAL WAVE banner is a reanimation, not a sample"
+    );
+    assert_eq!(
         game_event_sound(GameEvent::FinalWave),
         Some("SOUND_FINALWAVE")
     );

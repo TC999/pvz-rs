@@ -769,6 +769,17 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
                 draw_board(session, store, &mut list, canvas, background);
                 if session.scene == Scene::Playing {
                     draw_board_hud(session, store, &mut list, canvas);
+                    // ref: Board.cpp:5220 -- the FINAL WAVE banner sits at
+                    // RENDER_LAYER_ABOVE_UI, over the HUD and under the cursor
+                    // widgets
+                    if let Some(entry) = session.final_wave_reanim.as_ref() {
+                        draw_reanim_entries(
+                            std::slice::from_ref(entry),
+                            store,
+                            &mut list,
+                            canvas,
+                        );
+                    }
                 }
                 // ref: Board::Draw (7427-7431) -- the cursor object is the last
                 // thing the board paints, over its planting preview
@@ -4877,6 +4888,7 @@ fn preload_cutscene_reanims(session: &AppSession, store: &mut AssetStore) {
         .iter()
         .chain(session.title_reanims.iter())
         .chain(session.zombies_won_reanim.iter())
+        .chain(session.final_wave_reanim.iter())
     {
         if store.reanim_get_mut(entry.path).is_none() {
             // // ref: ReanimationInitialize (Reanimator.cpp:397-420) -- the cut

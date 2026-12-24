@@ -695,6 +695,7 @@ fn the_lost_cut_scene_paints_the_brain_graphic_over_the_board() {
         anim_time: 0.0,
         anim_rate: 12.0,
         loop_once_and_hold: true,
+        play_once: false,
         layer: Some("ZombiesWon"),
         track_color: Some(("fullscreen", [0.0, 0.0, 0.0, 1.0])),
         shake_track: Some("ZombiesWon"),

@@ -5,10 +5,13 @@
 //! up here first.
 
 use pvz_core::board::Board;
-use pvz_core::enums::{BackgroundType, CoinType, GameMode, PlantingReason, SeedType, ZombieType};
+use pvz_core::enums::{
+    AdviceType, BackgroundType, CoinType, GameMode, MessageStyle, PlantingReason, SeedType,
+    ZombieType,
+};
 use pvz_core::gameplay::{
     add_plant, board_mouse_down, update_sun_spawning, update_zombie_spawning, zombie_eating,
-    ClickOutcome, GameEvent,
+    ClickOutcome, GameEvent, TutorialEffect,
 };
 use pvz_core::level_init::{init_level, init_zombie_waves, InitLevelFacts, WaveFacts};
 
@@ -2356,4 +2359,113 @@ fn an_awake_hypnoshroom_chew_is_left_to_the_floop_trigger() {
     assert_eq!(zombie_chew_sound(&board, &zombie), None);
     zombie.zombie_phase = ZombiePhase::PhaseSnorkelUpToEat;
     assert_eq!(zombie_chew_sound(&board, &zombie), None);
+}
+
+// =====================================================================
+// Huge wave / final wave
+// =====================================================================
+
+/// A board with real wave plans so spawning a wave is safe.
+fn wave_board(level: i32) -> Board {
+    let mut board = lawn(level);
+    init_zombie_waves(&mut board, &wave_facts(level));
+    board
+}
+
+#[test]
+fn a_flag_wave_raises_the_huge_wave_banner() {
+    // ref: 5339-5346 -- ClearAdviceImmediately + DisplayAdviceAgain
+    let mut board = wave_board(3);
+    board.base.current_wave = board.base.num_waves - 1;
+    board.base.zombie_countdown = 6;
+    let mut events = Vec::new();
+    let effects = update_zombie_spawning(&mut board, &mut events);
+    assert_eq!(board.base.huge_wave_countdown, 750);
+    assert_eq!(
+        effects,
+        vec![
+            TutorialEffect::ClearAdvice,
+            TutorialEffect::Advice {
+                label: "[ADVICE_HUGE_WAVE]",
+                style: MessageStyle::MessageStyleHugeWave,
+            }
+        ]
+    );
+    assert_eq!(board.base.help_index, AdviceType::AdviceHugeWave);
+}
+
+#[test]
+fn display_advice_again_rearms_the_huge_wave_banner() {
+    // ref: 1932-1938 -- DisplayAdviceAgain clears mHelpDisplayed first
+    let mut board = wave_board(3);
+    board.base.current_wave = board.base.num_waves - 1;
+    board.base.help_displayed[AdviceType::AdviceHugeWave as usize] = true;
+    board.base.zombie_countdown = 6;
+    let mut events = Vec::new();
+    let effects = update_zombie_spawning(&mut board, &mut events);
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            TutorialEffect::Advice {
+                style: MessageStyle::MessageStyleHugeWave,
+                ..
+            }
+        )),
+        "the banner must show again even when mHelpDisplayed was set, got {effects:?}"
+    );
+}
+
+#[test]
+fn the_huge_wave_warning_plays_the_huge_wave_sample() {
+    // ref: 5278-5281 -- 725 ticks in, SOUND_HUGE_WAVE; the wave clock keeps
+    // running on that tick (the C++ only returns in the else branch)
+    let mut board = wave_board(3);
+    board.base.current_wave = 0;
+    board.base.huge_wave_countdown = 726;
+    board.base.zombie_countdown = 100;
+    board.base.zombie_countdown_start = 100;
+    let mut events = Vec::new();
+    update_zombie_spawning(&mut board, &mut events);
+    assert_eq!(board.base.huge_wave_countdown, 725);
+    assert!(events.contains(&GameEvent::HugeWave));
+    assert!(
+        !events.contains(&GameEvent::FlagWave),
+        "the huge-wave warning is SOUND_HUGE_WAVE, not the siren: {events:?}"
+    );
+    assert_eq!(
+        board.base.zombie_countdown, 99,
+        "the wave clock keeps ticking at 725"
+    );
+}
+
+#[test]
+fn the_huge_wave_warning_clears_and_final_wave_banner_spawns() {
+    // ref: 5267-5275 + 5214-5222
+    let mut board = wave_board(3);
+    board.base.current_wave = board.base.num_waves - 1;
+    board.base.huge_wave_countdown = 1;
+    board.base.help_index = AdviceType::AdviceHugeWave;
+    board.base.help_displayed[AdviceType::AdviceHugeWave as usize] = true;
+    let mut events = Vec::new();
+    let effects = update_zombie_spawning(&mut board, &mut events);
+    assert!(effects.contains(&TutorialEffect::ClearAdvice));
+    assert!(
+        events.contains(&GameEvent::FinalWaveBanner),
+        "the last wave shows the FINAL WAVE banner: {events:?}"
+    );
+    assert_eq!(
+        board.base.final_wave_sound_counter, 60,
+        "the fanfare is delayed 60 ticks"
+    );
+}
+
+#[test]
+fn the_final_wave_fanfare_plays_when_the_delay_runs_out() {
+    // ref: 5240-5247 -- mFinalWaveSoundCounter counts down to SOUND_FINALWAVE
+    let mut board = wave_board(3);
+    board.base.current_wave = board.base.num_waves;
+    board.base.final_wave_sound_counter = 1;
+    let mut events = Vec::new();
+    update_zombie_spawning(&mut board, &mut events);
+    assert_eq!(events, vec![GameEvent::FinalWave]);
 }
