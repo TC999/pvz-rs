@@ -293,6 +293,21 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
         }
         S::ChomperDigesting => Some(("anim_chew", Loop, 15.0)),
         S::ChomperSwallowing => Some(("anim_swallow", PlayOnceAndHold, 12.0)),
+        // ref: 1497-1537 -- the squash looks toward its target (the first
+        // frame picks left/right from mTargetX < mX), crouches (anim_jumpup,
+        // held through the rise), then slams down with anim_jumpdown at
+        // 60 fps.
+        S::SquashLook => Some((
+            if plant.target_x < plant.x {
+                "anim_lookleft"
+            } else {
+                "anim_lookright"
+            },
+            PlayOnceAndHold,
+            24.0,
+        )),
+        S::SquashPreLaunch | S::SquashRising => Some(("anim_jumpup", PlayOnceAndHold, 24.0)),
+        S::SquashFalling | S::SquashDoneFalling => Some(("anim_jumpdown", PlayOnceAndHold, 60.0)),
         // ref: 3406 -- the fired cob cannon waits unarmed
         S::CobcannonArming => Some(("anim_unarmed_idle", Loop, 12.0)),
         // ref: 1675 -- STATE_COBCANNON_LOADING plays the charge once, then idles
@@ -1199,6 +1214,30 @@ mod tests {
         assert_eq!(plant_body_animation(&p).layer, "anim_chew");
         p.state = PlantState::ChomperSwallowing;
         assert_eq!(plant_body_animation(&p).layer, "anim_swallow");
+    }
+
+    #[test]
+    fn a_squash_looks_jumps_and_slams() {
+        // ref: UpdateSquash (Plant.cpp:1497-1537) -- lookleft/lookright,
+        // anim_jumpup held through the rise, anim_jumpdown at 60 fps.
+        let mut p = plant(SeedType::SeedSquash);
+        p.x = 200;
+        p.target_x = 150;
+        p.state = PlantState::SquashLook;
+        assert_eq!(plant_body_animation(&p).layer, "anim_lookleft");
+        p.target_x = 250;
+        assert_eq!(plant_body_animation(&p).layer, "anim_lookright");
+        assert_eq!(plant_body_animation(&p).rate, Some(24.0));
+        p.state = PlantState::SquashPreLaunch;
+        assert_eq!(plant_body_animation(&p).layer, "anim_jumpup");
+        p.state = PlantState::SquashRising;
+        assert_eq!(plant_body_animation(&p).layer, "anim_jumpup");
+        p.state = PlantState::SquashFalling;
+        let falling = plant_body_animation(&p);
+        assert_eq!(falling.layer, "anim_jumpdown");
+        assert_eq!(falling.rate, Some(60.0));
+        p.state = PlantState::SquashDoneFalling;
+        assert_eq!(plant_body_animation(&p).layer, "anim_jumpdown");
     }
 
 

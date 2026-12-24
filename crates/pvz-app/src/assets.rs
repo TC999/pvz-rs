@@ -937,6 +937,46 @@ impl AssetStore {
         }
     }
 
+    /// Drop the splash reanimation entries whose one-shot animation finished,
+    /// together with their live instances.
+    ///
+    /// // ref: Board::DrawGameObjects (6191-6204) -- a `mDead` reanimation
+    /// is skipped and the effect system deletes it. Same split as
+    /// [`Self::retire_charred_reanims`]: the board owns the descriptors, the
+    /// shell owns the live instances and keys them `splash:{id}`.
+    pub fn retire_splash_reanims(&mut self, board: &mut pvz_core::board::Board) {
+        let Some(path) = pvz_core::reanim_defs::reanim_file(
+            pvz_core::reanim_defs::ReanimationType::ReanimSplash,
+        ) else {
+            return;
+        };
+        let mut done: Vec<u32> = Vec::new();
+        let mut live: Vec<String> = Vec::new();
+        for entry in &board.splash_reanims {
+            let key = format!("{}#splash:{}", path, entry.id);
+            match self.reanim_instances.get(&key) {
+                Some(inst) if inst.dead => done.push(entry.id),
+                Some(_) => live.push(key),
+                // not drawn yet: keep the entry and let the draw create it
+                None => live.push(key),
+            }
+        }
+        let stale: Vec<String> = self
+            .reanim_instances
+            .keys()
+            .filter(|key| key.contains("#splash:") && !live.contains(key))
+            .cloned()
+            .collect();
+        for key in stale {
+            self.reanim_instances.remove(&key);
+        }
+        if !done.is_empty() {
+            board
+                .splash_reanims
+                .retain(|entry| !done.contains(&entry.id));
+        }
+    }
+
     /// Decode a batch of ids up front (the loader bar's tick advances over this
     /// list in the C++). Missing ids are skipped.
     pub fn preload(&mut self, ids: &[&str]) -> usize {

@@ -562,6 +562,8 @@ impl App {
             // ref: Board::DrawGameObjects (Board.cpp:6191-6194) -- finished
             // charred corpse animations are removed from the render list.
             self.assets.retire_charred_reanims(board);
+            // ref: Board.cpp:6191-6204 -- finished splash reanimations too.
+            self.assets.retire_splash_reanims(board);
             for sound in chew_sounds {
                 self.audio.play(sound);
             }

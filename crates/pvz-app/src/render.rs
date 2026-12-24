@@ -4067,6 +4067,12 @@ fn draw_board_entities(
             draw_charred_reanim(board, item.index, store, list, canvas);
             continue;
         }
+        // ref: Board::DrawGameObjects (6441-6446) -- the other board-level
+        // one-shot reanimations (REANIM_SPLASH) draw the same way.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::SplashReanim {
+            draw_splash_reanim(board, item.index, store, list, canvas);
+            continue;
+        }
         let Some(place) =
             pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
         else {
@@ -5187,6 +5193,52 @@ fn draw_charred_reanim(
     );
 }
 
+/// Draw one frame of a board-level `REANIM_SPLASH` reanimation.
+///
+/// // ref: the `mApp->AddReanimation(..., REANIM_SPLASH)` calls in
+/// Plant::UpdateSquash (Plant.cpp:1555) and Plant::UpdateTanglekelp (1247),
+/// drawn at their own `mRenderOrder` by Board::DrawGameObjects (6441-6446).
+fn draw_splash_reanim(
+    board: &pvz_core::board::Board,
+    index: u32,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(entry) = board.splash_reanims.get(index as usize) else {
+        return;
+    };
+    let Some(path) = pvz_core::reanim_defs::reanim_file(
+        pvz_core::reanim_defs::ReanimationType::ReanimSplash,
+    ) else {
+        return;
+    };
+    let tag = format!("splash:{}", entry.id);
+    let Some(reanim) = store.spawn_effect_reanim(path, &tag, 1.0, None, &[]) else {
+        return;
+    };
+    if reanim.dead {
+        return;
+    }
+    // ref: SetPosition + OverrideScale (Reanimator.cpp:1118-1128)
+    let mut overlay = pvz_reanim::Matrix3::translation(
+        entry.x + board.offset_x as f32,
+        entry.y,
+    );
+    overlay.m00 = entry.scale_x;
+    overlay.m11 = entry.scale_y;
+    reanim.overlay_matrix = overlay;
+    let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    pvz_render::build_reanim_list(
+        list,
+        &commands,
+        &sprite_of,
+        &canvas,
+        pvz_render::DrawMode::Normal,
+    );
+}
+
 /// Load every reanimation the board's entities draw with.
 ///
 /// Called before the sprite table is copied into the render list: a reanimation
@@ -5245,6 +5297,15 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
                     let _ = store.ensure_resolved("IMAGE_BLANK");
                 }
             }
+        }
+    }
+    // ref: Board::DrawGameObjects (6191-6204) -- splash reanimations name
+    // the same art group; resolve it before the sprite table is copied.
+    if !board.splash_reanims.is_empty() {
+        if let Some(path) = pvz_core::reanim_defs::reanim_file(
+            pvz_core::reanim_defs::ReanimationType::ReanimSplash,
+        ) {
+            let _ = store.reanim_whole(path);
         }
     }
     // ref: Zombie.cpp:587-591 -- a flag zombie's flag is a separate

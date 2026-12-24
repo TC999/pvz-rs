@@ -52,6 +52,9 @@ pub enum RenderItemKind {
     BossPart,
     GridItem,
     GridItemOverlay,
+    /// A one-shot board-level splash reanimation (the squash drowning, the
+    /// tangle kelp's final splash). The index is into board.splash_reanims.
+    SplashReanim,
 }
 
 /// One entry of the sorted draw list.
@@ -191,6 +194,16 @@ pub fn collect_render_items(board: &Board, facts: &RenderFacts) -> Vec<RenderIte
         items.push(RenderItem::new(
             reanim.corpse.render_order,
             RenderItemKind::Reanimation,
+            index as u32,
+        ));
+    }
+    // ref: 6191-6204 -- board-level splash reanimations rank at their own
+    // render order with the entities too (the squash's pool landing, the
+    // tangle kelp's big splash).
+    for (index, reanim) in board.splash_reanims.iter().enumerate() {
+        items.push(RenderItem::new(
+            reanim.render_order,
+            RenderItemKind::SplashReanim,
             index as u32,
         ));
     }

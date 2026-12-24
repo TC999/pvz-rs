@@ -980,6 +980,20 @@ impl Board {
     /// pumpkin, flyers; the tail term `order * 5 - x + 800` makes a plant
     /// further left draw in front of its neighbour.
     pub fn plant_render_order(&self, plant: &Plant) -> i32 {
+        // ref: Plant::UpdateSquash (Plant.cpp:1522) -- once the squash leaps
+        // it draws on the particle layer, above the zombies, through its
+        // landing; the port recomputes every frame, so mirror that state
+        // override here instead of trusting the stored mRenderOrder.
+        if plant.seed_type == SeedType::SeedSquash
+            && matches!(
+                plant.state,
+                crate::plant::PlantState::SquashRising
+                    | crate::plant::PlantState::SquashFalling
+                    | crate::plant::PlantState::SquashDoneFalling
+            )
+        {
+            return Self::make_render_order(RenderLayer::RenderLayerParticle, plant.row, 0);
+        }
         let mut seed = plant.seed_type;
         if seed == SeedType::SeedImitater && plant.imitater_type != SeedType::SeedNone {
             seed = plant.imitater_type;
@@ -1665,5 +1679,32 @@ mod tests {
         assert_eq!(Board::seeds_available(11, false), 9);
         assert_eq!(Board::seeds_available(60, false), 49);
         assert_eq!(Board::seeds_available(1, true), 49);
+    }
+
+    #[test]
+    fn a_squash_mid_leap_draws_on_the_particle_layer() {
+        // ref: Plant::UpdateSquash (Plant.cpp:1522) -- entering the rise
+        // moves the render order to RENDER_LAYER_PARTICLE.
+        let board = lawn_board();
+        let mut p = Plant::new(SeedType::SeedSquash, 2, 0, 100, 80);
+        let ground = board.plant_render_order(&p);
+        for state in [
+            crate::plant::PlantState::SquashLook,
+            crate::plant::PlantState::SquashPreLaunch,
+        ] {
+            p.state = state;
+            assert_eq!(board.plant_render_order(&p), ground);
+        }
+        for state in [
+            crate::plant::PlantState::SquashRising,
+            crate::plant::PlantState::SquashFalling,
+            crate::plant::PlantState::SquashDoneFalling,
+        ] {
+            p.state = state;
+            assert_eq!(
+                board.plant_render_order(&p),
+                Board::make_render_order(RenderLayer::RenderLayerParticle, 2, 0)
+            );
+        }
     }
 }
