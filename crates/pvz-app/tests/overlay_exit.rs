@@ -58,6 +58,71 @@ fn the_almanac_escape_leaves_a_sub_page_first() {
 }
 
 #[test]
+fn opening_the_almanac_rebuilds_the_dialog_from_the_request() {
+    // ref: LawnApp::DoAlmanacDialog (628-652) -- every visit is a fresh
+    // dialog; a seed/zombie request jumps straight to that page
+    let mut s = AppSession::new(None, false, false);
+    s.open_almanac_dialog(pvz_core::enums::SeedType::SeedPeashooter, -1);
+    let dialog = s.almanac.as_ref().expect("dialog");
+    assert_eq!(
+        dialog.open_page,
+        pvz_ui::almanac::AlmanacPage::AlmanacPagePlants
+    );
+    assert_eq!(
+        dialog.selected_seed,
+        pvz_core::enums::SeedType::SeedPeashooter
+    );
+    s.open_almanac_dialog(pvz_core::enums::SeedType::SeedNone, -1);
+    let dialog = s.almanac.as_ref().expect("dialog");
+    assert_eq!(
+        dialog.open_page,
+        pvz_ui::almanac::AlmanacPage::AlmanacPageIndex
+    );
+    assert_eq!(
+        dialog.selected_seed,
+        pvz_core::enums::SeedType::SeedPeashooter,
+        "a fresh dialog starts on the peashooter"
+    );
+    s.open_almanac_dialog(
+        pvz_core::enums::SeedType::SeedNone,
+        pvz_core::enums::ZombieType::ZombieBoss as i32,
+    );
+    let dialog = s.almanac.as_ref().expect("dialog");
+    assert_eq!(
+        dialog.open_page,
+        pvz_ui::almanac::AlmanacPage::AlmanacPageZombies
+    );
+    assert_eq!(
+        dialog.selected_zombie,
+        pvz_core::enums::ZombieType::ZombieBoss
+    );
+}
+
+#[test]
+fn the_almanac_uses_the_profile_level_for_owned_seeds() {
+    // ref: LawnApp::HasSeedType -> GetSeedsAvailable (LawnApp.cpp:2254-2299)
+    // -- the seed threshold comes from mPlayerInfo->GetLevel(), even when the
+    // almanac is opened with no board (the selector path)
+    let mut s = AppSession::new(None, false, false);
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.name = "Dave".into();
+    player.level = 15;
+    s.player = Some(player);
+    assert!(pvz_ui::almanac::AlmanacContext::has_seed_type(
+        &s,
+        pvz_core::enums::SeedType::SeedChomper
+    ));
+    assert!(pvz_ui::almanac::AlmanacContext::has_seed_type(
+        &s,
+        pvz_core::enums::SeedType::SeedRepeater
+    ));
+    assert!(!pvz_ui::almanac::AlmanacContext::has_seed_type(
+        &s,
+        pvz_core::enums::SeedType::SeedDoomshroom
+    ));
+}
+
+#[test]
 fn the_store_back_button_reports_back_to_menu() {
     // ref: StoreScreen.cpp:832-835
     let mut s = to_selector();

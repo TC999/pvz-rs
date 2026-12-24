@@ -902,7 +902,19 @@ impl App {
                 // ref: 670-682 -- ESC leaves the index page to the selector and
                 // a sub-page back to the index
                 if result == pvz_ui::almanac::AlmanacMouseUp::Close {
-                    self.scene.close_overlay();
+                    self.assets.clear_almanac_reanims();
+                    self.scene.almanac = None;
+                    if self.scene.almanac_returns_to_options {
+                        self.scene.almanac_returns_to_options = false;
+                        self.scene.scene =
+                            pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Options);
+                        self.scene.scene_age = 0;
+                    } else {
+                        self.scene.close_overlay();
+                    }
+                } else {
+                    // a sub-page went back to the index: SetPage rebuilt the showcase
+                    self.assets.clear_almanac_reanims();
                 }
             }
             Scene::Overlay(OverlayKind::Store) => {
@@ -1209,10 +1221,25 @@ impl App {
                 let Some(mut dialog) = self.scene.almanac.take() else {
                     return;
                 };
-                // the dialog only reads the reveal table; no mutating ctx is
-                // needed for a press
-                dialog.mouse_down(&self.scene, mx, my);
+                let result = dialog.mouse_down(&self.scene, mx, my);
                 self.scene.almanac = Some(dialog);
+                // ref: AlmanacDialog.cpp:649-667 -- the button taps, then the
+                // tap for a newly selected thumbnail; the selection also
+                // respawns the showcase entity (SetupPlant/SetupZombie)
+                match result {
+                    pvz_ui::almanac::AlmanacMouseDown::SoundTap => {
+                        self.audio.play("SOUND_TAP");
+                    }
+                    pvz_ui::almanac::AlmanacMouseDown::SoundGraveButton => {
+                        self.audio.play("SOUND_GRAVEBUTTON");
+                    }
+                    pvz_ui::almanac::AlmanacMouseDown::PlantSelected(_)
+                    | pvz_ui::almanac::AlmanacMouseDown::ZombieSelected(_) => {
+                        self.audio.play("SOUND_TAP");
+                        self.assets.clear_almanac_reanims();
+                    }
+                    pvz_ui::almanac::AlmanacMouseDown::Ignored => {}
+                }
             }
             pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Store) => {
                 self.store_press(mx, my);
@@ -1236,13 +1263,21 @@ impl App {
                 let Some(mut dialog) = self.scene.almanac.take() else {
                     return;
                 };
+                let old_page = dialog.open_page;
                 let result = dialog.mouse_up(mx, my);
+                let page_changed = dialog.open_page != old_page;
                 self.scene.almanac = Some(dialog);
+                // a page switch rebuilds the showcase entity (SetPage)
+                if page_changed {
+                    self.assets.clear_almanac_reanims();
+                }
                 // ref: AlmanacDialog.cpp:643/675 -- the close button kills the
                 // dialog. It normally returns to the selector, but the in-game
                 // menu opens it *over* the options box (NewOptionsDialog.cpp:
                 // 311-316), so that route goes back to the panel.
                 if result == pvz_ui::almanac::AlmanacMouseUp::Close {
+                    self.scene.almanac = None;
+                    self.assets.clear_almanac_reanims();
                     if self.scene.almanac_returns_to_options {
                         self.scene.almanac_returns_to_options = false;
                         self.scene.scene =
@@ -1500,6 +1535,23 @@ impl App {
                 if let Some(list) = self.scene.achievements.as_mut() {
                     let rect = list.back_button_rect();
                     list.pressed_more = list.pressed_more && contains(rect, mx, my);
+                }
+            }
+            // ref: AlmanacDialog::Update (236-246) -- the hover state and the
+            // hand cursor over a thumbnail, a window or any live button
+            Scene::Overlay(OverlayKind::Almanac { .. }) => {
+                let Some(mut dialog) = self.scene.almanac.take() else {
+                    return;
+                };
+                let mut hand = false;
+                dialog.update(&self.scene, (mx, my), &mut |value| hand = value);
+                self.scene.almanac = Some(dialog);
+                if let Some(window) = self.window.as_ref() {
+                    window.set_cursor(if hand {
+                        winit::window::CursorIcon::Pointer
+                    } else {
+                        winit::window::CursorIcon::Default
+                    });
                 }
             }
             // ref: `AwardScreen::Update` (444-447) -- the buttons refresh their

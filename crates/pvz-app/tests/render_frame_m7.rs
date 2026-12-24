@@ -745,3 +745,62 @@ fn the_lost_cut_scene_paints_the_brain_graphic_over_the_board() {
         "the brain graphic draws over the board (got {ids:?})"
     );
 }
+
+/// A revealed zombie page paints its window frames and the showcase entities.
+/// // ref: AlmanacDialog.cpp:356-495
+#[test]
+fn the_almanac_draws_revealed_zombie_windows_and_the_showcase() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.name = "Dave".into();
+    player.finished_adventure = 1;
+    player.level = 50;
+    session.player = Some(player);
+    session.scene = Scene::Overlay(pvz_app::scene::OverlayKind::Almanac {
+        seed: pvz_core::enums::SeedType::SeedNone,
+        zombie: -1,
+    });
+    if let Some(dialog) = session.almanac.as_mut() {
+        dialog.show_zombie(pvz_core::enums::ZombieType::ZombieNormal);
+    }
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids = drawn_ids(&list);
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIEWINDOW),
+        "a revealed zombie window draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIEWINDOW2),
+        "the window's inner frame draws (got {ids:?})"
+    );
+    assert!(
+        ids.iter().any(|id| id.starts_with("IMAGE_REANIM_ZOMBIE")),
+        "the zombie showcase / thumbnails draw (got {ids:?})"
+    );
+    assert!(
+        ids.iter()
+            .any(|id| id == pvz_ui::almanac::IMAGE_ALMANAC_CLOSEBUTTON),
+        "the close plate uses its real art (got {ids:?})"
+    );
+    // the plants page paints the selected plant's showcase
+    if let Some(dialog) = session.almanac.as_mut() {
+        dialog.show_plant(pvz_core::enums::SeedType::SeedPeashooter);
+    }
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    let ids = drawn_ids(&list);
+    let reanim_ids: Vec<&String> = ids
+        .iter()
+        .filter(|id| id.contains("REANIM") || id.contains("PEA"))
+        .collect();
+    assert!(
+        ids.iter()
+            .any(|id| id.starts_with("IMAGE_REANIM_PEASHOOTER")),
+        "the plant showcase draws (got {reanim_ids:?})"
+    );
+}

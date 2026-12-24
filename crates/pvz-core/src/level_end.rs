@@ -314,6 +314,8 @@ pub fn drop_loot(
         return false;
     }
 
+    // ref: 7282 -- AlmanacPlayerDefeatedZombie(mZombieType)
+    board.pending_almanac_defeats.push(zombie.zombie_type);
     // ref: 7283-7286 -- the almanac kill counter and the yeti flag
     if zombie.zombie_type == ZombieType::ZombieYeti {
         board.base.killed_yeti = true;

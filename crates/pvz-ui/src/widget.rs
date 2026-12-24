@@ -12,7 +12,7 @@
 //! tab-order linked list. None of them change what the player sees, and all of
 //! them invite the aliasing bugs the rewrite exists to avoid.
 
-use pvz_core::enums::SeedType;
+use pvz_core::enums::{SeedType, ZombieType};
 use pvz_core::rect::Rect;
 
 use crate::event::{Outcome, UiEvent};
@@ -44,6 +44,20 @@ pub trait Canvas {
     /// // ref: Graphics::SetDrawMode(DRAWMODE_ADDITIVE) + DrawImage
     fn draw_image_additive(&mut self, image: &str, x: i32, y: i32) {
         self.draw_image(image, x, y);
+    }
+
+    /// Draw a whole image with additive blending, colorized and faded.
+    /// // ref: Graphics::SetDrawMode(DRAWMODE_ADDITIVE) + SetColorizeImages +
+    /// SetColor + DrawImage (AlmanacDialog's hover highlight, 375-381 / 423-431)
+    fn draw_image_additive_tinted(
+        &mut self,
+        image: &str,
+        x: i32,
+        y: i32,
+        _tint: [f32; 3],
+        _alpha: f32,
+    ) {
+        self.draw_image_additive(image, x, y);
     }
 
     /// Draw one cel of a sprite sheet.
@@ -186,6 +200,44 @@ pub trait Canvas {
         _clip: Rect,
     ) {
         self.draw_seed_portrait(seed, x, y, scale, tint);
+    }
+
+    /// Draw the almanac's live showcase plant at (`x`, `y`) in canvas pixels.
+    ///
+    /// // ref: `AlmanacDialog::DrawIndex/DrawPlants` -> `mPlant->Draw()`. The
+    /// C++ keeps a live `Plant` entity per page; the port lets the renderer's
+    /// reanimation pass paint it, so the UI only says which seed and where.
+    fn draw_plant_showcase(&mut self, _seed: SeedType, _x: f32, _y: f32) {}
+
+    /// Draw the almanac's live showcase zombie at (`x`, `y`), nudged by
+    /// `offset`; `shadow` mirrors the C++ `DrawShadow` gate.
+    ///
+    /// // ref: `AlmanacDialog::DrawZombies` 438-458 -> `mZombie->Draw()`.
+    fn draw_zombie_showcase(
+        &mut self,
+        _zombie: ZombieType,
+        _x: f32,
+        _y: f32,
+        _offset: (f32, f32),
+        _shadow: bool,
+    ) {
+    }
+
+    /// Draw one almanac thumbnail of a zombie.
+    ///
+    /// // ref: `ReanimatorCache::DrawCachedZombie` (ReanimationLawn.cpp:410-417)
+    /// through the `aZombieGraphics` transform of `AlmanacDialog::DrawZombies`
+    /// (385-420): the thumbnail is the zombie's idle pose at half size inside a
+    /// clipped 72x72 window, optionally colorized black for the silhouette.
+    fn draw_zombie_thumbnail(
+        &mut self,
+        _zombie: ZombieType,
+        _x: i32,
+        _y: i32,
+        _clip: Rect,
+        _tint: [f32; 3],
+        _alpha: f32,
+    ) {
     }
 
     /// Set the font later `draw_text` calls use. `None` = the canvas default.

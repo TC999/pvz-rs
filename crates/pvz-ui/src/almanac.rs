@@ -40,6 +40,15 @@ pub enum AlmanacButton {
     Index,
 }
 
+/// The button art ids. // ref: the Sexy::IMAGE_* globals AlmanacDialog uses
+pub const IMAGE_ALMANAC_CLOSEBUTTON: &str = "IMAGE_ALMANAC_CLOSEBUTTON";
+pub const IMAGE_ALMANAC_CLOSEBUTTONHIGHLIGHT: &str = "IMAGE_ALMANAC_CLOSEBUTTONHIGHLIGHT";
+pub const IMAGE_ALMANAC_INDEXBUTTON: &str = "IMAGE_ALMANAC_INDEXBUTTON";
+pub const IMAGE_ALMANAC_INDEXBUTTONHIGHLIGHT: &str = "IMAGE_ALMANAC_INDEXBUTTONHIGHLIGHT";
+
+/// ref: Color aColor = Color(42, 42, 90) (60)
+pub const ALMANAC_BUTTON_LABEL_COLOR: u32 = 0xFF_2A_2A_5A;
+
 /// One almanac button's interactive state. // ref: the GameButton members
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlmanacButtonState {
@@ -50,7 +59,25 @@ pub struct AlmanacButtonState {
     /// ref: mBtnNoDraw
     pub no_draw: bool,
     pub is_over: bool,
+    /// ref: mIsDown
+    pub is_down: bool,
     pub label: &'static str,
+    /// ref: mFont
+    pub font: &'static str,
+    /// ref: mButtonImage / mOverImage / mDownImage / mDisabledImage
+    pub normal_image: Option<&'static str>,
+    pub over_image: Option<&'static str>,
+    pub down_image: Option<&'static str>,
+    pub disabled_image: Option<&'static str>,
+    /// ref: mOverOverlayImage -- painted additively while the pointer is over
+    pub over_overlay_image: Option<&'static str>,
+    /// ref: mColors.mLabel / mColors.mLabelHilite
+    pub label_color: u32,
+    pub label_hilite_color: u32,
+    /// ref: mTextOffsetX / mTextOffsetY
+    pub text_offset: (i32, i32),
+    /// ref: mDrawStoneButton
+    pub draw_stone_button: bool,
 }
 
 impl AlmanacButtonState {
@@ -62,16 +89,102 @@ impl AlmanacButtonState {
             height,
             no_draw: false,
             is_over: false,
+            is_down: false,
             label,
+            font: "",
+            normal_image: None,
+            over_image: None,
+            down_image: None,
+            disabled_image: None,
+            over_overlay_image: None,
+            label_color: 0xFF_FF_FF_FF,
+            label_hilite_color: 0xFF_FF_FF_FF,
+            text_offset: (0, 0),
+            draw_stone_button: false,
         }
     }
 
-    fn contains(&self, x: i32, y: i32) -> bool {
+    /// ref: 54-66 -- the close plate in the bottom-right corner
+    fn close() -> Self {
+        Self {
+            normal_image: Some(IMAGE_ALMANAC_CLOSEBUTTON),
+            over_image: Some(IMAGE_ALMANAC_CLOSEBUTTONHIGHLIGHT),
+            font: crate::almanac_draw::FONT_BRIANNETOD12,
+            label_color: ALMANAC_BUTTON_LABEL_COLOR,
+            label_hilite_color: ALMANAC_BUTTON_LABEL_COLOR,
+            text_offset: (-8, 1),
+            ..Self::new(676, 567, 89, 26, "CLOSE_BUTTON")
+        }
+    }
+
+    /// ref: 68-79 -- the index plate in the bottom-left corner
+    fn index() -> Self {
+        Self {
+            normal_image: Some(IMAGE_ALMANAC_INDEXBUTTON),
+            over_image: Some(IMAGE_ALMANAC_INDEXBUTTONHIGHLIGHT),
+            font: crate::almanac_draw::FONT_BRIANNETOD12,
+            label_color: ALMANAC_BUTTON_LABEL_COLOR,
+            label_hilite_color: ALMANAC_BUTTON_LABEL_COLOR,
+            text_offset: (8, 1),
+            ..Self::new(32, 567, 164, 26, "ALMANAC_INDEX")
+        }
+    }
+
+    /// ref: 81-93 -- the "view plants" plate (the seed-chooser button art)
+    fn plant() -> Self {
+        Self {
+            normal_image: Some(crate::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON),
+            over_image: None,
+            down_image: None,
+            disabled_image: Some(crate::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_DISABLED),
+            over_overlay_image: Some(crate::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_GLOW),
+            font: crate::almanac_draw::FONT_DWARVENTODCRAFT18YELLOW,
+            label_color: 0xFF_FF_FF_FF,
+            label_hilite_color: 0xFF_FF_FF_FF,
+            text_offset: (0, -1),
+            ..Self::new(130, 345, 156, 42, "VIEW_PLANTS")
+        }
+    }
+
+    /// ref: 95-99 -- the stone "view zombies" plate
+    fn zombie() -> Self {
+        Self {
+            draw_stone_button: true,
+            ..Self::new(487, 345, 210, 48, "VIEW_ZOMBIES")
+        }
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
 
-    fn is_mouse_over(&self) -> bool {
+    /// ref: GameButton::IsMouseOver (229-247)
+    pub fn is_mouse_over(&self) -> bool {
         self.is_over && !self.no_draw
+    }
+
+    /// ref: GameButton::IsButtonDown (133-136)
+    pub fn is_button_down(&self) -> bool {
+        self.is_down && self.is_over && !self.no_draw
+    }
+
+    /// The image the button paints right now. // ref: GameButton::Draw (169-206)
+    pub fn paint(&self) -> Option<&'static str> {
+        if self.no_draw {
+            return None;
+        }
+        if self.is_button_down() {
+            return self
+                .down_image
+                .or(self.over_image)
+                .or(self.normal_image)
+                .or(self.disabled_image);
+        }
+        if self.is_over {
+            self.over_image.or(self.normal_image)
+        } else {
+            self.normal_image
+        }
     }
 }
 
@@ -327,6 +440,8 @@ pub struct AlmanacDialog {
     pub plant_button: AlmanacButtonState,
     /// ref: mZombieButton (487,345) 210x48
     pub zombie_button: AlmanacButtonState,
+    /// the widget manager's last mouse position // ref: mLastMouseX/Y
+    pub pointer: (i32, i32),
 }
 
 impl AlmanacDialog {
@@ -337,10 +452,11 @@ impl AlmanacDialog {
             selected_seed: SeedType::SeedPeashooter,
             selected_zombie: ZombieType::ZombieNormal,
             mouse_visible: true,
-            close_button: AlmanacButtonState::new(676, 567, 89, 26, "CLOSE_BUTTON"),
-            index_button: AlmanacButtonState::new(32, 567, 164, 26, "ALMANAC_INDEX"),
-            plant_button: AlmanacButtonState::new(130, 345, 156, 42, "VIEW_PLANTS"),
-            zombie_button: AlmanacButtonState::new(487, 345, 210, 48, "VIEW_ZOMBIES"),
+            close_button: AlmanacButtonState::close(),
+            index_button: AlmanacButtonState::index(),
+            plant_button: AlmanacButtonState::plant(),
+            zombie_button: AlmanacButtonState::zombie(),
+            pointer: (0, 0),
         };
         dialog.set_page(AlmanacPage::AlmanacPageIndex);
         dialog
@@ -380,6 +496,7 @@ impl AlmanacDialog {
     }
 
     fn refresh_hover(&mut self, x: i32, y: i32) {
+        self.pointer = (x, y);
         self.close_button.is_over = self.close_button.contains(x, y);
         self.index_button.is_over = self.index_button.contains(x, y);
         self.plant_button.is_over = self.plant_button.contains(x, y);
@@ -389,6 +506,15 @@ impl AlmanacDialog {
     /// ref: MouseDown (647-668)
     pub fn mouse_down(&mut self, ctx: &dyn AlmanacContext, x: i32, y: i32) -> AlmanacMouseDown {
         self.refresh_hover(x, y);
+        // ref: GameButton::Update (256) -- mIsDown mirrors the held mouse
+        for button in [
+            &mut self.close_button,
+            &mut self.index_button,
+            &mut self.plant_button,
+            &mut self.zombie_button,
+        ] {
+            button.is_down = button.is_over;
+        }
         // ref: 649-652 -- button sounds
         let mut result = AlmanacMouseDown::Ignored;
         if self.plant_button.is_mouse_over()
@@ -420,6 +546,14 @@ impl AlmanacDialog {
     /// ref: MouseUp (639-645) -- the page switches happen on release.
     pub fn mouse_up(&mut self, x: i32, y: i32) -> AlmanacMouseUp {
         self.refresh_hover(x, y);
+        for button in [
+            &mut self.close_button,
+            &mut self.index_button,
+            &mut self.plant_button,
+            &mut self.zombie_button,
+        ] {
+            button.is_down = false;
+        }
         if self.plant_button.is_mouse_over() {
             self.set_page(AlmanacPage::AlmanacPagePlants);
         } else if self.zombie_button.is_mouse_over() {
@@ -453,18 +587,19 @@ impl AlmanacDialog {
         hand: &mut dyn FnMut(bool),
     ) {
         self.refresh_hover(mouse.0, mouse.1);
-        let over_seed = seed_hit_test(ctx, self.open_page, self.mouse_visible, mouse.0, mouse.1)
-            != SeedType::SeedNone;
-        let over_zombie =
-            zombie_hit_test(ctx, self.open_page, self.mouse_visible, mouse.0, mouse.1)
-                != ZombieType::ZombieInvalid;
-        let hand_cursor = over_seed
-            || over_zombie
-            || self.close_button.is_mouse_over()
-            || self.index_button.is_mouse_over()
-            || self.plant_button.is_mouse_over()
-            || self.zombie_button.is_mouse_over();
-        hand(hand_cursor);
+        hand(self.wants_hand_cursor(ctx, mouse.0, mouse.1));
+    }
+
+    /// The hand cursor rule of Update (238-246): anything hoverable shows the
+    /// hand, everything else the arrow.
+    pub fn wants_hand_cursor(&self, ctx: &dyn AlmanacContext, x: i32, y: i32) -> bool {
+        seed_hit_test(ctx, self.open_page, self.mouse_visible, x, y) != SeedType::SeedNone
+            || zombie_hit_test(ctx, self.open_page, self.mouse_visible, x, y)
+                != ZombieType::ZombieInvalid
+            || (!self.close_button.no_draw && self.close_button.contains(x, y))
+            || (!self.index_button.no_draw && self.index_button.contains(x, y))
+            || (!self.plant_button.no_draw && self.plant_button.contains(x, y))
+            || (!self.zombie_button.no_draw && self.zombie_button.contains(x, y))
     }
 }
 
@@ -560,6 +695,76 @@ pub fn zombie_ground_for(zombie: ZombieType) -> bool {
     matches!(
         zombie,
         ZombieType::ZombieZamboni | ZombieType::ZombieBobsled
+    )
+}
+
+/// ref: SetupPlant (143-149) -- the showcase plant's placement with the
+/// per-seed nudges.
+pub fn plant_showcase_position(seed: SeedType) -> (f32, f32) {
+    let (mut x, mut y) = ALMANAC_PLANT_POSITION;
+    match seed {
+        SeedType::SeedTallnut => y += 18.0,
+        SeedType::SeedCobcannon => x -= 40.0,
+        SeedType::SeedFlowerpot => y -= 20.0,
+        SeedType::SeedInstantCoffee => y += 20.0,
+        SeedType::SeedGravebuster => y += 55.0,
+        _ => {}
+    }
+    (x, y)
+}
+
+/// ref: DrawZombies (390-413) -- the type actually drawn in one thumbnail
+/// window (the pole vaulter swaps to its cached-with-pole cut) and the
+/// per-type nudge applied on top of the window transform.
+pub fn zombie_thumbnail_draw(zombie: ZombieType) -> (ZombieType, (f32, f32)) {
+    use ZombieType::*;
+    match zombie {
+        ZombiePolevaulter => (ZombieCachedPolevaulterWithPole, (2.0, -3.0)),
+        ZombieFlag => (zombie, (2.0, 10.0)),
+        ZombieTrafficCone => (zombie, (0.0, 12.0)),
+        ZombiePail => (zombie, (0.0, 9.0)),
+        ZombieFootball => (zombie, (-15.0, -1.0)),
+        ZombieZamboni => (zombie, (0.0, 3.0)),
+        ZombieDolphinRider => (zombie, (-2.0, -10.0)),
+        ZombiePogo => (zombie, (0.0, -3.0)),
+        ZombieGargantuar => (zombie, (15.0, 17.0)),
+        ZombieImp => (zombie, (-8.0, -7.0)),
+        ZombieBungee => (zombie, (-4.0, 3.0)),
+        ZombieDancer => (zombie, (0.0, 15.0)),
+        ZombieBackupDancer => (zombie, (-4.0, 20.0)),
+        ZombieSnorkel => (zombie, (-10.0, 0.0)),
+        ZombieYeti => (zombie, (0.0, 4.0)),
+        ZombieCatapult => (zombie, (-24.0, -1.0)),
+        ZombieBobsled => (zombie, (0.0, -8.0)),
+        ZombieLadder => (zombie, (0.0, -3.0)),
+        _ => (zombie, (0.0, 0.0)),
+    }
+}
+
+/// ref: DrawZombies (445-451) -- the showcase zombie's per-type nudge.
+pub fn zombie_showcase_offset(zombie: ZombieType) -> (f32, f32) {
+    use ZombieType::*;
+    match zombie {
+        ZombieZamboni => (-30.0, 5.0),
+        ZombieGargantuar => (0.0, 40.0),
+        ZombieFootball => (-10.0, 0.0),
+        ZombieBalloon => (0.0, -20.0),
+        ZombieBungee => (15.0, 0.0),
+        ZombieCatapult => (-10.0, 0.0),
+        ZombieBoss => (-540.0, -175.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// ref: DrawZombies (454-456) -- the showcase zombie's shadow is skipped for
+/// the types whose art hangs over the ground.
+pub fn zombie_showcase_draws_shadow(zombie: ZombieType) -> bool {
+    !matches!(
+        zombie,
+        ZombieType::ZombieBungee
+            | ZombieType::ZombieBoss
+            | ZombieType::ZombieZamboni
+            | ZombieType::ZombieCatapult
     )
 }
 

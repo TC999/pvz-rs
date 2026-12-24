@@ -225,6 +225,14 @@ pub struct Board {
     /// in the shell, so the board queues the delta here and the app drains it
     /// into the profile after each tick. Runtime-only, never serialized.
     pub pending_player_coins: i32,
+    /// Zombies that just ran `Zombie::DropLoot` this tick.
+    ///
+    /// // ref: Zombie.cpp:7282 -- `DropLoot` calls
+    /// `AlmanacPlayerDefeatedZombie(mZombieType)`, which feeds the almanac's
+    /// reveal table. That table lives in the app (it is not saved), so the
+    /// core queues the types here and the shell drains them into
+    /// `AlmanacState`. Runtime-only, never serialized.
+    pub pending_almanac_defeats: Vec<crate::enums::ZombieType>,
 }
 
 /// One `AddPvzpParticle` the logic performed.
@@ -352,6 +360,7 @@ impl Board {
             pending_particles: Vec::new(),
             pending_particle_detaches: Vec::new(),
             pending_player_coins: 0,
+            pending_almanac_defeats: Vec::new(),
         }
     }
 

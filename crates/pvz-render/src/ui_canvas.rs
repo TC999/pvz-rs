@@ -10,7 +10,7 @@
 //! `DrawImage(image, x, y, srcRect)` call (ImageFont.cpp:1500-1604).
 
 use pvz_asset::font::ImageFontDef;
-use pvz_core::enums::SeedType;
+use pvz_core::enums::{SeedType, ZombieType};
 use pvz_core::rect::Rect;
 use pvz_ui::widget::Canvas;
 
@@ -18,6 +18,19 @@ use crate::{push_image, push_image_cel, push_image_rect, Canvas as Projection, R
 
 /// Resolves a resource id to a registered sprite index.
 pub type SpriteLookup<'a> = &'a dyn Fn(&str) -> Option<u32>;
+
+/// Resolves a plant's seed portrait: (seed, x, y, scale) -> draw commands.
+pub type PortraitHook<'a> =
+    &'a dyn Fn(SeedType, f32, f32, f32) -> Option<Vec<pvz_reanim::DrawCommand>>;
+/// Resolves the almanac's showcase plant: (seed, x, y) -> draw commands.
+pub type PlantShowcaseHook<'a> =
+    &'a dyn Fn(SeedType, f32, f32) -> Option<Vec<pvz_reanim::DrawCommand>>;
+/// Resolves the almanac's showcase zombie: (type, x, y, offset, shadow).
+pub type ZombieShowcaseHook<'a> =
+    &'a dyn Fn(ZombieType, f32, f32, (f32, f32), bool) -> Option<Vec<pvz_reanim::DrawCommand>>;
+/// Resolves one almanac zombie thumbnail: (type, x, y, tint, alpha).
+pub type ZombieThumbnailHook<'a> =
+    &'a dyn Fn(ZombieType, i32, i32, [f32; 3], f32) -> Option<Vec<pvz_reanim::DrawCommand>>;
 
 /// Everything the canvas needs to turn a widget draw into quads.
 pub struct RenderCanvas<'a> {
@@ -35,8 +48,16 @@ pub struct RenderCanvas<'a> {
     /// // ref: `Plant::DrawSeedType` (Plant.cpp:4099-4180) -- the packet portrait
     /// is the plant's own reanimation. The renderer cannot load reanimations
     /// (that is the app's asset store), so the app installs this hook.
-    pub portrait:
-        Option<&'a dyn Fn(SeedType, f32, f32, f32) -> Option<Vec<pvz_reanim::DrawCommand>>>,
+    pub portrait: Option<PortraitHook<'a>>,
+    /// Resolves the almanac's showcase plant (seed, x, y) -> draw commands.
+    /// // ref: AlmanacDialog::DrawPlants -> `mPlant->Draw()`
+    pub plant_showcase: Option<PlantShowcaseHook<'a>>,
+    /// Resolves the almanac's showcase zombie (type, x, y, offset, shadow) ->
+    /// draw commands. // ref: AlmanacDialog::DrawZombies 438-458
+    pub zombie_showcase: Option<ZombieShowcaseHook<'a>>,
+    /// Resolves one almanac zombie thumbnail -> draw commands.
+    /// // ref: ReanimatorCache::DrawCachedZombie
+    pub zombie_thumbnail: Option<ZombieThumbnailHook<'a>>,
     /// an optional clip rectangle in canvas pixels (absolute)
     pub clip: Option<Rect>,
     /// the colour of the last `fill_rect`, kept for glyph tinting parity
@@ -62,6 +83,9 @@ impl<'a> RenderCanvas<'a> {
             fonts,
             font: None,
             portrait: None,
+            plant_showcase: None,
+            zombie_showcase: None,
+            zombie_thumbnail: None,
             clip: None,
             last_color: 0xFFFF_FFFF,
         }
@@ -174,6 +198,53 @@ impl<'a> RenderCanvas<'a> {
                 alpha,
             ),
             None => push_image(self.list, sprite, &self.canvas, left, top, tint, alpha),
+        }
+    }
+
+    /// Push a reanimation command list as quads. `tint` multiplies the
+    /// command's own tint and `alpha` its alpha (the silhouette colorize of
+    /// the almanac thumbnail feeds black at 40/255).
+    fn push_reanim_commands(
+        &mut self,
+        commands: &[pvz_reanim::DrawCommand],
+        tint: [f32; 3],
+        alpha: f32,
+    ) {
+        for command in commands {
+            let Some(image_id) = &command.image else {
+                continue;
+            };
+            let Some(sprite_index) = (self.sprite_of)(image_id) else {
+                continue;
+            };
+            let Some(sprite) = self.list.sprites.get(sprite_index as usize) else {
+                continue;
+            };
+            let Some(uv) = sprite.cel_uv(command.image_frame) else {
+                continue;
+            };
+            let cel = sprite.cel_size();
+            let quad = crate::quad_from_matrix(&command.matrix, cel, uv);
+            let quad = crate::Quad {
+                corners: quad.corners.map(|(cx, cy)| {
+                    let ndc = self.canvas.to_ndc(cx, cy);
+                    (ndc[0], ndc[1])
+                }),
+                uv: quad.uv,
+            };
+            // the packet tint multiplies the reanimation's own colour
+            let colour = [
+                command.tint[0] * tint[0],
+                command.tint[1] * tint[1],
+                command.tint[2] * tint[2],
+            ];
+            self.list.push_tinted(
+                sprite_index,
+                quad,
+                command.alpha * alpha,
+                colour,
+                crate::DrawMode::Normal,
+            );
         }
     }
 }
@@ -293,6 +364,18 @@ impl Canvas for RenderCanvas<'_> {
     /// ref: `Graphics::SetDrawMode(DRAWMODE_ADDITIVE)` + `DrawImage` -- the
     /// button glow brightens what is already on screen instead of replacing it.
     fn draw_image_additive(&mut self, image: &str, x: i32, y: i32) {
+        self.draw_image_additive_tinted(image, x, y, [1.0, 1.0, 1.0], 1.0);
+    }
+
+    /// ref: DRAWMODE_ADDITIVE + SetColorizeImages + SetColor + DrawImage
+    fn draw_image_additive_tinted(
+        &mut self,
+        image: &str,
+        x: i32,
+        y: i32,
+        tint: [f32; 3],
+        alpha: f32,
+    ) {
         let Some(sprite) = (self.sprite_of)(image) else {
             return;
         };
@@ -312,13 +395,8 @@ impl Canvas for RenderCanvas<'_> {
             }),
             uv: quad.uv,
         };
-        self.list.push_tinted(
-            sprite,
-            quad,
-            1.0,
-            [1.0, 1.0, 1.0],
-            crate::DrawMode::Additive,
-        );
+        self.list
+            .push_tinted(sprite, quad, alpha, tint, crate::DrawMode::Additive);
     }
 
     /// ref: Graphics::ClipRect / ClearClipRect -- canvas-pixel clip for all
@@ -564,42 +642,65 @@ impl Canvas for RenderCanvas<'_> {
         let Some(commands) = portrait(seed, x, y, scale) else {
             return;
         };
-        for command in &commands {
-            let Some(image_id) = &command.image else {
-                continue;
-            };
-            let Some(sprite_index) = (self.sprite_of)(image_id) else {
-                continue;
-            };
-            let Some(sprite) = self.list.sprites.get(sprite_index as usize) else {
-                continue;
-            };
-            let Some(uv) = sprite.cel_uv(command.image_frame) else {
-                continue;
-            };
-            let cel = sprite.cel_size();
-            let quad = crate::quad_from_matrix(&command.matrix, cel, uv);
-            let quad = crate::Quad {
-                corners: quad.corners.map(|(cx, cy)| {
-                    let ndc = self.canvas.to_ndc(cx, cy);
-                    (ndc[0], ndc[1])
-                }),
-                uv: quad.uv,
-            };
-            // the packet tint multiplies the reanimation's own colour
-            let colour = [
-                command.tint[0] * tint[0],
-                command.tint[1] * tint[1],
-                command.tint[2] * tint[2],
-            ];
-            self.list.push_tinted(
-                sprite_index,
-                quad,
-                command.alpha,
-                colour,
-                crate::DrawMode::Normal,
-            );
-        }
+        self.push_reanim_commands(&commands, tint, 1.0);
+    }
+
+    /// Draw the almanac's live showcase plant. // ref: mPlant->Draw()
+    fn draw_plant_showcase(&mut self, seed: SeedType, x: f32, y: f32) {
+        let Some(hook) = self.plant_showcase else {
+            return;
+        };
+        let Some(commands) = hook(seed, x, y) else {
+            return;
+        };
+        self.push_reanim_commands(&commands, [1.0, 1.0, 1.0], 1.0);
+    }
+
+    /// Draw the almanac's live showcase zombie. // ref: mZombie->Draw()
+    fn draw_zombie_showcase(
+        &mut self,
+        zombie: ZombieType,
+        x: f32,
+        y: f32,
+        offset: (f32, f32),
+        shadow: bool,
+    ) {
+        let Some(hook) = self.zombie_showcase else {
+            return;
+        };
+        let Some(commands) = hook(zombie, x, y, offset, shadow) else {
+            return;
+        };
+        self.push_reanim_commands(&commands, [1.0, 1.0, 1.0], 1.0);
+    }
+
+    /// Draw one almanac zombie thumbnail.
+    /// // ref: ReanimatorCache::DrawCachedZombie (ReanimationLawn.cpp:410-417)
+    fn draw_zombie_thumbnail(
+        &mut self,
+        zombie: ZombieType,
+        x: i32,
+        y: i32,
+        clip: Rect,
+        tint: [f32; 3],
+        alpha: f32,
+    ) {
+        let Some(hook) = self.zombie_thumbnail else {
+            return;
+        };
+        let Some(commands) = hook(zombie, x, y, tint, alpha) else {
+            return;
+        };
+        // ref: AlmanacDialog.cpp:386 -- the thumbnail is clipped to the 72x72
+        // window; batches capture the active clip at push time
+        let previous = self.list.clip;
+        self.list.clip = Some(match previous {
+            Some(active) => intersect_rect(active, clip),
+            None => clip,
+        });
+        // the silhouette/colorize pair multiplies every command's tint
+        self.push_reanim_commands(&commands, tint, alpha);
+        self.list.clip = previous;
     }
 
     /// ref: SeedPacket.cpp:558-561 -- the recharge shade redraws the portrait

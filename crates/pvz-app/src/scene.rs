@@ -575,6 +575,18 @@ impl AppSession {
         self.persist_player();
     }
 
+    /// Move the zombies that dropped loot this tick into the almanac's reveal
+    /// table. // ref: Zombie.cpp:7282 -- AlmanacPlayerDefeatedZombie
+    pub fn drain_board_almanac_defeats(&mut self) {
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        let defeated = std::mem::take(&mut board.pending_almanac_defeats);
+        for zombie in defeated {
+            self.almanac_state.player_defeated_zombie(zombie);
+        }
+    }
+
     /// The current profile's id for save-file naming.
     /// // ref: `mPlayerInfo->mId` -- `GetSavedGameName(mGameMode, mId)`.
     fn profile_id(&self) -> i32 {
@@ -801,6 +813,9 @@ impl AppSession {
     /// ref: GameSelector::SyncProfile -- rebuild the selector after a
     /// profile-affecting change (purchase, adventure finish, user switch).
     pub fn sync_selector(&mut self) {
+        // ref: GameSelector::SyncProfile (GameSelector.cpp:539) -- every profile
+        // sync re-inits the almanac's kill table (gZombieDefeated)
+        self.almanac_state.init_for_player();
         self.selector = SelectorState::sync(
             self.player.as_ref(),
             &AppFacts {
@@ -886,7 +901,6 @@ impl AppSession {
             },
         }
     }
-
 
     /// ref: LawnApp::PreNewGame (337-354) -- build the board + cutscene for
     /// the pending mode/level.
@@ -1206,6 +1220,20 @@ impl AppSession {
         if self.trial_locked && (seed as i32) >= SeedType::SeedJalapeno as i32 {
             return false;
         }
+        // ref: LawnApp::GetSeedsAvailable (LawnApp.cpp:2254-2264) -- the
+        // threshold comes from the profile's level, not the current board's.
+        // When the almanac is opened from the selector there is no board, so
+        // the old `ChooserContext::level()` fallback read level 1 and only the
+        // peashooter showed up in the plant grid.
+        let seeds_available = match self.player.as_ref() {
+            Some(player) => pvz_core::board::Board::seeds_available(
+                player.level.max(1),
+                player.finished_adventure > 0,
+            ),
+            // no profile loaded (headless tests / pre-profile boot): keep the
+            // board-level fallback the chooser used before
+            None => pvz_ui::seed_chooser::ChooserContext::seeds_available(self),
+        };
         let purchases = self
             .player
             .as_ref()
@@ -1224,7 +1252,7 @@ impl AppSession {
             SeedType::SeedSpikerock => purchases[6] > 0,
             SeedType::SeedCobcannon => purchases[7] > 0,
             SeedType::SeedImitater => purchases[8] > 0,
-            _ => (seed as i32) < self.seeds_available(),
+            _ => (seed as i32) < seeds_available,
         }
     }
 
@@ -1345,18 +1373,15 @@ impl AppSession {
             // after the record above bumped this clear, so it can reach 20 here.
             if pvz_core::challenge_defs::challenge_definition(index as usize)
                 .map(|def| def.page == pvz_core::enums::ChallengePage::ChallengePageChallenge)
-            .unwrap_or(false)
+                .unwrap_or(false)
             {
-                let trophies = self.challenge_facts().num_trophies(
-                    pvz_core::enums::ChallengePage::ChallengePageChallenge,
-                );
+                let trophies = self
+                    .challenge_facts()
+                    .num_trophies(pvz_core::enums::ChallengePage::ChallengePageChallenge);
                 if trophies == 20 {
                     let id = pvz_ui::achievements::achievement_id::BEYOND_THE_GRAVE;
                     if let Some(player) = self.player.as_mut() {
-                        pvz_ui::achievements::give_achievement(
-                            &mut player.earned_achievements,
-                            id,
-                        );
+                        pvz_ui::achievements::give_achievement(&mut player.earned_achievements, id);
                     }
                 }
             }
@@ -1453,11 +1478,7 @@ impl AppSession {
             // ref: 523-526 -- level 15 opens the almanac first
             15 => {
                 self.award_interlude = true;
-                self.scene = Scene::Overlay(OverlayKind::Almanac {
-                    seed: pvz_core::enums::SeedType::SeedNone,
-                    zombie: -1,
-                });
-                self.scene_age = 0;
+                self.open_almanac_dialog(pvz_core::enums::SeedType::SeedNone, -1);
                 return;
             }
             // ref: 529-546 -- level 25 sells the full version
@@ -2279,6 +2300,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 }
             }
             session.drain_board_player_coins();
+            session.drain_board_almanac_defeats();
         }
         Scene::Playing => {
             // ref: Board::Update (5712-5718) -- a paused board only ticks the
@@ -2388,6 +2410,7 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             }
             session.apply_tutorial_effects(&tutorial_effects);
             session.drain_board_player_coins();
+            session.drain_board_almanac_defeats();
 
             // ref: the `mApp->PlaySample`/`PlayFoley` calls the gameplay code makes
             // (Board.cpp:5227/5231/5245, Zombie.cpp:7111, Board.cpp:2055) -- the
@@ -3286,10 +3309,7 @@ pub fn selector_button_clicked(
         }
         // ref: 1241-1244 -- the almanac dialog
         SelectorButton::Almanac => {
-            session.scene = Scene::Overlay(OverlayKind::Almanac {
-                seed: pvz_core::enums::SeedType::SeedNone,
-                zombie: -1,
-            });
+            session.open_almanac_dialog(pvz_core::enums::SeedType::SeedNone, -1);
             true
         }
         // ref: 1245-1250 -- the zen garden
@@ -3576,11 +3596,37 @@ impl AppSession {
     /// options box. The port swaps the overlay and returns to Options on close.
     pub fn view_almanac_from_options(&mut self) {
         self.almanac_returns_to_options = true;
-        self.scene = Scene::Overlay(OverlayKind::Almanac {
-            seed: pvz_core::enums::SeedType::SeedNone,
-            zombie: -1,
-        });
+        self.open_almanac_dialog(pvz_core::enums::SeedType::SeedNone, -1);
+    }
+
+    /// Open a fresh almanac, optionally focused on a seed or zombie.
+    ///
+    /// // ref: LawnApp::DoAlmanacDialog (628-652) -- the C++ constructs a new
+    /// dialog for every visit, then ShowPlant / ShowZombie when asked; the
+    /// constructor asks for the seed-choosing tune unless the board is paused.
+    pub fn open_almanac_dialog(&mut self, seed: pvz_core::enums::SeedType, zombie: i32) {
+        let mut dialog = pvz_ui::almanac::AlmanacDialog::new();
+        if seed != pvz_core::enums::SeedType::SeedNone {
+            dialog.show_plant(seed);
+        } else if zombie >= 0 {
+            if let Ok(zombie_type) = pvz_core::enums::ZombieType::try_from(zombie) {
+                if zombie_type != pvz_core::enums::ZombieType::ZombieInvalid {
+                    dialog.show_zombie(zombie_type);
+                }
+            }
+        }
+        self.almanac = Some(dialog);
+        self.scene = Scene::Overlay(OverlayKind::Almanac { seed, zombie });
         self.scene_age = 0;
+        let paused = self
+            .board
+            .as_ref()
+            .map(|board| board.base.paused)
+            .unwrap_or(false);
+        if !paused {
+            // ref: AlmanacDialog.cpp:102-103 -- MakeSureMusicIsPlaying
+            self.pending_music = Some("CHOOSE_YOUR_SEEDS");
+        }
     }
 
     /// ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:342-384) --
@@ -4744,6 +4790,12 @@ impl AppSession {
         let Some(scene) = scene else {
             return;
         };
+        // ref: DoAlmanacDialog(SEED_NONE, zombie) -- the chooser opens a fresh
+        // almanac, often focused on the zombie under the pointer
+        if let Scene::Overlay(OverlayKind::Almanac { seed, zombie }) = scene {
+            self.open_almanac_dialog(seed, zombie);
+            return;
+        }
         if scene == Scene::Overlay(OverlayKind::Imitater) && self.imitater_dialog.is_none() {
             self.imitater_dialog = Some(pvz_ui::imitater_dialog::ImitaterDialog::new());
         }

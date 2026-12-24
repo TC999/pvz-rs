@@ -199,8 +199,27 @@ pub fn scene_images(scene: Scene) -> Vec<&'static str> {
                 pvz_ui::almanac_draw::IMAGE_ALMANAC_PLANTCARD,
                 pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIECARD,
                 pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIEBLANK,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIEWINDOW,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_ZOMBIEWINDOW2,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_GROUNDICE,
+                pvz_ui::almanac_draw::IMAGE_ALMANAC_IMITATER,
+                pvz_ui::almanac_draw::IMAGE_SEEDPACKETFLASH,
+                pvz_ui::almanac::IMAGE_ALMANAC_CLOSEBUTTON,
+                pvz_ui::almanac::IMAGE_ALMANAC_CLOSEBUTTONHIGHLIGHT,
+                pvz_ui::almanac::IMAGE_ALMANAC_INDEXBUTTON,
+                pvz_ui::almanac::IMAGE_ALMANAC_INDEXBUTTONHIGHLIGHT,
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON,
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_DISABLED,
+                pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_GLOW,
                 pvz_ui::draw_packet::IMAGE_SEEDS,
                 pvz_ui::draw_packet::IMAGE_PACKET_PLANTS,
+                // ref: DrawStoneButton -- the zombie button's tiled plate
+                pvz_ui::dialog::IMAGE_BUTTON_LEFT,
+                pvz_ui::dialog::IMAGE_BUTTON_MIDDLE,
+                pvz_ui::dialog::IMAGE_BUTTON_RIGHT,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_LEFT,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_MIDDLE,
+                pvz_ui::dialog::IMAGE_BUTTON_DOWN_RIGHT,
             ]);
         }
         // ref: 1010-1020 -- the Imitater box is a modal *over* the chooser, so
@@ -469,7 +488,11 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
             pvz_ui::almanac_draw::FONT_HOUSEOFTERROR20,
             pvz_ui::almanac_draw::FONT_DWARVENTODCRAFT24,
             pvz_ui::almanac_draw::FONT_DWARVENTODCRAFT18YELLOW,
+            pvz_ui::almanac_draw::FONT_DWARVENTODCRAFT18GREENINSET,
             pvz_ui::almanac_draw::FONT_BRIANNETOD12,
+            // ref: DrawStoneButton (GameButton.cpp:70-71) -- the zombie plate
+            pvz_ui::dialog::FONT_BUTTON,
+            pvz_ui::dialog::FONT_BUTTON_HILITE,
         ] {
             store.ensure_font_decoded(font);
         }
@@ -784,16 +807,7 @@ pub fn build_frame(session: &mut AppSession, store: &mut AssetStore, canvas: Can
         Scene::Overlay(OverlayKind::Almanac { .. }) => {
             // ref: AlmanacDialog::Draw -- the almanac paints fullscreen
             if let Some(dialog) = session.almanac.as_ref() {
-                // ref: 286 -- the grid shows the player's owned seeds
-                let seeds_available = ChooserContext::seeds_available(session);
-                let trial = session.trial_locked;
-                draw_almanac_over(store, &mut list, canvas, dialog, &|seed| {
-                    // ref: LawnApp::HasSeedType (2266-2299)
-                    if trial && (seed as i32) >= pvz_core::enums::SeedType::SeedJalapeno as i32 {
-                        return false;
-                    }
-                    (seed as i32) < seeds_available
-                });
+                draw_almanac_over(store, &mut list, canvas, dialog, session);
             }
         }
         Scene::Overlay(OverlayKind::Store) => {
@@ -1734,20 +1748,352 @@ fn draw_store_over(
 }
 
 /// The almanac drawn through the render canvas bridge.
+///
+/// // ref: AlmanacDialog::DrawIndex/DrawPlants/DrawZombies -- the C++ keeps a
+/// live Plant / Zombie per page and draws them; the port builds the showcase
+/// pose up front as command lists and hands them to the canvas hooks.
 fn draw_almanac_over(
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
     dialog: &pvz_ui::almanac::AlmanacDialog,
-    has_seed_type: &dyn Fn(pvz_core::enums::SeedType) -> bool,
+    session: &AppSession,
 ) {
-    let sprite_of = |id: &str| store.sprite_of(id);
-    let sizes = |id: &str| store.size_of(id);
-    let fonts = |id: &str| store.font(id);
+    use pvz_core::enums::{SeedType, ZombieType};
+    use pvz_ui::almanac::{AlmanacContext, AlmanacPage};
+    let ctx: &dyn AlmanacContext = session;
+
+    // plants: the index page's sunflower, or the plants page's owned seeds
+    // (the packets' portraits) plus the selected showcase seed
+    let mut plant_seeds: Vec<SeedType> = Vec::new();
+    match dialog.open_page {
+        AlmanacPage::AlmanacPageIndex => plant_seeds.push(SeedType::SeedSunflower),
+        AlmanacPage::AlmanacPagePlants => {
+            for value in 0..pvz_ui::almanac::NUM_ALMANAC_SEEDS {
+                let seed = SeedType::try_from(value).unwrap_or(SeedType::SeedNone);
+                if seed != SeedType::SeedNone && ctx.has_seed_type(seed) {
+                    plant_seeds.push(seed);
+                }
+            }
+            plant_seeds.push(dialog.selected_seed);
+            plant_seeds.sort_by_key(|seed| *seed as i32);
+            plant_seeds.dedup();
+        }
+        _ => {}
+    }
+    let mut plant_commands: Vec<(SeedType, Vec<pvz_reanim::DrawCommand>)> = Vec::new();
+    for seed in plant_seeds {
+        if let Some(commands) = almanac_plant_commands(store, seed) {
+            plant_commands.push((seed, commands));
+        }
+    }
+
+    // zombies: each revealed window's cached thumbnail pose (a still frame)
+    // and the selected showcase zombie (a live, animated idle) use separate
+    // instances -- the C++ cache is one still image while the showcase is a
+    // live Zombie
+    let mut thumb_types: Vec<ZombieType> = Vec::new();
+    if dialog.open_page == AlmanacPage::AlmanacPageZombies {
+        for (zombie, shown) in pvz_ui::almanac::zombie_windows(ctx) {
+            if !shown {
+                continue;
+            }
+            let (draw_type, _) = pvz_ui::almanac::zombie_thumbnail_draw(zombie);
+            if !thumb_types.contains(&draw_type) {
+                thumb_types.push(draw_type);
+            }
+        }
+    }
+    let mut thumb_commands: Vec<(ZombieType, Vec<pvz_reanim::DrawCommand>)> = Vec::new();
+    for zombie_type in thumb_types {
+        if let Some(commands) = almanac_zombie_commands(store, zombie_type, "almanac_thumb", true) {
+            thumb_commands.push((zombie_type, commands));
+        }
+    }
+    let showcase_type = if dialog.open_page == AlmanacPage::AlmanacPageIndex {
+        Some(ZombieType::ZombieNormal)
+    } else if dialog.open_page == AlmanacPage::AlmanacPageZombies {
+        Some(dialog.selected_zombie)
+    } else {
+        None
+    };
+    let mut showcase_commands: Vec<(ZombieType, Vec<pvz_reanim::DrawCommand>)> = Vec::new();
+    if let Some(zombie_type) = showcase_type {
+        if let Some(commands) = almanac_zombie_commands(store, zombie_type, "almanac_zombie", false)
+        {
+            showcase_commands.push((zombie_type, commands));
+        }
+    }
+
+    let assets: &AssetStore = store;
+    let sprite_of = |id: &str| assets.sprite_of(id);
+    let sizes = |id: &str| assets.size_of(id);
+    let fonts = |id: &str| assets.font(id);
     // ref: PvzpStringTranslate -- the C++ translates every label it draws
-    let translate = |key: &str| store.strings().translate(key);
+    let translate = |key: &str| assets.strings().translate(key);
+
+    let plant_showcase = |seed: SeedType, x: f32, y: f32| -> Option<Vec<pvz_reanim::DrawCommand>> {
+        let (_, commands) = plant_commands.iter().find(|(s, _)| *s == seed)?;
+        Some(placed_commands(commands, x, y, 1.0))
+    };
+    let portrait =
+        |seed: SeedType, x: f32, y: f32, scale: f32| -> Option<Vec<pvz_reanim::DrawCommand>> {
+            let (_, commands) = plant_commands.iter().find(|(s, _)| *s == seed)?;
+            Some(placed_commands(commands, x, y, scale))
+        };
+    let zombie_showcase = |zombie: ZombieType,
+                           x: f32,
+                           y: f32,
+                           offset: (f32, f32),
+                           _shadow: bool|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        let (_, commands) = showcase_commands.iter().find(|(z, _)| *z == zombie)?;
+        Some(placed_commands(commands, x + offset.0, y + offset.1, 1.0))
+    };
+    let zombie_thumbnail = |zombie: ZombieType,
+                            x: i32,
+                            y: i32,
+                            _tint: [f32; 3],
+                            _alpha: f32|
+     -> Option<Vec<pvz_reanim::DrawCommand>> {
+        let (draw_type, _) = pvz_ui::almanac::zombie_thumbnail_draw(zombie);
+        let (_, commands) = thumb_commands.iter().find(|(z, _)| *z == draw_type)?;
+        Some(almanac_thumbnail_commands(commands, zombie, x, y))
+    };
+
     let mut rc = pvz_render::RenderCanvas::new(list, canvas, &sprite_of, &sizes, &fonts);
-    pvz_ui::almanac_draw::draw_almanac_with(&mut rc, dialog, has_seed_type, &translate);
+    rc.portrait = Some(&portrait);
+    rc.plant_showcase = Some(&plant_showcase);
+    rc.zombie_showcase = Some(&zombie_showcase);
+    rc.zombie_thumbnail = Some(&zombie_thumbnail);
+    pvz_ui::almanac_draw::draw_almanac(&mut rc, dialog, ctx, &translate);
+}
+
+/// One plant's idle showcase pose as draw commands.
+///
+/// // ref: ReanimationLawn.cpp:236-255 (MakeCachedPlantFrame) -- the body is
+/// anim_idle and the pea family adds its head layer(s). The port keeps one
+/// named reanimation instance per layer so the showcase animates.
+fn almanac_plant_commands(
+    store: &mut AssetStore,
+    seed: pvz_core::enums::SeedType,
+) -> Option<Vec<pvz_reanim::DrawCommand>> {
+    let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+    let path = pvz_core::reanim_defs::reanim_file(reanim_type)?;
+    let mut commands = Vec::new();
+    for (i, layer) in plant_portrait_layers(seed).iter().enumerate() {
+        let tag = format!("almanac_plant:{i}");
+        let Some(reanim) =
+            store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
+        else {
+            continue;
+        };
+        commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+    }
+    if commands.is_empty() {
+        None
+    } else {
+        Some(commands)
+    }
+}
+
+/// One zombie's still showcase pose (the cached-frame equivalent).
+///
+/// // ref: MakeCachedZombieFrame (ReanimationLawn.cpp:261-333) -- the zombie is
+/// initialized with the type's gear, the idle layer plays, and the frame is
+/// frozen (the C++ rasterizes frame 0 into a cached image).
+fn almanac_zombie_commands(
+    store: &mut AssetStore,
+    zombie_type: pvz_core::enums::ZombieType,
+    tag_prefix: &str,
+    freeze: bool,
+) -> Option<Vec<pvz_reanim::DrawCommand>> {
+    use pvz_core::enums::ZombieType;
+    let reanim_type = pvz_core::reanim_defs::zombie_reanim(zombie_type);
+    let path = pvz_core::reanim_defs::reanim_file(reanim_type)?;
+    let zombie = almanac_showcase_zombie(zombie_type);
+    // ref: 312-328 -- the layer the cached frame plays
+    let layer = if zombie_type == ZombieType::ZombiePogo {
+        "anim_pogo"
+    } else {
+        "anim_idle"
+    };
+    let tag = format!("{tag_prefix}:{}", zombie_type as i32);
+    let reanim =
+        store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)?;
+    apply_zombie_layers(reanim, &zombie, &[]);
+    if freeze {
+        // the C++ cache is one still frame; the live showcase keeps animating
+        reanim.anim_time = 0.0;
+    }
+    let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+    if commands.is_empty() {
+        None
+    } else {
+        Some(commands)
+    }
+}
+
+/// A board-free zombie with just the gear the almanac's cached frame shows.
+///
+/// // ref: Zombie::ZombieInitialize's type switch (Zombie.cpp:248-857) -- the
+/// fields the draw layers read (helm/shield/held object/phase). The almanac
+/// uses mBoard = nullptr, so the random position/speed parts drop out; the
+/// showcase zombie never moves.
+fn almanac_showcase_zombie(zombie_type: pvz_core::enums::ZombieType) -> pvz_core::zombie::Zombie {
+    use pvz_core::enums::{HelmType, ShieldType, ZombiePhase, ZombieType as Z};
+    let use_type = if zombie_type == Z::ZombieCachedPolevaulterWithPole {
+        Z::ZombiePolevaulter
+    } else {
+        zombie_type
+    };
+    let mut zombie = pvz_core::zombie::Zombie {
+        zombie_type: use_type,
+        ..Default::default()
+    };
+    match use_type {
+        Z::ZombieTrafficCone => {
+            zombie.helm_type = HelmType::HelmtypeTrafficCone;
+            zombie.helm_health = 370;
+        }
+        Z::ZombiePail => {
+            zombie.helm_type = HelmType::HelmtypePail;
+            zombie.helm_health = 1100;
+        }
+        Z::ZombieDoor => {
+            zombie.shield_type = ShieldType::ShieldtypeDoor;
+            zombie.shield_health = 1100;
+        }
+        Z::ZombieYeti => {
+            zombie.body_health = 1350;
+            zombie.has_object = true;
+        }
+        Z::ZombieLadder => {
+            zombie.body_health = 500;
+            zombie.shield_health = 500;
+            zombie.shield_type = ShieldType::ShieldtypeLadder;
+            zombie.zombie_phase = ZombiePhase::PhaseLadderCarrying;
+        }
+        Z::ZombieFootball => {
+            zombie.helm_type = HelmType::HelmtypeFootball;
+            zombie.helm_health = 1400;
+            zombie.anim_ticks_per_frame = 6;
+        }
+        Z::ZombieDigger => {
+            zombie.helm_type = HelmType::HelmtypeDigger;
+            zombie.helm_health = 100;
+            zombie.has_object = true;
+            zombie.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
+        }
+        Z::ZombiePolevaulter => {
+            zombie.body_health = 500;
+            zombie.anim_ticks_per_frame = 6;
+            zombie.zombie_phase = ZombiePhase::PhasePolevaulterPreVault;
+            zombie.has_object = true;
+        }
+        Z::ZombieDolphinRider => {
+            zombie.body_health = 500;
+            zombie.anim_ticks_per_frame = 6;
+            zombie.zombie_phase = ZombiePhase::PhaseDolphinWalking;
+        }
+        Z::ZombieGargantuar | Z::ZombieRedeyeGargantuar => {
+            zombie.width = 180;
+            zombie.height = 180;
+            zombie.body_health = if use_type == Z::ZombieRedeyeGargantuar {
+                6000
+            } else {
+                3000
+            };
+            zombie.anim_ticks_per_frame = 8;
+            zombie.has_object = true;
+        }
+        Z::ZombieZamboni => {
+            zombie.body_health = 1350;
+            zombie.anim_ticks_per_frame = 8;
+        }
+        Z::ZombieCatapult => zombie.body_health = 850,
+        Z::ZombieSnorkel => zombie.zombie_phase = ZombiePhase::PhaseSnorkelWalking,
+        Z::ZombieJackInTheBox => {
+            zombie.body_health = 500;
+            zombie.anim_ticks_per_frame = 6;
+            zombie.zombie_phase = ZombiePhase::PhaseJackInTheBoxRunning;
+        }
+        Z::ZombieBobsled => {
+            zombie.helm_type = HelmType::HelmtypeBobsled;
+            zombie.helm_health = 300;
+            zombie.zombie_phase = ZombiePhase::PhaseBobsledSliding;
+        }
+        Z::ZombieFlag => zombie.has_object = true,
+        Z::ZombiePogo => {
+            zombie.zombie_phase = ZombiePhase::PhasePogoBouncing;
+            zombie.has_object = true;
+            zombie.body_health = 500;
+        }
+        Z::ZombieNewspaper => {
+            zombie.zombie_phase = ZombiePhase::PhaseNewspaperReading;
+            zombie.shield_type = ShieldType::ShieldtypeNewspaper;
+            zombie.shield_health = 150;
+        }
+        Z::ZombieBalloon => {
+            zombie.zombie_phase = ZombiePhase::PhaseBalloonFlying;
+            zombie.flying_health = 20;
+        }
+        Z::ZombieDancer => {
+            zombie.zombie_phase = ZombiePhase::PhaseDancerDancingIn;
+            zombie.body_health = 500;
+        }
+        Z::ZombieBackupDancer => {
+            zombie.zombie_phase = ZombiePhase::PhaseDancerDancingLeft;
+        }
+        Z::ZombieBoss => {
+            zombie.zombie_phase = ZombiePhase::PhaseBossEnter;
+        }
+        Z::ZombieWallnutHead => {
+            zombie.helm_type = HelmType::HelmtypeWallnut;
+            zombie.helm_health = 1100;
+        }
+        Z::ZombieTallnutHead => {
+            zombie.helm_type = HelmType::HelmtypeTallnut;
+            zombie.helm_health = 2200;
+        }
+        Z::ZombieJalapenoHead => zombie.body_health = 500,
+        _ => {}
+    }
+    // ref: 886-897 -- the max values latch the current health
+    zombie.body_max_health = zombie.body_health;
+    zombie.helm_max_health = zombie.helm_health;
+    zombie.shield_max_health = zombie.shield_health;
+    zombie.flying_max_health = zombie.flying_health;
+    zombie
+}
+
+/// Position one cached-zombie frame inside its almanac window.
+///
+/// // ref: DrawZombies 385-420 -- Translate(posX+1, posY-6), scale 0.5, then the
+/// per-type nudge; the cached image is 200x210 with the reanimation origin at
+/// (40,40). The port draws the live reanimation directly at the origin the
+/// cached frame would have put it.
+fn almanac_thumbnail_commands(
+    commands: &[pvz_reanim::DrawCommand],
+    zombie: pvz_core::enums::ZombieType,
+    x: i32,
+    y: i32,
+) -> Vec<pvz_reanim::DrawCommand> {
+    use pvz_core::enums::ZombieType;
+    let (draw_type, (dx, dy)) = pvz_ui::almanac::zombie_thumbnail_draw(zombie);
+    let mut ox = x as f32 + 1.0 + dx;
+    let mut oy = y as f32 - 6.0 + dy;
+    // ref: MakeCachedZombieFrame 275-328 -- where the reanimation sits in the
+    // 200x210 cache buffer (40,40); the gargantuar sits 20 px lower, the boss
+    // uses its own off-screen offset
+    let (cache_x, cache_y) = match draw_type {
+        ZombieType::ZombieBoss => (-524.0, -88.0),
+        ZombieType::ZombieGargantuar => (40.0, 60.0),
+        _ => (40.0, 40.0),
+    };
+    ox += cache_x * 0.5;
+    oy += cache_y * 0.5;
+    placed_commands(commands, ox, oy, 0.5)
 }
 
 /// The chooser screen drawn through the render canvas bridge.
@@ -4022,6 +4368,10 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
                 store.ensure_font_decoded(font);
             }
         }
+        // ref: AlmanacDialog::AlmanacDialog (41-104) -- the delay-loaded
+        // almanac group brings the showcase reanimations' images in before the
+        // screen draws
+        Scene::Overlay(OverlayKind::Almanac { .. }) => preload_almanac_reanims(session, store),
         _ => {}
     }
 
@@ -4042,6 +4392,76 @@ fn preload_overlay(session: &AppSession, store: &mut AssetStore) {
         ] {
             store.ensure_font_decoded(font);
         }
+    }
+}
+
+/// Register the almanac's showcase and grid reanimations before the sprite
+/// table is copied into the render list.
+///
+/// // ref: AlmanacDialog::AlmanacDialog (41-104) -- the dialog delay-loads its
+/// art group; the showcase Plant/Zombie and the packet portraits are
+/// reanimations whose image ids must exist before the draw.
+fn preload_almanac_reanims(session: &AppSession, store: &mut AssetStore) {
+    use pvz_ui::almanac::AlmanacContext;
+    let Some(dialog) = session.almanac.as_ref() else {
+        return;
+    };
+    let mut seeds: Vec<pvz_core::enums::SeedType> = (0..pvz_ui::almanac::NUM_ALMANAC_SEEDS)
+        .filter_map(|value| pvz_core::enums::SeedType::try_from(value).ok())
+        .filter(|seed| {
+            *seed != pvz_core::enums::SeedType::SeedNone
+                && AlmanacContext::has_seed_type(session, *seed)
+        })
+        .collect();
+    seeds.push(pvz_core::enums::SeedType::SeedSunflower);
+    seeds.push(dialog.selected_seed);
+    seeds.sort_by_key(|seed| *seed as i32);
+    seeds.dedup();
+    for seed in seeds {
+        let reanim_type = pvz_core::reanim_defs::plant_reanim(seed);
+        let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) else {
+            continue;
+        };
+        for (i, layer) in plant_portrait_layers(seed).iter().enumerate() {
+            let tag = format!("almanac_plant:{i}");
+            let _ =
+                store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0);
+        }
+    }
+    use pvz_core::enums::ZombieType;
+    let register = |store: &mut AssetStore, zombie_type: ZombieType, tag_prefix: &str| {
+        let reanim_type = pvz_core::reanim_defs::zombie_reanim(zombie_type);
+        let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) else {
+            return;
+        };
+        let layer = if zombie_type == ZombieType::ZombiePogo {
+            "anim_pogo"
+        } else {
+            "anim_idle"
+        };
+        let tag = format!("{tag_prefix}:{}", zombie_type as i32);
+        let _ = store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0);
+    };
+    match dialog.open_page {
+        pvz_ui::almanac::AlmanacPage::AlmanacPageIndex => {
+            register(store, ZombieType::ZombieNormal, "almanac_zombie");
+        }
+        pvz_ui::almanac::AlmanacPage::AlmanacPageZombies => {
+            let mut seen: Vec<ZombieType> = Vec::new();
+            for (zombie, shown) in pvz_ui::almanac::zombie_windows(session) {
+                if !shown {
+                    continue;
+                }
+                let (draw_type, _) = pvz_ui::almanac::zombie_thumbnail_draw(zombie);
+                if seen.contains(&draw_type) {
+                    continue;
+                }
+                seen.push(draw_type);
+                register(store, draw_type, "almanac_thumb");
+            }
+            register(store, dialog.selected_zombie, "almanac_zombie");
+        }
+        _ => {}
     }
 }
 

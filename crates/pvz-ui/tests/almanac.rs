@@ -438,3 +438,110 @@ fn constants_match_the_cpp() {
     assert_eq!(NUM_ALMANAC_SEEDS, 49);
     assert_eq!(NUM_ALMANAC_ZOMBIES, 26);
 }
+
+#[test]
+fn showcase_positions_follow_the_cpp_nudges() {
+    use pvz_ui::almanac::{
+        plant_showcase_position, zombie_showcase_draws_shadow, zombie_showcase_offset,
+        zombie_thumbnail_draw, ALMANAC_PLANT_POSITION,
+    };
+    // ref: SetupPlant 143-149
+    assert_eq!(
+        plant_showcase_position(SeedType::SeedPeashooter),
+        ALMANAC_PLANT_POSITION
+    );
+    assert_eq!(
+        plant_showcase_position(SeedType::SeedTallnut),
+        (578.0, 158.0)
+    );
+    assert_eq!(
+        plant_showcase_position(SeedType::SeedCobcannon),
+        (538.0, 140.0)
+    );
+    assert_eq!(
+        plant_showcase_position(SeedType::SeedFlowerpot),
+        (578.0, 120.0)
+    );
+    assert_eq!(
+        plant_showcase_position(SeedType::SeedInstantCoffee),
+        (578.0, 160.0)
+    );
+    assert_eq!(
+        plant_showcase_position(SeedType::SeedGravebuster),
+        (578.0, 195.0)
+    );
+    // ref: DrawZombies 390-413 -- the pole vaulter thumbnail swaps to its
+    // with-pole cut and every entry has its own nudge
+    assert_eq!(
+        zombie_thumbnail_draw(ZombieType::ZombiePolevaulter),
+        (ZombieType::ZombieCachedPolevaulterWithPole, (2.0, -3.0))
+    );
+    assert_eq!(
+        zombie_thumbnail_draw(ZombieType::ZombieCatapult).1,
+        (-24.0, -1.0)
+    );
+    assert_eq!(
+        zombie_thumbnail_draw(ZombieType::ZombieNormal).1,
+        (0.0, 0.0)
+    );
+    // ref: DrawZombies 445-456
+    assert_eq!(
+        zombie_showcase_offset(ZombieType::ZombieBoss),
+        (-540.0, -175.0)
+    );
+    assert_eq!(
+        zombie_showcase_offset(ZombieType::ZombieGargantuar),
+        (0.0, 40.0)
+    );
+    assert!(!zombie_showcase_draws_shadow(ZombieType::ZombieBoss));
+    assert!(!zombie_showcase_draws_shadow(ZombieType::ZombieBungee));
+    assert!(zombie_showcase_draws_shadow(ZombieType::ZombieNormal));
+}
+
+#[test]
+fn button_art_matches_the_cpp_ctor() {
+    let d = AlmanacDialog::new();
+    // ref: 54-79 -- the close/index plates use their own art and the dark blue
+    // label colour; the text offsets are (-8,1) and (8,1)
+    assert_eq!(
+        d.close_button.normal_image,
+        Some(pvz_ui::almanac::IMAGE_ALMANAC_CLOSEBUTTON)
+    );
+    assert_eq!(
+        d.close_button.over_image,
+        Some(pvz_ui::almanac::IMAGE_ALMANAC_CLOSEBUTTONHIGHLIGHT)
+    );
+    assert_eq!(d.close_button.text_offset, (-8, 1));
+    assert_eq!(d.index_button.text_offset, (8, 1));
+    assert_eq!(
+        d.index_button.normal_image,
+        Some(pvz_ui::almanac::IMAGE_ALMANAC_INDEXBUTTON)
+    );
+    // ref: 81-99 -- plant is the seed-chooser plate + glow, zombie a stone plate
+    assert_eq!(
+        d.plant_button.normal_image,
+        Some(pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON)
+    );
+    assert_eq!(
+        d.plant_button.over_overlay_image,
+        Some(pvz_ui::seed_chooser::IMAGE_SEEDCHOOSER_BUTTON_GLOW)
+    );
+    assert_eq!(d.plant_button.text_offset, (0, -1));
+    assert!(d.zombie_button.draw_stone_button);
+}
+
+#[test]
+fn hover_state_refreshes_from_the_pointer() {
+    // ref: Update 236-246 -- the hand cursor over a live button
+    let mut d = AlmanacDialog::new();
+    let app = FakeApp::new();
+    let mut hand = false;
+    d.update(
+        &app,
+        (d.close_button.x + 5, d.close_button.y + 5),
+        &mut |v| hand = v,
+    );
+    assert!(hand);
+    assert!(d.close_button.is_over);
+    assert!(!d.wants_hand_cursor(&app, 2, 2));
+}

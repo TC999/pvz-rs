@@ -333,6 +333,11 @@ fn the_money_drop_only_fires_once_per_zombie() {
     level_end::drop_loot(&mut board, index, false, 0);
     let first = board.coins.size();
     assert!(board.zombies.get_at(index as u32).unwrap().dropped_loot);
+    // ref: Zombie.cpp:7282 -- DropLoot queues the almanac defeat
+    assert_eq!(
+        board.pending_almanac_defeats,
+        vec![ZombieType::ZombieNormal]
+    );
     level_end::drop_loot(&mut board, index, false, 0);
     assert_eq!(board.coins.size(), first, "no second drop");
 }

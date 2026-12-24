@@ -645,6 +645,25 @@ impl AssetStore {
         }
     }
 
+    /// Drop the almanac's named showcase reanimation instances so the next
+    /// draw rebuilds them from the current page/selection.
+    ///
+    /// // ref: AlmanacDialog::SetPage/SetupPlant/SetupZombie -- the C++ kills
+    /// the old Plant/Zombie and creates a fresh one, which restarts its
+    /// reanimation. The port keys instances `#almanac_plant:{i}` /
+    /// `#almanac_zombie:{type}` and rebuilds them here.
+    pub fn clear_almanac_reanims(&mut self) {
+        let keys: Vec<String> = self
+            .reanim_instances
+            .keys()
+            .filter(|k| k.contains("#almanac_"))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.reanim_instances.remove(&key);
+        }
+    }
+
     /// The keys of every instance of one definition path.
     pub fn reanim_instance_keys(&self, path: &str) -> Vec<String> {
         let prefix = format!("{}#", path);
