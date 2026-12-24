@@ -171,7 +171,12 @@ pub fn zombie_drop_particles(
                 zombie.pos_y - 45.0,
                 order,
             )),
-            Ev::ShieldHitSound | Ev::FlyerLanded | Ev::Died | Ev::BossThresholdExplosion => {}
+            Ev::ShieldHitSound
+            | Ev::FlyerLanded
+            | Ev::Died
+            | Ev::BossThresholdExplosion
+            | Ev::Chilled
+            | Ev::IceTrapReleased => {}
         }
     }
     out
@@ -202,6 +207,14 @@ impl Board {
 
         // ref: 5700 -- the board's own tick counter
         self.base.main_counter = self.base.main_counter.wrapping_add(1);
+
+        // ref: Board.cpp:5658-5669 -- the lawn-freeze countdown ticks only
+        // while the level is playing (the intro passes false and keeps the
+        // counter untouched). Reaching zero lets the pool sparkly particles
+        // resume; that persistent system is view-side and not modelled here.
+        if scene_playing && self.base.ice_trap_counter > 0 {
+            self.base.ice_trap_counter -= 1;
+        }
 
         // ref: Board::Update (5762-5765) -- the coin-bank counter counts down
         // every frame; the purchase dialog gate is not modelled on the board.
@@ -441,40 +454,26 @@ impl Board {
     /// damage lands on the zombie, and the freeze / butter flags ride along.
     fn apply_projectile_impact(&mut self, impact: crate::projectile::ImpactDamage) {
         use crate::enums::DamageFlags;
-        use crate::projectile::DamageFlagsSet;
         use crate::zombie::ZombieDamageFlags;
 
-        let Some(zombie) = self.zombies.get_at_mut(impact.zombie_index as u32) else {
-            return;
-        };
         let mut flags = ZombieDamageFlags(0);
         for flag in DamageFlags::ALL {
             if impact.flags.contains(flag) {
                 flags.set(flag);
             }
         }
-        let events = zombie.take_damage(impact.damage, flags);
-        let died = events.contains(&crate::zombie::ZombieDamageEvent::Died);
-        // ref: DoImpact -- a frozen zombie is chilled, a butter projectile
-        // stops the zombie in its tracks
-        if impact.flags.contains(DamageFlags::DamageFreeze) {
-            zombie.chilled_counter = zombie.chilled_counter.max(1000);
-        }
-        // ref: the limb/armour drops (Zombie.cpp:3534-3581, 3821-3832, 7541-7595,
-        // 7666-7715) -- every part that comes off leaves a particle one render
-        // layer above the body. The borrow of the zombie slot ends before the
-        // requests are queued.
-        let drops = zombie_drop_particles(zombie, &events);
-        // keep the unused import honest
-        let _ = DamageFlagsSet::default();
-        for (effect, x, y, order) in drops {
-            self.add_particle(effect, x, y, order);
-        }
-        if died {
-            // ref: TakeBodyDamage (Zombie.cpp:7962-7967) -- PlayDeathAnim +
-            // DropLoot; the level award and the money drop both ride on it
-            self.on_zombie_died(impact.zombie_index, flags.0);
-        }
+        let events = {
+            let Some(zombie) = self.zombies.get_at_mut(impact.zombie_index as u32) else {
+                return;
+            };
+            zombie.take_damage(impact.damage, flags)
+        };
+        // ref: the trauma pipeline -- zombie_drop_particles turns the limb and
+        // armour drops (Zombie.cpp:3534-3581, 3821-3832, 7541-7595,
+        // 7666-7715) into particles one render layer above the body; the shared
+        // handler also covers the first-chill foley (ApplyChill 7526) and the
+        // freeze's death pipeline (TakeBodyDamage 7962-7967).
+        self.handle_zombie_damage_events(impact.zombie_index, &events, flags.0);
     }
 
     /// ref: the lawn mower loop of UpdateGameObjects (Board.cpp:4983-4988)

@@ -3620,9 +3620,9 @@ fn eat_plant(
         return;
     }
     // ref: 7071-7084 -- the blover and an awake ice-shroom go off instead of
-    // being chewed (the awake ice-shroom already returned above). Neither
-    // DoSpecial path is ported into the logic layer yet, so both fall through
-    // to the ordinary bite as before.
+    // being chewed. The awake ice-shroom already returned above (7051-7065), so
+    // only the blover branch could reach here; its DoSpecial is not ported yet
+    // and falls through to the ordinary bite for now.
     // ref: 7086-7087 -- a chilled zombie chews at half rate
     let (chilled, age) = board
         .zombies

@@ -368,6 +368,69 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                 );
             }
         }
+        // a nighttime board whose awake ice-shroom was driven through the real
+        // 100-tick fuse: the zombies are chilled and trapped (bluish, frozen at
+        // their walk frame) and the board freeze counter has started.
+        // ref: Plant::UpdateIceShroom (Plant.cpp:1603-1610) -> DoSpecial
+        // (4362-4369) -> IceZombies (4203-4224) -> Zombie::HitIceTrap (8385-8422).
+        "board_ice_shroom" => {
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.base.background = BackgroundType::Background2Night;
+                board.stage.is_night = true;
+                board.base.level = 11;
+                pvz_core::gameplay::add_plant(
+                    board,
+                    3,
+                    2,
+                    pvz_core::enums::SeedType::SeedIceshroom,
+                    pvz_core::enums::SeedType::SeedNone,
+                )
+                .expect("ice-shroom planted");
+
+                let y1 = board.grid_to_pixel_y(3, 1) as f32;
+                let y2 = board.grid_to_pixel_y(3, 2) as f32;
+                let y3 = board.grid_to_pixel_y(3, 3) as f32;
+                let normal = snapshot_zombie(380.0, 1, y1);
+                let _ = board.zombies.alloc(normal);
+                let mut pail = snapshot_zombie(410.0, 2, y2);
+                pail.zombie_type = pvz_core::enums::ZombieType::ZombiePail;
+                pail.helm_type = pvz_core::enums::HelmType::HelmtypePail;
+                pail.helm_health = 1100;
+                pail.helm_max_health = 1100;
+                pail.body_health = 1100;
+                pail.body_max_health = 1100;
+                let _ = board.zombies.alloc(pail);
+                let mut door = snapshot_zombie(300.0, 3, y3);
+                door.zombie_type = pvz_core::enums::ZombieType::ZombieDoor;
+                door.shield_type = pvz_core::enums::ShieldType::ShieldtypeDoor;
+                door.shield_health = 1100;
+                door.shield_max_health = 1100;
+                let _ = board.zombies.alloc(door);
+
+                // the real fuse: 100 board updates let UpdateIceShroom arm,
+                // count down and detonate through the plant array
+                for _ in 0..100 {
+                    board.update(true);
+                }
+                // a second, freshly planted ice-shroom for the plant art
+                pvz_core::gameplay::add_plant(
+                    board,
+                    0,
+                    1,
+                    pvz_core::enums::SeedType::SeedIceshroom,
+                    pvz_core::enums::SeedType::SeedNone,
+                );
+            }
+            // spawn the ICE_TRAP blast particle the DoSpecial queued and let
+            // it advance a little so the frame shows the freeze wave
+            session.drain_particle_requests();
+            for _ in 0..8 {
+                session.update_particles();
+            }
+        }
         // a live level-1 board with a peashooter and a zombie, so the snapshot
         // can show the pea the shooter fires and a dying zombie's death anim.
         "board_pea_death" => {

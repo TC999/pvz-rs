@@ -1392,6 +1392,18 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::UpdateIceShroom (Plant.cpp:1603-1610) -- an awake
+    /// ice-shroom arms its fuse on its first update; the shared DoSpecial
+    /// countdown then runs it down and fires the freeze 100 ticks later. A
+    /// sleeping one (a daytime lawn before the coffee bean wakes it) does
+    /// nothing, and the state guard keeps the countdown from being re-armed.
+    pub fn update_ice_shroom(&mut self) {
+        if !self.is_asleep && self.state != PlantState::DoingSpecial {
+            self.state = PlantState::DoingSpecial;
+            self.do_special_countdown = 100;
+        }
+    }
+
     /// ref: Plant::DoSpecial (4291-4404) -- the instant-effect plants.
     ///
     /// The area blasts the port can resolve: the cherry bomb catches
@@ -1401,7 +1413,7 @@ impl Plant {
     /// All four remove the plant afterwards.
     ///
     /// Not ported yet (the branches of the same switch): blover, doom-shroom,
-    /// umbrella leaf, instant coffee.
+    /// umbrella leaf.
     pub fn do_special(&mut self, board: &mut dyn PlantBoard) {
         // ref: 4293-4295 -- the blast is centred on the plant's own rect
         let pos_x = self.x + self.width / 2;
@@ -1569,8 +1581,9 @@ impl Plant {
                 SeedType::SeedChomper => self.update_chomper(board),
                 SeedType::SeedGravebuster => self.update_grave_buster(board),
                 SeedType::SeedInstantCoffee => self.update_coffee_bean(),
-                // ref: UpdateSquash / UpdateDoomShroom / UpdateIceShroom /
-                // UpdateBlover / UpdateFlowerPot / UpdateLilypad /
+                SeedType::SeedIceshroom => self.update_ice_shroom(),
+                // ref: UpdateSquash / UpdateDoomShroom / UpdateBlover /
+                // UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateUmbrella /
                 // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
                 // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /

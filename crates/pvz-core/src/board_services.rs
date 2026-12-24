@@ -157,19 +157,29 @@ impl PlantBoard for Board {
     }
 
     fn ice_zombies(&mut self) {
-        // ref: Plant::IceZombies (Plant.cpp:4203-4214) -- every live zombie is
-        // frozen and the trap counter starts
+        // ref: Plant::IceZombies (Plant.cpp:4203-4224) -- every live zombie is
+        // frozen and the trap counter starts. Each HitIceTrap draws its trap
+        // length from the board RNG (RandRangeInt in the C++) and can kill a
+        // 20-health body, so its damage events go through the shared handler.
         let count = self.zombies.max_used_count();
         for index in 0..count {
             let dead = self.zombies.get_at(index).map(|z| z.dead).unwrap_or(true);
             if dead {
                 continue;
             }
-            if let Some(zombie) = self.zombies.get_at_mut(index) {
-                zombie.hit_ice_trap();
+            let mut events = Vec::new();
+            {
+                let Some(zombie) = self.zombies.get_at_mut(index) else {
+                    continue;
+                };
+                zombie.hit_ice_trap(&mut self.rand, &mut events);
             }
+            self.handle_zombie_damage_events(index as usize, &events, 1);
         }
         self.base.ice_trap_counter = 300;
+        // ref: 4213-4217 -- the pool sparkly particle's DontUpdate flag and
+        // 4219-4223 -- BossDestroyFireball are view-side effects; the port has
+        // neither a persistent pool-sparkly system nor boss fireballs yet.
     }
 
     fn rand(&mut self, range: i32) -> i32 {
@@ -385,6 +395,13 @@ impl PlantBoard for Board {
             if zombie.zombie_type != crate::enums::ZombieType::ZombieBoss && zombie.row != row {
                 continue;
             }
+            // ref: Plant::BurnRow (Plant.cpp:4236) -- RemoveColdEffects runs
+            // before ApplyBurn, so even a zombie tough enough to survive the
+            // blast (the 1800+ health types take the damage branch of
+            // ApplyBurn) loses its ice block and chill.
+            if let Some(slot) = self.zombies.get_at_mut(index) {
+                slot.remove_cold_effects();
+            }
             self.apply_burn_to_zombie(index as usize);
         }
         // ref: 4241-4249 -- the ladders in the row burn up too
@@ -436,6 +453,12 @@ impl ZombieBoard for Board {
         if zombie.zombie_type == crate::enums::ZombieType::ZombieNewspaper {
             crate::gameplay::update_zombie_newspaper(self, zombie);
         }
+    }
+
+    fn ice_trap_released(&mut self, zombie: &crate::zombie::Zombie) {
+        // ref: Zombie::UpdatePlaying (Zombie.cpp:4616) -- AddAttachedParticle
+        // (75, 106) of PARTICLE_ICE_TRAP_RELEASE at render order 0
+        self.queue_ice_trap_release_particle(zombie);
     }
 }
 
@@ -498,23 +521,23 @@ impl ProjectileBoard for Board {
     fn apply_damage(&mut self, impact: ImpactDamage) {
         // ref: theZombie->TakeDamage(damage, flags) -- the zombie resolves
         // its own shield / helm / body layers.
-        let Some(zombie) = self.zombies.get_at_mut(impact.zombie_index as u32) else {
-            return;
-        };
         let mut flags = ZombieDamageFlags(0);
         for flag in DamageFlags::ALL {
             if impact.flags.contains(flag) {
                 flags.set(flag);
             }
         }
-        let events = zombie.take_damage(impact.damage, flags);
+        let events = {
+            let Some(zombie) = self.zombies.get_at_mut(impact.zombie_index as u32) else {
+                return;
+            };
+            zombie.take_damage(impact.damage, flags)
+        };
         // ref: TakeBodyDamage (Zombie.cpp:7962-7967) -- the body health hit
         // zero, so the death anim runs and DropLoot follows on the same call.
-        // The board resolves it here because the award latch and the coin both
-        // live on the board.
-        if events.contains(&crate::zombie::ZombieDamageEvent::Died) {
-            Board::on_zombie_died(self, impact.zombie_index, flags.0);
-        }
+        // The shared handler also queues the freeze/limb particles and the
+        // first-chill foley; the award latch and the coin live on the board.
+        self.handle_zombie_damage_events(impact.zombie_index, &events, flags.0);
     }
 
     fn apply_butter(&mut self, zombie_index: usize) {
@@ -525,9 +548,10 @@ impl ProjectileBoard for Board {
     }
 
     fn remove_cold_effects(&mut self, zombie_index: usize) {
-        // ref: theZombie->RemoveColdEffects()
+        // ref: theZombie->RemoveColdEffects() (Zombie.cpp:8647-8659) -- drops
+        // the ice block and the chill together
         if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
-            zombie.chilled_counter = 0;
+            zombie.remove_cold_effects();
         }
     }
 }
@@ -845,6 +869,54 @@ impl GridItemBoard for Board {
 /// ref: Zombie::TakeBodyDamage (Zombie.cpp:7962-7967) -- the body health hit
 /// zero, so PlayDeathAnim and DropLoot run.
 impl Board {
+    /// Queue the ice-block shatter puff that `Zombie::UpdatePlaying` (4616)
+    /// and `PlayDeathAnim` (8924) spawn: `AddAttachedParticle(75, 106,
+    /// PARTICLE_ICE_TRAP_RELEASE)`, i.e. the zombie's own position plus
+    /// (75, 106) at render order 0.
+    pub(crate) fn queue_ice_trap_release_particle(&mut self, zombie: &Zombie) {
+        let x = zombie.pos_x as i32 + 75;
+        let y = zombie.pos_y as i32 + 106;
+        self.add_particle(
+            crate::enums::ParticleEffect::ParticleIceTrapRelease,
+            x as f32,
+            y as f32,
+            0,
+        );
+    }
+
+    /// Apply the view/sound side effects of a zombie damage pipeline: the
+    /// first-chill foley, the limb/armour drop particles, the ice-block
+    /// shatter puff and the death pipeline.
+    ///
+    /// ref: the `mApp->PlayFoley` / `AddPvzpParticle` calls inside
+    /// `Zombie::ApplyChill` (7526), `DropHead`/`DropArm`/`DropHelm`/
+    /// `DropShield` and `PlayDeathAnim` (8924). The borrow of the zombie slot
+    /// ends before the requests are queued.
+    pub fn handle_zombie_damage_events(
+        &mut self,
+        zombie_index: usize,
+        events: &[crate::zombie::ZombieDamageEvent],
+        damage_flags: u32,
+    ) {
+        use crate::zombie::ZombieDamageEvent as Ev;
+        let Some(snapshot) = self.zombies.get_at(zombie_index as u32).cloned() else {
+            return;
+        };
+        if events.contains(&Ev::Chilled) {
+            // ref: Zombie.cpp:7524-7527 -- FOLEY_FROZEN on the first chill
+            self.pending_sounds.push("FOLEY_FROZEN");
+        }
+        for (effect, x, y, order) in crate::board_update::zombie_drop_particles(&snapshot, events) {
+            self.add_particle(effect, x, y, order);
+        }
+        if events.contains(&Ev::IceTrapReleased) {
+            self.queue_ice_trap_release_particle(&snapshot);
+        }
+        if events.contains(&Ev::Died) {
+            self.on_zombie_died(zombie_index, damage_flags);
+        }
+    }
+
     /// The death pipeline the damage sites share.
     ///
     /// ref: `TakeBodyDamage` (Zombie.cpp:7962-7967) runs `PlayDeathAnim` and

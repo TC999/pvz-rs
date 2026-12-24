@@ -1642,3 +1642,167 @@ fn the_ice_shroom_freezes_the_lawn() {
     assert!(zombie.ice_trap_counter > 0, "and trapped in ice");
     let _ = ZombiePhase::PhaseZombieNormal;
 }
+
+#[test]
+fn an_awake_ice_shroom_arms_and_freezes_after_a_hundred_ticks() {
+    use pvz_core::enums::ParticleEffect;
+    use pvz_core::plant::PlantState;
+    // ref: Plant::UpdateIceShroom (Plant.cpp:1603-1610) + UpdateAbilities
+    // (2557, 2582-2589) + DoSpecial (4362-4369) + IceZombies (4203-4224).
+    let mut board = lawn(1);
+    board.stage.is_night = true; // a nocturnal ice-shroom stays awake at night
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedIceshroom,
+        SeedType::SeedNone,
+    )
+    .expect("the ice-shroom planted");
+    let zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 2, 0, false);
+    let zombie_index = board.zombies.alloc(zombie).expect("zombie").index() as usize;
+
+    board.update(true);
+    {
+        let plant = board.plants.get_at(plant_index as u32).expect("planted");
+        assert_eq!(plant.state, PlantState::DoingSpecial);
+        // UpdateIceShroom sets 100 and the shared countdown ticks once on the
+        // same update (2557 -> 2582), exactly like the C++.
+        assert_eq!(plant.do_special_countdown, 99, "a 100-tick fuse is armed");
+        assert!(!plant.dead);
+    }
+    assert_eq!(
+        board
+            .zombies
+            .get_at(zombie_index as u32)
+            .expect("zombie")
+            .chilled_counter,
+        0,
+        "the freeze has not fired yet"
+    );
+
+    for _ in 0..99 {
+        board.update(true);
+    }
+    assert!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(true),
+        "the ice-shroom removes itself"
+    );
+    let zombie = board.zombies.get_at(zombie_index as u32).expect("zombie");
+    // The plant array ticks before the zombie array in the same board update,
+    // so the newly frozen zombie ticks its counters once before we look.
+    assert_eq!(zombie.chilled_counter, 1999, "hit by ApplyChill(true)");
+    assert!(
+        (399..=599).contains(&zombie.ice_trap_counter),
+        "a fresh zombie is trapped for 400..=600, minus this tick"
+    );
+    assert_eq!(
+        board.base.ice_trap_counter, 300,
+        "the lawn-freeze counter starts"
+    );
+    assert!(board
+        .pending_particles
+        .iter()
+        .any(|p| p.effect == ParticleEffect::ParticleIceTrap));
+    assert!(
+        board.pending_sounds.contains(&"FOLEY_FROZEN"),
+        "the freeze plays the frozen foley"
+    );
+}
+
+#[test]
+fn a_sleeping_ice_shroom_waits_for_the_coffee_bean() {
+    use pvz_core::plant::PlantState;
+    // ref: PlantInitialize (186-187) sleeps a nocturnal plant in daylight;
+    // UpdateAbilities returns early while asleep (2541-2542), so UpdateIceShroom
+    // never arms; the wake-up counter wakes it and that tick arms the fuse.
+    let mut board = lawn(1);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedIceshroom,
+        SeedType::SeedNone,
+    )
+    .expect("the ice-shroom planted");
+    assert!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .expect("planted")
+            .is_asleep,
+        "daylight puts the ice-shroom to sleep"
+    );
+    for _ in 0..20 {
+        board.update(true);
+    }
+    {
+        let plant = board.plants.get_at(plant_index as u32).expect("planted");
+        assert_eq!(plant.do_special_countdown, 0, "asleep: no fuse");
+        assert!(!plant.dead);
+    }
+    board
+        .plants
+        .get_at_mut(plant_index as u32)
+        .expect("planted")
+        .wake_up_counter = 1;
+    board.update(true);
+    {
+        let plant = board.plants.get_at(plant_index as u32).expect("planted");
+        assert!(!plant.is_asleep, "the wake-up counter woke it");
+        assert_eq!(plant.state, PlantState::DoingSpecial);
+        assert_eq!(plant.do_special_countdown, 99);
+    }
+    for _ in 0..99 {
+        board.update(true);
+    }
+    assert!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(true),
+        "the woken ice-shroom fires its fuse"
+    );
+}
+
+#[test]
+fn a_jalapeno_strips_a_frozen_gargantuars_cold_effects() {
+    use pvz_core::plant::{Plant, PlantState};
+    // ref: Plant::BurnRow (Plant.cpp:4236) calls RemoveColdEffects before
+    // ApplyBurn. A gargantuar (3000 health) takes the 1800-damage branch of
+    // ApplyBurn instead of the instant kill, so without the explicit strip it
+    // would stay chilled and ice-trapped after the fire.
+    let mut board = lawn(1);
+    let zombie = pvz_core::gameplay::initialize_zombie(
+        &mut board,
+        ZombieType::ZombieGargantuar,
+        2,
+        0,
+        false,
+    );
+    let zombie_index = board.zombies.alloc(zombie).expect("zombie").index() as usize;
+    {
+        let slot = board
+            .zombies
+            .get_at_mut(zombie_index as u32)
+            .expect("zombie");
+        slot.row = 2;
+        // on the lawn: EffectedByDamage rejects a zombie past the right edge
+        slot.pos_x = 300.0;
+        slot.chilled_counter = 2000;
+        slot.ice_trap_counter = 500;
+    }
+    let mut plant = Plant::new(SeedType::SeedJalapeno, 2, 2, 320, 120);
+    plant.state = PlantState::Ready;
+    plant.do_special(&mut board);
+    let zombie = board.zombies.get_at(zombie_index as u32).expect("zombie");
+    assert!(!zombie.is_dead_or_dying(), "the 1800 hit does not kill it");
+    assert_eq!(zombie.chilled_counter, 0, "the chill is gone");
+    assert_eq!(zombie.ice_trap_counter, 0, "the ice block is gone");
+}

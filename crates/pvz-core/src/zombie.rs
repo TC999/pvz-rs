@@ -88,6 +88,12 @@ pub enum ZombieDamageEvent {
     DroppedFlag,
     /// boss threshold explosion // ref: BOSS_FLASH_HEALTH_FRACTION
     BossThresholdExplosion,
+    /// ref: ApplyChill (Zombie.cpp:7524-7527) -- the first chill on a
+    /// zombie plays FOLEY_FROZEN; the board owns the sound system.
+    Chilled,
+    /// ref: UpdatePlaying (4616) / PlayDeathAnim (8924) -- the ice block
+    /// shatters (PARTICLE_ICE_TRAP_RELEASE at +75/+106 of the zombie).
+    IceTrapReleased,
 }
 
 /// Whether the flavour is the ordinary death or the mower's.
@@ -538,7 +544,7 @@ impl Zombie {
         self.helm_health -= actual;
         // freeze flag chills // ref: 7728-7731
         if flags.has(CppDamageFlag::DamageFreeze) {
-            self.apply_chill(false);
+            self.apply_chill(false, events);
         }
         if self.helm_health == 0 {
             let dropped = self.helm_type;
@@ -587,7 +593,7 @@ impl Zombie {
             self.just_got_shot_counter = 25;
         }
         if flags.has(CppDamageFlag::DamageFreeze) {
-            self.apply_chill(false);
+            self.apply_chill(false, events);
         }
 
         let health_origin = self.body_health;
@@ -648,6 +654,7 @@ impl Zombie {
             // ref: DropHead (Zombie.cpp:3544-3581) -- the head becomes a particle,
             // and the flavour depends on the phase and the zombie's type
             events.push(ZombieDamageEvent::DroppedHead(self.head_drop_kind()));
+            self.clear_cold_for_death(events);
             events.push(ZombieDamageEvent::Died);
             return;
         }
@@ -655,6 +662,7 @@ impl Zombie {
         if self.body_health <= 0 {
             self.body_health = 0;
             // ref: PlayDeathAnim + DropLoot — view/board side effects
+            self.clear_cold_for_death(events);
             events.push(ZombieDamageEvent::Died);
         }
     }
@@ -748,33 +756,82 @@ impl Zombie {
         events.push(ZombieDamageEvent::Died);
     }
 
-    /// ref: ApplyChill — chilled counter set (exact durations live in Update)
-    fn apply_chill(&mut self, from_ice: bool) {
-        if self.can_be_chilled() {
-            self.chilled_counter = self.chilled_counter.max(if from_ice { 1000 } else { 200 });
+    /// ref: Zombie::RemoveIceTrap (Zombie.cpp:8373-8383) -- the logic half.
+    /// The balloon propeller spin and the animation speed are derived from
+    /// the counters by the view, so clearing the counter is enough.
+    pub fn remove_ice_trap(&mut self) {
+        self.ice_trap_counter = 0;
+    }
+
+    /// ref: Zombie::RemoveColdEffects (Zombie.cpp:8647-8659) -- a fire or a
+    /// jalapeno strips both the ice block and the chill. The C++ calls
+    /// RemoveIceTrap without the release puff, so this emits no event.
+    pub fn remove_cold_effects(&mut self) {
+        if self.ice_trap_counter > 0 {
+            self.remove_ice_trap();
+        }
+        if self.chilled_counter > 0 {
+            self.chilled_counter = 0;
         }
     }
 
+    /// ref: Zombie::PlayDeathAnim's cold clearing (Zombie.cpp:8922-8927) --
+    /// a dying zombie drops its ice block with the shatter puff. The port
+    /// collapses the headless fade into `Died`, so the clear rides the death
+    /// path of TakeBodyDamage.
+    fn clear_cold_for_death(&mut self, events: &mut Vec<ZombieDamageEvent>) {
+        if self.ice_trap_counter > 0 {
+            self.ice_trap_counter = 0;
+            events.push(ZombieDamageEvent::IceTrapReleased);
+        }
+        if self.buttered_counter > 0 {
+            self.buttered_counter = 0;
+        }
+    }
+
+    /// ref: Zombie::ApplyChill (Zombie.cpp:7519-7537) -- the first chill
+    /// plays FOLEY_FROZEN; a snow pea's chill lasts 1000 ticks, an ice-shroom
+    /// freeze 2000.
+    fn apply_chill(&mut self, from_ice: bool, events: &mut Vec<ZombieDamageEvent>) {
+        if !self.can_be_chilled() {
+            return;
+        }
+        if self.chilled_counter == 0 {
+            events.push(ZombieDamageEvent::Chilled);
+        }
+        let chill_time = if from_ice { 2000 } else { 1000 };
+        self.chilled_counter = self.chilled_counter.max(chill_time);
+    }
+
     /// ref: `Zombie::HitIceTrap` (Zombie.cpp:8385-8422) -- the ice-shroom's
-    /// freeze. The trap length depends on whether the zombie was already cold,
-    /// and an unfreezable zombie only takes the chill.
-    pub fn hit_ice_trap(&mut self) {
+    /// freeze. The trap length depends on whether the zombie was already
+    /// cold, and an unfreezable zombie only takes the chill. The random draw
+    /// comes from the board RNG, matching the C++ `RandRangeInt` (Sexy::Rand).
+    pub fn hit_ice_trap(
+        &mut self,
+        rng: &mut crate::rng::MTRand,
+        events: &mut Vec<ZombieDamageEvent>,
+    ) {
         let cold = self.chilled_counter > 0 || self.ice_trap_counter != 0;
-        self.apply_chill(true);
+        self.apply_chill(true, events);
         if !self.can_be_frozen() {
             return;
         }
-        // ref: 8397-8408 -- the pool, an already-cold zombie and a fresh one
-        // get progressively longer traps
+        // ref: 8397-8408 -- the pool gets a fixed 300; an already-cold zombie
+        // 300..=400; a fresh one 400..=600 (inclusive: RandRangeInt draws
+        // max - min + 1 values)
         self.ice_trap_counter = if self.in_pool {
             300
         } else if cold {
-            self.ice_trap_counter.max(300)
+            crate::level_init::rand_range_int(rng, 300, 400)
         } else {
-            self.ice_trap_counter.max(400)
+            crate::level_init::rand_range_int(rng, 400, 600)
         };
-        // ref: 8420 -- the trap itself deals a small hit
-        let _ = self.take_damage(20, ZombieDamageFlags(1));
+        // ref: 8410-8418 -- StopZombieSound, the balloon's propeller and the
+        // boss's fireball puff are view effects; the view derives them from
+        // the counters and the boss head-spit phase.
+        // ref: 8420 -- the trap itself deals a small hit (1U bypasses shield)
+        events.extend(self.take_damage(20, ZombieDamageFlags(1)));
     }
 }
 
@@ -1097,6 +1154,81 @@ mod tests {
         pogo.zombie_phase = ZombiePhase::PhasePogoBouncing;
         assert!(!pogo.can_be_frozen());
         assert!(pogo.is_bouncing_pogo());
+    }
+
+    #[test]
+    fn hit_ice_trap_chills_for_two_thousand_and_traps_for_the_right_range() {
+        use crate::rng::MTRand;
+        let mut z = plain_zombie();
+        let health = z.body_health;
+        let mut rng = MTRand::with_seed(1234);
+        let mut events = Vec::new();
+        z.hit_ice_trap(&mut rng, &mut events);
+        assert_eq!(
+            z.chilled_counter, 2000,
+            "an ice-shroom chill lasts 2000 ticks"
+        );
+        assert!(
+            (400..=600).contains(&z.ice_trap_counter),
+            "a fresh zombie is trapped 400..=600 ticks, got {}",
+            z.ice_trap_counter
+        );
+        assert_eq!(z.body_health, health - 20, "HitIceTrap deals 20");
+        assert!(events.contains(&ZombieDamageEvent::Chilled));
+    }
+
+    #[test]
+    fn hit_ice_trap_uses_the_shorter_range_on_an_already_cold_zombie() {
+        use crate::rng::MTRand;
+        let mut z = plain_zombie();
+        z.chilled_counter = 10; // already cold
+        let mut rng = MTRand::with_seed(1234);
+        let mut events = Vec::new();
+        z.hit_ice_trap(&mut rng, &mut events);
+        assert!(
+            (300..=400).contains(&z.ice_trap_counter),
+            "an already-cold zombie is trapped 300..=400 ticks, got {}",
+            z.ice_trap_counter
+        );
+        assert_eq!(z.chilled_counter, 2000);
+        assert!(
+            !events.contains(&ZombieDamageEvent::Chilled),
+            "the chilled zombie already paid its first-chill foley"
+        );
+    }
+
+    #[test]
+    fn hit_ice_trap_uses_three_hundred_in_the_pool() {
+        use crate::rng::MTRand;
+        let mut z = plain_zombie();
+        z.in_pool = true;
+        let mut rng = MTRand::with_seed(1234);
+        let mut events = Vec::new();
+        z.hit_ice_trap(&mut rng, &mut events);
+        assert_eq!(z.ice_trap_counter, 300);
+    }
+
+    #[test]
+    fn an_unfreezable_zombie_only_takes_the_ice_shroom_chill() {
+        use crate::rng::MTRand;
+        let mut z = plain_zombie();
+        z.zombie_type = ZombieType::ZombiePogo;
+        z.zombie_phase = ZombiePhase::PhasePogoBouncing;
+        let mut rng = MTRand::with_seed(1234);
+        let mut events = Vec::new();
+        z.hit_ice_trap(&mut rng, &mut events);
+        assert_eq!(z.chilled_counter, 2000);
+        assert_eq!(z.ice_trap_counter, 0);
+    }
+
+    #[test]
+    fn a_freezing_hit_chills_for_a_thousand_ticks() {
+        let mut z = plain_zombie();
+        let mut flags = ZombieDamageFlags(0);
+        flags.set(CppDamageFlag::DamageFreeze);
+        let events = z.take_damage(20, flags);
+        assert_eq!(z.chilled_counter, 1000, "snow-pea chill lasts 1000 ticks");
+        assert!(events.contains(&ZombieDamageEvent::Chilled));
     }
 
     #[test]

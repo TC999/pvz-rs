@@ -483,6 +483,11 @@ impl Zombie {
         // ref: 4610-4618 -- the ice trap releases when its counter runs out
         if self.ice_trap_counter > 0 {
             self.ice_trap_counter -= 1;
+            if self.ice_trap_counter == 0 {
+                // ref: 4613-4617 -- RemoveIceTrap + the shatter puff
+                self.remove_ice_trap();
+                board.ice_trap_released(self);
+            }
         }
         // ref: 4619-4626 -- the chill expires (and the anim speed returns to
         // normal; the speed factor itself lives in `update_zombie_walking`)
@@ -549,6 +554,11 @@ pub trait ZombieBoard {
     /// is the only one ported so far; a board without plants (the tests) keeps
     /// the default no-op.
     fn update_zombie_actions(&mut self, _zombie: &mut Zombie) {}
+    /// ref: Zombie::UpdatePlaying (Zombie.cpp:4613-4617) -- the ice block
+    /// shatters when the trap timer runs out; the C++ spawns
+    /// PARTICLE_ICE_TRAP_RELEASE attached at (+75, +106). A board without
+    /// particles (the tests) keeps the default no-op.
+    fn ice_trap_released(&mut self, _zombie: &Zombie) {}
 }
 
 #[cfg(test)]
@@ -751,5 +761,34 @@ mod tests {
         assert!(!z.dead && z.zombie_fade == 1);
         z.update_death_fade();
         assert!(z.dead && z.zombie_fade == 0, "reaped at zero");
+    }
+
+    struct ReleaseBoard {
+        released: i32,
+    }
+
+    impl ZombieBoard for ReleaseBoard {
+        fn pos_y_based_on_row(&self, _pos_x: f32, _row: i32) -> f32 {
+            80.0
+        }
+
+        fn ice_trap_released(&mut self, _zombie: &Zombie) {
+            self.released += 1;
+        }
+    }
+
+    #[test]
+    fn ice_trap_release_notifies_the_board() {
+        let mut z = walker();
+        z.ice_trap_counter = 1;
+        z.chilled_counter = 1;
+        let mut board = ReleaseBoard { released: 0 };
+        z.update_playing(&mut board);
+        assert_eq!(z.ice_trap_counter, 0);
+        assert_eq!(z.chilled_counter, 0, "the chill ticks down alongside");
+        assert_eq!(
+            board.released, 1,
+            "the shatter puff fires when the trap expires"
+        );
     }
 }
