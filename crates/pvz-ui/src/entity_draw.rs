@@ -853,28 +853,37 @@ pub fn placement_for(
         RenderItemKind::Zombie => {
             let zombie = board.zombies.get_at(item.index)?;
             let reanim = rd::zombie_reanim(zombie.zombie_type);
-            // ref: Zombie::UpdateReanim (5326-5362) -- a zombie walking
-            // backwards (a hypnotised zombie, a tunnelling digger, a yeti
-            // without its object) draws the body mirrored: the C++ shifts its
-            // origin 90 * mScaleZombie to the right and sets the overlay's
-            // horizontal scale negative. Without it a hypnotised zombie walks
-            // to the right while still facing left.
-            let backwards = is_walking_backwards(zombie);
+            // ref: Zombie::UpdateReanim (5303-5362) -- the body reanim is
+            // drawn at mScaleZombie (0.8 for the dancer and its backup
+            // dancers), mirrored when it faces the other way, and shifted so
+            // the scaled art stays on the same spot:
+            //   SetPosition(anOffsetX + 30 - 30*s, anOffsetY + 120 - 120*s)
+            // plus the 90*s shift for a flipped body.
+            //
+            // The port keeps the plain IsWalkingBackwards mirror for the
+            // dancer too. The C++ 5331-5347 override (flip while moonwalking
+            // in) assumes the reanimation's native facing, while the port's
+            // dancer art already faces the walking direction; applying the
+            // override flipped the sprite the wrong way.
+            let scale = zombie_reanim_scale(zombie);
+            let opposite = is_walking_backwards(zombie);
+            let mut y = zombie.pos_y + zombie_body_y_offset(zombie) + 120.0 * (1.0 - scale);
+            if zombie.zombie_type == pvz_core::enums::ZombieType::ZombieFootball && scale < 1.0 {
+                // ref: 5321-5324 -- the football's body sits 20 px lower at
+                // the reduced scale
+                y += 20.0 - 20.0 * scale;
+            }
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                x: if backwards {
-                    zombie.pos_x + 90.0
-                } else {
-                    zombie.pos_x
-                },
+                x: zombie.pos_x + 30.0 * (1.0 - scale) + if opposite { 90.0 * scale } else { 0.0 },
                 // ref: Zombie::UpdateReanim (5303-5358) -- the body reanimation
                 // is *not* placed on the logical position: it rides the row
                 // anchor, the per-type image nudge and the body lift. Drawing
                 // it on pos_y put every zombie on the row below its own.
-                y: zombie.pos_y + zombie_body_y_offset(zombie),
+                y,
                 reanim_z_offset: 0,
-                scale_x: if backwards { -1.0 } else { 1.0 },
-                scale_y: 1.0,
+                scale_x: if opposite { -scale } else { scale },
+                scale_y: scale,
                 extra_layers: &[],
             })
         }
@@ -1117,6 +1126,21 @@ pub fn zombie_body_y_offset(zombie: &pvz_core::zombie::Zombie) -> f32 {
     zombie_row_y_offset(zombie) + zombie_image_y_nudge(zombie.zombie_type) + draw.body_y - 8.0
 }
 
+/// The scale a zombie's body reanimation draws at.
+///
+/// // ref: Zombie::ZombieInitialize (Zombie.cpp:648-666) -- the dancing
+/// zombie and its backup dancers set `mScaleZombie = 0.8`; every other
+/// zombie leaves it at 1.0. `UpdateReanim` (5357) writes it into the
+/// overlay matrix, so drawing the dancers at 1.0 made them a quarter larger
+/// than the original game.
+pub fn zombie_reanim_scale(zombie: &pvz_core::zombie::Zombie) -> f32 {
+    use pvz_core::enums::ZombieType::*;
+    match zombie.zombie_type {
+        ZombieDancer | ZombieBackupDancer => 0.8,
+        _ => 1.0,
+    }
+}
+
 /// ref: Zombie::IsWalkingBackwards (Zombie.cpp:5074-5107).
 pub fn is_walking_backwards(zombie: &pvz_core::zombie::Zombie) -> bool {
     use pvz_core::enums::{ZombieHeight, ZombiePhase, ZombieType::*};
@@ -1180,8 +1204,8 @@ pub fn zombie_shadow_placement(
         return None;
     }
     let draw = zombie_draw_pos(zombie);
-    // mScaleZombie is 1.0 in adventure (0.8/0.5 only in the mini-games/boss)
-    let zombie_scale = 1.0f32;
+    // ref: 9378 -- the shadow shrinks with the zombie (dancers draw at 0.8)
+    let zombie_scale = zombie_reanim_scale(zombie);
     let mut x = draw.image_offset_x + zombie_scale * 20.0 - 20.0;
     let mut y = draw.image_offset_y + draw.body_y;
     let mut scale = zombie_scale;
@@ -1923,6 +1947,130 @@ mod tests {
         let place = placement_for(&board, item, 0).expect("placement");
         assert_eq!(place.scale_x, -1.0);
         assert!((place.x - 790.0).abs() < 0.01, "x {}", place.x);
+    }
+
+    fn zombie_placement(
+        zombie_type: ZombieType,
+        phase: pvz_core::enums::ZombiePhase,
+        eating: bool,
+        controlled: bool,
+    ) -> EntityPlacement {
+        let mut board = lawn_board();
+        let mut z = zombie(0, 700.0);
+        z.zombie_type = zombie_type;
+        z.zombie_phase = phase;
+        z.is_eating = eating;
+        z.mind_controlled = controlled;
+        let id = board.zombies.alloc(z).expect("slot");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Zombie && i.index == id.index())
+            .expect("zombie item");
+        placement_for(&board, item, 0).expect("placement")
+    }
+
+    #[test]
+    fn dancers_draw_at_the_original_scale() {
+        use pvz_core::enums::ZombiePhase;
+        // ref: Zombie.cpp:648-666 -- mScaleZombie = 0.8 for the dancer and
+        // its backup dancers; UpdateReanim 5358 shifts the origin by
+        // 30 - 30*s / 120 - 120*s so the shrunken body lands in place.
+        let place = zombie_placement(
+            ZombieType::ZombieDancer,
+            ZombiePhase::PhaseZombieNormal,
+            false,
+            false,
+        );
+        assert_eq!(place.scale_x, 0.8);
+        assert_eq!(place.scale_y, 0.8);
+        assert!((place.x - 706.0).abs() < 0.01, "x {}", place.x);
+        assert!((place.y - 66.0).abs() < 0.01, "y {}", place.y);
+
+        let backup = zombie_placement(
+            ZombieType::ZombieBackupDancer,
+            ZombiePhase::PhaseDancerDancingLeft,
+            false,
+            false,
+        );
+        assert_eq!(backup.scale_x, 0.8);
+        assert_eq!(backup.scale_y, 0.8);
+        assert!((backup.x - 706.0).abs() < 0.01, "x {}", backup.x);
+        assert!((backup.y - 66.0).abs() < 0.01, "y {}", backup.y);
+    }
+
+    #[test]
+    fn a_dancer_keeps_the_walking_direction_flip() {
+        use pvz_core::enums::ZombiePhase;
+        // The port's dancer art faces the walking direction, so it keeps the
+        // plain IsWalkingBackwards mirror: moonwalking in does not flip it
+        // (the C++ 5331-5347 dancer override flipped the sprite the wrong way
+        // here); a mind-controlled dancer still mirrors.
+        let dancing_in = zombie_placement(
+            ZombieType::ZombieDancer,
+            ZombiePhase::PhaseDancerDancingIn,
+            false,
+            false,
+        );
+        assert_eq!(dancing_in.scale_x, 0.8);
+        assert_eq!(dancing_in.scale_y, 0.8);
+        assert!((dancing_in.x - 706.0).abs() < 0.01, "x {}", dancing_in.x);
+
+        let eating = zombie_placement(
+            ZombieType::ZombieDancer,
+            ZombiePhase::PhaseDancerDancingIn,
+            true,
+            false,
+        );
+        assert_eq!(eating.scale_x, 0.8);
+        assert!((eating.x - 706.0).abs() < 0.01, "x {}", eating.x);
+
+        let controlled = zombie_placement(
+            ZombieType::ZombieDancer,
+            ZombiePhase::PhaseDancerDancingIn,
+            false,
+            true,
+        );
+        assert_eq!(controlled.scale_x, -0.8);
+        assert!((controlled.x - 778.0).abs() < 0.01, "x {}", controlled.x);
+
+        let controlled_normal = zombie_placement(
+            ZombieType::ZombieDancer,
+            ZombiePhase::PhaseZombieNormal,
+            false,
+            true,
+        );
+        assert_eq!(controlled_normal.scale_x, -0.8);
+        assert!(
+            (controlled_normal.x - 778.0).abs() < 0.01,
+            "x {}",
+            controlled_normal.x
+        );
+    }
+
+    #[test]
+    fn an_ordinary_zombie_is_unchanged_by_the_dancer_scale() {
+        let place = zombie_placement(
+            ZombieType::ZombieNormal,
+            pvz_core::enums::ZombiePhase::PhaseZombieNormal,
+            false,
+            false,
+        );
+        assert_eq!(place.scale_x, 1.0);
+        assert_eq!(place.scale_y, 1.0);
+        assert!((place.x - 700.0).abs() < 0.01, "x {}", place.x);
+        assert!((place.y - 42.0).abs() < 0.01, "y {}", place.y);
+    }
+
+    #[test]
+    fn the_dancer_shadow_shrinks_with_the_body() {
+        // ref: Zombie::DrawShadow 9378 -- aScale starts at mScaleZombie.
+        let board = lawn_board();
+        let mut z = zombie(0, 700.0);
+        z.zombie_type = ZombieType::ZombieDancer;
+        let shadow = zombie_shadow_placement(&board, &z).expect("shadow");
+        assert!((shadow.scale_x - 0.8).abs() < 0.01, "{}", shadow.scale_x);
+        assert!((shadow.scale_y - 0.8).abs() < 0.01, "{}", shadow.scale_y);
     }
 
     #[test]
