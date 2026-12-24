@@ -225,6 +225,13 @@ pub struct Zombie {
     /// ref: mRelatedZombieID (Zombie.cpp:200) -- the bungee's dropped zombie
     /// (or the dancer pair link). 0 is ZombieID::ZOMBIEID_NULL.
     pub related_zombie_id: u32,
+    /// ref: mFollowerZombieID (Zombie.h:139) -- the backup dancers a dancing
+    /// zombie summoned. 0 is ZombieID::ZOMBIEID_NULL, matching the wire
+    /// format of `ZombieTail::follower_zombie_id`.
+    pub follower_zombie_id: [u32; 4],
+    /// ref: mSummonCounter (Zombie.h:144) -- ticks until the dancing zombie
+    /// tries to summon another batch of backup dancers.
+    pub summon_counter: i32,
     /// width/height for GetZombieRect
     pub width: i32,
     pub height: i32,
@@ -883,8 +890,8 @@ impl Zombie {
         }
 
         // ref: 8805-8808 -- a bobsled team with its sled also burns its
-        // followers. The port's Zombie has no follower-id array yet (the same
-        // gap the dancer pair has), so only the leader branch above runs.
+        // followers. The bobsled follower behaviours are not ported yet, so
+        // only the leader branch above runs.
     }
 
     /// ref: Zombie::ApplyBurn (Zombie.cpp:8726-8802) -- the charred corpse
@@ -1108,6 +1115,8 @@ impl Default for Zombie {
             blowing_away: false,
             target_col: -1,
             related_zombie_id: 0,
+            follower_zombie_id: [0; 4],
+            summon_counter: 0,
             width: 120,
             height: 120,
             render_order: 0,
@@ -1174,6 +1183,8 @@ mod tests {
             blowing_away: false,
             target_col: -1,
             related_zombie_id: 0,
+            follower_zombie_id: [0; 4],
+            summon_counter: 0,
             render_order: 0,
             width: 40,
             height: 80,

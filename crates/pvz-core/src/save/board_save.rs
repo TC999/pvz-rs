@@ -1023,6 +1023,8 @@ fn zombie_tail(z: &Zombie) -> ZombieTail {
     tail.zombie_fade = z.zombie_fade;
     tail.target_col = z.target_col;
     tail.related_zombie_id = z.related_zombie_id;
+    tail.follower_zombie_id = z.follower_zombie_id;
+    tail.summon_counter = z.summon_counter;
     tail.altitude = z.altitude;
     tail.zombie_rect = z.zombie_rect;
     tail.zombie_attack_rect = z.zombie_attack_rect;
@@ -1169,6 +1171,8 @@ fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         blowing_away: tail.blowing_away,
         target_col: tail.target_col,
         related_zombie_id: tail.related_zombie_id,
+        follower_zombie_id: tail.follower_zombie_id,
+        summon_counter: tail.summon_counter,
         width: object.width,
         height: object.height,
         render_order: object.render_order,

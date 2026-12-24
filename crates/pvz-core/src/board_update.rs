@@ -377,6 +377,30 @@ impl Board {
                 continue;
             }
             zombie.update(self);
+            // ref: Zombie.cpp:4507-4514 -- UpdateActions runs the dancer branches
+            // inside UpdatePlaying; the core keeps the board-owned half here
+            // because the summon writes new zombies into the board. Only a
+            // live zombie runs UpdatePlaying (the burned/mowed/dying phases
+            // take their own branches in `Zombie::update`), so the dying
+            // zombie's phase must not be turned back into a dance pose.
+            if zombie.is_on_board()
+                && !matches!(
+                    zombie.zombie_phase,
+                    crate::enums::ZombiePhase::PhaseZombieDying
+                        | crate::enums::ZombiePhase::PhaseZombieBurned
+                        | crate::enums::ZombiePhase::PhaseZombieMowered
+                )
+            {
+                match zombie.zombie_type {
+                    crate::enums::ZombieType::ZombieDancer => {
+                        crate::gameplay::update_zombie_dancer(self, index as usize, &mut zombie);
+                    }
+                    crate::enums::ZombieType::ZombieBackupDancer => {
+                        crate::gameplay::update_zombie_backup_dancer(self, &mut zombie);
+                    }
+                    _ => {}
+                }
+            }
             // ref: Zombie::UpdateBurn (Zombie.cpp:4295-4302) -- the 300-tick
             // countdown ends in DieWithLoot. The zombie's own update only
             // ticks the counter; the board runs the death pipeline so the

@@ -72,6 +72,8 @@ fn zombie(zombie_type: ZombieType) -> pvz_core::zombie::Zombie {
         frame: 0,
         zombie_fade: -1,
         phase_counter: 0,
+        summon_counter: 0,
+        follower_zombie_id: [0; 4],
     };
     if zombie_type == ZombieType::ZombiePolevaulter {
         z.zombie_phase = ZombiePhase::PhasePolevaulterPreVault;

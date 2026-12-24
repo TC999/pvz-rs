@@ -101,6 +101,8 @@ impl Simulation {
                 dropped_loot: false,
                 zombie_fade: -1,
                 phase_counter: 0,
+                summon_counter: 0,
+                follower_zombie_id: [0; 4],
             };
             sim.zombies.push(z);
         }

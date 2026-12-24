@@ -88,6 +88,8 @@ pub fn update_zombie_tail_from(zombie: &Zombie, object: &GameObject, tail: &mut 
     tail.ice_trap_counter = zombie.ice_trap_counter;
     tail.target_col = zombie.target_col;
     tail.related_zombie_id = zombie.related_zombie_id;
+    tail.follower_zombie_id = zombie.follower_zombie_id;
+    tail.summon_counter = zombie.summon_counter;
     let _ = object;
     // ref: mZombieRect / mZombieAttackRect are cached, separately persisted
     // rects (Zombie.cpp GetZombieRect writes them). They are *relative* to the
@@ -144,6 +146,8 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         blowing_away: tail.blowing_away,
         target_col: tail.target_col,
         related_zombie_id: tail.related_zombie_id,
+        follower_zombie_id: tail.follower_zombie_id,
+        summon_counter: tail.summon_counter,
         width: object.width,
         height: object.height,
         // ref: mRenderOrder is a GameObject base field, not a tail field

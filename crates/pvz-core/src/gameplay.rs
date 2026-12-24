@@ -632,6 +632,8 @@ pub fn initialize_zombie(
         dropped_loot: false,
         zombie_fade: -1,
         phase_counter: 0,
+        summon_counter: 0,
+        follower_zombie_id: [0; 4],
     };
 
     // ref: 233-236 -- a flag wave spawns its zombies a little further in
@@ -1153,6 +1155,8 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
             zombie.zombie_phase = ZombiePhase::PhaseDancerDancingIn;
             zombie.vel_x = 0.5;
             zombie.body_health = 500;
+            // ref: 656-658 -- the moonwalk-in lasts 300 + Rand(12) ticks
+            zombie.phase_counter = 300 + board.rand.next_bounded(12) as i32;
         }
         ZombieBackupDancer => {
             zombie.zombie_phase = ZombiePhase::PhaseDancerDancingLeft;
@@ -3615,6 +3619,289 @@ pub fn update_zombie_newspaper(board: &mut Board, zombie: &mut Zombie) {
     pick_random_speed(board, zombie);
 }
 
+/// ref: NUM_BACKUP_DANCERS (Zombie.h:31) -- the four follower slots the
+/// dancing zombie keeps.
+pub const NUM_BACKUP_DANCERS: usize = 4;
+/// ref: ZOMBIE_BACKUP_DANCER_RISE_HEIGHT (Zombie.cpp:65)
+pub const ZOMBIE_BACKUP_DANCER_RISE_HEIGHT: f32 = -200.0;
+
+/// How long the `anim_point` loop the dancer waits for takes.
+///
+/// // ref: UpdateZombieDancer (2983-2996) waits for `anim_point`'s first loop
+/// at 24 fps; Zombie_disco.reanim has 164 frames, so the loop completes
+/// after 164 / 24 * 100 = 683.3 ticks (rounded up, like
+/// `NEWSPAPER_GASP_TICKS`).
+pub const DANCER_POINT_TICKS: i32 = 684;
+
+/// ref: Zombie::GetDancerFrame (6160-6185).
+///
+/// The C++ reads `mApp->mAppCounter`; the port has no app-wide counter in the
+/// logic layer, so the board's own `mMainCounter` (the `DO_FIX_BUGS` branch)
+/// plays that role. The moonwalk-in uses a shorter 11-frame cycle.
+pub fn dancer_frame(board: &Board, zombie: &Zombie) -> i32 {
+    if zombie.from_wave == crate::level_end::ZOMBIE_WAVE_UI || zombie.is_immobilized() {
+        return 0;
+    }
+    let (frame_length, frames_count) = if zombie.zombie_phase == ZombiePhase::PhaseDancerDancingIn {
+        (10, 11)
+    } else {
+        (20, 23)
+    };
+    let counter = board.base.main_counter as i32 % (frame_length * frames_count);
+    counter / frame_length
+}
+
+/// ref: Zombie::GetDancerPhase (6187-6196)
+pub fn dancer_phase_for_frame(frame: i32) -> ZombiePhase {
+    if frame <= 11 {
+        ZombiePhase::PhaseDancerDancingLeft
+    } else if frame <= 12 {
+        ZombiePhase::PhaseDancerWalkToRaise
+    } else if frame <= 18 {
+        ZombiePhase::PhaseDancerRaiseLeft1
+    } else {
+        ZombiePhase::PhaseDancerRaiseLeft2
+    }
+}
+
+/// ref: Zombie::NeedsMoreBackupDancers (2870-2891).
+fn needs_more_backup_dancers(board: &Board, leader: &Zombie) -> bool {
+    for i in 0..NUM_BACKUP_DANCERS {
+        let id = leader.follower_zombie_id[i];
+        let alive = id != 0
+            && board
+                .zombies
+                .try_get(crate::data_array::DataArrayId(id))
+                .is_some();
+        if alive {
+            continue;
+        }
+        // the two side rows only count when a zombie may actually spawn there
+        if i == 0
+            && !crate::level_init::row_can_have_zombie_type(
+                board,
+                leader.row - 1,
+                ZombieType::ZombieBackupDancer,
+            )
+        {
+            continue;
+        }
+        if i == 1
+            && !crate::level_init::row_can_have_zombie_type(
+                board,
+                leader.row + 1,
+                ZombieType::ZombieBackupDancer,
+            )
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// ref: Zombie::SummonBackupDancer (2810-2844).
+fn summon_backup_dancer(
+    board: &mut Board,
+    leader: &Zombie,
+    leader_id: u32,
+    row: i32,
+    pos_x: f32,
+) -> u32 {
+    if !crate::level_init::row_can_have_zombie_type(board, row, ZombieType::ZombieBackupDancer) {
+        return 0;
+    }
+    let Some(index) = add_zombie(board, ZombieType::ZombieBackupDancer, leader.from_wave) else {
+        return 0;
+    };
+    let id = board.zombies.raw_id_at(index as u32).unwrap_or(0);
+    let pos_y = board.pos_y_based_on_row(pos_x + 40.0, row);
+    if let Some(backup) = board.zombies.get_at_mut(index as u32) {
+        backup.pos_x = pos_x;
+        backup.pos_y = pos_y;
+        backup.set_row(row);
+        backup.altitude = ZOMBIE_BACKUP_DANCER_RISE_HEIGHT;
+        backup.zombie_phase = ZombiePhase::PhaseDancerRising;
+        backup.phase_counter = 150;
+        backup.related_zombie_id = leader_id;
+        backup.mind_controlled = leader.mind_controlled;
+        // ref: 2830 -- SetAnimRate(0.0f): the dancer stays frozen in the
+        // ground until its rise phase transitions. The port's logic layer has
+        // no reanim rate, and PhaseDancerRising keeps `zombie_not_walking`.
+    }
+    let on_high = board
+        .zombies
+        .get_at(index as u32)
+        .map(|z| z.is_on_high_ground(board))
+        .unwrap_or(false);
+    let particle_x = pos_x + 60.0;
+    // the port's pos_y is the board row line; the C++ particle anchor is in
+    // its mPosY space, which sits 30 px above (see rise_zombie_from_grave)
+    let mut particle_y = (pos_y - 30.0) + 110.0;
+    if on_high {
+        particle_y -= crate::constants::HIGH_GROUND_HEIGHT as f32;
+    }
+    let render_order =
+        Board::make_render_order(crate::enums::RenderLayer::RenderLayerParticle, row, 0);
+    board.add_particle(
+        crate::enums::ParticleEffect::ParticleDancerRise,
+        particle_x,
+        particle_y,
+        render_order,
+    );
+    board.pending_sounds.push("FOLEY_GRAVESTONE_RUMBLE");
+    id
+}
+
+/// ref: Zombie::SummonBackupDancers (2846-2868) -- fill the missing follower
+/// slots: up one row, down one row, behind and in front of the leader.
+fn summon_backup_dancers(board: &mut Board, leader: &mut Zombie, leader_id: u32) {
+    if !leader.has_head {
+        return;
+    }
+    for i in 0..NUM_BACKUP_DANCERS {
+        let id = leader.follower_zombie_id[i];
+        let alive = id != 0
+            && board
+                .zombies
+                .try_get(crate::data_array::DataArrayId(id))
+                .is_some();
+        if alive {
+            continue;
+        }
+        let (row, pos_x) = match i {
+            0 => (leader.row - 1, leader.pos_x),
+            1 => (leader.row + 1, leader.pos_x),
+            2 => (leader.row, leader.pos_x - 100.0),
+            3 => (leader.row, leader.pos_x + 100.0),
+            _ => continue,
+        };
+        let id = summon_backup_dancer(board, leader, leader_id, row, pos_x);
+        leader.follower_zombie_id[i] = id;
+    }
+}
+
+/// ref: `UpdateZombieBackupDancer` (Zombie.cpp:2907-2950).
+///
+/// The backup dancer rises out of the lawn (150 ticks), then mirrors the
+/// leader's dance cycle via the shared `GetDancerPhase` clock.
+pub fn update_zombie_backup_dancer(board: &Board, zombie: &mut Zombie) {
+    if zombie.is_eating {
+        return;
+    }
+    if zombie.zombie_phase == ZombiePhase::PhaseDancerRising {
+        // ref: 2914 -- linear rise over the 150 phase ticks
+        zombie.altitude = crate::curve::animate_curve_f32(
+            150,
+            0,
+            zombie.phase_counter,
+            ZOMBIE_BACKUP_DANCER_RISE_HEIGHT,
+            0.0,
+            crate::enums::PvzpCurves::CurveLinear,
+        );
+        if zombie.phase_counter != 0 {
+            return;
+        }
+        if zombie.is_on_high_ground(board) {
+            zombie.altitude = crate::constants::HIGH_GROUND_HEIGHT as f32;
+        }
+    }
+    let dancer_phase = dancer_phase_for_frame(dancer_frame(board, zombie));
+    if dancer_phase != zombie.zombie_phase
+        && matches!(
+            dancer_phase,
+            ZombiePhase::PhaseDancerDancingLeft
+                | ZombiePhase::PhaseDancerWalkToRaise
+                | ZombiePhase::PhaseDancerRaiseLeft1
+                | ZombiePhase::PhaseDancerRaiseLeft2
+        )
+    {
+        zombie.zombie_phase = dancer_phase;
+    }
+}
+
+/// ref: `UpdateZombieDancer` (Zombie.cpp:2952-3040) -- the dancing zombie's
+/// moonwalk-in, finger-snap, and summon cycle.
+///
+/// The `PlayZombieReanim` calls are view state; the phases and the loop
+/// timing are reproduced here with `phase_counter` standing in for the
+/// reanimation's loop count (see [`DANCER_POINT_TICKS`]).
+pub fn update_zombie_dancer(board: &mut Board, index: usize, zombie: &mut Zombie) {
+    use ZombiePhase::*;
+    if zombie.is_eating {
+        return;
+    }
+    let leader_id = board.zombies.raw_id_at(index as u32).unwrap_or(0);
+
+    // ref: 2957-2972 -- a pending summon waits for frame 12 of the cycle
+    if zombie.summon_counter > 0 {
+        zombie.summon_counter -= 1;
+        if zombie.summon_counter == 0 {
+            if dancer_frame(board, zombie) == 12 && zombie.has_head && zombie.pos_x < 700.0 {
+                zombie.zombie_phase = PhaseDancerSnappingFingersWithLight;
+                zombie.phase_counter = DANCER_POINT_TICKS;
+            } else {
+                zombie.summon_counter = 1;
+            }
+        }
+    }
+
+    if zombie.zombie_phase == PhaseDancerDancingIn {
+        // ref: 2974-2982 -- the moonwalk ends; the zombie snaps its fingers
+        if zombie.has_head && zombie.phase_counter == 0 {
+            zombie.zombie_phase = PhaseDancerSnappingFingers;
+            zombie.phase_counter = DANCER_POINT_TICKS;
+            pick_random_speed(board, zombie);
+        }
+    } else if matches!(
+        zombie.zombie_phase,
+        PhaseDancerSnappingFingers | PhaseDancerSnappingFingersWithLight
+    ) {
+        // ref: 2983-2997 -- when anim_point's first loop completes: call the
+        // backup dancers and hold the pose for 200 ticks
+        if zombie.phase_counter > 0 {
+            return;
+        }
+        if zombie.zombie_phase == PhaseDancerSnappingFingers {
+            let on_screen = board
+                .zombies
+                .iter()
+                .filter(|(_, z)| !z.dead && !z.is_dead_or_dying())
+                .count();
+            if on_screen <= 15 {
+                board.pending_sounds.push("FOLEY_DANCER");
+            }
+        }
+        summon_backup_dancers(board, zombie, leader_id);
+        zombie.zombie_phase = PhaseDancerSnappingFingersHold;
+        zombie.phase_counter = 200;
+    } else {
+        // ref: 3000-3007 -- after the hold the walk/dance cycle resumes
+        if zombie.zombie_phase == PhaseDancerSnappingFingersHold {
+            if zombie.phase_counter != 0 {
+                return;
+            }
+            zombie.zombie_phase = PhaseDancerDancingLeft;
+        }
+        let dancer_phase = dancer_phase_for_frame(dancer_frame(board, zombie));
+        if dancer_phase != zombie.zombie_phase
+            && matches!(
+                dancer_phase,
+                PhaseDancerDancingLeft
+                    | PhaseDancerWalkToRaise
+                    | PhaseDancerRaiseLeft1
+                    | PhaseDancerRaiseLeft2
+            )
+        {
+            zombie.zombie_phase = dancer_phase;
+        }
+        // ref: 3035-3038 -- summon more whenever the band is incomplete
+        if zombie.has_head && zombie.summon_counter == 0 && needs_more_backup_dancers(board, zombie)
+        {
+            zombie.summon_counter = 100;
+        }
+    }
+}
 /// ref: Zombie::FindPlantTarget (6422-6441) -- the first plant of the row
 /// overlapping the bite rect by at least 20 px.
 fn find_plant_target(board: &Board, zombie: &Zombie) -> Option<usize> {
@@ -3784,9 +4071,8 @@ fn eat_zombie(
 /// ref: Zombie::StartMindControlled (6984-7024) -- the logic half; the sound
 /// is reported as [GameEvent::MindControl].
 ///
-/// The port's [Zombie] has no mFollowerZombieID array yet (the dancers have
-/// no behaviour here), so the dancer branches only drop the links the port
-/// does carry.
+/// The dancer pair's follower links (`mFollowerZombieID`) and the bungee's
+/// `mRelatedZombieID` are cleared the way the C++ clears them.
 pub fn start_mind_controlled(
     board: &mut Board,
     zombie_index: usize,
@@ -3806,12 +4092,26 @@ pub fn start_mind_controlled(
     }
     match zombie_type {
         ZombieType::ZombieDancer => {
-            // ref: 6990-6996 -- drop the follower links. mFollowerZombieID is
-            // not modelled on the port's Zombie, so there is nothing to clear.
+            // ref: 6990-6996 -- drop the follower links
+            if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
+                slot.follower_zombie_id = [0; NUM_BACKUP_DANCERS];
+            }
         }
         ZombieType::ZombieBackupDancer => {
             // ref: 6997-7014 -- remove this dancer from its leader's follower
-            // list (not modelled), then drop the back-link.
+            // list, then drop the back-link.
+            let this_id = board.zombies.raw_id_at(zombie_index as u32).unwrap_or(0);
+            if let Some(leader) = board
+                .zombies
+                .try_get_mut(crate::data_array::DataArrayId(related))
+            {
+                for slot in leader.follower_zombie_id.iter_mut() {
+                    if *slot == this_id {
+                        *slot = 0;
+                        break;
+                    }
+                }
+            }
             if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
                 slot.related_zombie_id = 0;
             }

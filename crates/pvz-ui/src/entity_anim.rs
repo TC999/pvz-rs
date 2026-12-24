@@ -172,6 +172,61 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
         }
     }
 
+    // ref: ZombieInitialize (648-673) + UpdateZombieDancer (2952-3040) +
+    // UpdateZombieBackupDancer (2907-2950) -- the dancer pair's phases drive
+    // the moonwalk / finger-snap / arm-raise layers.
+    if matches!(
+        zombie.zombie_type,
+        ZombieType::ZombieDancer | ZombieType::ZombieBackupDancer
+    ) {
+        use ZombiePhase::*;
+        let rate = |base: f32| Some(if frozen { 0.0 } else { base });
+        match zombie.zombie_phase {
+            PhaseDancerDancingIn => {
+                return BodyAnimation {
+                    layer: "anim_moonwalk",
+                    loop_type: BodyLoop::Loop,
+                    rate: rate(24.0),
+                };
+            }
+            PhaseDancerSnappingFingers
+            | PhaseDancerSnappingFingersWithLight
+            | PhaseDancerSnappingFingersHold => {
+                return BodyAnimation {
+                    layer: "anim_point",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: rate(24.0),
+                };
+            }
+            PhaseDancerWalkToRaise
+            | PhaseDancerRaiseLeft1
+            | PhaseDancerRaiseRight1
+            | PhaseDancerRaiseLeft2
+            | PhaseDancerRaiseRight2 => {
+                return BodyAnimation {
+                    layer: "anim_armraise",
+                    loop_type: BodyLoop::Loop,
+                    rate: rate(18.0),
+                };
+            }
+            PhaseDancerDancingLeft => {
+                return BodyAnimation {
+                    layer: "anim_walk",
+                    loop_type: BodyLoop::Loop,
+                    rate: if frozen { Some(0.0) } else { None },
+                };
+            }
+            PhaseDancerRising => {
+                return BodyAnimation {
+                    layer: "anim_idle",
+                    loop_type: BodyLoop::Loop,
+                    rate: Some(0.0),
+                };
+            }
+            _ => {}
+        }
+    }
+
     // ref: StartWalkAnim (6762-6765) -- swimmers play `anim_swim` while the
     // pool swallow phases keep the walk layer
     let swimming = zombie.in_pool
@@ -808,6 +863,8 @@ mod tests {
             frame: 0,
             zombie_fade: -1,
             phase_counter: 0,
+            summon_counter: 0,
+            follower_zombie_id: [0; 4],
         }
     }
 
@@ -1338,5 +1395,29 @@ mod tests {
         assert_eq!(anim.layer, "anim_explode");
         assert_eq!(anim.rate, Some(23.0));
         assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+    }
+
+    #[test]
+    fn the_dancer_pair_plays_its_dance_layers() {
+        use pvz_core::enums::ZombiePhase as P;
+        let mut z = zombie(ZombieType::ZombieDancer);
+        z.zombie_phase = P::PhaseDancerDancingIn;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_moonwalk");
+        z.zombie_phase = P::PhaseDancerSnappingFingers;
+        let snap = zombie_body_animation(&z);
+        assert_eq!(snap.layer, "anim_point");
+        assert!(matches!(snap.loop_type, BodyLoop::PlayOnceAndHold));
+        assert_eq!(snap.rate, Some(24.0));
+        z.zombie_phase = P::PhaseDancerSnappingFingersHold;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_point");
+        z.zombie_phase = P::PhaseDancerRaiseLeft1;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_armraise");
+        z.zombie_phase = P::PhaseDancerDancingLeft;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_walk");
+        z.zombie_type = ZombieType::ZombieBackupDancer;
+        z.zombie_phase = P::PhaseDancerRising;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_idle");
+        z.zombie_phase = P::PhaseDancerWalkToRaise;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_armraise");
     }
 }
