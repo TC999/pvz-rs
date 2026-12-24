@@ -161,6 +161,10 @@ impl Zombie {
                 | ZombiePhase::PhaseDolphinInJump
                 | ZombiePhase::PhaseDiggerTunneling
                 | ZombiePhase::PhaseSnorkelIntoPool
+                // ref: 4127-4147 -- the moonwalk layer exists, so the C++ takes
+                // the `_ground` velocity branch and moves on every tick (the
+                // frame gate is only the no-reanimation fallback).
+                | ZombiePhase::PhaseDancerDancingIn
         );
         if !action_phase && !(matches!(self.frame, 0..=2 | 6..=8)) {
             return self.pos_x;
@@ -187,6 +191,8 @@ impl Zombie {
                 | ZombiePhase::PhaseDolphinInJump
                 | ZombiePhase::PhasePolevaulterInVault
                 | ZombiePhase::PhaseSnorkelIntoPool
+                // ref: 4127-4130 -- the ground-track speed is not chilled
+                | ZombiePhase::PhaseDancerDancingIn
         ) || self.zombie_type == ZombieType::ZombieZamboni
             || self.is_bobsled_team_with_sled()
         {
@@ -200,8 +206,14 @@ impl Zombie {
             }
         };
 
-        // ref: 4140-4147 — backwards walkers advance instead of retreat
-        if self.is_walking_backwards() || self.zombie_phase == ZombiePhase::PhaseDancerDancingIn {
+        // ref: 4127-4147 + 6683-6692 -- the moonwalk's `_ground` track moves
+        // backwards (x -68.8 over 27 frames at 24 fps, so -0.51 px/tick after
+        // the 0.8 scale) and the C++ adds it (`mPosX += aSpeed`), which walks
+        // the dancer INTO the lawn. The port has no reanimation here, so the
+        // same distance comes from the positive `vel_x` subtracted like an
+        // ordinary walker.
+        // ref: 4140-4147 -- backwards walkers advance instead of retreat
+        if self.is_walking_backwards() {
             self.pos_x += speed;
         } else {
             self.pos_x -= speed;

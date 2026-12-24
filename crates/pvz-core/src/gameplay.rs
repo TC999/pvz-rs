@@ -3628,10 +3628,12 @@ pub const ZOMBIE_BACKUP_DANCER_RISE_HEIGHT: f32 = -200.0;
 /// How long the `anim_point` loop the dancer waits for takes.
 ///
 /// // ref: UpdateZombieDancer (2983-2996) waits for `anim_point`'s first loop
-/// at 24 fps; Zombie_disco.reanim has 164 frames, so the loop completes
-/// after 164 / 24 * 100 = 683.3 ticks (rounded up, like
-/// `NEWSPAPER_GASP_TICKS`).
-pub const DANCER_POINT_TICKS: i32 = 684;
+/// at 24 fps. `SetFramesForLayer("anim_point")` (Reanimator.cpp:1061-1069)
+/// narrows the range to the layer's own frames -- Zombie_disco.reanim's
+/// anim_point is frames 27..=35, i.e. **9** frames, not the whole 164-frame
+/// timeline, so the loop completes after 9 / 24 * 100 = 37.5 ticks (rounded
+/// up, like `NEWSPAPER_GASP_TICKS`).
+pub const DANCER_POINT_TICKS: i32 = 38;
 
 /// ref: Zombie::GetDancerFrame (6160-6185).
 ///
@@ -3786,7 +3788,7 @@ fn summon_backup_dancers(board: &mut Board, leader: &mut Zombie, leader_id: u32)
 /// The backup dancer rises out of the lawn (150 ticks), then mirrors the
 /// leader's dance cycle via the shared `GetDancerPhase` clock.
 pub fn update_zombie_backup_dancer(board: &Board, zombie: &mut Zombie) {
-    if zombie.is_eating {
+    if zombie.is_eating || zombie.is_immobilized() {
         return;
     }
     if zombie.zombie_phase == ZombiePhase::PhaseDancerRising {
@@ -3828,7 +3830,9 @@ pub fn update_zombie_backup_dancer(board: &Board, zombie: &mut Zombie) {
 /// reanimation's loop count (see [`DANCER_POINT_TICKS`]).
 pub fn update_zombie_dancer(board: &mut Board, index: usize, zombie: &mut Zombie) {
     use ZombiePhase::*;
-    if zombie.is_eating {
+    // ref: 4642-4650 -- UpdateActions does not run while the zombie is frozen
+    // in place (ice trap / butter), so no phase change or summon happens then
+    if zombie.is_eating || zombie.is_immobilized() {
         return;
     }
     let leader_id = board.zombies.raw_id_at(index as u32).unwrap_or(0);

@@ -89,6 +89,10 @@ fn level_18_dancer_dances_summons_backups_and_award_appears() {
     let (mut session, dir) = into_level_18_playing("dancer-award");
     let mut seen_phases: Vec<ZombiePhase> = Vec::new();
     let mut first_counter = None;
+    let mut first_x = None;
+    let mut snap_x = None;
+    let mut snap_tick = None;
+    let mut first_backup_tick = None;
     let mut max_backups = 0usize;
     let mut kill_all = false;
     let mut spawned = false;
@@ -106,6 +110,11 @@ fn level_18_dancer_dances_summons_backups_and_award_appears() {
         {
             if first_counter.is_none() && z.zombie_phase == ZombiePhase::PhaseDancerDancingIn {
                 first_counter = Some(z.phase_counter);
+                first_x = Some(z.pos_x);
+            }
+            if z.zombie_phase == ZombiePhase::PhaseDancerSnappingFingers && snap_tick.is_none() {
+                snap_tick = Some(ticks);
+                snap_x = Some(z.pos_x);
             }
             if seen_phases.last() != Some(&z.zombie_phase) {
                 seen_phases.push(z.zombie_phase);
@@ -119,6 +128,9 @@ fn level_18_dancer_dances_summons_backups_and_award_appears() {
             })
             .count();
         max_backups = max_backups.max(backups);
+        if backups >= 1 && first_backup_tick.is_none() {
+            first_backup_tick = Some(ticks);
+        }
         // once the band is on the lawn and the dance cycle has resumed, wipe
         // everything the way a strong defence would; before that the dancer
         // and its backups must survive so the hold can finish
@@ -151,6 +163,28 @@ fn level_18_dancer_dances_summons_backups_and_award_appears() {
     assert!(
         (298..=311).contains(&first_counter),
         "the moonwalk-in starts at 300 + Rand(12) ticks, got {first_counter}"
+    );
+    // ref: Zombie.cpp:4127-4147 -- the anim_moonwalk `_ground` track moves
+    // backwards, and `mPosX += aSpeed` walks the dancer INTO the lawn. Before
+    // the fix the port added a positive speed and moonwalked off the right edge.
+    let first_x = first_x.expect("the dancer appeared");
+    let snap_x = snap_x.expect("the dancer reached the finger snap");
+    assert!(
+        snap_x < first_x,
+        "the moonwalk-in walks the dancer into the lawn: first_x={first_x}, snap_x={snap_x}"
+    );
+    assert!(
+        snap_x < 700.0,
+        "the dancer summons from inside the lawn (mPosX < 700), got {snap_x}"
+    );
+    // ref: UpdateZombieDancer (2983-2996) -- anim_point is 9 frames at 24 fps,
+    // so the snap's first loop ends ~38 ticks after it starts (the port used the
+    // full 164-frame timeline and waited 684 ticks).
+    let snap_tick = snap_tick.expect("the snap started");
+    let first_backup_tick = first_backup_tick.expect("the backups arrived");
+    assert!(
+        first_backup_tick - snap_tick <= 60,
+        "the backups arrive one anim_point loop after the snap: snap@{snap_tick} backups@{first_backup_tick}"
     );
     assert!(
         seen_phases.contains(&ZombiePhase::PhaseDancerSnappingFingers),
@@ -228,4 +262,100 @@ fn level_18_reward_is_the_final_seed_packet() {
         "the award is a seed packet, got {coins:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn level_18_dancer_resummons_backups_quickly() {
+    let (mut session, dir) = into_level_18_playing("dancer-resummon");
+    let mut backups = 0usize;
+    let mut ticks = 0;
+    // run until the first band is on the lawn and the dance cycle is back
+    while ticks < 20000 {
+        tick(&mut session, 1.0, &mut Vec::new());
+        ticks += 1;
+        let Some(board) = session.board.as_mut() else {
+            break;
+        };
+        kill_non_dancers(board);
+        backups = living_backups(board);
+        let dancing_left = board.zombies.iter().any(|(_, z)| {
+            z.zombie_type == ZombieType::ZombieDancer
+                && z.zombie_phase == ZombiePhase::PhaseDancerDancingLeft
+        });
+        if backups >= 3 && dancing_left {
+            break;
+        }
+    }
+    assert!(backups >= 3, "the first band arrived (ticks={ticks})");
+    // kill the whole band and free its slots, the way ProcessDeleteQueue does
+    // once the corpses have faded; the leader still points at the stale ids,
+    // so NeedsMoreBackupDancers turns true
+    let freed = {
+        let board = session.board.as_mut().unwrap();
+        let ids: Vec<u32> = board
+            .zombies
+            .iter()
+            .filter(|(_, z)| z.zombie_type == ZombieType::ZombieBackupDancer)
+            .map(|(id, _)| id.0)
+            .collect();
+        for id in &ids {
+            board.zombies.free(pvz_core::data_array::DataArrayId(*id));
+        }
+        ids.len()
+    };
+    assert!(freed >= 3, "freed the band's slots, got {freed}");
+    let rearm_tick = ticks;
+    let mut resummon_tick = None;
+    while ticks < rearm_tick + 2000 && resummon_tick.is_none() {
+        tick(&mut session, 1.0, &mut Vec::new());
+        ticks += 1;
+        let Some(board) = session.board.as_mut() else {
+            break;
+        };
+        kill_non_dancers(board);
+        if living_backups(board) >= 1 {
+            resummon_tick = Some(ticks);
+        }
+    }
+    let resummon_tick = resummon_tick.expect("the dancer summoned another band");
+    let delay = resummon_tick - rearm_tick;
+    // ref: UpdateZombieDancer -- summon_counter = 100, then wait for
+    // GetDancerFrame()==12 (460-tick cycle), then one anim_point loop (38
+    // ticks): the longest wait is ~600 ticks (the 684-tick anim_point bug
+    // pushed it past 1200).
+    assert!(
+        delay <= 700,
+        "the second band arrives promptly, waited {delay} ticks"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn living_backups(board: &pvz_core::board::Board) -> usize {
+    board
+        .zombies
+        .iter()
+        .filter(|(_, z)| {
+            z.zombie_type == ZombieType::ZombieBackupDancer && !z.dead && !z.is_dead_or_dying()
+        })
+        .count()
+}
+
+/// Kill everything except the dancer pair (the test's stand-in defence).
+fn kill_non_dancers(board: &mut pvz_core::board::Board) {
+    let count = board.zombies.max_used_count();
+    for index in 0..count {
+        let Some(z) = board.zombies.get_at(index) else {
+            continue;
+        };
+        if z.dead || z.is_dead_or_dying() {
+            continue;
+        }
+        if matches!(
+            z.zombie_type,
+            ZombieType::ZombieDancer | ZombieType::ZombieBackupDancer
+        ) {
+            continue;
+        }
+        board.on_zombie_died(index as usize, 0);
+    }
 }
