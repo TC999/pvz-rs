@@ -1721,6 +1721,10 @@ pub fn add_plant(
         SeedType::SeedCobcannon => plant.state = PlantState::CobcannonArming,
         SeedType::SeedFlowerpot => plant.state = PlantState::FlowerpotInvulnerable,
         SeedType::SeedLilypad => plant.state = PlantState::LilypadInvulnerable,
+        // ref: Plant.cpp:128 + 1483-1499 -- a freshly planted squash stays
+        // NOTREADY; UpdateSquash starts from that state, so marking it READY
+        // here (the port's generic default) kept it from ever looking around.
+        SeedType::SeedSquash => plant.state = PlantState::Notready,
         _ => plant.state = PlantState::Ready,
     }
 

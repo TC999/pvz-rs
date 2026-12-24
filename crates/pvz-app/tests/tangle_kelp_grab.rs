@@ -59,6 +59,7 @@ fn a_grab_animation_attaches_to_the_held_zombie_and_dies_with_the_kelp() {
         panic!("the grab instance was not spawned");
     };
     assert_eq!(inst.current_layer(), Some("anim_grab"));
+    assert!(inst.track_exists("anim_grab"), "the definition carries anim_grab");
     assert_eq!(inst.loop_type, pvz_reanim::ReanimLoopType::PlayOnceAndHold);
     assert_eq!(inst.anim_rate, 24.0);
 
