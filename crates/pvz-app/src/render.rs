@@ -359,6 +359,12 @@ fn board_scene_images() -> Vec<&'static str> {
         // ref: Board::DrawShovel (6855-6881) -- the shovel plate and the shovel
         pvz_ui::board_hud::IMAGE_SHOVELBANK,
         pvz_ui::board_hud::IMAGE_SHOVEL,
+        // ref: Board::DrawIce (5821-5848) -- the zamboni's ice trail is a
+        // plain IMAGE_* sprite tiled from the ice front. The store loads
+        // images lazily and size_of() reports nothing until a sprite is
+        // decoded, so these two must be preloaded or the trail never appears.
+        "IMAGE_ICE",
+        "IMAGE_ICE_CAP",
         // ref: Challenge::DrawBackdrop (2153-2156) -- the wall-nut bowling line
         pvz_ui::board_hud::IMAGE_WALLNUT_BOWLINGSTRIPE,
         // ref: Coin::Draw (Coin.cpp:799-1004) -- the money drops and the level
@@ -6999,6 +7005,16 @@ mod tests {
         // Its sprite must be decoded before the frame's sprite table is copied
         // or the coin draws a zero-sized quad and the player cannot click it.
         assert!(super::board_scene_images().contains(&"IMAGE_ALMANAC"));
+    }
+
+    #[test]
+    fn the_board_decodes_the_zamboni_ice_art() {
+        // ref: Board::DrawIce (5821-5848) -- the ice front and cap are plain
+        // images. If they are not decoded before draw_ice reads their size the
+        // strip is skipped and the zamboni leaves an invisible trail.
+        let images = super::board_scene_images();
+        assert!(images.contains(&"IMAGE_ICE"));
+        assert!(images.contains(&"IMAGE_ICE_CAP"));
     }
 
     #[test]
