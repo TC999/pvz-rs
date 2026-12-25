@@ -1145,6 +1145,7 @@ impl AssetStore {
         self.drive_zombie_death_fades(board);
         let mut sounds = self.drive_zombie_chew_sounds(board);
         sounds.extend(self.drive_zombie_death_fall_sounds(board));
+        sounds.extend(self.drive_plant_timed_sounds(board));
         sounds
     }
 
@@ -1321,6 +1322,44 @@ impl AssetStore {
             ZombieGargantuar | ZombieRedeyeGargantuar => Some(0.86),
             _ => None,
         }
+    }
+
+    /// ref: Plant::UpdateCobCannon (Plant.cpp:1668-1705) -- the cob cannon's
+    /// load animation plays FOLEY_SHOOP at 0.5 s and the firing animation
+    /// plays FOLEY_COB_LAUNCH at 0.48 s. The C++ reads the timed event off
+    /// the body reanimation; the port reads it off the per-entity instance
+    /// (`plant:{index}`), like the zombie fall / chew foleys.
+    fn drive_plant_timed_sounds(&self, board: &pvz_core::board::Board) -> Vec<&'static str> {
+        use pvz_core::enums::SeedType;
+        use pvz_core::plant::PlantState;
+        use pvz_core::reanim_defs as rd;
+
+        let mut sounds = Vec::new();
+        for index in 0..board.plants.max_used_count() {
+            let Some(plant) = board.plants.get_at(index) else {
+                continue;
+            };
+            if plant.dead || plant.seed_type != SeedType::SeedCobcannon {
+                continue;
+            }
+            let Some(path) = rd::reanim_file(rd::plant_reanim(plant.seed_type)) else {
+                continue;
+            };
+            let key = format!("{}#plant:{}", path, index);
+            let Some(reanim) = self.reanim_instances.get(&key) else {
+                continue;
+            };
+            match plant.state {
+                PlantState::CobcannonLoading if should_trigger_timed_event(reanim, 0.5) => {
+                    sounds.push("FOLEY_SHOOP");
+                }
+                PlantState::CobcannonFiring if should_trigger_timed_event(reanim, 0.48) => {
+                    sounds.push("FOLEY_COB_LAUNCH");
+                }
+                _ => {}
+            }
+        }
+        sounds
     }
 }
 

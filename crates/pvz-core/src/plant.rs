@@ -1229,6 +1229,21 @@ impl Plant {
             _ => return,
         };
 
+        // ref: 4542-4550 -- every shot throws; the cold shots add the snow
+        // pea sparkle and the shroom shots add the puff on top of it.
+        board.queue_sound("FOLEY_THROW");
+        if matches!(
+            self.seed_type,
+            SeedType::SeedSnowpea | SeedType::SeedWintermelon
+        ) {
+            board.queue_sound("FOLEY_SNOW_PEA_SPARKLES");
+        } else if matches!(
+            self.seed_type,
+            SeedType::SeedPuffshroom | SeedType::SeedScaredyshroom | SeedType::SeedSeashroom
+        ) {
+            board.queue_sound("FOLEY_PUFF");
+        }
+
         // ref: 4553-4653 -- the muzzle position per plant
         let (origin_x, mut origin_y) = self.fire_origin(weapon);
         // ref: 4657-4660 -- a flower-pot plant's muzzle rides 5 px up with
