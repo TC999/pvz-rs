@@ -570,6 +570,15 @@ pub fn add_zombie_in_row(
     let variant = board.rand.next_bounded(5) == 0;
     let zombie = initialize_zombie(board, zombie_type, row, from_wave, variant);
     let id = board.add_zombie(zombie).ok()?;
+    // ref: ZombieInitialize (899-903) -> PlayZombieAppearSound (7444-7458) --
+    // the dolphin rider plays its appearance foley when it spawns on the board
+    // (the cut-scene and almanac props are off-board and stay silent)
+    if zombie_type == ZombieType::ZombieDolphinRider
+        && from_wave != crate::level_end::ZOMBIE_WAVE_CUTSCENE
+        && from_wave != crate::level_end::ZOMBIE_WAVE_UI
+    {
+        board.pending_sounds.push("FOLEY_DOLPHIN_APPEARS");
+    }
     Some(id.index() as usize)
 }
 
@@ -1107,6 +1116,14 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
             zombie.body_health = 500;
             zombie.anim_ticks_per_frame = 6;
             zombie.zombie_phase = ZombiePhase::PhaseDolphinWalking;
+            // ref: 404-408 -- an on-board rider plays anim_walkdolphin and rerolls
+            // its speed now that PHASE_DOLPHIN_WALKING is set (0.89-0.91).
+            // Off-board (cut-scene/almanac) props keep the initial roll.
+            if zombie.from_wave != crate::level_end::ZOMBIE_WAVE_CUTSCENE
+                && zombie.from_wave != crate::level_end::ZOMBIE_WAVE_UI
+            {
+                pick_random_speed(board, zombie);
+            }
         }
         ZombieGargantuar | ZombieRedeyeGargantuar => {
             zombie.width = 180;
@@ -3660,6 +3677,7 @@ pub const DOLPHIN_JUMP_TIME: i32 = 120;
 fn zombie_water_splash(
     board: &mut Board,
     zombie: &Zombie,
+    splash_dx: f32,
     particle_dx: f32,
     particle_dy: f32,
     sound: &'static str,
@@ -3668,6 +3686,15 @@ fn zombie_water_splash(
     // row line, so the C++ mY is pos_y + row_y_anchor
     let m_x = zombie.pos_x as i32 as f32;
     let m_y = (zombie.pos_y + crate::zombie::row_y_anchor(zombie.zombie_type)) as i32 as f32;
+    // ref: 1831-1833 / 1897-1899 / 1952-1954 -- AddReanimation(REANIM_SPLASH)
+    // at (mX + dx, mY + 73, mRenderOrder + 1) with OverrideScale(1.2, 0.8)
+    board.add_splash_reanim(
+        m_x + splash_dx,
+        m_y + 73.0,
+        zombie.render_order + 1,
+        1.2,
+        0.8,
+    );
     board.add_particle(
         ParticleEffect::ParticlePlantingPool,
         m_x + particle_dx,
@@ -3684,7 +3711,8 @@ pub fn update_zombie_dolphin_rider(
 ) {
     use ZombieHeight::*;
     use ZombiePhase::*;
-    if board.zombie_is_tanglekelp_plant_target(zombie_index) {
+    // ref: 1814 -- IsTangleKelpTarget (8424-8440), the height-aware variant
+    if board.zombie_is_tangle_kelp_target(zombie_index) {
         return;
     }
     let backwards = zombie.is_walking_backwards();
@@ -3701,7 +3729,7 @@ pub fn update_zombie_dolphin_rider(
             let elapsed = DOLPHIN_INTO_POOL_TICKS - zombie.phase_counter;
             if elapsed == DOLPHIN_INTO_POOL_SPLASH_TICK {
                 // ref: 1829-1835 -- the splash at 0.56 of the jump
-                zombie_water_splash(board, zombie, -46.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
+                zombie_water_splash(board, zombie, -83.0, -46.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
             }
             if zombie.phase_counter <= 0 {
                 // ref: 1837-1844 -- the loop ends: the rider is riding
@@ -3762,7 +3790,7 @@ pub fn update_zombie_dolphin_rider(
                 }
             } else if elapsed == DOLPHIN_JUMP_SPLASH_TICK {
                 // ref: 1895-1902 -- the landing splash at 0.49
-                zombie_water_splash(board, zombie, -26.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
+                zombie_water_splash(board, zombie, -63.0, -26.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
                 zombie.vel_x = 0.0;
             } else if elapsed >= DOLPHIN_JUMP_TICKS {
                 // ref: 1903-1908 -- the loop ends: land inside the pool
@@ -3824,7 +3852,7 @@ pub fn update_zombie_snorkel(board: &mut Board, zombie: &mut Zombie) {
                 (elapsed.max(0) as f32 / SNORKEL_INTO_POOL_TICKS as f32) * 10.0;
             if elapsed == SNORKEL_INTO_POOL_SPLASH_TICK {
                 // ref: 1950-1956 -- splash at 0.83
-                zombie_water_splash(board, zombie, -10.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
+                zombie_water_splash(board, zombie, -47.0, -10.0, 115.0, "FOLEY_ZOMBIE_ENTERING_WATER");
             }
             if zombie.phase_counter <= 0 {
                 // ref: 1958-1963 -- the loop ends: the snorkel swims

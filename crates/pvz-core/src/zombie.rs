@@ -775,7 +775,16 @@ impl Zombie {
             // and the flavour depends on the phase and the zombie's type
             events.push(ZombieDamageEvent::DroppedHead(self.head_drop_kind()));
             self.clear_cold_for_death(events);
-            events.push(ZombieDamageEvent::Died);
+            // ref: UpdateDamageStates (3925-3928) -- a snorkel that loses its
+            // head while swimming in the pool vanishes on the spot: DropLoot +
+            // DieNoLoot instead of a death animation.
+            if self.zombie_type == ZombieType::ZombieSnorkel
+                && self.zombie_phase == ZombiePhase::PhaseSnorkelWalkingInPool
+            {
+                events.push(ZombieDamageEvent::DieWithLoot);
+            } else {
+                events.push(ZombieDamageEvent::Died);
+            }
             return;
         }
 

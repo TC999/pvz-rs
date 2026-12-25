@@ -3279,6 +3279,11 @@ impl AppSession {
                 if request.scale_override != 1.0 {
                     self.particles.override_scale(system_id, request.scale_override);
                 }
+                // ref: Zombie::DropHead 3618-3630 -- the snorkel / dolphin rider
+                // dropped head overrides the particle art with its own head
+                if let Some(image) = request.image_override {
+                    self.particles.override_image(system_id, image);
+                }
             }
             // ref: Board.cpp:5779-5780 -- the persistent pool sparkly particle
             // handle is stored on the board (`mPoolSparklyParticleID`)

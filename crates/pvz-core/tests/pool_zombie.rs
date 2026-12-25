@@ -315,9 +315,21 @@ fn a_dolphin_rider_jumps_in_rides_and_splashes() {
         board.update(true);
     }
     assert!(!has_pool_particle(&board), "no splash before the 0.56 event");
+    let before = board.zombies.get_at(index as u32).unwrap().clone();
     board.update(true);
     assert!(has_pool_particle(&board), "the 0.56 splash particle fires");
     assert!(board.pending_sounds.contains(&"FOLEY_ZOMBIE_ENTERING_WATER"));
+    // ref: 1831-1833 -- the splash reanim sits at (mX - 83, mY + 73), scale (1.2, 0.8);
+    // the C++ mX is the integer anchor from before the position update
+    assert_eq!(board.splash_reanims.len(), 1, "the 0.56 splash reanim is queued");
+    let splash = board.splash_reanims[0].clone();
+    let now = &before;
+    let m_x = now.pos_x as i32 as f32;
+    let m_y = (now.pos_y + pvz_core::zombie::row_y_anchor(now.zombie_type)) as i32 as f32;
+    assert!((splash.x - (m_x - 83.0)).abs() < 0.01, "splash x {}", splash.x);
+    assert!((splash.y - (m_y + 73.0)).abs() < 0.01, "splash y {}", splash.y);
+    assert_eq!(splash.render_order, now.render_order + 1);
+    assert_eq!((splash.scale_x, splash.scale_y), (1.2, 0.8));
     assert_eq!(
         board.zombies.get_at(index as u32).unwrap().zombie_phase,
         ZombiePhase::PhaseDolphinIntoPool
@@ -374,9 +386,19 @@ fn a_dolphin_rider_vaults_a_pool_plant_and_lands() {
         board.update(true);
     }
     assert!(!has_pool_particle(&board));
+    let before = board.zombies.get_at(index as u32).unwrap().clone();
     board.update(true);
     assert!(has_pool_particle(&board));
     assert!(board.pending_sounds.contains(&"FOLEY_ZOMBIE_ENTERING_WATER"));
+    // ref: 1897-1899 -- the landing splash reanim at (mX - 63, mY + 73)
+    assert_eq!(board.splash_reanims.len(), 1);
+    let splash = board.splash_reanims[0].clone();
+    let now = &before;
+    let m_x = now.pos_x as i32 as f32;
+    let m_y = (now.pos_y + pvz_core::zombie::row_y_anchor(now.zombie_type)) as i32 as f32;
+    assert!((splash.x - (m_x - 63.0)).abs() < 0.01, "splash x {}", splash.x);
+    assert!((splash.y - (m_y + 73.0)).abs() < 0.01, "splash y {}", splash.y);
+    assert_eq!((splash.scale_x, splash.scale_y), (1.2, 0.8));
 
     // ref: 1903-1916 -- the loop completes on tick 230 and lands in the pool
     for _ in 0..(DOLPHIN_JUMP_TICKS - 113) {
@@ -418,9 +440,19 @@ fn a_snorkel_dives_swims_surfaces_and_eats() {
         board.update(true);
     }
     assert!(!has_pool_particle(&board));
+    let before = board.zombies.get_at(index as u32).unwrap().clone();
     board.update(true);
     assert!(has_pool_particle(&board));
     assert!(board.pending_sounds.contains(&"FOLEY_ZOMBIE_ENTERING_WATER"));
+    // ref: 1952-1954 -- the splash reanim at (mX - 47, mY + 73)
+    assert_eq!(board.splash_reanims.len(), 1);
+    let splash = board.splash_reanims[0].clone();
+    let now = &before;
+    let m_x = now.pos_x as i32 as f32;
+    let m_y = (now.pos_y + pvz_core::zombie::row_y_anchor(now.zombie_type)) as i32 as f32;
+    assert!((splash.x - (m_x - 47.0)).abs() < 0.01, "splash x {}", splash.x);
+    assert!((splash.y - (m_y + 73.0)).abs() < 0.01, "splash y {}", splash.y);
+    assert_eq!((splash.scale_x, splash.scale_y), (1.2, 0.8));
 
     // ref: 1958-1963 -- the loop completes on tick 119 and the snorkel swims
     for _ in 0..(SNORKEL_INTO_POOL_TICKS - 99) {
@@ -700,4 +732,165 @@ fn killing_a_tangle_kelp_takes_its_catch_with_it() {
     kelp.die(&mut board);
     let z = board.zombies.get_at(zombie_index as u32).expect("zombie");
     assert!(z.dead, "DieWithLoot removes the held zombie with the kelp");
+}
+#[test]
+fn a_dolphin_rider_spawn_sounds_and_rerolls_its_speed() {
+    // ref: ZombieInitialize 404-408 + PlayZombieAppearSound 7444-7458
+    let mut board = pool_board(22);
+    board.pending_sounds.clear();
+    let index =
+        pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieDolphinRider, 2, 0)
+            .expect("rider");
+    assert!(board.pending_sounds.contains(&"FOLEY_DOLPHIN_APPEARS"));
+    let z = board.zombies.get_at(index as u32).expect("zombie").clone();
+    assert_eq!(z.zombie_phase, ZombiePhase::PhaseDolphinWalking);
+    assert!(
+        (0.89..=0.91).contains(&z.vel_x),
+        "on-board rider rerolls to the 0.89-0.91 walk: {}",
+        z.vel_x
+    );
+
+    // off-board props (cut-scene / almanac) stay silent and keep the first roll
+    board.pending_sounds.clear();
+    let prop = pvz_core::gameplay::add_zombie_in_row(
+        &mut board,
+        ZombieType::ZombieDolphinRider,
+        2,
+        pvz_core::level_end::ZOMBIE_WAVE_CUTSCENE,
+    )
+    .expect("prop");
+    assert!(!board.pending_sounds.contains(&"FOLEY_DOLPHIN_APPEARS"));
+    let z = board.zombies.get_at(prop as u32).unwrap().clone();
+    assert!(
+        z.vel_x < 0.5,
+        "the off-board rider keeps the initial roll: {}",
+        z.vel_x
+    );
+}
+
+#[test]
+fn a_dolphin_rider_only_falls_over_when_walking_in_the_pool() {
+    // ref: PlayDeathAnim 8911-8915 -- the rider vanishes (DieNoLoot) unless
+    // the dolphin is already gone and it is walking in the pool
+    let mut board = pool_board(22);
+    let pos_y = board.pos_y_based_on_row(400.0, 2);
+    for phase in [
+        ZombiePhase::PhaseDolphinWalking,
+        ZombiePhase::PhaseDolphinIntoPool,
+        ZombiePhase::PhaseDolphinRiding,
+        ZombiePhase::PhaseDolphinInJump,
+        ZombiePhase::PhaseDolphinWalkingWithoutDolphin,
+    ] {
+        let mut z = typed_zombie(ZombieType::ZombieDolphinRider, phase, 400.0, 2, pos_y);
+        z.in_pool = true;
+        let index = board.zombies.alloc(z).expect("zombie").index() as usize;
+        board.damage_zombie(index, 10_000, 0);
+        let z = board.zombies.get_at(index as u32).expect("slot").clone();
+        assert!(z.dead, "{phase:?} vanishes without a death animation");
+    }
+
+    let mut z = typed_zombie(
+        ZombieType::ZombieDolphinRider,
+        ZombiePhase::PhaseDolphinWalkingInPool,
+        400.0,
+        2,
+        pos_y,
+    );
+    z.in_pool = true;
+    let index = board.zombies.alloc(z).expect("zombie").index() as usize;
+    board.damage_zombie(index, 10_000, 0);
+    let z = board.zombies.get_at(index as u32).expect("slot").clone();
+    assert_eq!(z.zombie_phase, ZombiePhase::PhaseZombieDying);
+    assert!(!z.dead, "in-pool walking falls over like any other body");
+}
+
+#[test]
+fn a_snorkel_vanishes_when_it_dies_before_entering_the_pool() {
+    // ref: PlayDeathAnim 8916-8920
+    let mut board = pool_board(22);
+    let pos_y = board.pos_y_based_on_row(400.0, 2);
+    for phase in [
+        ZombiePhase::PhaseSnorkelWalking,
+        ZombiePhase::PhaseSnorkelIntoPool,
+    ] {
+        let z = typed_zombie(ZombieType::ZombieSnorkel, phase, 400.0, 2, pos_y);
+        let index = board.zombies.alloc(z).expect("zombie").index() as usize;
+        board.damage_zombie(index, 10_000, 0);
+        let z = board.zombies.get_at(index as u32).expect("slot").clone();
+        assert!(z.dead, "{phase:?} vanishes without a death animation");
+    }
+    for phase in [
+        ZombiePhase::PhaseSnorkelWalkingInPool,
+        ZombiePhase::PhaseSnorkelEatingInPool,
+        ZombiePhase::PhaseSnorkelUpToEat,
+    ] {
+        let mut z = typed_zombie(ZombieType::ZombieSnorkel, phase, 400.0, 2, pos_y);
+        z.in_pool = true;
+        let index = board.zombies.alloc(z).expect("zombie").index() as usize;
+        board.damage_zombie(index, 10_000, 0);
+        let z = board.zombies.get_at(index as u32).expect("slot").clone();
+        assert_eq!(z.zombie_phase, ZombiePhase::PhaseZombieDying, "{phase:?}");
+        assert!(!z.dead, "{phase:?} falls over");
+    }
+}
+
+#[test]
+fn a_headless_snorkel_in_the_pool_vanishes_on_the_head_drop() {
+    // ref: UpdateDamageStates 3925-3928 -- the head drop in the pool calls
+    // DropLoot then DieNoLoot rather than starting a death animation
+    let mut board = pool_board(22);
+    let pos_y = board.pos_y_based_on_row(400.0, 2);
+    let mut z = typed_zombie(
+        ZombieType::ZombieSnorkel,
+        ZombiePhase::PhaseSnorkelWalkingInPool,
+        400.0,
+        2,
+        pos_y,
+    );
+    z.in_pool = true;
+    z.body_health = 80;
+    z.body_max_health = 270;
+    let index = board.zombies.alloc(z).expect("zombie").index() as usize;
+    board.damage_zombie(index, 20, 0);
+    let z = board.zombies.get_at(index as u32).expect("slot").clone();
+    assert!(!z.has_head);
+    assert!(z.dead, "the headless pool snorkel vanishes with loot");
+}
+
+#[test]
+fn a_snorkel_or_dolphin_head_drop_overrides_the_particle_image() {
+    // ref: DropHead 3618-3630 -- the dropped head uses the zombie's own art
+    let mut board = pool_board(22);
+    let pos_y = board.pos_y_based_on_row(400.0, 2);
+    for (zombie_type, image) in [
+        (
+            ZombieType::ZombieSnorkel,
+            "IMAGE_REANIM_ZOMBIE_SNORKLE_HEAD",
+        ),
+        (ZombieType::ZombieDolphinRider, "IMAGE_ZOMBIEDOLPHINRIDERHEAD"),
+    ] {
+        let mut z = typed_zombie(
+            zombie_type,
+            ZombiePhase::PhaseZombieNormal,
+            400.0,
+            2,
+            pos_y,
+        );
+        z.body_health = 80;
+        z.body_max_health = 270;
+        let index = board.zombies.alloc(z).expect("zombie").index() as usize;
+        board.pending_particles.clear();
+        let events = board
+            .zombies
+            .get_at_mut(index as u32)
+            .unwrap()
+            .take_damage(20, pvz_core::zombie::ZombieDamageFlags(0));
+        board.handle_zombie_damage_events(index, &events, 0);
+        let request = board
+            .pending_particles
+            .iter()
+            .find(|request| request.effect == ParticleEffect::ParticleZombieHead)
+            .expect("the head particle is queued");
+        assert_eq!(request.image_override, Some(image), "{zombie_type:?}");
+    }
 }

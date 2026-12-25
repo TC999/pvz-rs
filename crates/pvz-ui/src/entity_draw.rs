@@ -366,6 +366,10 @@ fn zombie_has_shadow(zombie: &pvz_core::zombie::Zombie) -> bool {
     ) {
         return false;
     }
+    // ref: Zombie.cpp:9330-9331 -- a body in the pool casts no ground shadow
+    if zombie.in_pool {
+        return false;
+    }
     !matches!(
         zombie.zombie_type,
         ZombieDigger | ZombieBungee | ZombieBoss | ZombieCatapult
@@ -1021,6 +1025,12 @@ pub struct ZombieDrawPos {
 pub const CLIP_HEIGHT_LIMIT: f32 = -100.0;
 /// ref: CLIP_HEIGHT_OFF (Zombie.cpp:72)
 pub const CLIP_HEIGHT_OFF: f32 = -200.0;
+/// `anim_jumpinpool` of the dolphin: 45 frames at 16 fps = 281.25 ticks.
+/// // ref: reanim/Zombie_dolphinrider.reanim (Zombie.cpp:1823)
+const DOLPHIN_INTO_POOL_ANIM_TICKS: f32 = 281.25;
+/// `anim_jumpinpool` of the snorkel: 19 frames at 16 fps = 118.75 ticks.
+/// // ref: reanim/Zombie_snorkle.reanim (Zombie.cpp:1942)
+const SNORKEL_INTO_POOL_ANIM_TICKS: f32 = 118.75;
 
 /// ref: Zombie::GetDrawPos (Zombie.cpp:5895-6155).
 ///
@@ -1065,21 +1075,101 @@ pub fn zombie_draw_pos(zombie: &pvz_core::zombie::Zombie) -> ZombieDrawPos {
         };
     }
 
-    // ref: 6010-6155 -- mBodyY, the altitude the body is lifted by
+    // ref: 6010-6157 -- mBodyY, the altitude the body is lifted by
     let mut body_y = -zombie.altitude;
     let mut clip_height = CLIP_HEIGHT_OFF;
-    if zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseDancerRising {
+    if zombie.zombie_type == ZombieDolphinRider {
+        // ref: 6021-6087 -- the rider's water clipping follows its phase
+        use pvz_core::enums::ZombieHeight;
+        use pvz_core::enums::ZombiePhase::*;
+        match zombie.zombie_phase {
+            PhaseDolphinIntoPool => {
+                // ref: 6026-6038 -- jumping onto the dolphin
+                let elapsed =
+                    (pvz_core::gameplay::DOLPHIN_INTO_POOL_TICKS - zombie.phase_counter).max(0);
+                let anim_time = elapsed as f32 / DOLPHIN_INTO_POOL_ANIM_TICKS;
+                if (0.56..=0.65).contains(&anim_time) {
+                    clip_height = 0.0;
+                } else if anim_time >= 0.75 {
+                    clip_height = -zombie.altitude - 10.0;
+                }
+            }
+            PhaseDolphinRiding => {
+                // ref: 6039-6051 -- mounted; compensate the 70 px pos shift
+                offset_x += 70.0;
+                clip_height = if zombie.zombie_height == ZombieHeight::HeightDraggedUnder {
+                    -zombie.altitude - 15.0
+                } else {
+                    -zombie.altitude - 10.0
+                };
+            }
+            PhaseDolphinInJump => {
+                // ref: 6052-6065 -- mid-jump clip follows the jump animation
+                offset_x += 70.0 + zombie.altitude;
+                let elapsed =
+                    (pvz_core::gameplay::DOLPHIN_JUMP_TICKS - zombie.phase_counter).max(0);
+                let anim_time = elapsed as f32 / pvz_core::gameplay::DOLPHIN_JUMP_TICKS as f32;
+                if anim_time <= 0.06 {
+                    clip_height = -zombie.altitude - 10.0;
+                } else if (0.5..=0.76).contains(&anim_time) {
+                    clip_height = -13.0;
+                }
+            }
+            PhaseDolphinWalkingInPool | PhaseZombieDying => {
+                // ref: 6066-6078 -- the landing offset + death/kelp clip
+                offset_y += 50.0;
+                if zombie.zombie_phase == PhaseZombieDying {
+                    clip_height = -zombie.altitude + 44.0;
+                } else if zombie.zombie_height == ZombieHeight::HeightDraggedUnder {
+                    clip_height = -zombie.altitude + 36.0;
+                }
+            }
+            PhaseDolphinWalking | PhaseDolphinWalkingWithoutDolphin
+                if zombie.zombie_height == ZombieHeight::HeightOutOfPool =>
+            {
+                // ref: 6079-6086 -- climbing out of the pool
+                clip_height = -zombie.altitude;
+            }
+            _ => {}
+        }
+    } else if zombie.zombie_type == ZombieSnorkel {
+        // ref: 6088-6106 -- the snorkel's dive / swim clip
+        if zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseSnorkelIntoPool {
+            let elapsed =
+                (pvz_core::gameplay::SNORKEL_INTO_POOL_TICKS - zombie.phase_counter).max(0);
+            if elapsed as f32 / SNORKEL_INTO_POOL_ANIM_TICKS >= 0.8 {
+                clip_height = -10.0;
+            }
+        } else if zombie.in_pool {
+            clip_height = -zombie.altitude - 5.0 + 20.0 - 20.0 * zombie.scale_zombie;
+        }
+    } else if zombie.in_pool {
+        // ref: 6107-6117 -- any other body in the water (ducky-tube walkers)
+        clip_height = -zombie.altitude - 7.0 + 10.0 - 10.0 * zombie.scale_zombie;
+        if zombie.is_eating {
+            clip_height += 7.0;
+        }
+    } else if zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseDancerRising {
+        // ref: 6118-6127
         clip_height = body_y;
-    }
-    if (zombie.zombie_phase == pvz_core::enums::ZombiePhase::PhaseDancerRising
-        || zombie.zombie_type == ZombieBungee)
-        && zombie.on_high_ground
-    {
-        body_y -= high;
-    }
-    if zombie.zombie_type == ZombieBungee {
-        // ref: 6141-6142 -- the bungee image shifts left
+        if zombie.on_high_ground {
+            body_y -= high;
+        }
+    } else if matches!(
+        zombie.zombie_phase,
+        pvz_core::enums::ZombiePhase::PhaseDiggerRising
+            | pvz_core::enums::ZombiePhase::PhaseDiggerRiseWithoutAxe
+    ) {
+        // ref: 6128-6140 -- the digger only clips while it is still low
+        if zombie.phase_counter > 20 {
+            clip_height = -zombie.altitude;
+        }
+    } else if zombie.zombie_type == ZombieBungee {
+        // ref: 6141-6152
         offset_x -= 18.0;
+        if zombie.on_high_ground {
+            body_y -= high;
+        }
     }
 
     ZombieDrawPos {
@@ -2385,5 +2475,100 @@ mod tests {
         board.plants.get_at_mut(0).unwrap().state = pvz_core::plant::PlantState::GravebusterLanding;
         let landing = placement_for(&board, item, 0).expect("placement");
         assert_eq!(landing.y, start.y, "only GravebusterEating sinks");
+    }
+
+    #[test]
+    fn a_dolphin_rider_clips_to_its_pool_phase() {
+        use pvz_core::enums::ZombieHeight;
+        use pvz_core::enums::ZombiePhase::*;
+        let mut z = zombie(2, 400.0);
+        z.zombie_type = ZombieType::ZombieDolphinRider;
+        z.in_pool = true;
+        z.zombie_phase = PhaseDolphinRiding;
+        let pos = zombie_draw_pos(&z);
+        assert_eq!(pos.image_offset_x, 70.0, "mount offset compensates mPosX -= 70");
+        assert_eq!(pos.clip_height, -10.0);
+
+        z.zombie_height = ZombieHeight::HeightDraggedUnder;
+        assert_eq!(zombie_draw_pos(&z).clip_height, -15.0);
+
+        // ref: 6026-6038 -- into the pool: the clip follows the jump-in time
+        z = zombie(2, 400.0);
+        z.zombie_type = ZombieType::ZombieDolphinRider;
+        z.zombie_phase = PhaseDolphinIntoPool;
+        z.phase_counter = pvz_core::gameplay::DOLPHIN_INTO_POOL_TICKS - 158;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 0.0);
+        z.phase_counter = pvz_core::gameplay::DOLPHIN_INTO_POOL_TICKS - 211;
+        assert_eq!(zombie_draw_pos(&z).clip_height, -10.0);
+
+        // ref: 6052-6065 -- in the jump the image slides with the altitude
+        z = zombie(2, 400.0);
+        z.zombie_type = ZombieType::ZombieDolphinRider;
+        z.in_pool = true;
+        z.zombie_phase = PhaseDolphinInJump;
+        z.altitude = 4.0;
+        z.phase_counter = pvz_core::gameplay::DOLPHIN_JUMP_TICKS;
+        let pos = zombie_draw_pos(&z);
+        assert_eq!(pos.image_offset_x, 74.0);
+        assert_eq!(pos.clip_height, -14.0);
+        z.phase_counter = pvz_core::gameplay::DOLPHIN_JUMP_TICKS - 115;
+        assert_eq!(zombie_draw_pos(&z).clip_height, -13.0, "mid-jump clears the water");
+
+        // ref: 6066-6078 -- walking in the pool after the landing
+        z.zombie_phase = PhaseDolphinWalkingInPool;
+        z.altitude = 0.0;
+        let pos = zombie_draw_pos(&z);
+        assert_eq!(pos.image_offset_y, 50.0);
+        z.zombie_height = ZombieHeight::HeightDraggedUnder;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 36.0);
+        z.zombie_phase = PhaseZombieDying;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 44.0);
+
+        // ref: 6079-6086 -- climbing out at either end
+        z.in_pool = true;
+        z.altitude = -40.0;
+        z.zombie_height = ZombieHeight::HeightOutOfPool;
+        z.zombie_phase = PhaseDolphinWalkingWithoutDolphin;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 40.0);
+        z.zombie_phase = PhaseDolphinWalking;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 40.0);
+    }
+
+    #[test]
+    fn a_snorkel_clips_to_the_water_line() {
+        use pvz_core::enums::ZombiePhase::*;
+        let mut z = zombie(2, 400.0);
+        z.zombie_type = ZombieType::ZombieSnorkel;
+        z.zombie_phase = PhaseSnorkelIntoPool;
+        z.phase_counter = pvz_core::gameplay::SNORKEL_INTO_POOL_TICKS - 94;
+        assert_eq!(zombie_draw_pos(&z).clip_height, CLIP_HEIGHT_OFF);
+        z.phase_counter = pvz_core::gameplay::SNORKEL_INTO_POOL_TICKS - 95;
+        assert_eq!(zombie_draw_pos(&z).clip_height, -10.0);
+
+        // ref: 6101-6105 -- in the pool the clip scales with the body
+        z = zombie(2, 400.0);
+        z.zombie_type = ZombieType::ZombieSnorkel;
+        z.in_pool = true;
+        z.altitude = -40.0;
+        z.scale_zombie = 1.0;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 35.0);
+        z.scale_zombie = 0.5;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 45.0);
+
+        // ref: 6107-6117 -- the ordinary ducky-tube body in the water
+        let mut z = zombie(2, 400.0);
+        z.in_pool = true;
+        z.altitude = -40.0;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 33.0);
+        z.is_eating = true;
+        assert_eq!(zombie_draw_pos(&z).clip_height, 40.0);
+    }
+
+    #[test]
+    fn a_pool_zombie_casts_no_ground_shadow() {
+        // ref: HasShadow 9330-9331
+        let mut z = zombie(2, 400.0);
+        z.in_pool = true;
+        assert!(!zombie_has_shadow(&z));
     }
 }

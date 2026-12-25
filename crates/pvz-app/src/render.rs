@@ -3599,6 +3599,29 @@ pub fn apply_zombie_layers(
     }
     setup_door_arms(reanim, false);
 
+    // ref: Zombie::SetupWaterTrack (Zombie.cpp:10699-10706) -- the white-water
+    // tracks ignore the colour overrides (chill / white flash) and the clip
+    // rect; the dolphin rider and the snorkel set them up in ZombieInitialize
+    // (409-410 / 490-491), the plain pool walker in LoadPlainZombieReanim (1029-1030).
+    for (index, track) in reanim.definition.tracks.iter().enumerate() {
+        let name = track.name.to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "zombie_whitewater"
+                | "zombie_whitewater2"
+                | "zombie_snorkle_whitewater"
+                | "zombie_snorkle_whitewater2"
+                | "zombie_dolphinrider_whitewater"
+                | "zombie_dolphinrider_dolphininwater"
+        ) {
+            if let Some(instance) = reanim.track_instances.get_mut(index) {
+                instance.ignore_extra_additive_color = true;
+                instance.ignore_color_override = true;
+                instance.ignore_clip_rect = true;
+            }
+        }
+    }
+
     // ref: 938-947 -- the cone and the pail cover the hair. A dropped cone is
     // handled by the damage visuals below (DropHelm hides the accessory and
     // shows the hair again).
@@ -4516,6 +4539,11 @@ fn draw_board_entities(
             // pose instead of drawing a one-frame layer at the wrong offset.
             let layer = if reanim.track_exists(anim.layer) {
                 anim.layer
+            } else if anim.layer == "anim_waterdeath" && reanim.track_exists("anim_death") {
+                // ref: PlayDeathAnim (Zombie.cpp:9012-9016) -- only the swimming
+                // reanimations carry anim_waterdeath; the dolphin rider and the
+                // snorkel fall back to the ordinary death track
+                "anim_death"
             } else {
                 "anim_idle"
             };
@@ -4531,7 +4559,14 @@ fn draw_board_entities(
             // (a dying zombie switching from idle to death) has to be switched
             // here. Re-playing the already-running animation would reset its
             // progress every frame, so the current layer is checked first.
-            if reanim.current_layer() != Some(layer) {
+            // A rate flip on the same layer (the snorkel's anim_uptoeat is
+            // replayed backwards at -24 when diving back, Zombie.cpp:2003) has
+            // to restart the take like the C++ PlayReanim does.
+            let direction_flip = reanim.current_layer() == Some(layer)
+                && rate != 0.0
+                && reanim.anim_rate != 0.0
+                && (rate < 0.0) != (reanim.anim_rate < 0.0);
+            if reanim.current_layer() != Some(layer) || direction_flip {
                 reanim.play_reanim(layer, loop_type, 0, rate);
             }
             // the rate can change while the layer stays: a chilled walker

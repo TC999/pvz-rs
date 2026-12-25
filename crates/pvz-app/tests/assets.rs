@@ -600,3 +600,45 @@ fn a_plain_zombie_on_a_pool_row_wears_its_ducky_tube() {
     pvz_app::render::apply_zombie_layers(reanim, &ducky, &[], false);
     assert!(draws_tube(reanim), "the DUCKY_TUBE type wears the tube");
 }
+/// The water tracks ignore the chill/flash colour override and the clip rect.
+/// // ref: Zombie::SetupWaterTrack (Zombie.cpp:10699-10706) + ZombieInitialize
+/// 409-410 / 490-491
+#[test]
+fn the_snorkel_and_dolphin_water_tracks_ignore_colour_and_clip() {
+    use pvz_core::enums::ZombieType;
+
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    for (zombie_type, track) in [
+        (ZombieType::ZombieSnorkel, "Zombie_snorkle_whitewater"),
+        (
+            ZombieType::ZombieDolphinRider,
+            "Zombie_dolphinrider_dolphininwater",
+        ),
+    ] {
+        let path =
+            pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::zombie_reanim(zombie_type))
+                .expect("the zombie reanimation");
+        let Some(reanim) = store.reanim_mut(path) else {
+            return;
+        };
+        let mut zombie = pvz_core::zombie::Zombie::default();
+        zombie.zombie_type = zombie_type;
+        pvz_app::render::apply_zombie_layers(reanim, &zombie, &[], false);
+        let (_, instance) = reanim
+            .definition
+            .tracks
+            .iter()
+            .zip(reanim.track_instances.iter())
+            .find(|(definition, _)| definition.name.eq_ignore_ascii_case(track))
+            .expect("the water track exists");
+        assert!(instance.ignore_color_override, "{track} ignores the colour override");
+        assert!(
+            instance.ignore_extra_additive_color,
+            "{track} ignores the additive flash"
+        );
+        assert!(instance.ignore_clip_rect, "{track} ignores the clip rect");
+    }
+}

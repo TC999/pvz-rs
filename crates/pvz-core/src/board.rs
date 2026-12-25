@@ -308,6 +308,10 @@ pub struct ParticleRequest {
     /// zombie's own scale (0.8 for the dancer pair, 0.5 in Little Trouble).
     /// 1.0 leaves the particle definitions' own scale untouched.
     pub scale_override: f32,
+    /// ref: `PvzpParticleSystem::OverrideImage(nullptr, image)` (Zombie.cpp
+    /// 3618-3630) -- the dropped head of a snorkel / dolphin rider uses its
+    /// own head art instead of the generic zombie head.
+    pub image_override: Option<&'static str>,
 }
 
 /// A particle system that follows a zombie's body reanimation track.
@@ -681,6 +685,20 @@ impl Board {
         render_order: i32,
         scale_override: f32,
     ) {
+        self.add_particle_scaled_image(effect, x, y, render_order, scale_override, None);
+    }
+
+    /// Like [`Self::add_particle_scaled`] but with an `OverrideImage` request
+    /// (the snorkel / dolphin rider dropped heads, Zombie.cpp:3618-3630).
+    pub fn add_particle_scaled_image(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+        scale_override: f32,
+        image_override: Option<&'static str>,
+    ) {
         self.pending_particles.push(ParticleRequest {
             effect,
             x,
@@ -689,6 +707,7 @@ impl Board {
             attachment: None,
             track: None,
             scale_override,
+            image_override,
         });
     }
 
@@ -710,6 +729,7 @@ impl Board {
             attachment: Some(attachment),
             track: None,
             scale_override: 1.0,
+            image_override: None,
         });
     }
 
@@ -754,6 +774,7 @@ impl Board {
                 offset_y,
             }),
             scale_override,
+            image_override: None,
         });
     }
 

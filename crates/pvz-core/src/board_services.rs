@@ -1048,29 +1048,50 @@ impl MowerBoard for Board {
                         crate::zombie::MoweredFlavour::Mowered,
                     ),
                 ];
-                for (effect, x, y, render_order, scale) in
+                for (effect, x, y, render_order, scale, image) in
                     crate::board_update::zombie_drop_particles(&snapshot, &events)
                 {
-                    self.add_particle_scaled(effect, x, y, render_order, scale);
+                    self.add_particle_scaled_image(
+                        effect,
+                        x,
+                        y,
+                        render_order,
+                        scale,
+                        image,
+                    );
                 }
                 if snapshot.helm_type != crate::enums::HelmType::HelmtypeNone {
                     let events = vec![crate::zombie::ZombieDamageEvent::HelmDropped(
                         snapshot.helm_type,
                     )];
-                    for (effect, x, y, render_order, scale) in
+                    for (effect, x, y, render_order, scale, image) in
                         crate::board_update::zombie_drop_particles(&snapshot, &events)
                     {
-                        self.add_particle_scaled(effect, x, y, render_order, scale);
+                        self.add_particle_scaled_image(
+                            effect,
+                            x,
+                            y,
+                            render_order,
+                            scale,
+                            image,
+                        );
                     }
                 }
                 if snapshot.shield_type != crate::enums::ShieldType::ShieldtypeNone {
                     let events = vec![crate::zombie::ZombieDamageEvent::ShieldDropped(
                         snapshot.shield_type,
                     )];
-                    for (effect, x, y, render_order, scale) in
+                    for (effect, x, y, render_order, scale, image) in
                         crate::board_update::zombie_drop_particles(&snapshot, &events)
                     {
-                        self.add_particle_scaled(effect, x, y, render_order, scale);
+                        self.add_particle_scaled_image(
+                            effect,
+                            x,
+                            y,
+                            render_order,
+                            scale,
+                            image,
+                        );
                     }
                 }
             }
@@ -1441,8 +1462,10 @@ impl Board {
                 snapshot.render_order + 1,
             );
         }
-        for (effect, x, y, order, scale) in crate::board_update::zombie_drop_particles(&snapshot, events) {
-            self.add_particle_scaled(effect, x, y, order, scale);
+        for (effect, x, y, order, scale, image) in
+            crate::board_update::zombie_drop_particles(&snapshot, events)
+        {
+            self.add_particle_scaled_image(effect, x, y, order, scale, image);
         }
         if events.contains(&Ev::IceTrapReleased) {
             self.queue_ice_trap_release_particle(&snapshot);
@@ -1502,6 +1525,25 @@ impl Board {
         }
         let hides_body = damage_flags & (1 << DamageFlags::DamageDoesntLeaveBody as u32) != 0;
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+            // ref: PlayDeathAnim (8902-8920) -- a body already in a death
+            // phase is left alone; the dolphin rider only falls over in the
+            // pool-walking phase, and the snorkel only once it is in the
+            // water (INTO_POOL / WALKING vanish through DieNoLoot instead).
+            let already_dying = matches!(
+                slot.zombie_phase,
+                crate::enums::ZombiePhase::PhaseZombieDying
+                    | crate::enums::ZombiePhase::PhaseZombieBurned
+                    | crate::enums::ZombiePhase::PhaseZombieMowered
+            );
+            let vanishes_by_pose = !already_dying
+                && (slot.zombie_type == crate::enums::ZombieType::ZombieDolphinRider
+                    && slot.zombie_phase
+                        != crate::enums::ZombiePhase::PhaseDolphinWalkingInPool
+                    || matches!(
+                        slot.zombie_phase,
+                        crate::enums::ZombiePhase::PhaseSnorkelIntoPool
+                            | crate::enums::ZombiePhase::PhaseSnorkelWalking
+                    ));
             // ref: 8935-8942 -- the gargantuar and the boss are the only
             // bodies the C++ still lets fall over.
             let falls_over = matches!(
@@ -1510,7 +1552,7 @@ impl Board {
                     | crate::enums::ZombieType::ZombieGargantuar
                     | crate::enums::ZombieType::ZombieRedeyeGargantuar
             );
-            if hides_body && !falls_over {
+            if (hides_body && !falls_over) || vanishes_by_pose {
                 // ref: 8939 -- DieNoLoot: mDead = true and no anim_death at
                 // all, so the draw path drops the slot this very frame.
                 slot.dead = true;
@@ -1533,13 +1575,17 @@ impl Board {
     ///
     /// ref: `theZombie->TakeDamage(damage, flags)` (Board.cpp:9316)
     pub fn damage_zombie(&mut self, zombie_index: usize, damage: i32, flags: u32) {
-        let died = match self.zombies.get_at_mut(zombie_index as u32) {
-            Some(zombie) => zombie
-                .take_damage(damage, ZombieDamageFlags(flags))
-                .contains(&crate::zombie::ZombieDamageEvent::Died),
+        let events = match self.zombies.get_at_mut(zombie_index as u32) {
+            Some(zombie) => zombie.take_damage(damage, ZombieDamageFlags(flags)),
             None => return,
         };
-        if died {
+        // ref: UpdateDamageStates (3925-3928) -- a head drop on a pool snorkel
+        // is DropLoot + DieNoLoot on the spot (DieWithLoot), not a death anim
+        if events.contains(&crate::zombie::ZombieDamageEvent::DieWithLoot) {
+            self.die_with_loot(zombie_index);
+            return;
+        }
+        if events.contains(&crate::zombie::ZombieDamageEvent::Died) {
             self.on_zombie_died(zombie_index, flags);
         }
     }

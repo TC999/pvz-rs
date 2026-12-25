@@ -102,8 +102,14 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
             "anim_death"
         };
         // ref: 9006 -- an ordinary body rolls 24..30; the port keeps a fixed
-        // rate so the replay is deterministic
-        return BodyAnimation::new(layer, BodyLoop::PlayOnceAndHold, 24.0);
+        // rate so the replay is deterministic. ref: 8984-8987 -- the snorkel's
+        // death animation runs at 14 fps.
+        let rate = if zombie.zombie_type == ZombieType::ZombieSnorkel {
+            14.0
+        } else {
+            24.0
+        };
+        return BodyAnimation::new(layer, BodyLoop::PlayOnceAndHold, rate);
     }
 
     // ref: UpdateAnimSpeed (6651-6655) -- ice-trapped and buttered zombies
@@ -113,6 +119,110 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
         || zombie.buttered_counter > 0
         || zombie.zombie_phase == ZombiePhase::PhaseZombieBurned;
 
+    // ref: UpdateZombieDolphinRider (Zombie.cpp:1818-1930) -- every dolphin
+    // phase holds its own body layer, with the PlayZombieReanim rate unless a
+    // frozen body zeroes it (UpdateAnimSpeed 6651-6655).
+    if zombie.zombie_type == ZombieType::ZombieDolphinRider {
+        use ZombiePhase::*;
+        let fixed = |base: f32| if frozen { Some(0.0) } else { Some(base) };
+        match zombie.zombie_phase {
+            PhaseDolphinWalking => {
+                return BodyAnimation {
+                    layer: "anim_walkdolphin",
+                    loop_type: BodyLoop::Loop,
+                    rate: if frozen { Some(0.0) } else { None },
+                }
+            }
+            PhaseDolphinIntoPool => {
+                // ref: 1823 -- anim_jumpinpool at 16 fps
+                return BodyAnimation {
+                    layer: "anim_jumpinpool",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: fixed(16.0),
+                }
+            }
+            PhaseDolphinRiding => {
+                // ref: 1843 -- anim_ride at 12 fps; UpdateAnimSpeed (6678-6681)
+                // keeps the original rate for the riding phase
+                return BodyAnimation {
+                    layer: "anim_ride",
+                    loop_type: BodyLoop::Loop,
+                    rate: fixed(12.0),
+                }
+            }
+            PhaseDolphinInJump => {
+                // ref: 1871 -- anim_dolphinjump at 10 fps
+                return BodyAnimation {
+                    layer: "anim_dolphinjump",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: fixed(10.0),
+                }
+            }
+            PhaseDolphinWalkingInPool if !zombie.is_eating => {
+                // ref: 1915 StartWalkAnim(0) -- in_pool picks anim_swim; the
+                // walk rate is derived from the _ground track (6683-6693)
+                return BodyAnimation {
+                    layer: "anim_swim",
+                    loop_type: BodyLoop::Loop,
+                    rate: if frozen { Some(0.0) } else { None },
+                }
+            }
+            PhaseDolphinWalkingWithoutDolphin => {
+                // ref: 1927 -- climbs out with anim_walk rather than swim;
+                // in_pool stays true until HeightOutOfPool finishes (3264-3277)
+                return BodyAnimation {
+                    layer: "anim_walk",
+                    loop_type: BodyLoop::Loop,
+                    rate: if frozen { Some(0.0) } else { None },
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ref: UpdateZombieSnorkel (Zombie.cpp:1933-2029) -- dive, swim and the
+    // surface-up-to-eat / dive-back pair.
+    if zombie.zombie_type == ZombieType::ZombieSnorkel {
+        use ZombiePhase::*;
+        let fixed = |base: f32| if frozen { Some(0.0) } else { Some(base) };
+        match zombie.zombie_phase {
+            PhaseSnorkelIntoPool => {
+                // ref: 1942 -- anim_jumpinpool at 16 fps
+                return BodyAnimation {
+                    layer: "anim_jumpinpool",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: fixed(16.0),
+                }
+            }
+            PhaseSnorkelUpToEat => {
+                // ref: 1994 -- anim_uptoeat at 24 fps; UpdateAnimSpeed
+                // (6657-6661) applies mOriginalAnimRate for this phase
+                return BodyAnimation {
+                    layer: "anim_uptoeat",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: fixed(24.0),
+                }
+            }
+            PhaseSnorkelDownFromEat => {
+                // ref: 2003 / 2016 -- the same take plays backwards at -24
+                return BodyAnimation {
+                    layer: "anim_uptoeat",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: fixed(-24.0),
+                }
+            }
+            PhaseSnorkelWalkingInPool if !zombie.is_eating => {
+                // ref: 1962 -- anim_swim; UpdateAnimSpeed (6678-6681) keeps
+                // the original 12 fps for the pool swimmer
+                return BodyAnimation {
+                    layer: "anim_swim",
+                    loop_type: BodyLoop::Loop,
+                    rate: fixed(12.0),
+                }
+            }
+            _ => {}
+        }
+    }
     // ref: StartEating (6715-6745) + UpdateAnimSpeed (6663-6675)
     if zombie.is_eating {
         let layer = if zombie.zombie_phase == ZombiePhase::PhaseNewspaperMad {
@@ -545,7 +655,7 @@ pub struct ZombieDamageVisuals {
 /// resolve them before the frame is built. An override whose image is missing
 /// would draw nothing at all (the track's own art is replaced, not added), so
 /// the app only writes an override it actually resolved.
-pub const ZOMBIE_DAMAGE_IMAGES: [&str; 26] = [
+pub const ZOMBIE_DAMAGE_IMAGES: [&str; 28] = [
     // the traffic cone, the pail, the hard hat, the football helmet
     "IMAGE_REANIM_ZOMBIE_CONE2",
     "IMAGE_REANIM_ZOMBIE_CONE3",
@@ -570,6 +680,10 @@ pub const ZOMBIE_DAMAGE_IMAGES: [&str; 26] = [
     "IMAGE_REANIM_ZOMBIE_DISCO_OUTERARM_UPPER2",
     "IMAGE_REANIM_ZOMBIE_BACKUP_OUTERARM_UPPER2",
     "IMAGE_REANIM_ZOMBIE_IMP_ARM1_BONE",
+    // ref: SetupReanimForLostArm (3771-3778) -- the snorkel and dolphin rider
+    // have their own upper-arm stub tracks
+    "IMAGE_REANIM_ZOMBIE_SNORKLE_OUTERARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_DOLPHINRIDER_OUTERARM_UPPER2",
     // ref: UpdateZombieNewspaper (1702) -- the paper-less zombie's mad head
     "IMAGE_REANIM_ZOMBIE_PAPER_MADHEAD",
     // ref: TakeBodyDamage (7845-7868) -- the zamboni's dented body art
@@ -741,6 +855,16 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
                     &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
                     "Zombie_imp_outerarm_upper",
                     "IMAGE_REANIM_ZOMBIE_IMP_ARM1_BONE",
+                ),
+                Z::ZombieSnorkel => (
+                    &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_snorkle_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_SNORKLE_OUTERARM_UPPER2",
+                ),
+                Z::ZombieDolphinRider => (
+                    &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_dolphinrider_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_DOLPHINRIDER_OUTERARM_UPPER2",
                 ),
                 _ => (
                     &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
@@ -1574,5 +1698,114 @@ mod tests {
         let mut plain = zombie(ZombieType::ZombieNormal);
         plain.zombie_phase = ZombiePhase::PhaseZombieDying;
         assert!(zombie_seeds_death_fade(&plain));
+    }
+    #[test]
+    fn the_dolphin_rider_switches_layers_by_phase() {
+        // ref: UpdateZombieDolphinRider 1818-1930
+        let mut z = zombie(ZombieType::ZombieDolphinRider);
+
+        z.zombie_phase = ZombiePhase::PhaseDolphinWalking;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_walkdolphin");
+        assert_eq!(anim.loop_type, BodyLoop::Loop);
+        assert_eq!(anim.rate, None, "the walk speed drives the rate");
+
+        z.zombie_phase = ZombiePhase::PhaseDolphinIntoPool;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_jumpinpool");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(16.0));
+
+        z.in_pool = true;
+        z.zombie_phase = ZombiePhase::PhaseDolphinRiding;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_ride");
+        assert_eq!(anim.rate, Some(12.0));
+
+        z.zombie_phase = ZombiePhase::PhaseDolphinInJump;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_dolphinjump");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(10.0));
+
+        z.zombie_phase = ZombiePhase::PhaseDolphinWalkingInPool;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_swim");
+        assert_eq!(anim.rate, None);
+
+        // ref: 1927 -- climbs out with anim_walk while in_pool is still true
+        z.zombie_phase = ZombiePhase::PhaseDolphinWalkingWithoutDolphin;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_walk");
+        assert_eq!(anim.loop_type, BodyLoop::Loop);
+    }
+
+    #[test]
+    fn the_snorkel_dives_swims_and_surfaces_to_eat() {
+        // ref: UpdateZombieSnorkel 1933-2029
+        let mut z = zombie(ZombieType::ZombieSnorkel);
+        z.zombie_phase = ZombiePhase::PhaseSnorkelWalking;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_walk");
+
+        z.zombie_phase = ZombiePhase::PhaseSnorkelIntoPool;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_jumpinpool");
+        assert_eq!(anim.rate, Some(16.0));
+
+        z.in_pool = true;
+        z.zombie_phase = ZombiePhase::PhaseSnorkelWalkingInPool;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_swim");
+        assert_eq!(anim.rate, Some(12.0));
+
+        z.zombie_phase = ZombiePhase::PhaseSnorkelUpToEat;
+        z.is_eating = true;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_uptoeat");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(24.0));
+
+        z.zombie_phase = ZombiePhase::PhaseSnorkelEatingInPool;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_eat");
+        assert_eq!(anim.rate, Some(20.0), "the snorkel eats at half rate");
+
+        z.is_eating = false;
+        z.zombie_phase = ZombiePhase::PhaseSnorkelDownFromEat;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_uptoeat");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(-24.0), "the take plays back down");
+    }
+
+    #[test]
+    fn a_dead_snorkel_plays_its_death_at_fourteen() {
+        // ref: PlayDeathAnim 8984-8987
+        let mut z = zombie(ZombieType::ZombieSnorkel);
+        z.zombie_phase = ZombiePhase::PhaseZombieDying;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_death");
+        assert_eq!(anim.rate, Some(14.0));
+    }
+
+    #[test]
+    fn the_dolphin_and_snorkel_lost_arms_use_their_own_stump_art() {
+        // ref: SetupReanimForLostArm 3771-3778
+        let mut z = zombie(ZombieType::ZombieSnorkel);
+        z.has_arm = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.hidden.contains(&"Zombie_outerarm_lower"));
+        assert!(visuals.overrides.contains(&(
+            "Zombie_snorkle_outerarm_upper",
+            "IMAGE_REANIM_ZOMBIE_SNORKLE_OUTERARM_UPPER2"
+        )));
+
+        let mut z = zombie(ZombieType::ZombieDolphinRider);
+        z.has_arm = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.overrides.contains(&(
+            "Zombie_dolphinrider_outerarm_upper",
+            "IMAGE_REANIM_ZOMBIE_DOLPHINRIDER_OUTERARM_UPPER2"
+        )));
     }
 }

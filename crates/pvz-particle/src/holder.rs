@@ -166,6 +166,10 @@ pub struct ParticleSystem {
     pub render_order: i32,
     pub x: f32,
     pub y: f32,
+    /// ref: `PvzpParticleSystem::OverrideImage(nullptr, image)` -- every
+    /// particle of this system draws with this image instead of its
+    /// definition's own (the snorkel / dolphin rider dropped heads).
+    pub image_override: Option<&'static str>,
 }
 
 impl ParticleSystem {
@@ -264,6 +268,7 @@ impl ParticleHolder {
             render_order,
             x,
             y,
+            image_override: None,
         });
         Some(id)
     }
@@ -302,6 +307,17 @@ impl ParticleHolder {
         for emitter in system.emitters.iter_mut() {
             emitter.scale_override = scale;
         }
+        true
+    }
+
+    /// ref: `PvzpParticleSystem::OverrideImage` (PvzpParticle.cpp) -- a null
+    /// particle name covers every emitter; the system draws `image` for all of
+    /// its particles from now on.
+    pub fn override_image(&mut self, id: u32, image: &'static str) -> bool {
+        let Some(system) = self.systems.iter_mut().find(|system| system.id == id) else {
+            return false;
+        };
+        system.image_override = Some(image);
         true
     }
 
@@ -431,7 +447,14 @@ impl ParticleHolder {
                     if particle.cross_fade_duration > 0 {
                         continue;
                     }
-                    if let Some(command) = emitter.draw_command(def, particle, [0.0, 0.0]) {
+                    if let Some(mut command) = emitter.draw_command(def, particle, [0.0, 0.0]) {
+                        // ref: PvzpParticleSystem::OverrideImage -- swap the art
+                        // of every image cel the system draws
+                        if command.kind == crate::DrawKind::ImageCel {
+                            if let Some(image) = system.image_override {
+                                command.image = image;
+                            }
+                        }
                         commands.push(command);
                     }
                 }
@@ -563,6 +586,47 @@ mod tests {
             .iter()
             .all(|emitter| emitter.scale_override == 0.5));
         assert!(!holder.override_scale(0, 0.5), "the null id finds nothing");
+    }
+
+    #[test]
+    fn override_image_swaps_the_drawn_image() {
+        // ref: PvzpParticleSystem::OverrideImage -- the snorkel / dolphin rider
+        // dropped heads draw their own head art
+        let definition = crate::def::parse_definition(include_str!(
+            "../tests/fixtures/particles/MelonImpact.xml"
+        ))
+        .expect("the melon impact definition");
+        let mut holder = ParticleHolder::new();
+        let id = holder
+            .add_system(
+                ParticleEffect::ParticleMelonsplash,
+                definition,
+                400.0,
+                300.0,
+                0,
+                7,
+            )
+            .expect("the holder takes the system");
+        let first_image = holder
+            .snapshots()
+            .into_iter()
+            .flat_map(|snapshot| snapshot.commands)
+            .next()
+            .expect("a particle draws")
+            .image;
+        assert_eq!(first_image, "IMAGE_MELONPULT_PARTICLES");
+        assert!(holder.override_image(id, "IMAGE_REANIM_ZOMBIE_SNORKLE_HEAD"));
+        let overridden = holder
+            .snapshots()
+            .into_iter()
+            .flat_map(|snapshot| snapshot.commands)
+            .next()
+            .expect("a particle draws");
+        assert_eq!(overridden.image, "IMAGE_REANIM_ZOMBIE_SNORKLE_HEAD");
+        assert!(
+            !holder.override_image(0, "IMAGE_REANIM_ZOMBIE_SNORKLE_HEAD"),
+            "the null id finds nothing"
+        );
     }
 
     #[test]
