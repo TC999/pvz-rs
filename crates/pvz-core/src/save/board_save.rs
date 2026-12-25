@@ -1198,6 +1198,8 @@ fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         phase_counter: tail.phase_counter,
         flat_tires: tail.flat_tires,
         zamboni_wheelie2: false,
+        groan_counter: tail.groan_counter,
+        variant: tail.variant,
     }
 }
 

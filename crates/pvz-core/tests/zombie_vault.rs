@@ -90,3 +90,35 @@ fn a_tall_nut_stops_the_vault() {
         "the tall-nut is not eaten during the bonk"
     );
 }
+fn collect_vault_sounds(seed: SeedType) -> Vec<&'static str> {
+    let (mut board, plant_x) = board_with_plant(2, seed);
+    spawn_polevaulter(&mut board, 2, plant_x + 60.0);
+    let mut sounds = Vec::new();
+    for _ in 0..400 {
+        board.pending_sounds.clear();
+        board.update(true);
+        sounds.extend(board.pending_sounds.iter().copied());
+        let zombie = board.zombies.iter().next().map(|(_, z)| z.clone()).unwrap();
+        if zombie.zombie_phase == ZombiePhase::PhasePolevaulterPostVault {
+            break;
+        }
+    }
+    sounds
+}
+
+#[test]
+fn the_vault_plays_grassstep_and_polevault_foley() {
+    // ref: UpdateZombiePolevaulter (Zombie.cpp:1770-1777) -- the 0.2 and 0.4
+    // anim timed events fire FOLEY_GRASSSTEP and FOLEY_POLEVAULT
+    let sounds = collect_vault_sounds(SeedType::SeedWallnut);
+    assert!(sounds.contains(&"FOLEY_GRASSSTEP"), "{sounds:?}");
+    assert!(sounds.contains(&"FOLEY_POLEVAULT"), "{sounds:?}");
+    assert!(!sounds.contains(&"FOLEY_BONK"), "{sounds:?}");
+}
+
+#[test]
+fn a_tall_nut_bonk_plays_the_bonk_foley() {
+    // ref: 1753-1761 -- the tall-nut stops the vault with FOLEY_BONK
+    let sounds = collect_vault_sounds(SeedType::SeedTallnut);
+    assert!(sounds.contains(&"FOLEY_BONK"), "{sounds:?}");
+}

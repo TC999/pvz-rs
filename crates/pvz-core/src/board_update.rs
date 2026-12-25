@@ -205,6 +205,7 @@ pub fn zombie_drop_particles(
             )),
             Ev::ShieldHitSound
             | Ev::FlyerLanded
+            | Ev::LimbsPop
             | Ev::Died
             | Ev::BossThresholdExplosion
             | Ev::Chilled

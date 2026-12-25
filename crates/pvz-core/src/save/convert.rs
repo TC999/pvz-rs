@@ -109,6 +109,10 @@ pub fn update_zombie_tail_from(zombie: &Zombie, object: &GameObject, tail: &mut 
     // (zamboni dying countdown) and the popped tyres
     tail.phase_counter = zombie.phase_counter;
     tail.flat_tires = zombie.flat_tires;
+    // ref: SyncZombieTailPortable (SaveGame.cpp:782/787) -- the groan timer and
+    // the groan voice variant ride in the zombie tail
+    tail.groan_counter = zombie.groan_counter;
+    tail.variant = zombie.variant;
 }
 
 /// Build a logic `Zombie` from a tail record.
@@ -176,6 +180,8 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         phase_counter: tail.phase_counter,
         flat_tires: tail.flat_tires,
         zamboni_wheelie2: false,
+        groan_counter: tail.groan_counter,
+        variant: tail.variant,
     }
 }
 

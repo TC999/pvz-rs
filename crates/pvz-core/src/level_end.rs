@@ -232,6 +232,9 @@ pub fn try_spawn_level_award(
     });
 
     if let Some((x, y, coin_type, motion)) = coin {
+        // ref: TrySpawnLevelAward (Zombie.cpp:7267-7270) -- FOLEY_SPAWN_SUN
+        // right before the award coin appears
+        board.pending_sounds.push("FOLEY_SPAWN_SUN");
         board.add_coin_at(x, y, coin_type, motion);
     }
 
@@ -351,6 +354,9 @@ pub fn drop_loot(
     let center_x = rect.x + rect.width / 2;
     let center_y = rect.y + rect.height / 4;
     if zombie.zombie_type == ZombieType::ZombieYeti {
+        // ref: DropLoot (Zombie.cpp:7306-7313) -- the four diamonds share one
+        // FOLEY_SPAWN_SUN
+        board.pending_sounds.push("FOLEY_SPAWN_SUN");
         for offset in [20, 30, 40, 50] {
             board.add_coin_at(
                 center_x - offset,

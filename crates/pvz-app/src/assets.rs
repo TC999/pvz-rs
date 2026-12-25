@@ -1069,7 +1069,9 @@ impl AssetStore {
         // lives in the per-entity instance; the fade counter and the reap live
         // in the core zombie update.
         self.drive_zombie_death_fades(board);
-        self.drive_zombie_chew_sounds(board)
+        let mut sounds = self.drive_zombie_chew_sounds(board);
+        sounds.extend(self.drive_zombie_death_fall_sounds(board));
+        sounds
     }
 
     /// ref: Zombie::Animate (4931-5010) -- the eat animation triggers its chew
@@ -1169,6 +1171,81 @@ impl AssetStore {
                     slot.zombie_fade = fade;
                 }
             }
+        }
+    }
+
+    /// ref: Zombie::UpdateDeath (Zombie.cpp:9094-9202) -- when the death
+    /// animation crosses `aFallTime` the body hits the ground:
+    /// FOLEY_ZOMBIE_FALLING (plus FOLEY_THUMP for a gargantuar). The C++ keys
+    /// the event off the body reanimation's clock; the port reads the same
+    /// timed event from the per-entity reanimation instance (like the chew foley).
+    fn drive_zombie_death_fall_sounds(
+        &self,
+        board: &pvz_core::board::Board,
+    ) -> Vec<&'static str> {
+        use pvz_core::enums::{ZombiePhase, ZombieType};
+        use pvz_core::reanim_defs as rd;
+
+        let mut sounds = Vec::new();
+        for index in 0..board.zombies.max_used_count() {
+            let Some(zombie) = board.zombies.get_at(index) else {
+                continue;
+            };
+            if zombie.dead || zombie.zombie_phase != ZombiePhase::PhaseZombieDying {
+                continue;
+            }
+            // ref: 9094 -- no fall foley while the body is in the pool
+            if zombie.in_pool {
+                continue;
+            }
+            let Some(fall_time) = Self::zombie_death_fall_time(zombie.zombie_type) else {
+                continue;
+            };
+            let reanim_type = rd::zombie_reanim(zombie.zombie_type);
+            let Some(path) = rd::reanim_file(reanim_type) else {
+                continue;
+            };
+            let key = format!("{}#zombie:{}", path, index);
+            let Some(reanim) = self.reanim_instances.get(&key) else {
+                continue;
+            };
+            if should_trigger_timed_event(reanim, fall_time) {
+                sounds.push("FOLEY_ZOMBIE_FALLING");
+                if matches!(
+                    zombie.zombie_type,
+                    ZombieType::ZombieGargantuar | ZombieType::ZombieRedeyeGargantuar
+                ) {
+                    sounds.push("FOLEY_THUMP");
+                }
+            }
+        }
+        sounds
+    }
+
+    /// ref: UpdateDeath (Zombie.cpp:9096-9188) -- the body-landing moment of a
+    /// death animation as a fraction of the death track; None for the types
+    /// whose death has no fall thump (or a different branch in the C++).
+    fn zombie_death_fall_time(zombie_type: pvz_core::enums::ZombieType) -> Option<f32> {
+        use pvz_core::enums::ZombieType::*;
+        match zombie_type {
+            ZombieSnorkel | ZombieZamboni | ZombieDolphinRider | ZombieBungee
+            | ZombieCatapult | ZombieImp | ZombieBoss => None,
+            ZombieNormal | ZombieFlag | ZombieTrafficCone | ZombiePail | ZombieDoor
+            | ZombiePeaHead | ZombieWallnutHead | ZombieTallnutHead | ZombieJalapenoHead
+            | ZombieGatlingHead | ZombieSquashHead | ZombieDuckyTube => Some(0.77),
+            ZombiePolevaulter => Some(0.68),
+            ZombieFootball => Some(0.52),
+            ZombieNewspaper => Some(0.63),
+            ZombieDancer | ZombieBackupDancer => Some(0.83),
+            ZombieBobsled => Some(0.81),
+            ZombieJackInTheBox => Some(0.64),
+            ZombieBalloon => Some(0.68),
+            ZombieDigger => Some(0.85),
+            ZombiePogo => Some(0.84),
+            ZombieYeti => Some(0.68),
+            ZombieLadder => Some(0.62),
+            ZombieGargantuar | ZombieRedeyeGargantuar => Some(0.86),
+            _ => None,
         }
     }
 }

@@ -571,13 +571,19 @@ pub fn add_zombie_in_row(
     let zombie = initialize_zombie(board, zombie_type, row, from_wave, variant);
     let id = board.add_zombie(zombie).ok()?;
     // ref: ZombieInitialize (899-903) -> PlayZombieAppearSound (7444-7458) --
-    // the dolphin rider plays its appearance foley when it spawns on the board
-    // (the cut-scene and almanac props are off-board and stay silent)
-    if zombie_type == ZombieType::ZombieDolphinRider
-        && from_wave != crate::level_end::ZOMBIE_WAVE_CUTSCENE
-        && from_wave != crate::level_end::ZOMBIE_WAVE_UI
-    {
-        board.pending_sounds.push("FOLEY_DOLPHIN_APPEARS");
+    // the dolphin rider, the balloon and the zamboni play their appearance
+    // foley when they spawn on the board (cut-scene / almanac props stay silent)
+    let on_board = from_wave != crate::level_end::ZOMBIE_WAVE_CUTSCENE
+        && from_wave != crate::level_end::ZOMBIE_WAVE_UI;
+    if on_board {
+        match zombie_type {
+            ZombieType::ZombieDolphinRider => {
+                board.pending_sounds.push("FOLEY_DOLPHIN_APPEARS")
+            }
+            ZombieType::ZombieBalloon => board.pending_sounds.push("FOLEY_BALLOONINFLATE"),
+            ZombieType::ZombieZamboni => board.pending_sounds.push("FOLEY_ZAMBONI"),
+            _ => {}
+        }
     }
     Some(id.index() as usize)
 }
@@ -588,7 +594,7 @@ pub fn initialize_zombie(
     zombie_type: ZombieType,
     row: i32,
     from_wave: i32,
-    _variant: bool,
+    variant: bool,
 ) -> Zombie {
     // ref: 159-166 -- the spawn position and the base rect
     let mut zombie = Zombie {
@@ -646,7 +652,12 @@ pub fn initialize_zombie(
         zamboni_wheelie2: false,
         summon_counter: 0,
         follower_zombie_id: [0; 4],
+        groan_counter: 0,
+        variant,
     };
+    // ref: 190 -- mGroanCounter = RandRangeInt(300, 400); the draw sits right
+    // after the spawn-x roll, before the flag-wave shift and PickRandomSpeed
+    zombie.groan_counter = crate::level_init::rand_range_int(&mut board.rand, 300, 400);
 
     // ref: 233-236 -- a flag wave spawns its zombies a little further in
     if is_flag_wave(
@@ -3568,6 +3579,11 @@ fn stop_eating_and_walk(board: &mut Board, zombie_index: usize) {
 /// `phase_counter`: `anim_jump` spans 43 frames at 24 fps, i.e. 43 / 24 * 100
 /// ticks, which is exactly the `aAnimDuration` the C++ derives (1729).
 pub const POLEVAULTER_JUMP_TICKS: i32 = 179;
+/// ref: UpdateZombiePolevaulter (1770-1777) -- the `anim_jump` timed events at
+/// 0.2 (`FOLEY_GRASSSTEP`) and 0.4 (`FOLEY_POLEVAULT`) land on these elapsed
+/// ticks of the 179-tick jump (24 fps, 43 frames).
+pub const POLEVAULTER_GRASSSTEP_TICK: i32 = 36;
+pub const POLEVAULTER_POLEVAULT_TICK: i32 = 72;
 
 /// ref: `UpdateZombiePolevaulter` (1707-1795) -- one tick of the vault.
 ///
@@ -3618,6 +3634,8 @@ pub fn update_zombie_polevaulter(board: &mut Board, zombie: &mut Zombie) {
                 .map(|plant| plant.seed_type == SeedType::SeedTallnut)
                 .unwrap_or(false);
             if tall {
+                // ref: 1755 -- FOLEY_BONK as the vault hits the tall-nut
+                board.pending_sounds.push("FOLEY_BONK");
                 // ref: 1753-1761 -- the bonk: the zombie drops at the wall and
                 // the jump ends. The C++ then puts it into HEIGHT_FALLING and
                 // lets UpdateZombieFalling drop it; that update is not ported,
@@ -3640,6 +3658,15 @@ pub fn update_zombie_polevaulter(board: &mut Board, zombie: &mut Zombie) {
                 return;
             }
         }
+    }
+
+    // ref: 1770-1777 -- the animation's timed events: the grass step at 0.2
+    // and the pole-vault whoosh at 0.4
+    if elapsed == POLEVAULTER_GRASSSTEP_TICK {
+        board.pending_sounds.push("FOLEY_GRASSSTEP");
+    }
+    if elapsed == POLEVAULTER_POLEVAULT_TICK {
+        board.pending_sounds.push("FOLEY_POLEVAULT");
     }
 
     // ref: 1765-1786 -- the animation's first full loop lands the zombie

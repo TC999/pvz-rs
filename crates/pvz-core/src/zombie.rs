@@ -84,6 +84,10 @@ pub enum ZombieDamageEvent {
     /// ref: `DropArm` (Zombie.cpp:3821-3832) -- the arm came off; the mowered
     /// phase uses its own sprite.
     DroppedArm(MoweredFlavour),
+    /// ref: DropHead / DropArm (Zombie.cpp:3692, 3901) -- the limb foley
+    /// (`FOLEY_LIMBS_POP`), emitted even when the body stays limbless in the
+    /// pool or under DAMAGE_DOESNT_LEAVE_BODY.
+    LimbsPop,
     /// ref: `DropFlag` (Zombie.cpp:3377-3383) -- the flag zombie's flag
     DroppedFlag,
     /// boss threshold explosion // ref: BOSS_FLASH_HEALTH_FRACTION
@@ -252,6 +256,11 @@ pub struct Zombie {
     /// ref: mSummonCounter (Zombie.h:144) -- ticks until the dancing zombie
     /// tries to summon another batch of backup dancers.
     pub summon_counter: i32,
+    /// ref: mGroanCounter (Zombie.h:92) -- ticks until the zombie tries to
+    /// groan again (UpdatePlaying 4580-4608). Seeded in ZombieInitialize (190).
+    pub groan_counter: i32,
+    /// ref: mVariant (Zombie.h) -- the alternate "brains" groan voice.
+    pub variant: bool,
     /// width/height for GetZombieRect
     pub width: i32,
     pub height: i32,
@@ -745,6 +754,8 @@ impl Zombie {
         {
             // ref: DropArm (3878-3902) -- mHasArm = false
             self.has_arm = false;
+            // ref: 3901 -- PlayFoley(FOLEY_LIMBS_POP), regardless of the pool
+            events.push(ZombieDamageEvent::LimbsPop);
             // ref: 3821-3832 -- the arm becomes a particle unless the zombie is
             // in the pool or the damage is told not to leave a body
             if !self.in_pool {
@@ -774,6 +785,14 @@ impl Zombie {
             // ref: DropHead (Zombie.cpp:3544-3581) -- the head becomes a particle,
             // and the flavour depends on the phase and the zombie's type
             events.push(ZombieDamageEvent::DroppedHead(self.head_drop_kind()));
+            // ref: DropHead 3522-3525 / 3527-3532 / 3692 -- the limb foley is
+            // skipped when the body must stay (DOESNT_LEAVE_BODY) or on the
+            // zombotany heads (they rip their special-head reanim instead)
+            if !flags.has(CppDamageFlag::DamageDoesntLeaveBody)
+                && !crate::challenge::is_zombotany(self.zombie_type)
+            {
+                events.push(ZombieDamageEvent::LimbsPop);
+            }
             self.clear_cold_for_death(events);
             // ref: UpdateDamageStates (3925-3928) -- a snorkel that loses its
             // head while swimming in the pool vanishes on the spot: DropLoot +
@@ -1183,6 +1202,8 @@ impl Default for Zombie {
             related_zombie_id: 0,
             follower_zombie_id: [0; 4],
             summon_counter: 0,
+            groan_counter: 0,
+            variant: false,
             width: 120,
             height: 120,
             render_order: 0,
@@ -1269,6 +1290,8 @@ mod tests {
             phase_counter: 0,
             flat_tires: false,
             zamboni_wheelie2: false,
+            groan_counter: 0,
+            variant: false,
         }
     }
 

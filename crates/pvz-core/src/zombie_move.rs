@@ -576,6 +576,9 @@ impl Zombie {
         if self.phase_counter > 0 && !self.is_immobilized() {
             self.phase_counter -= 1;
         }
+        // ref: UpdatePlaying (4580-4608) -- the groan timer is the first thing
+        // the live branch does (the board owns the RNG and the sound queue)
+        board.tick_zombie_groan(self);
         // ref: 4610-4618 -- the ice trap releases when its counter runs out
         if self.ice_trap_counter > 0 {
             self.ice_trap_counter -= 1;
@@ -710,6 +713,10 @@ pub trait ZombieBoard {
     /// is the only one ported so far; a board without plants (the tests) keeps
     /// the default no-op.
     fn update_zombie_actions(&mut self, _zombie_index: usize, _zombie: &mut Zombie) {}
+    /// ref: Zombie::UpdatePlaying (4580-4608) -- the groan timer: the board
+    /// owns the random count check, the little-trouble pitch roll and the
+    /// sound queue; a stub board keeps the default no-op.
+    fn tick_zombie_groan(&mut self, _zombie: &mut Zombie) {}
     /// ref: Zombie::CheckForPool (6920-6960) -- the board half needs the pool
     /// square test, the ice-trap counter, the splash particles and the walk
     /// speed reroll; a board without a pool (the tests) does nothing.
@@ -790,6 +797,8 @@ mod tests {
             phase_counter: 0,
             flat_tires: false,
             zamboni_wheelie2: false,
+            groan_counter: 0,
+            variant: false,
             summon_counter: 0,
             follower_zombie_id: [0; 4],
         }

@@ -69,6 +69,8 @@ fn zombie(x: f32, row: i32) -> pvz_core::zombie::Zombie {
         phase_counter: 0,
         flat_tires: false,
         zamboni_wheelie2: false,
+        groan_counter: 0,
+        variant: false,
         summon_counter: 0,
         follower_zombie_id: [0; 4],
     }

@@ -748,6 +748,43 @@ impl ZombieBoard for Board {
         // (75, 106) of PARTICLE_ICE_TRAP_RELEASE at render order 0
         self.queue_ice_trap_release_particle(zombie);
     }
+
+    fn tick_zombie_groan(&mut self, zombie: &mut crate::zombie::Zombie) {
+        // ref: Zombie::UpdatePlaying (4580-4608) -- the groan timer. The RNG
+        // draw order mirrors the C++ exactly: the live-count roll only after
+        // the counter reaches zero, then the little-trouble pitch roll, then
+        // the 500..1499 reset once a sound actually fired.
+        zombie.groan_counter -= 1;
+        if zombie.groan_counter != 0 {
+            return;
+        }
+        let live_count = self.zombies.len();
+        if self.rand.next_bounded(live_count.max(1)) != 0 {
+            return;
+        }
+        if !zombie.has_head
+            || zombie.zombie_type == crate::enums::ZombieType::ZombieBoss
+            || crate::level_end::has_level_award_dropped(self)
+        {
+            return;
+        }
+        if self.is_little_trouble_level() {
+            // ref: 4585-4588 -- the pitch roll is part of the RNG stream
+            let _pitch = crate::challenge::rand_range_float(40.0, 50.0, &mut self.rand);
+        }
+        // ref: 4590-4605 -- the gargantuar low groan, the variant's brains
+        // voice, else the ordinary groan (the sukhbir-mode easter egg is not
+        // modelled; the foley channel carries no explicit pitch yet)
+        let sound = if zombie.zombie_type == crate::enums::ZombieType::ZombieGargantuar {
+            "FOLEY_LOW_GROAN"
+        } else if zombie.variant {
+            "FOLEY_BRAINS"
+        } else {
+            "FOLEY_GROAN"
+        };
+        self.pending_sounds.push(sound);
+        zombie.groan_counter = self.rand.next_bounded(1000) as i32 + 500;
+    }
 }
 
 // =====================================================================
@@ -1026,6 +1063,35 @@ impl MowerBoard for Board {
         let Some(snapshot) = self.zombies.get_at(zombie_index as u32).cloned() else {
             return;
         };
+        // ref: MowDown (Zombie.cpp:8560) -- an already dead / mowered body is
+        // left alone (no foley, no parts)
+        if snapshot.dead || snapshot.zombie_phase == crate::enums::ZombiePhase::PhaseZombieMowered {
+            return;
+        }
+        // ref: MowDown (Zombie.cpp:8563-8577) -- the catapult and the zamboni
+        // blow up with FOLEY_EXPLOSION and vanish through DieWithLoot
+        if snapshot.zombie_type == crate::enums::ZombieType::ZombieCatapult {
+            self.add_particle(
+                crate::enums::ParticleEffect::ParticleCatapultExplosion,
+                snapshot.pos_x + 80.0,
+                snapshot.pos_y + 60.0,
+                snapshot.render_order + 1,
+            );
+            self.pending_sounds.push("FOLEY_EXPLOSION");
+            self.zombie_drop_loot_and_die(zombie_index);
+            return;
+        }
+        if snapshot.zombie_type == crate::enums::ZombieType::ZombieZamboni {
+            self.add_particle(
+                crate::enums::ParticleEffect::ParticleZamboniExplosion,
+                snapshot.pos_x + 80.0,
+                snapshot.pos_y + 60.0,
+                snapshot.render_order + 1,
+            );
+            self.pending_sounds.push("FOLEY_EXPLOSION");
+            self.zombie_drop_loot_and_die(zombie_index);
+            return;
+        }
         // ref: 8579-8610 -- the zombies the mower cannot fling are puffed away:
         // a mower cloud plus their head, arm and armour
         if mow_puffs(&snapshot) {
@@ -1040,6 +1106,14 @@ impl MowerBoard for Board {
             if self.base.plant_row[snapshot.row.max(0) as usize]
                 != crate::enums::PlantRowType::PlantrowPool
             {
+                // ref: MowDown 8600-8606 -- DropHead / DropArm play the limb
+                // foley, DropShield rips a newspaper
+                self.pending_sounds.push("FOLEY_LIMBS_POP");
+                if snapshot.shield_type
+                    == crate::enums::ShieldType::ShieldtypeNewspaper
+                {
+                    self.pending_sounds.push("FOLEY_NEWSPAPER_RIP");
+                }
                 let events = vec![
                     crate::zombie::ZombieDamageEvent::DroppedHead(
                         crate::zombie::HeadDropKind::Mowered,
@@ -1100,6 +1174,21 @@ impl MowerBoard for Board {
             }
             Board::on_zombie_died(self, zombie_index, 0);
             return;
+        }
+        // ref: MowDown 8618-8636 -- DropShield plays the newspaper rip; the
+        // newspaper / balloon / pogo heads come off through DropHead (limb pop)
+        if snapshot.shield_type == crate::enums::ShieldType::ShieldtypeNewspaper {
+            self.pending_sounds.push("FOLEY_NEWSPAPER_RIP");
+        }
+        if snapshot.has_head
+            && matches!(
+                snapshot.zombie_type,
+                crate::enums::ZombieType::ZombieNewspaper
+                    | crate::enums::ZombieType::ZombieBalloon
+                    | crate::enums::ZombieType::ZombiePogo
+            )
+        {
+            self.pending_sounds.push("FOLEY_LIMBS_POP");
         }
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             if slot.dead || slot.zombie_phase == crate::enums::ZombiePhase::PhaseZombieMowered {
@@ -1447,6 +1536,28 @@ impl Board {
             // ref: Zombie.cpp:7524-7527 -- FOLEY_FROZEN on the first chill
             self.pending_sounds.push("FOLEY_FROZEN");
         }
+        // ref: LandFlyer (Zombie.cpp:1644-1648) -- the balloon pop sample
+        if events.contains(&Ev::FlyerLanded) {
+            self.pending_sounds.push("SOUND_BALLOON_POP");
+        }
+        // ref: TakeShieldDamage (Zombie.cpp:7611-7614) -- a door / ladder takes
+        // the shield-hit foley unless the hit does not cause a flash
+        if events.contains(&Ev::ShieldHitSound) {
+            self.pending_sounds.push("FOLEY_SHIELD_HIT");
+        }
+        // ref: DropShield (Zombie.cpp:7579-7583) -- the newspaper tears away
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                Ev::ShieldDropped(crate::enums::ShieldType::ShieldtypeNewspaper)
+            )
+        }) {
+            self.pending_sounds.push("FOLEY_NEWSPAPER_RIP");
+        }
+        // ref: DropHead / DropArm (Zombie.cpp:3692, 3901) -- the limb foley
+        if events.contains(&Ev::LimbsPop) {
+            self.pending_sounds.push("FOLEY_LIMBS_POP");
+        }
         // ref: TakeBodyDamage (Zombie.cpp:7840-7843) -- every body hit on the
         // zamboni plays FOLEY_SHIELD_HIT unless the hit suppresses the flash.
         if events.contains(&Ev::ZamboniHitSound) {
@@ -1524,6 +1635,16 @@ impl Board {
             return;
         }
         let hides_body = damage_flags & (1 << DamageFlags::DamageDoesntLeaveBody as u32) != 0;
+        let (death_type, death_phase) = match self.zombies.get_at(zombie_index as u32) {
+            Some(z) => (z.zombie_type, z.zombie_phase),
+            None => return,
+        };
+        let already_death_phase = matches!(
+            death_phase,
+            crate::enums::ZombiePhase::PhaseZombieDying
+                | crate::enums::ZombiePhase::PhaseZombieBurned
+                | crate::enums::ZombiePhase::PhaseZombieMowered
+        );
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             // ref: PlayDeathAnim (8902-8920) -- a body already in a death
             // phase is left alone; the dolphin rider only falls over in the
@@ -1562,6 +1683,18 @@ impl Board {
             slot.vel_x = 0.0;
             slot.is_eating = false;
         }
+        // ref: PlayDeathAnim (Zombie.cpp:8979-8987) -- the gargantuars roar
+        // FOLEY_GARGANTUDEATH as they fall (an already dying body returns
+        // before the rate switch, so it does not replay)
+        if !already_death_phase
+            && matches!(
+                death_type,
+                crate::enums::ZombieType::ZombieGargantuar
+                    | crate::enums::ZombieType::ZombieRedeyeGargantuar
+            )
+        {
+            self.pending_sounds.push("FOLEY_GARGANTUDEATH");
+        }
         crate::level_end::drop_loot(
             self,
             zombie_index,
@@ -1579,15 +1712,13 @@ impl Board {
             Some(zombie) => zombie.take_damage(damage, ZombieDamageFlags(flags)),
             None => return,
         };
-        // ref: UpdateDamageStates (3925-3928) -- a head drop on a pool snorkel
-        // is DropLoot + DieNoLoot on the spot (DieWithLoot), not a death anim
-        if events.contains(&crate::zombie::ZombieDamageEvent::DieWithLoot) {
-            self.die_with_loot(zombie_index);
+        if events.is_empty() {
             return;
         }
-        if events.contains(&crate::zombie::ZombieDamageEvent::Died) {
-            self.on_zombie_died(zombie_index, flags);
-        }
+        // Every side effect rides the shared damage-event handler (the same one
+        // the projectile impact path uses): limb / shield / balloon foleys,
+        // dropped-part particles, Burned/DieWithLoot and PlayDeathAnim.
+        self.handle_zombie_damage_events(zombie_index, &events, flags);
     }
 
     /// ref: `theZombie->TakeHelmDamage(900, 0U)` (Plant.cpp:2446) -- the
@@ -1607,14 +1738,16 @@ impl Board {
 
     /// ref: `theZombie->TakeShieldDamage(400, 0U)` (Plant.cpp:2433)
     pub fn damage_zombie_shield(&mut self, zombie_index: usize, damage: i32) {
-        let mut died = false;
-        if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
-            let mut events = Vec::new();
-            zombie.take_shield_damage(damage, crate::zombie::ZombieDamageFlags(0), &mut events);
-            died = events.contains(&crate::zombie::ZombieDamageEvent::Died);
-        }
-        if died {
-            self.on_zombie_died(zombie_index, 0);
+        let events = match self.zombies.get_at_mut(zombie_index as u32) {
+            Some(zombie) => {
+                let mut events = Vec::new();
+                zombie.take_shield_damage(damage, crate::zombie::ZombieDamageFlags(0), &mut events);
+                events
+            }
+            None => return,
+        };
+        if !events.is_empty() {
+            self.handle_zombie_damage_events(zombie_index, &events, 0);
         }
     }
 
