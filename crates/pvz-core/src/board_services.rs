@@ -10,11 +10,13 @@
 use crate::board::{Board, CharredReanim, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
 use crate::coin::CoinBoard;
 use crate::enums::{
-    CoinMotion, CoinType, DamageFlags, GameMode, PlantRowType, SeedType, ZombieHeight,
+    CoinMotion, CoinType, DamageFlags, GameMode, PlantRowType, ProjectileMotion, ProjectileType,
+    SeedType, ZombieHeight,
 };
 use crate::grid_item::{GridItemBoard, RakeZombieRef};
 use crate::lawn_mower::{MowerBoard, ZombieRef};
-use crate::plant::{Plant, PlantBoard, PlantTargetZombie};
+use crate::plant::{Plant, PlantBoard, PlantProjectileRef, PlantTargetZombie};
+use crate::plant_table::PlantWeapon;
 use crate::projectile::{ImpactDamage, Projectile, ProjectileBoard, ProjectileZombieRef};
 use crate::rect::Rect;
 use crate::zombie::{Zombie, ZombieDamageFlags};
@@ -204,6 +206,55 @@ impl PlantBoard for Board {
         // ref: mBoard->AddProjectile (Board.cpp) -- the projectile joins the
         // array and the board owns it from then on.
         let _ = self.projectiles.alloc(projectile);
+    }
+
+    fn projectiles(&self) -> Vec<PlantProjectileRef> {
+        // ref: the mBoard->mProjectiles loop of Plant::UpdateTorchwood
+        // (Plant.cpp:1381-1401) -- the torchwood checks each live projectile's
+        // row, type and GetProjectileRect.
+        self.projectiles
+            .iter()
+            .map(|(id, p)| PlantProjectileRef {
+                index: id.index() as usize,
+                row: p.row,
+                projectile_type: p.projectile_type,
+                dead: p.dead,
+                rect: p.rect(),
+            })
+            .collect()
+    }
+
+    fn convert_projectile_to_fireball(&mut self, index: usize, grid_x: i32) {
+        // ref: Plant.cpp:1393 -> Projectile::ConvertToFireball (1197-1219)
+        let converted = self
+            .projectiles
+            .get_at_mut(index as u32)
+            .map(|p| p.convert_to_fireball(grid_x))
+            .unwrap_or(false);
+        if converted {
+            // ref: 1204 PlayFoley(FOLEY_FIREPEA)
+            self.pending_sounds.push("FOLEY_FIREPEA");
+            // ref: 1217 RandRangeFloat(50.0f, 80.0f) sets the attached fire-pea
+            // reanimation's anim rate. The view is declarative in the port, but
+            // the draw still consumes one MTRand value in the C++, so consume
+            // it here to keep the board RNG stream aligned with the original.
+            let _rate = crate::challenge::rand_range_float(50.0, 80.0, &mut self.rand);
+        }
+    }
+
+    fn convert_projectile_to_pea(&mut self, index: usize, grid_x: i32) {
+        // ref: Plant.cpp:1397 -> Projectile::ConvertToPea (1221-1230). The C++
+        // dies the old attachment; the port derives the fire-pea reanimation
+        // from the projectile type, so the type change is the whole detach.
+        let converted = self
+            .projectiles
+            .get_at_mut(index as u32)
+            .map(|p| p.convert_to_pea(grid_x))
+            .unwrap_or(false);
+        if converted {
+            // ref: 1229 PlayFoley(FOLEY_THROW)
+            self.pending_sounds.push("FOLEY_THROW");
+        }
     }
 
     fn add_particle(
@@ -832,10 +883,38 @@ impl ProjectileBoard for Board {
         self.pixel_to_grid_y_keep_on_board(pos_x as i32, pos_y as i32)
     }
 
-    fn pea_about_to_hit_torchwood(&self, _proj: &Projectile) -> bool {
-        // ref: PeaAboutToHitTorchwood (Projectile.cpp) -- the check scans
-        // the plants of the pea's row for a torchwood in front of it; the
-        // torchwood ability is not ported yet, so nothing blocks the pea.
+    fn pea_about_to_hit_torchwood(&self, proj: &Projectile) -> bool {
+        // ref: Projectile::PeaAboutToHitTorchwood (Projectile.cpp:196-222) --
+        // a straight pea or snow pea about to reach a torchwood of its row
+        // skips zombie collision this tick, so the torchwood's update can
+        // convert it first (the "torchwood clip" trick).
+        if proj.motion_type != ProjectileMotion::MotionStraight {
+            return false;
+        }
+        if !matches!(
+            proj.projectile_type,
+            ProjectileType::ProjectilePea | ProjectileType::ProjectileSnowpea
+        ) {
+            return false;
+        }
+        for (_, plant) in self.plants.iter() {
+            if plant.dead {
+                continue;
+            }
+            if plant.seed_type != SeedType::SeedTorchwood || plant.row != proj.row {
+                continue;
+            }
+            if plant.not_on_ground() || proj.hit_torchwood_grid_x == plant.plant_col {
+                continue;
+            }
+            let attack_rect = plant.attack_rect(PlantWeapon::Primary, self);
+            let mut projectile_rect = proj.rect();
+            // ref: 212 -- the C++ looks 40 px further right for the reach test.
+            projectile_rect.x += 40;
+            if Rect::overlap(&attack_rect, &projectile_rect) > 10 {
+                return true;
+            }
+        }
         false
     }
 

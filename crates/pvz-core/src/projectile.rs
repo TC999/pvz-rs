@@ -192,6 +192,10 @@ pub struct Projectile {
     /// so the mask has to travel with the projectile rather than being
     /// computed by the board.
     pub damage_range_flags: i32,
+    /// ref: mHitTorchwoodGridX (Projectile.cpp:75) -- the column of the
+    /// torchwood that last converted this projectile. A torchwood only
+    /// converts a projectile once; the marker is serialized (SaveGame.cpp:929).
+    pub hit_torchwood_grid_x: i32,
     pub cob_target_x: f32,
     pub cob_target_row: i32,
     /// ref: mTargetZombieID (homing)
@@ -230,6 +234,7 @@ impl Projectile {
             rotation_speed: 0.0,
             on_high_ground: false,
             damage_range_flags: 0,
+            hit_torchwood_grid_x: -1,
             cob_target_x: 0.0,
             cob_target_row: 0,
             target_zombie_index: None,
@@ -286,6 +291,34 @@ impl Projectile {
             }
             _ => Rect::new(self.x, self.y, self.width, self.height),
         }
+    }
+
+    /// ref: ConvertToFireball (Projectile.cpp:1197-1219) -- a pea passing a
+    /// torchwood turns into a fireball and remembers the torchwood column, so
+    /// the same torchwood does not convert it again on the following tick.
+    ///
+    /// The C++ also creates the attached REANIM_FIRE_PEA and plays
+    /// FOLEY_FIREPEA; those are view/shell events (the board queues the foley
+    /// and the shell derives the fire-pea reanimation from the type). The
+    /// logic state changed here is the projectile type and the grid marker.
+    pub fn convert_to_fireball(&mut self, grid_x: i32) -> bool {
+        if self.hit_torchwood_grid_x == grid_x {
+            return false;
+        }
+        self.projectile_type = ProjectileType::ProjectileFireball;
+        self.hit_torchwood_grid_x = grid_x;
+        true
+    }
+
+    /// ref: ConvertToPea (Projectile.cpp:1221-1230) -- a snow pea passing a
+    /// torchwood loses its chill and becomes an ordinary pea.
+    pub fn convert_to_pea(&mut self, grid_x: i32) -> bool {
+        if self.hit_torchwood_grid_x == grid_x {
+            return false;
+        }
+        self.projectile_type = ProjectileType::ProjectilePea;
+        self.hit_torchwood_grid_x = grid_x;
+        true
     }
 
     /// ref: IsSplashDamage (390-399)
@@ -458,6 +491,19 @@ impl Projectile {
                 if z.on_high_ground && self.cant_hit_high_ground() {
                     return CollisionOutcome::None;
                 }
+                // ref: Projectile::DoImpact (Projectile.cpp:823-840) -- a
+                // splash projectile resolves through DoSplashDamage; a fireball
+                // first thaws its target, then every zombie caught by the
+                // splash takes its hit. The branch is chosen by
+                // IsSplashDamage(theZombie), so a buttered (fire-resistant)
+                // zombie falls through to the flat direct damage below.
+                if self.is_splash_damage(Some(&z)) {
+                    if self.projectile_type == ProjectileType::ProjectileFireball {
+                        board.remove_cold_effects(z.index);
+                    }
+                    let impacts = self.splash_impacts(Some(z.index), board);
+                    return CollisionOutcome::Impact(impacts, None);
+                }
                 let impact = self.make_impact(Some(&z));
                 return CollisionOutcome::Impact(vec![impact], None);
             }
@@ -503,10 +549,18 @@ impl Projectile {
     ) -> Vec<ImpactDamage> {
         let def = self.def();
         let zombies = board.zombies();
+        // ref: IsZombieHitBySplash (Projectile.cpp:426-458) -- the C++ ends
+        // the test with `theZombie->EffectedByDamage(mDamageRangeFlags)`; a
+        // zombie the projectile's own damage mask cannot touch is skipped by
+        // both the splash count and the damage loop.
+        let hit_by_splash = |z: &ProjectileZombieRef| {
+            board.zombie_effects_damage(z.index, self.damage_range_bits())
+                && self.is_zombie_hit_by_splash(z)
+        };
 
         let splashed: Vec<&ProjectileZombieRef> = zombies
             .iter()
-            .filter(|z| Some(z.index) != direct && self.is_zombie_hit_by_splash(z))
+            .filter(|z| Some(z.index) != direct && hit_by_splash(z))
             .collect();
 
         let splash = def.damage / 3;
@@ -524,7 +578,7 @@ impl Projectile {
         };
 
         let mut out = Vec::new();
-        for z in zombies.iter().filter(|z| self.is_zombie_hit_by_splash(z)) {
+        for z in zombies.iter().filter(|z| hit_by_splash(z)) {
             let flags = self.damage_flags(Some(z));
             if Some(z.index) == direct {
                 out.push(ImpactDamage {
@@ -764,8 +818,16 @@ impl Projectile {
             );
         }
 
+        let is_splash = self.is_splash_damage(direct_zombie.as_ref());
+        // ref: Projectile::DoImpact (Projectile.cpp:827-835) -- a fireball
+        // thawing its direct target happens before the splash damage lands.
+        if is_splash && self.projectile_type == ProjectileType::ProjectileFireball {
+            if let Some(z) = direct_zombie.as_ref() {
+                board.remove_cold_effects(z.index);
+            }
+        }
         let impact = self.make_impact(direct_zombie.as_ref());
-        let impacts = if self.is_splash_damage(direct_zombie.as_ref()) {
+        let impacts = if is_splash {
             self.splash_impacts(direct_zombie.map(|z| z.index), board)
         } else {
             vec![impact]
@@ -802,6 +864,7 @@ mod tests {
         high_gravity: bool,
         torchwood: bool,
         damage: Vec<(usize, i32)>,
+        cold_removed: Vec<usize>,
     }
 
     impl TestBoard {
@@ -812,6 +875,7 @@ mod tests {
                 high_gravity: false,
                 torchwood: false,
                 damage: Vec::new(),
+                cold_removed: Vec::new(),
             }
         }
 
@@ -858,7 +922,9 @@ mod tests {
             self.damage.push((impact.zombie_index, impact.damage));
         }
         fn apply_butter(&mut self, _z: usize) {}
-        fn remove_cold_effects(&mut self, _z: usize) {}
+        fn remove_cold_effects(&mut self, z: usize) {
+            self.cold_removed.push(z);
+        }
     }
 
     #[test]
@@ -935,6 +1001,80 @@ mod tests {
         pea.x = 380;
         pea.y = 100;
         assert_eq!(pea.find_collision_target(&board), None);
+    }
+
+    #[test]
+    fn torchwood_conversion_marks_the_grid_and_converts_once() {
+        // ref: ConvertToFireball / ConvertToPea (Projectile.cpp:1197-1230)
+        let mut pea = Projectile::new(
+            ProjectileType::ProjectilePea,
+            ProjectileMotion::MotionStraight,
+            0,
+            0.0,
+            0.0,
+        );
+        assert_eq!(pea.hit_torchwood_grid_x, -1, "the C++ starts at -1");
+        assert!(pea.convert_to_fireball(3));
+        assert_eq!(pea.projectile_type, ProjectileType::ProjectileFireball);
+        assert_eq!(pea.hit_torchwood_grid_x, 3);
+        assert!(
+            !pea.convert_to_fireball(3),
+            "the same torchwood converts once"
+        );
+
+        let mut snow = Projectile::new(
+            ProjectileType::ProjectileSnowpea,
+            ProjectileMotion::MotionStraight,
+            0,
+            0.0,
+            0.0,
+        );
+        assert!(snow.convert_to_pea(2));
+        assert_eq!(snow.projectile_type, ProjectileType::ProjectilePea);
+        assert_eq!(snow.hit_torchwood_grid_x, 2);
+        assert!(!snow.convert_to_pea(2), "the same torchwood converts once");
+        // the now-plain pea still turns into a fireball at a later torchwood
+        assert!(snow.convert_to_fireball(4));
+        assert_eq!(snow.projectile_type, ProjectileType::ProjectileFireball);
+    }
+
+    #[test]
+    fn straight_fireball_splashes_and_thaws_its_target() {
+        // ref: DoImpact (Projectile.cpp:823-840) -- a fireball hit runs
+        // RemoveColdEffects on its target, then DoSplashDamage in its row.
+        let mut board = TestBoard::new();
+        board.zombies = vec![
+            TestBoard::zombie(0, 400, 0), // the leftmost direct hit
+            TestBoard::zombie(1, 420, 0), // caught by the fireball splash
+            TestBoard::zombie(2, 420, 1), // adjacent row: not splashed
+        ];
+        let mut fire = Projectile::new(
+            ProjectileType::ProjectileFireball,
+            ProjectileMotion::MotionStraight,
+            0,
+            420.0,
+            100.0,
+        );
+        fire.x = 420;
+        fire.y = 100;
+        match fire.check_for_collision(&mut board) {
+            CollisionOutcome::Impact(impacts, None) => {
+                let direct = impacts
+                    .iter()
+                    .find(|i| i.zombie_index == 0)
+                    .expect("the direct target takes the fireball");
+                assert_eq!(direct.damage, 40);
+                assert!(direct.flags.contains(DamageFlags::DamageHitsShieldAndBody));
+                let splash = impacts
+                    .iter()
+                    .find(|i| i.zombie_index == 1)
+                    .expect("the same-row neighbor is splashed");
+                assert_eq!(splash.damage, 40 / 3);
+                assert!(!impacts.iter().any(|i| i.zombie_index == 2));
+            }
+            other => panic!("expected an impact, got {other:?}"),
+        }
+        assert_eq!(board.cold_removed, vec![0], "the direct target is thawed");
     }
 
     #[test]

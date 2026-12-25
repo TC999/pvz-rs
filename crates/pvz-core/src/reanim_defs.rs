@@ -1033,11 +1033,14 @@ pub fn mower_reanim(mower: LawnMowerType) -> ReanimationType {
     }
 }
 
-/// ref: Projectile::Draw — the cob cannon's projectile is the only one drawn
-/// from a reanimation; every other projectile is a plain image cel.
+/// ref: Projectile::Draw — the cob cannon's projectile is drawn from its own
+/// reanimation and the fireball only through the REANIM_FIRE_PEA attached by
+/// `ConvertToFireball` (Projectile.cpp:1208, 1065-1070); every other
+/// projectile is a plain image cel.
 pub fn projectile_reanim(projectile: ProjectileType) -> ReanimationType {
     match projectile {
         ProjectileType::ProjectileCobbig => ReanimationType::ReanimCobcannon,
+        ProjectileType::ProjectileFireball => ReanimationType::ReanimFirePea,
         _ => ReanimationType::ReanimNone,
     }
 }

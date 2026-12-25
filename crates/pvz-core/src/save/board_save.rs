@@ -1315,6 +1315,8 @@ fn projectile_tail(p: &Projectile) -> ProjectileTail {
     tail.rotation_speed = p.rotation_speed;
     tail.on_high_ground = p.on_high_ground;
     tail.damage_range_flags = p.damage_range_flags;
+    // ref: SyncProjectileTailPortable mHitTorchwoodGridX (SaveGame.cpp:929)
+    tail.hit_torchwood_grid_x = p.hit_torchwood_grid_x;
     tail.cob_target_x = p.cob_target_x;
     tail.cob_target_row = p.cob_target_row;
     // ref: SyncEnumU32(mTargetZombieID) -- a live handle, 0 for "no target"
@@ -1347,6 +1349,7 @@ fn projectile_from_tail(tail: &ProjectileTail, object: &GameObject) -> Projectil
     projectile.rotation_speed = tail.rotation_speed;
     projectile.on_high_ground = tail.on_high_ground;
     projectile.damage_range_flags = tail.damage_range_flags;
+    projectile.hit_torchwood_grid_x = tail.hit_torchwood_grid_x;
     projectile.cob_target_x = tail.cob_target_x;
     projectile.cob_target_row = tail.cob_target_row;
     projectile.target_zombie_index = if tail.target_zombie_id == 0 {

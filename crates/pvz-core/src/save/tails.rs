@@ -532,7 +532,8 @@ impl Default for ProjectileTail {
             rotation_speed: 0.0,
             on_high_ground: false,
             damage_range_flags: 0,
-            hit_torchwood_grid_x: 0,
+            // ref: Projectile::Projectile (Projectile.cpp:75) -- -1, no torchwood
+            hit_torchwood_grid_x: -1,
             attachment_id: 0,
             cob_target_x: 0.0,
             cob_target_row: 0,

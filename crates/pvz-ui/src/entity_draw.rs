@@ -968,12 +968,29 @@ pub fn placement_for(
         RenderItemKind::Projectile => {
             let projectile = board.projectiles.get_at(item.index)?;
             let reanim = rd::projectile_reanim(projectile.projectile_type);
+            // ref: ConvertToFireball (Projectile.cpp:1206-1218) -- the attached
+            // REANIM_FIRE_PEA sits 25 px up-left of the projectile; a backwards
+            // motion mirrors it and moves it 80 px right.
+            let mut x = projectile.pos_x;
+            let mut y = projectile.pos_y;
+            let mut scale_x = 1.0;
+            if projectile.projectile_type
+                == pvz_core::enums::ProjectileType::ProjectileFireball
+            {
+                let backwards = projectile.motion_type
+                    == pvz_core::enums::ProjectileMotion::MotionBackwards;
+                x += if backwards { 55.0 } else { -25.0 };
+                y = projectile.pos_y + projectile.pos_z - 25.0;
+                if backwards {
+                    scale_x = -1.0;
+                }
+            }
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                x: projectile.pos_x,
-                y: projectile.pos_y,
+                x,
+                y,
                 reanim_z_offset: 0,
-                scale_x: 1.0,
+                scale_x,
                 scale_y: 1.0,
                 extra_layers: &[],
             })

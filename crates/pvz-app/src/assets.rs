@@ -632,6 +632,47 @@ impl AssetStore {
         self.reanim_instances.get_mut(&key)
     }
 
+    /// Create (or fetch) a named reanimation that plays its **whole
+    /// definition**, without a `PlayReanim` layer span.
+    ///
+    /// // ref: `mApp->AddReanimation(..., REANIM_FIRE_PEA)`
+    /// (Projectile.cpp:1208) -- the fire pea is never started through
+    /// `PlayReanim`; it loops the full definition at the anim rate set right
+    /// after (1217). The default frame span of [`pvz_reanim::Reanimation::new`]
+    /// is the whole definition, so this only seeds the instance and its rate.
+    pub fn whole_reanim_instance(
+        &mut self,
+        path: &str,
+        tag: &str,
+        rate: f32,
+    ) -> Option<&mut pvz_reanim::Reanimation> {
+        let key = format!("{}#{}", path, tag);
+        if !self.reanim_instances.contains_key(&key) {
+            let def = match self.reanim_defs.get(path) {
+                Some(def) => def.clone(),
+                None => {
+                    let bytes = self.pak.as_ref()?.read(path)?;
+                    let def = pvz_asset::reanim::load_reanim_from_bytes(&bytes).ok()?;
+                    self.reanim_defs.insert(path.to_string(), def.clone());
+                    def
+                }
+            };
+            let mut inst = pvz_reanim::Reanimation::new(def);
+            inst.anim_rate = rate;
+            let ids: Vec<String> = inst
+                .definition
+                .tracks
+                .iter()
+                .flat_map(|t| t.transforms.iter().filter_map(|tr| tr.image.clone()))
+                .collect();
+            for id in ids {
+                let _ = self.ensure_resolved(&id);
+            }
+            self.reanim_instances.insert(key.clone(), inst);
+        }
+        self.reanim_instances.get_mut(&key)
+    }
+
     /// Spawn the selector's zombie-hand reanimation, from the ground up.
     ///
     /// // ref: `GameSelector::ClickedAdventure` (GameSelector.cpp:1162-1168) --
@@ -1056,6 +1097,39 @@ impl AssetStore {
                             && plant.target_zombie_index == Some(index as usize)
                     });
                     !(alive && held)
+                })
+                .cloned()
+                .collect();
+            for key in stale {
+                self.reanim_instances.remove(&key);
+            }
+        }
+
+        // ref: ConvertToFireball (Projectile.cpp:1208) -- the fire-pea
+        // reanimation belongs to one conversion, not to the slot. A fireball
+        // that died or was replaced must not let the next fireball in the same
+        // slot inherit the old animation's progress, so prune the instance as
+        // soon as the slot no longer holds a live fireball.
+        if let Some(path) = rd::reanim_file(rd::ReanimationType::ReanimFirePea) {
+            let prefix = format!("{}#projectile:", path);
+            let stale: Vec<String> = self
+                .reanim_instances
+                .keys()
+                .filter(|key| {
+                    let Some(rest) = key.strip_prefix(&prefix) else {
+                        return false;
+                    };
+                    let Some(index) = rest
+                        .strip_suffix(":fire")
+                        .and_then(|s| s.parse::<u32>().ok())
+                    else {
+                        return false;
+                    };
+                    !board.projectiles.get_at(index).is_some_and(|p| {
+                        !p.dead
+                            && p.projectile_type
+                                == pvz_core::enums::ProjectileType::ProjectileFireball
+                    })
                 })
                 .cloned()
                 .collect();

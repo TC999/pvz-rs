@@ -10,8 +10,8 @@
 
 use crate::curve::animate_curve;
 use crate::enums::{
-    CoinMotion, CoinType, GameMode, HelmType, PvzpCurves, SeedType, ShieldType, ZombiePhase,
-    ZombieType,
+    CoinMotion, CoinType, GameMode, HelmType, ProjectileType, PvzpCurves, SeedType, ShieldType,
+    ZombiePhase, ZombieType,
 };
 use crate::plant_table::{plant_def, PlantSubClass, PlantWeapon};
 use crate::rect::Rect;
@@ -180,6 +180,24 @@ pub struct PlantTargetZombie {
     pub bobsled_with_sled: bool,
 }
 
+/// One projectile as `Plant::UpdateTorchwood` sees it.
+///
+/// // ref: the `mBoard->mProjectiles` loop (Plant.cpp:1381-1401) -- the plant
+/// reads each live projectile's row, type and `GetProjectileRect`, then asks
+/// the board to run `ConvertToFireball` / `ConvertToPea` on the matching
+/// slot. The board owns the projectile array, so the snapshot only carries
+/// what the reach test needs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlantProjectileRef {
+    /// DataArray slot index used to write the conversion back.
+    pub index: usize,
+    pub row: i32,
+    pub projectile_type: ProjectileType,
+    pub dead: bool,
+    /// ref: Projectile::GetProjectileRect (Projectile.cpp:1167-1195)
+    pub rect: Rect,
+}
+
 /// Board view for plant behavior.
 pub trait PlantBoard {
     fn zombies(&self) -> Vec<PlantTargetZombie>;
@@ -218,6 +236,20 @@ pub trait PlantBoard {
     /// through the board; the port keeps that split so the plant logic does
     /// not have to own the projectile array.
     fn add_projectile(&mut self, projectile: crate::projectile::Projectile);
+    /// Live projectiles in the board's own slot order.
+    ///
+    /// // ref: the `mBoard->mProjectiles` scan in `Plant::UpdateTorchwood`
+    /// (Plant.cpp:1381-1401). A plant that does not look at projectiles
+    /// (every plant but the torchwood) keeps the empty default.
+    fn projectiles(&self) -> Vec<PlantProjectileRef> {
+        Vec::new()
+    }
+    /// ref: `aProjectile->ConvertToFireball(mPlantCol)` (Plant.cpp:1393) --
+    /// a pea passing over this torchwood becomes a fireball.
+    fn convert_projectile_to_fireball(&mut self, _index: usize, _grid_x: i32) {}
+    /// ref: `aProjectile->ConvertToPea(mPlantCol)` (Plant.cpp:1397) -- a snow
+    /// pea passing over this torchwood loses its chill.
+    fn convert_projectile_to_pea(&mut self, _index: usize, _grid_x: i32) {}
     /// Queue one `AddPvzpParticle` for the shell.
     ///
     /// // ref: `Plant::Fire`'s muzzle puffs (Plant.cpp:4662-4676) and the
@@ -2073,6 +2105,40 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::UpdateTorchwood (Plant.cpp:1377-1402) -- every live pea or
+    /// snow pea of this row whose rectangle overlaps the torchwood's 30-px
+    /// attack strip by at least 10 px is converted. A pea becomes a fireball,
+    /// a snow pea becomes an ordinary pea. Projectiles that already passed
+    /// this torchwood (the grid marker) are ignored by the conversion guard.
+    fn update_torchwood(&mut self, board: &mut dyn PlantBoard) {
+        let attack_rect = self.attack_rect(PlantWeapon::Primary, board);
+        for projectile in board.projectiles() {
+            if projectile.dead {
+                continue;
+            }
+            if projectile.row != self.row {
+                continue;
+            }
+            if !matches!(
+                projectile.projectile_type,
+                ProjectileType::ProjectilePea | ProjectileType::ProjectileSnowpea
+            ) {
+                continue;
+            }
+            if Rect::overlap(&attack_rect, &projectile.rect) >= 10 {
+                match projectile.projectile_type {
+                    ProjectileType::ProjectilePea => {
+                        board.convert_projectile_to_fireball(projectile.index, self.plant_col)
+                    }
+                    ProjectileType::ProjectileSnowpea => {
+                        board.convert_projectile_to_pea(projectile.index, self.plant_col)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// The plant's per-tick logic -- the dispatcher the board calls.
     ///
     /// ref: Plant::Update (Plant.cpp:2855-2877) -> Plant::UpdateAbilities
@@ -2154,6 +2220,7 @@ impl Plant {
                 SeedType::SeedPotatomine => self.update_potato(board),
                 SeedType::SeedChomper => self.update_chomper(board),
                 SeedType::SeedGravebuster => self.update_grave_buster(board),
+                SeedType::SeedTorchwood => self.update_torchwood(board),
                 SeedType::SeedInstantCoffee => self.update_coffee_bean(board),
                 SeedType::SeedIceshroom => self.update_ice_shroom(),
                 SeedType::SeedDoomshroom => self.update_doom_shroom(board),
@@ -2167,7 +2234,7 @@ impl Plant {
                 // UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateUmbrella /
                 // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
-                // UpdateGoldMagnetShroom / UpdateGraveBuster / UpdateTorchwood /
+                // UpdateGoldMagnetShroom / UpdateGraveBuster /
                 // UpdateSpikeweed / UpdateTanglekelp /
                 // UpdateScaredyShroom -- not ported yet, so nothing runs for them
                 _ => {}
@@ -2576,6 +2643,33 @@ mod tests {
         }
         fn add_projectile(&mut self, projectile: crate::projectile::Projectile) {
             self.projectiles.push(projectile);
+        }
+        fn projectiles(&self) -> Vec<PlantProjectileRef> {
+            self.projectiles
+                .iter()
+                .enumerate()
+                .map(|(index, p)| PlantProjectileRef {
+                    index,
+                    row: p.row,
+                    projectile_type: p.projectile_type,
+                    dead: p.dead,
+                    rect: p.rect(),
+                })
+                .collect()
+        }
+        fn convert_projectile_to_fireball(&mut self, index: usize, grid_x: i32) {
+            if let Some(p) = self.projectiles.get_mut(index) {
+                if p.convert_to_fireball(grid_x) {
+                    self.sounds.push("FOLEY_FIREPEA");
+                }
+            }
+        }
+        fn convert_projectile_to_pea(&mut self, index: usize, grid_x: i32) {
+            if let Some(p) = self.projectiles.get_mut(index) {
+                if p.convert_to_pea(grid_x) {
+                    self.sounds.push("FOLEY_THROW");
+                }
+            }
         }
         fn add_particle(
             &mut self,
@@ -3216,6 +3310,85 @@ mod tests {
             lefty.attack_rect(PlantWeapon::Primary, &board),
             Rect::new(0, 80, 100, 80)
         );
+    }
+
+    #[test]
+    fn torchwood_converts_peas_in_its_attack_strip() {
+        // ref: Plant::UpdateTorchwood (Plant.cpp:1377-1402)
+        use crate::enums::{ProjectileMotion, ProjectileType};
+        use crate::projectile::Projectile;
+
+        let mut board = TestBoard::new();
+        let mut torch = Plant::new(SeedType::SeedTorchwood, 0, 2, 240, 80);
+        // the strip is x+50..x+80 = 290..320 on row 0
+        let mut pea = Projectile::new(
+            ProjectileType::ProjectilePea,
+            ProjectileMotion::MotionStraight,
+            0,
+            280.0,
+            100.0,
+        );
+        pea.x = 280;
+        pea.y = 100; // pea rect 265..320, overlaps the strip by 30 px
+        let mut snow = Projectile::new(
+            ProjectileType::ProjectileSnowpea,
+            ProjectileMotion::MotionStraight,
+            0,
+            280.0,
+            100.0,
+        );
+        snow.x = 280;
+        snow.y = 100;
+        let mut other_row = Projectile::new(
+            ProjectileType::ProjectilePea,
+            ProjectileMotion::MotionStraight,
+            1,
+            280.0,
+            200.0,
+        );
+        other_row.x = 280;
+        other_row.y = 200;
+        let far_left = Projectile::new(
+            ProjectileType::ProjectilePea,
+            ProjectileMotion::MotionStraight,
+            0,
+            100.0,
+            100.0,
+        );
+        board.add_projectile(pea);
+        board.add_projectile(snow);
+        board.add_projectile(other_row);
+        board.add_projectile(far_left);
+
+        torch.update(&mut board);
+
+        assert_eq!(
+            board.projectiles[0].projectile_type,
+            ProjectileType::ProjectileFireball
+        );
+        assert_eq!(board.projectiles[0].hit_torchwood_grid_x, 2);
+        assert_eq!(
+            board.projectiles[1].projectile_type,
+            ProjectileType::ProjectilePea
+        );
+        assert_eq!(board.projectiles[1].hit_torchwood_grid_x, 2);
+        assert_eq!(
+            board.projectiles[2].projectile_type,
+            ProjectileType::ProjectilePea,
+            "another row is untouched"
+        );
+        assert_eq!(
+            board.projectiles[3].projectile_type,
+            ProjectileType::ProjectilePea,
+            "a pea outside the strip is untouched"
+        );
+        assert!(board.sounds.contains(&"FOLEY_FIREPEA"));
+        assert!(board.sounds.contains(&"FOLEY_THROW"));
+
+        // the same torchwood does not convert the same projectile twice
+        let sounds = board.sounds.len();
+        torch.update(&mut board);
+        assert_eq!(board.sounds.len(), sounds);
     }
 
     #[test]

@@ -279,6 +279,7 @@ pub fn projectile_from_tail(tail: &ProjectileTail, object: &GameObject) -> Proje
         rotation_speed: tail.rotation_speed,
         on_high_ground: tail.on_high_ground,
         damage_range_flags: tail.damage_range_flags,
+        hit_torchwood_grid_x: tail.hit_torchwood_grid_x,
         cob_target_x: tail.cob_target_x,
         cob_target_row: tail.cob_target_row,
         // the wire format stores the raw DataArray id; the logic field is a slot
@@ -316,6 +317,7 @@ pub fn update_projectile_tail_from(
     tail.rotation_speed = projectile.rotation_speed;
     tail.on_high_ground = projectile.on_high_ground;
     tail.damage_range_flags = projectile.damage_range_flags;
+    tail.hit_torchwood_grid_x = projectile.hit_torchwood_grid_x;
     tail.cob_target_x = projectile.cob_target_x;
     tail.cob_target_row = projectile.cob_target_row;
 }

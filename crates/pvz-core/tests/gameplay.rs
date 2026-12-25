@@ -2551,3 +2551,60 @@ fn the_final_wave_fanfare_plays_when_the_delay_runs_out() {
     update_zombie_spawning(&mut board, &mut events);
     assert_eq!(events, vec![GameEvent::FinalWave]);
 }
+
+#[test]
+fn torchwood_turns_a_passing_pea_into_a_fireball() {
+    // ref: Plant::UpdateTorchwood (Plant.cpp:1377-1402) +
+    // Projectile::PeaAboutToHitTorchwood (Projectile.cpp:196-222)
+    use pvz_core::enums::{ProjectileMotion, ProjectileType};
+    use pvz_core::projectile::{Projectile, ProjectileBoard};
+
+    let mut board = lawn(1);
+    let index = add_plant(
+        &mut board,
+        3,
+        0,
+        SeedType::SeedTorchwood,
+        SeedType::SeedNone,
+    )
+    .expect("the torchwood is planted");
+    let torch = board
+        .plants
+        .get_at(index as u32)
+        .cloned()
+        .expect("it is there");
+    // a pea just inside the 30-px strip (x+50..x+80); its own rect reaches
+    // 25 px further right, so the clip test (x+40, overlap > 10) also holds.
+    let x = torch.x + 25;
+    let mut pea = Projectile::new(
+        ProjectileType::ProjectilePea,
+        ProjectileMotion::MotionStraight,
+        torch.row,
+        x as f32,
+        100.0,
+    );
+    pea.x = x;
+    pea.y = 100;
+    let pid = board.projectiles.alloc(pea).unwrap().index();
+
+    // a pea about to reach the torchwood skips zombie collision (clip trick)
+    let about = board.projectiles.get_at(pid).cloned().unwrap();
+    assert!(board.pea_about_to_hit_torchwood(&about));
+
+    board.update(true);
+
+    let converted = board
+        .projectiles
+        .get_at(pid)
+        .expect("the projectile is still alive");
+    assert_eq!(
+        converted.projectile_type,
+        ProjectileType::ProjectileFireball
+    );
+    assert_eq!(converted.hit_torchwood_grid_x, torch.plant_col);
+    assert!(
+        !board.pea_about_to_hit_torchwood(converted),
+        "a fireball no longer skips zombie collision"
+    );
+    assert!(board.pending_sounds.contains(&"FOLEY_FIREPEA"));
+}

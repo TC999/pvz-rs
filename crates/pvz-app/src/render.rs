@@ -4459,6 +4459,41 @@ fn draw_board_entities(
         else {
             continue;
         };
+        // ref: ConvertToFireball (Projectile.cpp:1206-1219) -- a fireball has
+        // no static cel: the C++ draws it solely through the attached
+        // REANIM_FIRE_PEA. It is a bare reanimation looping the whole
+        // definition; the C++ rate is RandRangeFloat(50, 80) (the board still
+        // consumes that RNG draw), the view uses the mid rate. The placement
+        // already carries the -25/-25 offset and the backwards mirror.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Projectile
+            && board.projectiles.get_at(item.index).is_some_and(|p| {
+                p.projectile_type == pvz_core::enums::ProjectileType::ProjectileFireball
+            })
+        {
+            if let Some(path) = place.reanim {
+                let tag = format!("projectile:{}:fire", item.index);
+                let mut overlay =
+                    pvz_reanim::Matrix3::translation(place.x + board.offset_x as f32, place.y);
+                overlay.m00 = place.scale_x;
+                overlay.m11 = place.scale_y;
+                let commands = match store.whole_reanim_instance(path, &tag, 60.0) {
+                    Some(reanim) => {
+                        reanim.overlay_matrix = overlay;
+                        reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL)
+                    }
+                    None => Vec::new(),
+                };
+                let sprite_of = |id: &str| store.sprite_of(id);
+                pvz_render::build_reanim_list(
+                    list,
+                    &commands,
+                    &sprite_of,
+                    &canvas,
+                    pvz_render::DrawMode::Normal,
+                );
+            }
+            continue;
+        }
         // ref: Projectile::Draw -- a projectile that is a static sprite (a pea
         // is IMAGE_PROJECTILEPEA, not a reanimation) is painted directly. The
         // cobbig has a reanimation, so it falls through to the path below.
