@@ -248,6 +248,18 @@ pub struct AppSession {
     pub menu_button_down: bool,
     /// ref: `mMenuButton->mDisabled`
     pub menu_button_disabled: bool,
+    /// ref: `Board::mStoreButton` -- the zen-garden shop plate. The C++ only
+    /// creates it for the zen/tree/last-stand/upsell boards; the port wires
+    /// the zen one.
+    pub store_button_visible: bool,
+    pub store_button_over: bool,
+    pub store_button_down: bool,
+    pub store_button_disabled: bool,
+    /// set while the store overlay was opened from the zen garden
+    pub zen_store_open: bool,
+    /// true while the first-time zen tutorial is running (SetupForZenTutorial
+    /// until the fertilize lesson completes)
+    pub zen_tutorial: bool,
     /// Whether the options box was opened from the board's menu button (as
     /// opposed to the selector's options door). The close path returns to
     /// whichever screen raised it.
@@ -412,6 +424,8 @@ pub enum DialogIntent {
     StoreAnswer {
         accepted: bool,
     },
+    /// ref: DIALOG_ZEN_SELL (ConstEnums.h:317) -- the zen-garden sell confirm
+    ZenSale { accepted: bool },
     /// dismiss the box only
     Dismiss,
     /// ref: GameOverDialog::ButtonDepress ID_FOOTER (LawnDialog.cpp:512-516) --
@@ -499,6 +513,12 @@ impl AppSession {
             menu_button_over: false,
             menu_button_down: false,
             menu_button_disabled: false,
+            store_button_visible: false,
+            store_button_over: false,
+            store_button_down: false,
+            store_button_disabled: false,
+            zen_store_open: false,
+            zen_tutorial: false,
             options_from_board: false,
             options_from_chooser: false,
             almanac_returns_to_options: false,
@@ -951,6 +971,10 @@ impl AppSession {
     /// restart, a next level after the award note and the other doors all pass
     /// `false` and must build the level fresh.
     pub fn pre_new_game_with(&mut self, look_for_saved_game: bool) {
+        // ref: Board::DisposeBoard 247-248 -- leaving a zen board applies its
+        // pending tools and copies the garden's profile half back
+        self.leave_zen_board();
+        self.zen_tutorial = false;
         if look_for_saved_game && self.load_saved_game() {
             return;
         }
@@ -970,6 +994,15 @@ impl AppSession {
         let background = background_for_level(self.level);
         let mut board = Board::new(background, self.game_mode);
         board.base.level = self.level;
+        // ref: mApp->mZenGarden profile reads (ZenGarden.cpp) -- the runtime
+        // copies the potted plants / purchases / snail flags when the garden
+        // opens; the clock is the wall clock at that moment (286-290)
+        if self.game_mode == GameMode::GamemodeChallengeZenGarden {
+            if let Some(player) = self.player.as_ref() {
+                board.zen.load_from_player(player);
+            }
+            board.zen.clock = zen_wall_clock();
+        }
         // ref: Board::InitLevel (1329) -- `mPrevBoardResult = mApp->mBoardResult`.
         // The intro reads it (CutScene.cpp:750-753): a level entered after a
         // loss or a restart plays the shortened restart prologue. The port
@@ -1164,6 +1197,279 @@ impl AppSession {
     /// The plain `PreNewGame(mode, false)` -- always a fresh board.
     pub fn pre_new_game(&mut self) {
         self.pre_new_game_with(false);
+    }
+
+    /// True while the running board is the zen garden.
+    pub fn zen_active(&self) -> bool {
+        self.board
+            .as_ref()
+            .is_some_and(|b| b.game_mode == GameMode::GamemodeChallengeZenGarden)
+    }
+
+    /// ref: ZenGarden::LeaveGarden (2426-2460) + the profile write-back --
+    /// run before a zen board is torn down (Board::DisposeBoard 247-248).
+    pub fn leave_zen_board(&mut self) {
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        if board.game_mode != GameMode::GamemodeChallengeZenGarden {
+            return;
+        }
+        pvz_core::zen_runtime::zen_leave_garden(board);
+        if let Some(player) = self.player.as_mut() {
+            board.zen.save_to_player(player);
+        }
+        self.pending_user_write = true;
+    }
+
+    /// ref: ZenGarden::SetupForZenTutorial (2398-2408) -- Dave enters with line
+    /// 2100 and the menu / store plates hide for the lesson.
+    pub fn setup_for_zen_tutorial(&mut self, events: &mut Vec<SceneEvent>) {
+        self.zen_tutorial = true;
+        self.menu_button_visible = false;
+        self.menu_button_disabled = true;
+        self.store_button_visible = false;
+        self.store_button_disabled = true;
+        self.crazy_dave_enter();
+        events.push(SceneEvent::DaveTalk(2100));
+    }
+
+    /// ref: ZenGarden::OpenStore (2365-2396) -- LeaveGarden, then the store's
+    /// zen page; the tutorial visit hands out five fertilizers.
+    pub fn open_zen_store(&mut self) {
+        let mut bonus_fertilizer = false;
+        if let Some(board) = self.board.as_mut() {
+            if board.game_mode == GameMode::GamemodeChallengeZenGarden {
+                pvz_core::zen_runtime::zen_leave_garden(board);
+                bonus_fertilizer = board.base.tutorial_state
+                    == pvz_core::enums::TutorialState::TutorialZenGardenVisitStore;
+                if let Some(player) = self.player.as_mut() {
+                    board.zen.save_to_player(player);
+                }
+            }
+        }
+        if bonus_fertilizer {
+            if let Some(player) = self.player.as_mut() {
+                let idx = pvz_core::enums::StoreItem::StoreItemFertilizer as usize;
+                if idx < player.purchases.len() {
+                    player.purchases[idx] = pvz_core::save::player::PURCHASE_COUNT_OFFSET + 5;
+                }
+            }
+            if let Some(board) = self.board.as_mut() {
+                if let Some(player) = self.player.as_ref() {
+                    board.zen.purchases = player.purchases;
+                }
+            }
+        }
+        self.zen_store_open = true;
+        self.store_parent = Some(Scene::Playing);
+        let mut screen = pvz_ui::store::StoreScreen::new(self, pvz_ui::store::StoreIntro::None);
+        screen.page = pvz_core::enums::StorePages::StorePageZen1;
+        self.store = Some(screen);
+        self.scene = Scene::Overlay(OverlayKind::Store);
+        self.scene_age = 0;
+    }
+
+    /// ref: ZenGarden::OpenStore (2383-2395) -- the store closed: reload the
+    /// clock, adopt the purchases just made, advance the tutorial and put
+    /// Stinky back down.
+    pub fn after_zen_store_closed(&mut self) {
+        if !self.zen_store_open {
+            return;
+        }
+        self.zen_store_open = false;
+        let purchases = self.player.as_ref().map(|p| p.purchases);
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        if board.game_mode != GameMode::GamemodeChallengeZenGarden {
+            return;
+        }
+        board.zen.clock = zen_wall_clock();
+        if let Some(purchases) = purchases {
+            board.zen.purchases = purchases;
+        }
+        if board.base.tutorial_state == pvz_core::enums::TutorialState::TutorialZenGardenVisitStore
+        {
+            board
+                .zen
+                .pending_advice
+                .push("[ADVICE_ZEN_GARDEN_FERTILIZE]");
+            board.base.tutorial_state =
+                pvz_core::enums::TutorialState::TutorialZenGardenFertilizePlants;
+        }
+        let clock = board.zen.clock;
+        pvz_core::zen_garden::add_stinky(board, clock);
+        self.pending_tune = Some(MusicTune::ZenGarden);
+    }
+
+    /// ref: Board::Update (5693-5736) for the zen board -- the garden runtime
+    /// ticks inside Board::update; the ordinary gameplay half (sun, waves,
+    /// seed bank, tutorial, level end) is not part of this mode.
+    pub fn tick_zen(&mut self, events: &mut Vec<SceneEvent>) {
+        self.message.update();
+        let loop_count = self.dave_loop_count;
+        let mut rand = |min: i32, max: i32| {
+            let span = (max - min).max(1);
+            min + (self.scene_age * 37) % span
+        };
+        self.crazy_dave.update(loop_count, &mut rand);
+        let mut advice: Vec<&'static str> = Vec::new();
+        let mut tutorial_done = false;
+        let mut visit_store = false;
+        if let Some(board) = self.board.as_mut() {
+            board.zen.clock = zen_wall_clock();
+            board.zen.store_open = false;
+            board.zen.dave_message_index = self.crazy_dave.message_index;
+            board.update(true);
+            for sound in board.pending_sounds.drain(..) {
+                events.push(SceneEvent::Sound(sound));
+            }
+            advice = std::mem::take(&mut board.zen.pending_advice);
+            tutorial_done = board.base.tutorial_state
+                == pvz_core::enums::TutorialState::TutorialZenGardenCompleted;
+            visit_store = board.base.tutorial_state
+                == pvz_core::enums::TutorialState::TutorialZenGardenVisitStore;
+        }
+        if tutorial_done && !self.menu_button_visible {
+            // ref: ZenGarden::DoFeedingTool 1075-1076 -- finishing the lesson
+            // brings the menu plate (now labelled [CONTINUE_BUTTON]) back
+            self.menu_button_visible = true;
+            self.menu_button_disabled = false;
+        }
+        if visit_store && !self.store_button_visible {
+            // ref: ZenGarden.cpp 1805-1806 -- the visit-store step shows the
+            // shop plate for the first time
+            self.store_button_visible = true;
+            self.store_button_disabled = false;
+        }
+        if let Some(player) = self.player.as_mut() {
+            if let Some(board) = self.board.as_ref() {
+                if board.game_mode == GameMode::GamemodeChallengeZenGarden {
+                    board.zen.save_to_player(player);
+                }
+            }
+        }
+        for key in advice {
+            self.message.set(key, zen_advice_style(key));
+        }
+        self.drain_board_player_coins();
+    }
+
+    /// ref: Board::MouseDown (4363-4495) for the zen board -- route the click
+    /// through the garden runtime and apply the shell-only results.
+    pub fn zen_click(
+        &mut self,
+        x: i32,
+        y: i32,
+        click_count: i32,
+        shovel: pvz_core::rect::Rect,
+    ) -> pvz_core::zen_runtime::ZenClickOutcome {
+        use pvz_core::zen_runtime::ZenClickOutcome;
+        let outcome = {
+            let Some(board) = self.board.as_mut() else {
+                return ZenClickOutcome::Nothing;
+            };
+            if board.game_mode != GameMode::GamemodeChallengeZenGarden {
+                return ZenClickOutcome::Nothing;
+            }
+            pvz_core::zen_runtime::zen_mouse_down(board, x, y, click_count, shovel)
+        };
+        if let ZenClickOutcome::SellPrompt(_) = outcome {
+            self.open_zen_sell_confirm();
+        }
+        outcome
+    }
+
+    /// ref: ZenGarden::AdvanceCrazyDaveDialog (2069-2100) -- Enter/Space in
+    /// zen mode steps Dave's script; 2104 lights the watering can, 2102 hands
+    /// out the two starter marigolds.
+    pub fn zen_advance_dave(&mut self, strings: &pvz_asset::StringTable) {
+        if !self.zen_active() {
+            return;
+        }
+        if self.crazy_dave.message_index == -1 {
+            return;
+        }
+        if self.store.is_some()
+            || self
+                .board
+                .as_ref()
+                .is_some_and(|b| b.zen.pending_sale.is_some())
+        {
+            return;
+        }
+        let at_2104 = self.crazy_dave.message_index == 2104;
+        if at_2104 {
+            if let Some(board) = self.board.as_mut() {
+                pvz_core::zen_runtime::zen_show_tutorial_arrow_on_watering_can(board);
+            }
+            let rect = self.board.as_ref().map(|board| {
+                let shovel = pvz_core::rect::Rect::new(
+                    self.shovel_button.x,
+                    self.shovel_button.y,
+                    self.shovel_button.width,
+                    self.shovel_button.height,
+                );
+                pvz_core::zen_runtime::zen_button_rect(
+                    board,
+                    pvz_core::zen_runtime::ZenButton::WateringCan,
+                    shovel,
+                )
+            });
+            if let Some(rect) = rect {
+                let order = pvz_core::board::Board::make_render_order(
+                    pvz_core::enums::RenderLayer::RenderLayerTop,
+                    0,
+                    0,
+                );
+                if let Some(id) = self.tutorial_arrow.take() {
+                    self.particles.die_by_id(id);
+                }
+                self.tutorial_arrow = self.spawn_particle(
+                    pvz_core::enums::ParticleEffect::ParticleSeedPacketPick,
+                    (rect.x + 10) as f32,
+                    (rect.y + 10) as f32,
+                    order,
+                );
+            }
+        }
+        if !self.advance_dave_text_index(strings) {
+            self.crazy_dave.leave();
+            self.crazy_dave.message_index = -1;
+            if let Some(board) = self.board.as_mut() {
+                board.zen.dave_message_index = -1;
+            }
+            return;
+        }
+        if let Some(board) = self.board.as_mut() {
+            board.zen.dave_message_index = self.crazy_dave.message_index;
+            pvz_core::zen_runtime::zen_tutorial_gift_if_due(board);
+        }
+    }
+
+    /// ref: ZenGarden::MouseDownWithMoneySign (455-527) -- the sale confirm.
+    pub fn open_zen_sell_confirm(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let mut dialog = pvz_ui::dialog::LawnDialog::new(
+            CONFIRM_ZEN_SELL_DIALOG_ID,
+            "[ZEN_SELL_HEADER]",
+            "[ZEN_SELL_LINES]",
+            "",
+            pvz_ui::dialog::ButtonMode::YesNo,
+        );
+        dialog.layout(&pvz_ui::dialog::RoughFonts, (0, 0), (400, 300));
+        self.dialog = Some(ModalDialog {
+            dialog,
+            on_yes: DialogIntent::ZenSale { accepted: true },
+            on_no: DialogIntent::ZenSale { accepted: false },
+            store_step: None,
+        });
+        if let Some(board) = self.board.as_ref() {
+            let _ = board;
+        }
     }
 
     /// The image override a wood-sign track should use this frame.
@@ -1543,6 +1849,7 @@ impl AppSession {
                 self.game_mode = GameMode::GamemodeChallengeZenGarden;
                 self.level = level;
                 self.pre_new_game();
+                self.setup_for_zen_tutorial(events);
                 return;
             }
             _ => {}
@@ -2383,6 +2690,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // screen until the player answers it. The C++ gets the same freeze
             // from mGameScene staying out of SCENE_PLAYING while the box is up.
             if session.continue_dialog.is_some() {
+                return;
+            }
+            // The zen garden is its own board loop (C++ Board::Update 5703-5706
+            // ticks mZenGarden, and the sun / wave / seed-bank half never runs
+            // in this mode): hand the whole tick to the garden.
+            if session.zen_active() {
+                session.tick_zen(events);
                 return;
             }
             // ref: Board::Update 5709 -- mApp->UpdateCrazyDave() every tick
@@ -3491,6 +3805,23 @@ pub fn apply_exit(session: &mut AppSession, exit: SceneExit, events: &mut Vec<Sc
             // button hidden and StartPlaying un-hides it
             session.menu_button_visible = true;
             session.menu_button_disabled = false;
+            // ref: Board::Board (205-211) -- the zen board's shop plate
+            session.store_button_visible =
+                session.game_mode == GameMode::GamemodeChallengeZenGarden;
+            session.store_button_disabled = false;
+            // ref: CutScene.cpp 1442-1445 + ZenGarden.cpp 1075-1076/1805-1806 --
+            // during the zen tutorial both plates stay hidden: the menu comes
+            // back (disabled) when Dave finishes the intro, the shop plate when
+            // the lesson reaches the visit-store step, the menu plate when the
+            // fertilize lesson completes
+            if session.game_mode == GameMode::GamemodeChallengeZenGarden
+                && session.zen_tutorial
+            {
+                session.menu_button_visible = false;
+                session.menu_button_disabled = true;
+                session.store_button_visible = false;
+                session.store_button_disabled = true;
+            }
             session.start_playing();
         }
         SceneExit::SeedsChosen => {
@@ -3613,7 +3944,7 @@ pub enum SceneEvent {
 pub fn selector_button_clicked(
     session: &mut AppSession,
     button: pvz_ui::selector::SelectorButton,
-    _events: &mut Vec<SceneEvent>,
+    events: &mut Vec<SceneEvent>,
 ) -> bool {
     use pvz_ui::selector::SelectorButton;
     // ref: 1181-1195 -- a dimmed mode answers with the "[MODE_LOCKED]" note
@@ -3643,7 +3974,22 @@ pub fn selector_button_clicked(
         }
         // ref: 1245-1250 -- the zen garden
         SelectorButton::ZenGarden => {
-            session.scene = Scene::Overlay(OverlayKind::ZenGarden);
+            // ref: 1245-1250 -- KillGameSelector, PreNewGame(zen, false), and
+            // SetupForZenTutorial for the first-time lesson
+            session.game_mode = GameMode::GamemodeChallengeZenGarden;
+            session.pre_new_game();
+            let facts = AppFacts {
+                is_ice_demo: false,
+                is_trial_stage_locked: session.trial_locked,
+                has_finished_adventure: session.has_finished_adventure(),
+                unlock_selector_cheat: session.cheat_keys,
+            };
+            if pvz_ui::selector::SelectorState::should_do_zen_tutorial_before_adventure(
+                session.player.as_ref(),
+                &facts,
+            ) {
+                session.setup_for_zen_tutorial(events);
+            }
             true
         }
         // ref: 1221-1223 -- options
@@ -3904,6 +4250,7 @@ impl AppSession {
     /// -- `mBoardResult = BOARDRESULT_QUIT` then `DoBackToMain`.
     pub fn back_to_main_confirmed(&mut self) {
         self.board_result = pvz_core::enums::BoardResult::BoardresultQuit;
+        self.leave_zen_board();
         // ref: LawnApp::DoBackToMain (585-590) -- stop the music, cancel the
         // paused foley, `WriteCurrentUserConfig()`, then kill the options box
         // and the board. The port has no music graph in the app yet, so the
@@ -4268,6 +4615,20 @@ impl AppSession {
                 }
             }
             DialogIntent::DeleteZombatar => self.delete_current_zombatar(),
+            DialogIntent::ZenSale { accepted } => {
+                // ref: ZenGarden::MouseDownWithMoneySign (487-526) -- the
+                // dialog's answer sells (or keeps) the plant; Dave leaves
+                if let Some(board) = self.board.as_mut() {
+                    pvz_core::zen_runtime::zen_confirm_sale(board, accepted);
+                    if let Some(player) = self.player.as_mut() {
+                        board.zen.save_to_player(player);
+                    }
+                    board.zen.dave_message_index = -1;
+                }
+                self.crazy_dave.leave();
+                self.crazy_dave.message_index = -1;
+                self.pending_user_write = true;
+            }
             // ref: LawnApp::EndLevel (565-581) -- restart the same level
             DialogIntent::TryAgain => self.try_again(),
             // ref: NewOptionsDialog.cpp:378-380 -- BOARDRESULT_RESTART then
@@ -4442,6 +4803,8 @@ pub const GAME_OVER_DIALOG_ID: i32 = 17;
 /// the port used DIALOG_MESSAGE for both.
 pub const CONFIRM_BACK_TO_MAIN_DIALOG_ID: i32 = 22;
 pub const CONFIRM_RESTART_DIALOG_ID: i32 = 23;
+/// ref: ConstEnums.h:317 -- DIALOG_ZEN_SELL
+pub const CONFIRM_ZEN_SELL_DIALOG_ID: i32 = 47;
 
 /// ref: LawnApp.cpp:876 -- `GetFormattedString("DELETE_USER_WARNING", ...)`
 pub const DELETE_USER_WARNING: &str = "[DELETE_USER_WARNING]";
@@ -4608,6 +4971,7 @@ pub fn route_starting_game(session: &mut AppSession, events: &mut Vec<SceneEvent
     ) {
         session.game_mode = pvz_core::enums::GameMode::GamemodeChallengeZenGarden;
         session.pre_new_game();
+        session.setup_for_zen_tutorial(events);
         return;
     }
     // ref: 788-793 -- otherwise a normal adventure.
@@ -5091,6 +5455,17 @@ impl AppSession {
     /// (3984-3988) -- the seed goes back to its packet, the tool leaves the
     /// hand.
     pub fn cancel_cursor(&mut self) -> pvz_core::gameplay::ClickOutcome {
+        if self.zen_active() {
+            // ref: Board::MouseDownWithTool 3984-3989 -- the right button puts
+            // the held zen tool down and drops the glove's plant back
+            if let Some(board) = self.board.as_mut() {
+                board.zen.cursor_tool = pvz_core::zen_garden::ZenTool::Normal;
+                board.zen.glove_plant = None;
+                board.zen.highlighted_plant = None;
+                board.pending_sounds.push("FOLEY_DROP");
+            }
+            return pvz_core::gameplay::ClickOutcome::Nothing;
+        }
         let shovel = self.shovel_button;
         let (outcome, effects) = {
             let Some(board) = self.board.as_mut() else {
@@ -5664,6 +6039,29 @@ impl pvz_ui::store::StoreContext for AppSession {
         if let Some(p) = self.player.as_mut() {
             p.potted_plants.push(plant);
         }
+        // ref: ZenGarden::AddPottedPlant (385-404) -- inside the garden the
+        // record is placed at once (the store buys a plant while the board is
+        // open, and the board owns the profile copy until the next sync)
+        if self.zen_active() {
+            if let Some(board) = self.board.as_mut() {
+                let garden = board.zen.garden_type;
+                let clock = board.zen.clock;
+                let mut rng = board.rand.clone();
+                let mut events = Vec::new();
+                let index =
+                    pvz_core::zen_garden::add_potted_plant(board, &plant, &mut rng, &mut events);
+                board.rand = rng;
+                if board
+                    .zen
+                    .plants
+                    .get(index)
+                    .is_some_and(|p| p.which_zen_garden == garden)
+                {
+                    pvz_core::zen_runtime::place_potted_plant(board, index);
+                }
+                pvz_core::zen_runtime::apply_zen_events(board, clock, events);
+            }
+        }
     }
 
     fn has_seed_type(&self, seed: pvz_core::enums::SeedType) -> bool {
@@ -5777,4 +6175,37 @@ fn start_game_music_tune(board: &Board) -> Option<MusicTune> {
         return Some(MusicTune::RoofGrazeTheRoof);
     }
     Some(MusicTune::DayGrasswalk)
+}
+
+/// ref: ZenGarden.cpp 289-290 -- mNowTime = GetNowTime(); mNowTM = localtime().
+/// The core's day comparisons use the civil day number, so the broken-down
+/// tm fields stay zero.
+fn zen_wall_clock() -> pvz_core::zen_garden::ZenClock {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    pvz_core::zen_garden::ZenClock {
+        now,
+        tm_year: 0,
+        tm_yday: 0,
+    }
+}
+
+/// ref: the MessageStyle each zen advice key is shown with (ZenGarden.cpp).
+fn zen_advice_style(key: &str) -> pvz_core::enums::MessageStyle {
+    use pvz_core::enums::MessageStyle as S;
+    match key {
+        "[ADVICE_ZEN_GARDEN_KEEP_WATERING]"
+        | "[ADVICE_ZEN_GARDEN_PICK_UP_WATER]"
+        | "[ADVICE_ZEN_GARDEN_WATER_PLANT]"
+        | "[ADVICE_ZEN_GARDEN_FERTILIZE]" => S::MessageStyleZenGardenLong,
+        "[ADVICE_ZEN_GARDEN_CONTINUE_ADVENTURE]"
+        | "[ADVICE_ZEN_GARDEN_NEED_MORE_FERTILIZER]"
+        | "[ADVICE_NEED_WHEELBARROW]"
+        | "[ZEN_ONLY_AQUATIC_PLANTS]" => S::MessageStyleHintTallFast,
+        "[ADVICE_STINKY_SLEEPING]" => S::MessageStyleHintLong,
+        "[ADVICE_ZEN_GARDEN_VISIT_STORE]" => S::MessageStyleHintTallLong,
+        _ => S::MessageStyleHintFast,
+    }
 }

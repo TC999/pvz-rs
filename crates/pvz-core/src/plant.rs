@@ -767,6 +767,11 @@ pub struct Plant {
     /// ref: mMagnetItems (Plant.h:202) -- the five slots a magnet shroom
     /// (and its gold upgrade) keeps its pulled items in.
     pub magnet_items: [PlantMagnetItem; MAGNET_ITEM_COUNT],
+    /// ref: mPottedPlantIndex (Plant.h) -- the profile potted-plant record a
+    /// zen-garden plant stands for; -1 for every normal plant. The C++ keeps
+    /// it as an int on the Plant and both SaveGame.cpp:897 and the zen
+    /// interaction code read it.
+    pub potted_plant_index: i32,
 }
 
 impl Plant {
@@ -802,6 +807,7 @@ impl Plant {
             squished: false,
             disappear_countdown: 200,
             magnet_items: [PlantMagnetItem::default(); MAGNET_ITEM_COUNT],
+            potted_plant_index: -1,
         }
     }
 
@@ -2362,6 +2368,15 @@ impl Plant {
     /// have no logic to run, so the chain falls through to the next branch
     /// exactly as the C++ does when a branch does nothing.
     pub fn update(&mut self, board: &mut dyn PlantBoard) {
+        // ref: Plant::IsInPlay (Plant.cpp:2734-2737) -- a plant standing on the
+        // zen-garden / tree-of-wisdom board is driven by that garden's own
+        // logic, not by the lawn abilities (UpdateAbilities returns at once).
+        if matches!(
+            board.game_mode(),
+            GameMode::GamemodeChallengeZenGarden | GameMode::GamemodeTreeOfWisdom
+        ) {
+            return;
+        }
         // ref: 2515 -- IsInPlay() only excludes a plant that is off the board
         // and the zen garden; NOTREADY is *not* an early-out. A buried potato
         // mine does all of its work while it is not ready (the rise, the

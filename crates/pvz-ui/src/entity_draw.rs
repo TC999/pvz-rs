@@ -125,7 +125,10 @@ pub fn collect_render_items(board: &Board, facts: &RenderFacts) -> Vec<RenderIte
             index,
         ));
         // ref: 6088-6095 — the zen-garden overlay rides the particle layer
-        if board.game_mode == GameMode::GamemodeChallengeZenGarden {
+        // (only the plants linked to a potted-plant record)
+        if board.game_mode == GameMode::GamemodeChallengeZenGarden
+            && plant.potted_plant_index != -1
+        {
             items.push(RenderItem::new(
                 Board::make_render_order(RenderLayer::RenderLayerParticle, 0, 0),
                 RenderItemKind::PlantOverlay,

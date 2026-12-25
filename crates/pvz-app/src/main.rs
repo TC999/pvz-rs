@@ -577,6 +577,13 @@ impl App {
         ) {
             return;
         }
+        if self.scene.zen_active() {
+            // ref: Board::UpdateMousePosition (3099-3143) -- keep the garden's
+            // pointer and highlights in step with the cursor
+            if let Some(board) = self.scene.board.as_mut() {
+                pvz_core::zen_runtime::zen_mouse_move(board, mx, my);
+            }
+        }
         let main_menu = matches!(
             self.scene.game_mode,
             pvz_core::enums::GameMode::GamemodeChallengeZenGarden
@@ -1037,6 +1044,24 @@ impl App {
                     self.scene.open_quit_confirm();
                 }
             }
+            pvz_app::scene::Scene::Playing => {
+                if !self.scene.zen_active() {
+                    return;
+                }
+                match key {
+                    // ref: Board::KeyDown 7638-7647 -- Enter/Space advances
+                    // Dave's zen tutorial script
+                    Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+                        let strings = self.assets.strings();
+                        self.scene.zen_advance_dave(strings);
+                    }
+                    // ref: Board::KeyDown 7654-7659 -- Escape drops the cursor
+                    Key::Named(NamedKey::Escape) => {
+                        let _ = self.scene.cancel_cursor();
+                    }
+                    _ => {}
+                }
+            }
             // the challenge screen keeps its own key table (it also handles
             // the limbo five-click); every other overlay goes through
             // `overlay_key`
@@ -1390,6 +1415,11 @@ impl App {
                 } else if let Some(parent) = parent {
                     self.scene.scene = parent;
                     self.scene.scene_age = 0;
+                    if parent == pvz_app::scene::Scene::Playing {
+                        // ref: ZenGarden::OpenStore 2383-2395 -- the post-store
+                        // steps when the store was opened from the zen garden
+                        self.scene.after_zen_store_closed();
+                    }
                     if parent == pvz_app::scene::Scene::Selector {
                         self.scene.sync_selector();
                     }
@@ -2090,10 +2120,43 @@ impl App {
                 return;
             }
         }
+        if self.scene.zen_active() {
+            // ref: Board::MouseDown 4380-4390 -- the zen shop plate
+            if self.scene.store_button_visible && !self.scene.store_button_disabled {
+                let rect = self.zen_store_button_rect();
+                if rect.contains(mx, my) {
+                    self.scene.store_button_over = true;
+                    self.scene.store_button_down = true;
+                    self.audio.play("SOUND_TAP");
+                    return;
+                }
+            }
+            // ref: Board::MouseDown 4363-4495 -> the garden's own clicks
+            let shovel = pvz_core::rect::Rect::new(
+                self.scene.shovel_button.x,
+                self.scene.shovel_button.y,
+                self.scene.shovel_button.width,
+                self.scene.shovel_button.height,
+            );
+            self.scene.zen_click(mx, my, 0, shovel);
+            return;
+        }
         // ref: Board::MouseDown (4128-4140) -- the shovel plate is hit-tested
         // before the packets, and a tool in hand digs instead of planting, so
         // the click goes through the tool-aware entry
         self.board_click(mx, my);
+    }
+
+    /// ref: Board::GetShovelButtonRect / Board::Board (210) -- the zen shop
+    /// plate sits at (678, 33) and is as wide as IMAGE_ZENSHOPBUTTON, 40 tall.
+    fn zen_store_button_rect(&mut self) -> pvz_core::rect::Rect {
+        self.assets.ensure_resolved("IMAGE_ZENSHOPBUTTON");
+        let width = self
+            .assets
+            .size_of("IMAGE_ZENSHOPBUTTON")
+            .map(|(w, _)| w as i32)
+            .unwrap_or(51);
+        pvz_core::rect::Rect::new(678, 33, width, 40)
     }
 
     /// One board click, shovel included: hit test, apply, play the foley.
@@ -2136,6 +2199,29 @@ impl App {
     /// menu plate opens the in-level options box, which is the route back to
     /// the main menu.
     fn board_release(&mut self, mx: i32, my: i32) {
+        if self.scene.zen_active() {
+            // ref: Board::MouseUp (4593-4640) -- the shop plate first
+            let was_store = self.scene.store_button_down;
+            self.scene.store_button_down = false;
+            let over_store = self.scene.store_button_visible
+                && !self.scene.store_button_disabled
+                && self.zen_store_button_rect().contains(mx, my);
+            self.scene.store_button_over = over_store;
+            if was_store && over_store {
+                self.scene.open_zen_store();
+                return;
+            }
+            let was_down = self.scene.menu_button_down;
+            self.scene.menu_button_down = false;
+            if self.scene.menu_button_visible && !self.scene.menu_button_disabled {
+                let inside = pvz_ui::board_hud::menu_button_hit(mx, my, true);
+                self.scene.menu_button_over = inside;
+                if was_down && inside {
+                    self.zen_menu_pressed();
+                }
+            }
+            return;
+        }
         let was_down = self.scene.menu_button_down;
         self.scene.menu_button_down = false;
         if !self.scene.menu_button_visible || self.scene.menu_button_disabled {
@@ -2159,6 +2245,30 @@ impl App {
             self.scene.try_to_save_game();
             self.scene.scene = pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Options);
             self.scene.scene_age = 0;
+        }
+    }
+
+    /// ref: Board::MouseUp (4601-4614) -- the menu plate in zen mode: a
+    /// completed tutorial returns to adventure, otherwise it goes to the menu.
+    fn zen_menu_pressed(&mut self) {
+        let tutorial_done = self
+            .scene
+            .board
+            .as_ref()
+            .map(|b| {
+                b.base.tutorial_state == pvz_core::enums::TutorialState::TutorialZenGardenCompleted
+            })
+            .unwrap_or(false);
+        if tutorial_done {
+            // ref: LawnApp::FinishZenGardenToturial (3099-3104)
+            self.scene.board_result = pvz_core::enums::BoardResult::BoardresultWon;
+            self.scene.leave_zen_board();
+            self.scene.board = None;
+            self.scene.cutscene = None;
+            self.scene.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+            self.scene.pre_new_game();
+        } else {
+            self.scene.back_to_main_confirmed();
         }
     }
 

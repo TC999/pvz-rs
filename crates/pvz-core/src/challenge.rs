@@ -1621,6 +1621,11 @@ pub fn apply_board_effects(board: &mut Board, effects: &[ChallengeEffect]) -> Ve
                 // ref: Challenge.cpp:198 -- `aHammerReanim->mAnimTime = 1.0f`
                 board.cursor_hammer_anim_time = 1.0;
             }
+            // ref: Challenge::InitLevel (139-143) -- the zen garden init:
+            // place the main-garden plants and put Stinky down
+            ChallengeEffect::ZenGardenInitLevel => {
+                crate::zen_runtime::zen_init_level(board);
+            }
             other => for_shell.push(other.clone()),
         }
     }

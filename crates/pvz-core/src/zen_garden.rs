@@ -1434,12 +1434,14 @@ pub struct ZenPlaced {
 }
 
 /// Tutorial state ids the zen flow uses (TutorialState enum values).
-pub const TUTORIAL_ZEN_GARDEN_WATER_PLANT: u32 = 14;
-pub const TUTORIAL_ZEN_GARDEN_KEEP_WATERING: u32 = 15;
-pub const TUTORIAL_ZEN_GARDEN_PICKUP_WATER: u32 = 16;
-pub const TUTORIAL_ZEN_GARDEN_VISIT_STORE: u32 = 17;
-pub const TUTORIAL_ZEN_GARDEN_FERTILIZE_PLANTS: u32 = 18;
-pub const TUTORIAL_ZEN_GARDEN_COMPLETED: u32 = 19;
+/// ref: ConstEnums.h:1211-1216 -- the C++ numbering is 22..27 (the zengarden
+/// tutorial follows the zombiquarium one in the TutorialState enum).
+pub const TUTORIAL_ZEN_GARDEN_PICKUP_WATER: u32 = 22;
+pub const TUTORIAL_ZEN_GARDEN_WATER_PLANT: u32 = 23;
+pub const TUTORIAL_ZEN_GARDEN_KEEP_WATERING: u32 = 24;
+pub const TUTORIAL_ZEN_GARDEN_VISIT_STORE: u32 = 25;
+pub const TUTORIAL_ZEN_GARDEN_FERTILIZE_PLANTS: u32 = 26;
+pub const TUTORIAL_ZEN_GARDEN_COMPLETED: u32 = 27;
 pub const TUTORIAL_OFF: u32 = 0;
 
 /// ref: PlantWatered (648-673) -- one watering can pour.
@@ -1821,6 +1823,28 @@ pub trait ZenGrids: ZenSession {
     fn clear_cursor(&mut self);
     /// the cursor tool currently held
     fn cursor_tool(&self) -> ZenTool;
+    /// ref: StinkyUpdate 1608 -- the board's live coins in array order (the
+    /// goal picker and the pickup check read this; the defaults keep the
+    /// headless test shells compiling)
+    fn stinky_coins(&self) -> Vec<StinkyCoin> {
+        Vec::new()
+    }
+    /// ref: StinkyPickGoal 1385 -- the special grid spots and their occupancy
+    fn stinky_spots(&self) -> Vec<StinkySpot> {
+        special_grid_placements(self.background())
+            .iter()
+            .map(|g| StinkySpot {
+                pixel_x: g.pixel_x,
+                pixel_y: g.pixel_y,
+                has_plant: self
+                    .placed()
+                    .iter()
+                    .any(|p| p.grid_x == g.grid_x && p.grid_y == g.grid_y),
+            })
+            .collect()
+    }
+    /// ref: StinkyUpdate 1614 -> Coin::Collect on the i-th live coin
+    fn collect_coin(&mut self, _coin_index: usize) {}
 }
 
 /// Map a cursor tool to the zen-tool GridItemState.
@@ -1904,11 +1928,12 @@ pub fn mouse_down_with_feeding_tool(
                 | ZenTool::GoldWateringCan
                 | ZenTool::Fertilizer
                 | ZenTool::BugSpray
-                | ZenTool::Phonograph
+        | ZenTool::Phonograph
         ) {
-            let potted_index = session.placed()[placed_index].potted_index;
-            let plant_x = session.plants()[potted_index].x;
-            let plant_y = session.plants()[potted_index].y;
+            // ref: 958-977 -- the tool item anchors on the Plant entity's
+            // pixel position (mX/mY), not the potted record's grid cell
+            let plant_x = session.placed()[placed_index].pixel_x;
+            let plant_y = session.placed()[placed_index].pixel_y;
             let mut item = crate::grid_item::GridItem {
                 grid_item_type: GridItemType::GriditemZenTool,
                 grid_item_state: tool_state(tool),
@@ -2216,7 +2241,7 @@ pub fn mouse_down_with_tool(
         ZenTool::WheelBarrow => {
             mouse_down_with_empty_wheelbarrow(session, placed_index, events);
             session.clear_cursor();
-            ToolOutcome::Handled
+            ToolOutcome::WheelbarrowPicked(placed_index)
         }
         // ref: 1123-1131 -- the glove picks the plant up for a move
         ZenTool::Glove => {
@@ -2233,6 +2258,8 @@ pub enum ToolOutcome {
     Handled,
     Missed,
     PickedUp(usize),
+    /// ref: 1118-1122 -- the empty wheelbarrow picked the plant up
+    WheelbarrowPicked(usize),
     SellPrompt(PendingSale),
 }
 
@@ -2306,7 +2333,12 @@ pub fn zen_garden_update(
             .map(|g| !g.dead)
             .unwrap_or(false);
         if !alive {
-            session.grid_items_mut().remove(index);
+            // zen_tool_update may already have consumed the item (its
+            // DoFeedingTool path removes it), so only remove what is still
+            // there -- removing index 0 from an empty vec panics
+            if index < session.grid_items().len() {
+                session.grid_items_mut().remove(index);
+            }
         } else {
             index += 1;
         }
@@ -2322,13 +2354,13 @@ pub fn zen_garden_update(
 }
 
 /// ref: UpdatePlantNeeds (821-836) -- the daily refresh walk.
-pub fn update_plant_needs(session: &mut dyn ZenSession, clock: ZenClock, _garden: GardenType) {
+pub fn update_plant_needs(session: &mut dyn ZenSession, clock: ZenClock, garden: GardenType) {
     let mut rng = MTRand::with_seed(clock.now as u32);
     for i in 0..session.plants().len() {
         let clone = session.plants()[i].clone();
         refresh_plant_needs(
             clock,
-            GardenType::GardenMain,
+            garden,
             &mut session.plants_mut()[i],
             &mut rng,
         );
@@ -2400,15 +2432,9 @@ pub fn stinky_grid_update(
     clock: ZenClock,
     events: &mut Vec<ZenEvent>,
 ) {
-    let coins: Vec<StinkyCoin> = Vec::new(); // the session's coins ride the board loop
-    let spots: Vec<StinkySpot> = special_grid_placements(session.background())
-        .iter()
-        .map(|g| StinkySpot {
-            pixel_x: g.pixel_x,
-            pixel_y: g.pixel_y,
-            has_plant: false,
-        })
-        .collect();
+    // ref: 1608/1385 -- the board's coins and the planted grid spots
+    let coins = session.stinky_coins();
+    let spots = session.stinky_spots();
     let chocolate_cursor = session.cursor_tool() == ZenTool::Chocolate;
     let should_awake = should_stinky_be_awake(session, clock);
     let last_choc = session.last_stinky_chocolate_time();
@@ -2419,10 +2445,19 @@ pub fn stinky_grid_update(
         chocolate_cursor,
         should_be_awake: should_awake,
     };
-    let mut rng = MTRand::with_seed(clock.now as u32);
+    // ref: the C++ draws from mBoard->mRand (Board::Rand) -- use the board's
+    // own stream so the replay stays deterministic
+    let mut rng = session.rng().clone();
     let mut stinky_events = Vec::new();
     let item = &mut session.grid_items_mut()[item_index];
     stinky_update(item, &frame, clock, last_choc, &mut rng, &mut stinky_events);
+    *session.rng() = rng;
+    for event in stinky_events {
+        if let StinkyEvent::CollectCoin(index) = event {
+            // ref: 1614-1616 -- a coin within reach starts its pickup flight
+            session.collect_coin(index);
+        }
+    }
     let _ = events;
 }
 

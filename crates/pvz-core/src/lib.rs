@@ -29,6 +29,7 @@ pub mod save;
 pub mod seed_bank;
 pub mod settings;
 pub mod zen_garden;
+pub mod zen_runtime;
 pub mod zombatar;
 pub mod zombie;
 pub mod zombie_defs;

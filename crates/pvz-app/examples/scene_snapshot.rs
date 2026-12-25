@@ -774,6 +774,85 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                 }
             }
         }
+        // the zen garden board: a few potted plants, the toolbar and the shop
+        "zen_board" => {
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.name = "Dave".into();
+            player.level = 10;
+            player.finished_adventure = 1;
+            player.coins = 500;
+            let potted = |seed, age, x, y| {
+                let mut p = pvz_core::save::player::PottedPlant::default();
+                p.seed_type = seed;
+                p.which_zen_garden = pvz_core::enums::GardenType::GardenMain;
+                p.plant_age = age;
+                p.x = x;
+                p.y = y;
+                p.feedings_per_grow = 3;
+                p
+            };
+            player.potted_plants.push(potted(
+                pvz_core::enums::SeedType::SeedMarigold,
+                pvz_core::enums::PottedPlantAge::PlantageFull,
+                1,
+                1,
+            ));
+            player.potted_plants.push(potted(
+                pvz_core::enums::SeedType::SeedSunflower,
+                pvz_core::enums::PottedPlantAge::PlantageMedium,
+                3,
+                2,
+            ));
+            player.potted_plants.push(potted(
+                pvz_core::enums::SeedType::SeedPeashooter,
+                pvz_core::enums::PottedPlantAge::PlantageSmall,
+                5,
+                0,
+            ));
+            player.potted_plants.push(potted(
+                pvz_core::enums::SeedType::SeedWallnut,
+                pvz_core::enums::PottedPlantAge::PlantageSprout,
+                6,
+                3,
+            ));
+            let offset = pvz_core::save::player::PURCHASE_COUNT_OFFSET;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemFertilizer as usize] = offset + 2;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemBugSpray as usize] = offset + 1;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemPhonograph as usize] = 1;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemGardeningGlove as usize] = 1;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemWheelBarrow as usize] = 1;
+            player.purchases[pvz_core::enums::StoreItem::StoreItemStinkyTheSnail as usize] = 2;
+            session.player = Some(player);
+            session.level = 10;
+            session.game_mode = pvz_core::enums::GameMode::GamemodeChallengeZenGarden;
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.start_playing();
+            session.menu_button_visible = true;
+            session.store_button_visible = true;
+            if let Some(board) = session.board.as_mut() {
+                let now = board.zen.clock.now;
+                for plant in board.zen.plants.iter_mut() {
+                    plant.last_watered_time = now;
+                    plant.last_need_fulfilled_time = now;
+                }
+                // a thirsty full plant shows the need bubble
+                if let Some(p) = board.zen.plants.get_mut(0) {
+                    p.last_watered_time = now - 100;
+                    p.last_need_fulfilled_time = 0;
+                    p.plant_need = pvz_core::enums::PottedPlantNeed::PlantneedNone;
+                }
+                if let Some(stinky) = board
+                    .zen
+                    .grid_items
+                    .iter_mut()
+                    .find(|g| g.grid_item_type == pvz_core::enums::GridItemType::GriditemStinky)
+                {
+                    stinky.grid_item_state =
+                        pvz_core::enums::GridItemState::GriditemStinkyWalkingLeft;
+                }
+            }
+        }
         "store" | "store_zen" | "store_upgrades" => {
             let mut player = pvz_core::save::player::PlayerInfo::new();
             player.level = 50;

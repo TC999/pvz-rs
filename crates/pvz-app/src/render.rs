@@ -83,6 +83,9 @@ pub fn background_image(background: BackgroundType) -> Option<&'static str> {
         BackgroundType::Background3Pool => Some("IMAGE_BACKGROUND3"),
         BackgroundType::Background4Fog => Some("IMAGE_BACKGROUND4"),
         BackgroundType::Background5Roof => Some("IMAGE_BACKGROUND5"),
+        BackgroundType::BackgroundMushroomGarden => Some("IMAGE_BACKGROUND_MUSHROOMGARDEN"),
+        BackgroundType::BackgroundGreenhouse => Some("IMAGE_BACKGROUND_GREENHOUSE"),
+        BackgroundType::BackgroundZombiquarium => Some("IMAGE_AQUARIUM1"),
         _ => None,
     }
 }
@@ -380,6 +383,28 @@ fn board_scene_images() -> Vec<&'static str> {
         "IMAGE_MONEYBAG_HI_RES",
         "IMAGE_CHOCOLATE",
         "IMAGE_PRESENT",
+        // ref: the zen-garden backdrops, the glass overlay, the toolbar art
+        // and the need bubble (Board::DrawBackdrop 5861-5863, DrawZenButtons
+        // 6715-6852, ZenGarden::DrawPlantOverlay 2289-2325)
+        "IMAGE_BACKGROUND_MUSHROOMGARDEN",
+        "IMAGE_BACKGROUND_GREENHOUSE",
+        "IMAGE_AQUARIUM1",
+        "IMAGE_BACKGROUND_GREENHOUSE_OVERLAY",
+        "IMAGE_ZENSHOPBUTTON",
+        "IMAGE_ZENSHOPBUTTON_HIGHLIGHT",
+        "IMAGE_ZEN_NEXTGARDEN",
+        "IMAGE_WATERINGCAN",
+        "IMAGE_WATERINGCANGOLD",
+        "IMAGE_FERTILIZER",
+        "IMAGE_BUG_SPRAY",
+        "IMAGE_PHONOGRAPH",
+        "IMAGE_CHOCOLATE",
+        "IMAGE_ZEN_GARDENGLOVE",
+        "IMAGE_ZEN_MONEYSIGN",
+        "IMAGE_ZEN_WHEELBARROW",
+        "IMAGE_PLANTSPEECHBUBBLE",
+        "IMAGE_ZEN_NEED_ICONS",
+        "IMAGE_WATERDROP",
         // ref: CutScene::DrawIntro (2292-2303) -- the logo and its presents
         // line are the only screen-space art the opening cinematic adds
         pvz_ui::title::IMAGE_PVZ_LOGO,
@@ -1658,6 +1683,11 @@ fn draw_board_hud(
     // ref: MessageWidget::GetFont (330-355) -- the advice line's real faces
     store.ensure_font_decoded(pvz_ui::message::FONT_HOUSEOFTERROR28);
     store.ensure_font_decoded(pvz_ui::message::FONT_HOUSEOFTERROR16);
+    // ref: Board::DrawZenButtons (6715-6853) + DrawTopRightUI (7111-7145) --
+    // the zen toolbar and its shop plate (outside the RenderCanvas borrow)
+    if session.game_mode == pvz_core::enums::GameMode::GamemodeChallengeZenGarden {
+        draw_zen_toolbar_and_shop(session, store, list, canvas);
+    }
     let sprite_of = |id: &str| store.sprite_of(id);
     let sizes = |id: &str| store.size_of(id);
     let fonts = |id: &str| store.font(id);
@@ -1734,7 +1764,16 @@ fn draw_board_hud(
         // ref: GameButton::SetLabel (GameButton.cpp:286-296) -- the C++
         // translates the `[KEY]` marker when the label is set, so the plate
         // draws the localised text, not the raw key.
-        let label = store.strings().translate(if main_menu {
+        // ref: ZenGarden::SetupForZenTutorial (2400) / DoFeedingTool (1075-1076)
+        // -- the zen tutorial turns the menu plate into [CONTINUE_BUTTON]
+        let zen_continue = game_mode == pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+            && session.board.as_ref().is_some_and(|b| {
+                b.base.tutorial_state
+                    == pvz_core::enums::TutorialState::TutorialZenGardenCompleted
+            });
+        let label = store.strings().translate(if zen_continue {
+            "[CONTINUE_BUTTON]"
+        } else if main_menu {
             "[MAIN_MENU_BUTTON]"
         } else {
             "[MENU_BUTTON]"
@@ -2968,7 +3007,16 @@ fn draw_board(
         }
     } else if let Some(id) = background_image(background) {
         // ref: 5891-5901 -- every other level paints the plain backdrop
-        push_image_at(store, list, canvas, id, -BOARD_OFFSET + board_x, 0);
+        // ref: 5893-5896 -- the three zen-garden backdrops paint at the origin
+        // (no BOARD_OFFSET shift)
+        let zen_backdrop = matches!(
+            background,
+            BackgroundType::BackgroundMushroomGarden
+                | BackgroundType::BackgroundGreenhouse
+                | BackgroundType::BackgroundZombiquarium
+        );
+        let x = if zen_backdrop { 0 } else { -BOARD_OFFSET + board_x };
+        push_image_at(store, list, canvas, id, x, 0);
     }
 
     // ref: Board::DrawBackdrop (5903-5906) + DrawHouseDoorBottom (6606-6616) --
@@ -3015,6 +3063,21 @@ fn draw_board(
     // ref: Board::Draw -- DrawGameObjects paints the entities over the
     // backdrop, under the HUD
     draw_board_entities(session, store, list, canvas);
+    // ref: Board::DrawUIBottom 7165-7174 -- the greenhouse / aquarium glass
+    // light overlay is drawn additively over the entities
+    if matches!(
+        background,
+        BackgroundType::BackgroundGreenhouse | BackgroundType::BackgroundZombiquarium
+    ) {
+        push_image_additive_at(
+            store,
+            list,
+            canvas,
+            "IMAGE_BACKGROUND_GREENHOUSE_OVERLAY",
+            0,
+            0,
+        );
+    }
 
     // ref: CutScene::AnimateBoard (1202-1224 / 1306-1314) -- the sod-roll and
     // Ready-Set-Plant reanimations the intro spawns. They are screen-space
@@ -4340,6 +4403,75 @@ fn draw_board_entities(
             draw_screen_fade(board, list, canvas);
             continue;
         }
+        // ref: ZenGarden::DrawPlantOverlay (2289-2325) -- the need bubble over
+        // a potted plant that wants something
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::PlantOverlay {
+            if let Some(plant) = board.plants.get_at(item.index) {
+                if plant.potted_plant_index >= 0 {
+                    let placed = board
+                        .zen
+                        .placed
+                        .iter()
+                        .find(|p| p.potted_index == plant.potted_plant_index as usize);
+                    if let Some(placed) = placed {
+                        if let Some(potted) = board.zen.plants.get(placed.potted_index) {
+                            use pvz_core::enums::PottedPlantNeed;
+                            let need = pvz_core::zen_garden::get_plants_need(
+                                &pvz_core::zen_garden::NeedQuery {
+                                    clock: board.zen.clock,
+                                    garden_type: board.zen.garden_type,
+                                    plants: &board.zen.plants,
+                                },
+                                potted,
+                            );
+                            if need != PottedPlantNeed::PlantneedNone {
+                                push_image_at(
+                                    store,
+                                    list,
+                                    canvas,
+                                    "IMAGE_PLANTSPEECHBUBBLE",
+                                    plant.x + 50,
+                                    plant.y,
+                                );
+                                match need {
+                                    PottedPlantNeed::PlantneedWater => push_image_at(
+                                        store,
+                                        list,
+                                        canvas,
+                                        "IMAGE_WATERDROP",
+                                        plant.x + 67,
+                                        plant.y + 9,
+                                    ),
+                                    PottedPlantNeed::PlantneedFertilizer
+                                    | PottedPlantNeed::PlantneedBugspray
+                                    | PottedPlantNeed::PlantneedPhonograph => {
+                                        let cel = match need {
+                                            PottedPlantNeed::PlantneedFertilizer => 0,
+                                            PottedPlantNeed::PlantneedBugspray => 1,
+                                            _ => 2,
+                                        };
+                                        if let Some(sprite) = store.sprite_of("IMAGE_ZEN_NEED_ICONS") {
+                                            pvz_render::push_image_cel(
+                                                list,
+                                                sprite,
+                                                &canvas,
+                                                (plant.x + 61) as f32,
+                                                (plant.y + 7) as f32,
+                                                cel,
+                                                [1.0, 1.0, 1.0],
+                                                1.0,
+                                            );
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         // ref: Board::DrawGameObjects (6262-6274) -> DrawHouseDoorTop
         // (6618-6634) -- the door mask sits at the gravestone layer above the
         // entities, leaving the open doorway visible so the winner walks in
@@ -4975,6 +5107,67 @@ fn draw_board_entities(
                 pvz_render::DrawMode::Normal,
             );
         }
+    }
+    // ref: Board::DrawGameObjects 6216 -- the zen tools and Stinky
+    if board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeZenGarden {
+        draw_zen_grid_items(board, store, list, canvas);
+    }
+}
+
+/// ref: Board::DrawGameObjects (6216) -- the zen tools and Stinky ride the
+/// board's grid-item array; the port keeps them in the zen runtime.
+fn draw_zen_grid_items(
+    board: &pvz_core::board::Board,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    use pvz_core::enums::{GridItemState, GridItemType};
+    use pvz_core::reanim_defs::ReanimationType;
+    for (index, item) in board.zen.grid_items.iter().enumerate() {
+        if item.dead {
+            continue;
+        }
+        let reanim_type = match item.grid_item_type {
+            GridItemType::GriditemStinky => ReanimationType::ReanimStinky,
+            GridItemType::GriditemZenTool => match item.grid_item_state {
+                GridItemState::GriditemStateZenToolWateringCan
+                | GridItemState::GriditemStateZenToolGoldWateringCan => {
+                    ReanimationType::ReanimZengardenWateringcan
+                }
+                GridItemState::GriditemStateZenToolFertilizer => {
+                    ReanimationType::ReanimZengardenFertilizer
+                }
+                GridItemState::GriditemStateZenToolBugSpray => {
+                    ReanimationType::ReanimZengardenBugspray
+                }
+                GridItemState::GriditemStateZenToolPhonograph => {
+                    ReanimationType::ReanimZengardenPhonograph
+                }
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let Some(path) = pvz_core::reanim_defs::reanim_file(reanim_type) else {
+            continue;
+        };
+        let tag = format!("zen_item:{}", index);
+        let Some(reanim) = store.whole_reanim_instance(path, &tag, 12.0) else {
+            continue;
+        };
+        reanim.overlay_matrix = pvz_reanim::Matrix3::translation(
+            item.pos_x + board.offset_x as f32,
+            item.pos_y,
+        );
+        let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+        let sprite_of = |id: &str| store.sprite_of(id);
+        pvz_render::build_reanim_list(
+            list,
+            &commands,
+            &sprite_of,
+            &canvas,
+            pvz_render::DrawMode::Normal,
+        );
     }
 }
 
@@ -6465,6 +6658,128 @@ fn draw_ice(
     }
 }
 
+/// ref: Board::DrawZenButtons (6715-6853) + DrawZenWheelBarrowButton (6680-6713)
+/// + DrawTopRightUI (7111-7145) -- the zen toolbar and the shop plate.
+fn draw_zen_toolbar_and_shop(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    use pvz_core::enums::{ChallengeState, PvzpCurves, StoreItem};
+    use pvz_core::zen_runtime::{zen_button_rect, zen_button_usable, ZenButton};
+    let Some(board) = session.board.as_ref() else {
+        return;
+    };
+    if board.game_mode != pvz_core::enums::GameMode::GamemodeChallengeZenGarden {
+        return;
+    }
+    let Some(shovel) = shovel_button_rect(store, board) else {
+        return;
+    };
+    // ref: 6717-6721 -- the fading plates slide down 72 px
+    let offset_y = if board.challenge.challenge_state == ChallengeState::StatechallengeZenFading {
+        pvz_core::curve::animate_curve(
+            50,
+            0,
+            board.challenge.challenge_state_counter,
+            0,
+            -72,
+            PvzpCurves::CurveEaseInOut,
+        )
+    } else {
+        0
+    };
+    let charges = |item: StoreItem| -> i32 {
+        let p = board
+            .zen
+            .purchases
+            .get(item as usize)
+            .copied()
+            .unwrap_or(0);
+        if p > pvz_core::save::player::PURCHASE_COUNT_OFFSET {
+            (p - pvz_core::save::player::PURCHASE_COUNT_OFFSET) as i32
+        } else {
+            0
+        }
+    };
+    for button in ZenButton::IN_ORDER {
+        if !zen_button_usable(board, button) {
+            continue;
+        }
+        let rect = zen_button_rect(board, button, shovel);
+        let top = rect.y + offset_y;
+        if button == ZenButton::NextGarden {
+            // ref: 6729-6736 -- the next-garden arrow; hidden with the menu plate
+            if session.menu_button_visible {
+                push_image_at(store, list, canvas, "IMAGE_ZEN_NEXTGARDEN", rect.x + 2, top);
+            }
+            continue;
+        }
+        push_image_at(
+            store,
+            list,
+            canvas,
+            pvz_ui::board_hud::IMAGE_SHOVELBANK,
+            rect.x,
+            top,
+        );
+        match button {
+            ZenButton::WateringCan => {
+                let gold = board
+                    .zen
+                    .purchases
+                    .get(StoreItem::StoreItemGoldWateringcan as usize)
+                    .copied()
+                    .unwrap_or(0)
+                    != 0;
+                push_image_at(
+                    store,
+                    list,
+                    canvas,
+                    if gold { "IMAGE_WATERINGCANGOLD" } else { "IMAGE_WATERINGCAN" },
+                    rect.x - 2,
+                    top - 6,
+                );
+            }
+            ZenButton::Fertilizer => {
+                let _ = charges(StoreItem::StoreItemFertilizer);
+                push_image_at(store, list, canvas, "IMAGE_FERTILIZER", rect.x - 6, top - 7);
+            }
+            ZenButton::BugSpray => {
+                let _ = charges(StoreItem::StoreItemBugSpray);
+                push_image_at(store, list, canvas, "IMAGE_BUG_SPRAY", rect.x, top - 1);
+            }
+            ZenButton::Phonograph => {
+                push_image_at(store, list, canvas, "IMAGE_PHONOGRAPH", rect.x + 2, top + 2);
+            }
+            ZenButton::Chocolate => {
+                let _ = charges(StoreItem::StoreItemChocolate);
+                push_image_at(store, list, canvas, "IMAGE_CHOCOLATE", rect.x + 6, top + 4);
+            }
+            ZenButton::Glove => {
+                push_image_at(store, list, canvas, "IMAGE_ZEN_GARDENGLOVE", rect.x - 6, top - 4);
+            }
+            ZenButton::MoneySign => {
+                push_image_at(store, list, canvas, "IMAGE_ZEN_MONEYSIGN", rect.x - 5, top - 4);
+            }
+            ZenButton::Wheelbarrow => {
+                push_image_at(store, list, canvas, "IMAGE_ZEN_WHEELBARROW", rect.x - 7, top - 3);
+            }
+            ZenButton::NextGarden => {}
+        }
+    }
+    // ref: DrawTopRightUI 7135-7144 -- the shop plate (flashing while the
+    // tutorial waits on the visit-store lesson)
+    if session.store_button_visible && !session.store_button_disabled {
+        let id = if session.store_button_over {
+            "IMAGE_ZENSHOPBUTTON_HIGHLIGHT"
+        } else {
+            "IMAGE_ZENSHOPBUTTON"
+        };
+        push_image_at(store, list, canvas, id, 678, 33);
+    }
+}
 fn push_image_at(
     store: &AssetStore,
     list: &mut RenderList,
@@ -6509,6 +6824,35 @@ fn push_image_rect_at(
         [1.0, 1.0, 1.0],
         1.0,
     );
+}
+
+/// Append one image with the additive blend mode at a canvas position.
+/// // ref: Board::DrawUIBottom 7165-7174 -- the greenhouse glass overlay
+fn push_image_additive_at(
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    id: &str,
+    x: i32,
+    y: i32,
+) {
+    let Some(sprite) = store.sprite_of(id) else {
+        return;
+    };
+    let Some(s) = list.sprites.get(sprite as usize) else {
+        return;
+    };
+    let (w, h) = (s.width as f32, s.height as f32);
+    let dest = [(x as f32, y as f32), (x as f32 + w, y as f32 + h)];
+    let quad = pvz_render::quad_from_rects(dest, [(0.0, 0.0), (w, h)], (w as u32, h as u32));
+    let quad = pvz_render::Quad {
+        corners: quad.corners.map(|(px, py)| {
+            let ndc = canvas.to_ndc(px, py);
+            (ndc[0], ndc[1])
+        }),
+        uv: quad.uv,
+    };
+    list.push_tinted(sprite, quad, 1.0, [1.0, 1.0, 1.0], pvz_render::DrawMode::Additive);
 }
 
 /// The animated pool water. // ref: Board::DrawBackdrop (5907-5910)

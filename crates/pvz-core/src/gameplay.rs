@@ -1905,7 +1905,7 @@ pub fn add_plant(
 ///
 /// The C++ plays a foley here too; the port's planting foley is driven from the
 /// seed-packet path, so only the particle half lives here.
-fn do_planting_effects(board: &mut Board, grid_x: i32, grid_y: i32, seed_type: SeedType) {
+pub(crate) fn do_planting_effects(board: &mut Board, grid_x: i32, grid_y: i32, seed_type: SeedType) {
     let x = board.grid_to_pixel_x(grid_x) as f32 + 41.0;
     let mut y = board.grid_to_pixel_y(grid_x, grid_y) as f32 + 74.0;
     // ref: 2031-2041 -- the lily pad and the flower pot sit lower in the square

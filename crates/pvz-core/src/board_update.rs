@@ -246,6 +246,12 @@ impl Board {
         // ref: 5700 -- the board's own tick counter
         self.base.main_counter = self.base.main_counter.wrapping_add(1);
 
+        // ref: Board::Update 5703-5706 -- the zen garden's own update runs
+        // every tick before the pause check (it also gates on the store box).
+        if self.game_mode == crate::enums::GameMode::GamemodeChallengeZenGarden {
+            crate::zen_runtime::zen_board_update(self);
+        }
+
         // ref: Board::UpdateGame (5657) -> UpdateIce (5381-5417) -- the ice
         // sheets melt while the level is playing. The melt clock runs before
         // the lawn-freeze counter in the C++ order.

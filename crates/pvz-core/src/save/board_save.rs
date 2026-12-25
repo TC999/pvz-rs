@@ -1258,6 +1258,7 @@ fn plant_tail(p: &Plant) -> PlantTail {
         .target_zombie_index
         .map(|index| (index as u32).wrapping_add(1))
         .unwrap_or(0);
+    tail.potted_plant_index = p.potted_plant_index;
     tail.is_on_board = p.plant_col >= 0;
     tail
 }
@@ -1301,6 +1302,7 @@ fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
     } else {
         Some(tail.target_zombie_id as usize - 1)
     };
+    plant.potted_plant_index = tail.potted_plant_index;
     plant
 }
 

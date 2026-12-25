@@ -242,6 +242,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
                     .unwrap_or_default(),
             }
         }),
+        // ref: SaveGame.cpp:897 -- the plant tail carries the potted-plant link
+        potted_plant_index: tail.potted_plant_index,
     }
 }
 
@@ -279,6 +281,7 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
         .target_zombie_index
         .map(|index| (index as u32).wrapping_add(1))
         .unwrap_or(0);
+    tail.potted_plant_index = plant.potted_plant_index;
     let _ = object;
     // mPlantRect / mPlantAttackRect are cached copies of GetPlantRect and
     // GetPlantAttackRect, not the GameObject bounds — leave them untouched.

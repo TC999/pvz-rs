@@ -259,6 +259,9 @@ pub struct Board {
     pub splash_reanims: Vec<SplashReanim>,
     /// Next id handed to a `SplashReanim` (runtime-only).
     pub next_splash_id: u32,
+    /// ref: mApp->mZenGarden -- the zen-garden runtime the care logic reads
+    /// (garden type, placed plants, tools, Stinky). Runtime-only, never saved.
+    pub zen: crate::zen_runtime::ZenRuntime,
 }
 
 /// One live charred-corpse reanimation on the board.
@@ -448,6 +451,7 @@ impl Board {
             next_charred_id: 0,
             splash_reanims: Vec::new(),
             next_splash_id: 0,
+            zen: crate::zen_runtime::ZenRuntime::default(),
         }
     }
 
