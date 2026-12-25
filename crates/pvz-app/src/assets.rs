@@ -1140,18 +1140,16 @@ impl AssetStore {
     /// animation; this seeds `zombie_fade` on the board zombie when the animation
     /// has looped, and the core zombie update counts it down and reaps the body.
     fn drive_zombie_death_fades(&mut self, board: &mut pvz_core::board::Board) {
-        use pvz_core::enums::ZombiePhase;
         use pvz_core::reanim_defs as rd;
 
         for index in 0..board.zombies.max_used_count() {
             let Some(zombie) = board.zombies.get_at(index) else {
                 continue;
             };
-            if zombie.dead || zombie.zombie_phase != ZombiePhase::PhaseZombieDying {
-                continue;
-            }
-            // once the fade has started the core counts it down; do not re-seed
-            if zombie.zombie_fade >= 0 {
+            // ref: UpdateDeath (9251-9283) -- only a dying body that takes the
+            // ordinary fade path seeds it; the flat-tyred zamboni's wheelie
+            // countdown does not (see `zombie_seeds_death_fade`).
+            if !pvz_ui::entity_anim::zombie_seeds_death_fade(zombie) {
                 continue;
             }
             let reanim_type = rd::zombie_reanim(zombie.zombie_type);

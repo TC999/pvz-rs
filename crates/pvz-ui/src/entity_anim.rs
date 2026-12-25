@@ -68,6 +68,21 @@ impl BodyAnimation {
 /// // ref: Zombie.cpp:6715-6791 (start eating / start walking), 6642-6695
 /// (anim speed + the freeze), 9009-9027 (the death track).
 pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
+    // ref: ZombieInitialize (Zombie.cpp:458-468) -- the zamboni plays
+    // anim_drive at 12 fps while it is alive. A spike death (ZamboniDeath
+    // 6508-6524) plays the one-shot wheelie instead; any other death sets
+    // dead at once (Zombie::DieWithLoot) and never reaches this branch.
+    if zombie.zombie_type == ZombieType::ZombieZamboni && !zombie.dead {
+        if zombie.zombie_phase == ZombiePhase::PhaseZombieDying && zombie.flat_tires {
+            let (layer, rate) = if zombie.zamboni_wheelie2 {
+                ("anim_wheelie2", 10.0)
+            } else {
+                ("anim_wheelie1", 12.0)
+            };
+            return BodyAnimation::new(layer, BodyLoop::PlayOnceAndHold, rate);
+        }
+        return BodyAnimation::new("anim_drive", BodyLoop::Loop, 12.0);
+    }
     // ref: PlayDeathAnim (9009-9027) -- a dying body plays its death track once
     // and holds the pose. The water variant is only present in the swimming
     // reanimations, so the caller falls back when the track is missing.
@@ -257,6 +272,28 @@ pub fn zombie_anim_rate_factor(zombie: &Zombie) -> f32 {
     }
 }
 
+/// Whether a dying zombie should seed its ordinary death fade once the body
+/// animation has completed one loop.
+///
+/// // ref: UpdateDeath (Zombie.cpp:9251-9283). The zamboni's flat-tyre branch
+/// runs while its `mPhaseCounter > 0` (the 280-tick wheelie); it owns the
+/// explosion when the counter reaches zero and must not take the ordinary
+/// `mZombieFade` path, or the car would be reaped after 100 ticks before it
+/// ever explodes. A body whose fade already started (`zombie_fade >= 0`) or a
+/// live/non-dying zombie never seeds it either.
+pub fn zombie_seeds_death_fade(zombie: &Zombie) -> bool {
+    if zombie.dead || zombie.zombie_phase != ZombiePhase::PhaseZombieDying {
+        return false;
+    }
+    if zombie.zombie_fade >= 0 {
+        return false;
+    }
+    if zombie.zombie_type == ZombieType::ZombieZamboni && zombie.phase_counter > 0 {
+        return false;
+    }
+    true
+}
+
 /// Which animation a plant's body plays right now.
 ///
 /// // ref: the per-ability `PlayBodyReanim` calls of Plant.cpp: the potato
@@ -324,6 +361,9 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
         S::MagnetshroomCharging => Some(("anim_nonactive_idle2", Loop, 2.0)),
         // ref: 4357 -- the umbrella leaf throws its leaf up to block a bungee
         S::UmbrellaTriggered => Some(("anim_block", PlayOnceAndHold, 22.0)),
+        // ref: SpikeweedAttack (Plant.cpp:1271-1278) -- the spikes snap at
+        // anim_attack at 18 fps for the 100-tick attack state
+        S::SpikeweedAttacking => Some(("anim_attack", PlayOnceAndHold, 18.0)),
         _ => None,
     };
     if let Some((layer, loop_type, rate)) = state_anim {
@@ -505,7 +545,7 @@ pub struct ZombieDamageVisuals {
 /// resolve them before the frame is built. An override whose image is missing
 /// would draw nothing at all (the track's own art is replaced, not added), so
 /// the app only writes an override it actually resolved.
-pub const ZOMBIE_DAMAGE_IMAGES: [&str; 22] = [
+pub const ZOMBIE_DAMAGE_IMAGES: [&str; 26] = [
     // the traffic cone, the pail, the hard hat, the football helmet
     "IMAGE_REANIM_ZOMBIE_CONE2",
     "IMAGE_REANIM_ZOMBIE_CONE3",
@@ -532,6 +572,11 @@ pub const ZOMBIE_DAMAGE_IMAGES: [&str; 22] = [
     "IMAGE_REANIM_ZOMBIE_IMP_ARM1_BONE",
     // ref: UpdateZombieNewspaper (1702) -- the paper-less zombie's mad head
     "IMAGE_REANIM_ZOMBIE_PAPER_MADHEAD",
+    // ref: TakeBodyDamage (7845-7868) -- the zamboni's dented body art
+    "IMAGE_REANIM_ZOMBIE_ZAMBONI_1_DAMAGE1",
+    "IMAGE_REANIM_ZOMBIE_ZAMBONI_2_DAMAGE1",
+    "IMAGE_REANIM_ZOMBIE_ZAMBONI_1_DAMAGE2",
+    "IMAGE_REANIM_ZOMBIE_ZAMBONI_2_DAMAGE2",
 ];
 
 /// The damaged-armour / lost-limb look of one zombie.
@@ -598,6 +643,32 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
             1 => out.overrides.push((track, stage1)),
             2 => out.overrides.push((track, stage2)),
             _ => {}
+        }
+    }
+
+    // ref: TakeBodyDamage (Zombie.cpp:7845-7868) -- the zamboni's damaged
+    // sprites: a flat-tyred car always shows the damage2 art, otherwise the
+    // stage follows body_damage_index (1 -> damage1, 2 -> damage2).
+    if zombie.zombie_type == ZombieType::ZombieZamboni {
+        let stage = if zombie.flat_tires {
+            2
+        } else {
+            zombie.body_damage_index()
+        };
+        let (one, two) = match stage {
+            1 => (
+                "IMAGE_REANIM_ZOMBIE_ZAMBONI_1_DAMAGE1",
+                "IMAGE_REANIM_ZOMBIE_ZAMBONI_2_DAMAGE1",
+            ),
+            2 => (
+                "IMAGE_REANIM_ZOMBIE_ZAMBONI_1_DAMAGE2",
+                "IMAGE_REANIM_ZOMBIE_ZAMBONI_2_DAMAGE2",
+            ),
+            _ => ("", ""),
+        };
+        if !one.is_empty() {
+            out.overrides.push(("Zombie_zamboni_1", one));
+            out.overrides.push(("Zombie_zamboni_2", two));
         }
     }
 
@@ -879,6 +950,8 @@ mod tests {
             frame: 0,
             zombie_fade: -1,
             phase_counter: 0,
+            flat_tires: false,
+            zamboni_wheelie2: false,
             summon_counter: 0,
             follower_zombie_id: [0; 4],
         }
@@ -1459,5 +1532,47 @@ mod tests {
         assert_eq!(zombie_body_animation(&z).layer, "anim_idle");
         z.zombie_phase = P::PhaseDancerWalkToRaise;
         assert_eq!(zombie_body_animation(&z).layer, "anim_armraise");
+    }
+
+    #[test]
+    fn the_zamboni_drives_and_plays_its_wheelie_when_the_tyres_pop() {
+        // ref: ZombieInitialize (458-468) -- anim_drive at 12 fps
+        let mut z = zombie(ZombieType::ZombieZamboni);
+        let drive = zombie_body_animation(&z);
+        assert_eq!(drive.layer, "anim_drive");
+        assert_eq!(drive.loop_type, BodyLoop::Loop);
+        assert_eq!(drive.rate, Some(12.0));
+
+        // ref: ZamboniDeath (6508-6524) -- a spike kill plays the wheelie
+        z.flat_tires = true;
+        z.zombie_phase = ZombiePhase::PhaseZombieDying;
+        let wheelie1 = zombie_body_animation(&z);
+        assert_eq!(wheelie1.layer, "anim_wheelie1");
+        assert_eq!(wheelie1.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(wheelie1.rate, Some(12.0));
+        z.zamboni_wheelie2 = true;
+        let wheelie2 = zombie_body_animation(&z);
+        assert_eq!(wheelie2.layer, "anim_wheelie2");
+        assert_eq!(wheelie2.rate, Some(10.0));
+
+        // ref: TakeBodyDamage (7845-7868) -- the flat-tyred car shows the
+        // damage2 art on both body tracks
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals
+            .overrides
+            .contains(&("Zombie_zamboni_1", "IMAGE_REANIM_ZOMBIE_ZAMBONI_1_DAMAGE2")));
+        assert!(visuals
+            .overrides
+            .contains(&("Zombie_zamboni_2", "IMAGE_REANIM_ZOMBIE_ZAMBONI_2_DAMAGE2")));
+
+        // ref: UpdateDeath (9251-9283) -- while the wheelie counter runs, the
+        // zamboni never seeds the ordinary 100-tick death fade
+        z.phase_counter = 280;
+        assert!(!zombie_seeds_death_fade(&z));
+        z.phase_counter = 0;
+        assert!(zombie_seeds_death_fade(&z));
+        let mut plain = zombie(ZombieType::ZombieNormal);
+        plain.zombie_phase = ZombiePhase::PhaseZombieDying;
+        assert!(zombie_seeds_death_fade(&plain));
     }
 }

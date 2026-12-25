@@ -185,7 +185,9 @@ pub fn zombie_drop_particles(
             | Ev::IceTrapReleased
             | Ev::DieWithLoot
             | Ev::Burned
-            | Ev::Charred(_) => {}
+            | Ev::Charred(_)
+            | Ev::ZamboniHitSound
+            | Ev::ZamboniSmoke => {}
         }
     }
     out
@@ -216,6 +218,13 @@ impl Board {
 
         // ref: 5700 -- the board's own tick counter
         self.base.main_counter = self.base.main_counter.wrapping_add(1);
+
+        // ref: Board::UpdateGame (5657) -> UpdateIce (5381-5417) -- the ice
+        // sheets melt while the level is playing. The melt clock runs before
+        // the lawn-freeze counter in the C++ order.
+        if scene_playing {
+            self.update_ice();
+        }
 
         // ref: Board.cpp:5658-5669 -- the lawn-freeze countdown ticks only
         // while the level is playing (the intro passes false and keeps the
@@ -398,6 +407,23 @@ impl Board {
         }
     }
 
+    /// ref: Board::UpdateIce (Board.cpp:5381-5417) -- every row's zamboni ice
+    /// counts its melt timer down; when it hits zero the sheet is gone (the
+    /// front resets to BOARD_ICE_START). The ice-sparkle particle the C++
+    /// moves along the front and fades with clamp(timer / 10, 0, 255) is
+    /// view-side in the port; the sheet itself is drawn from these two fields.
+    fn update_ice(&mut self) {
+        for row in 0..self.base.ice_timer.len() {
+            if self.base.ice_timer[row] == 0 {
+                continue;
+            }
+            self.base.ice_timer[row] -= 1;
+            if self.base.ice_timer[row] == 0 {
+                self.base.ice_min_x[row] = crate::constants::BOARD_ICE_START;
+            }
+        }
+    }
+
     /// ref: the zombie loop of UpdateGameObjects (Board.cpp:4962-4967)
     fn update_zombies(&mut self, scene_playing: bool) {
         for index in 0..self.zombies.max_used_count() {
@@ -451,6 +477,62 @@ impl Board {
             }
             if burned_out {
                 self.die_with_loot(index as usize);
+            }
+            // ref: UpdateDeath (Zombie.cpp:9251-9269) -- the flat-tyred
+            // zamboni's 280-tick wheelie ends in the explosion (the second
+            // particle when the long wheelie2 track was picked) and DieWithLoot.
+            let zamboni_exploded = self.zombies.get_at(index).is_some_and(|z| {
+                z.zombie_type == crate::enums::ZombieType::ZombieZamboni
+                    && z.flat_tires
+                    && !z.dead
+                    && z.zombie_phase == crate::enums::ZombiePhase::PhaseZombieDying
+                    && z.phase_counter == 0
+            });
+            if zamboni_exploded {
+                if let Some(z) = self.zombies.get_at(index).cloned() {
+                    let effect = if z.zamboni_wheelie2 {
+                        crate::enums::ParticleEffect::ParticleZamboniExplosion2
+                    } else {
+                        crate::enums::ParticleEffect::ParticleZamboniExplosion
+                    };
+                    self.add_particle(
+                        effect,
+                        z.pos_x + 80.0,
+                        z.pos_y + 60.0,
+                        z.render_order + 1,
+                    );
+                    self.pending_sounds.push("FOLEY_EXPLOSION");
+                    self.zombie_drop_loot_and_die(index as usize);
+                }
+            }
+            // ref: UpdatePlaying (Zombie.cpp:4657-4685) -- a zamboni below 200
+            // body health is coming apart: on one tick in five it takes a
+            // small self-damage hit (3, flags 9 = bypasses shield + no flash).
+            // The C++ runs this inside UpdatePlaying for every headless zombie
+            // too; the port's head-loss model collapses that to Died at the
+            // damage threshold, so only the zamboni low-health half is added.
+            let zamboni_low = self.zombies.get_at(index).is_some_and(|z| {
+                z.zombie_type == crate::enums::ZombieType::ZombieZamboni
+                    && !z.dead
+                    && !z.is_dead_or_dying()
+                    && z.body_health > 0
+                    && z.body_health < 200
+                    && z.from_wave != crate::level_end::ZOMBIE_WAVE_WINNER
+            });
+            if zamboni_low && self.rand.next_bounded(5) == 0 {
+                // ref: 4670-4678 -- 1 damage for a small body, 3 once the
+                // body's max health is 500 or more (1350 for a zamboni, 337
+                // in Little Trouble -> 1)
+                let a_damage = if self
+                    .zombies
+                    .get_at(index)
+                    .is_some_and(|z| z.body_max_health >= 500)
+                {
+                    3
+                } else {
+                    1
+                };
+                self.damage_zombie(index as usize, a_damage, 9);
             }
             // ref: Zombie.cpp:1967-1970 -- a headless snorkel still in the pool
             // takes the death blow; it needs the slot index this loop owns

@@ -601,6 +601,8 @@ fn normal_zombie(x: f32, fade: i32) -> pvz_core::zombie::Zombie {
         dropped_loot: false,
         zombie_fade: fade,
         phase_counter: 0,
+        flat_tires: false,
+        zamboni_wheelie2: false,
         summon_counter: 0,
         follower_zombie_id: [0; 4],
     }

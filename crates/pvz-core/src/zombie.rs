@@ -107,6 +107,12 @@ pub enum ZombieDamageEvent {
     /// in `PHASE_ZOMBIE_BURNED` for 300 ticks (the body turns black). Only
     /// the loot is dropped; the zombie itself is not removed yet.
     Burned,
+    /// ref: TakeBodyDamage (Zombie.cpp:7840-7843) -- every body hit on the
+    /// zamboni plays FOLEY_SHIELD_HIT (unless the hit is told not to flash).
+    ZamboniHitSound,
+    /// ref: TakeBodyDamage (Zombie.cpp:7862-7867) -- the damage index just
+    /// reached 2: the C++ attaches PARTICLE_ZAMBONI_SMOKE at (27, 72).
+    ZamboniSmoke,
 }
 
 /// Where the C++ spawn anchor of a zombie type sits relative to the port's
@@ -288,6 +294,15 @@ pub struct Zombie {
     /// (`UpdateZombiePolevaulter` 1750 / 1765), which the logic layer cannot
     /// see, so the port counts the same ticks down here.
     pub phase_counter: i32,
+    /// ref: mFlatTires (Zombie.h) -- the zamboni's tyres are popped. It stops
+    /// leaving ice and stops running plants over, and its speed bleeds off to
+    /// a crawl (UpdateZamboni 4029-4032).
+    pub flat_tires: bool,
+    /// View-facing record of which wheelie track the spike death picked
+    /// (`anim_wheelie2`, ZamboniDeath 6508-6524). The choice is rolled with
+    /// the board RNG in the logic layer so the replay stays deterministic; the
+    /// view only reads this flag. Not part of the save format.
+    pub zamboni_wheelie2: bool,
 }
 
 impl Zombie {
@@ -680,6 +695,7 @@ impl Zombie {
         }
 
         let health_origin = self.body_health;
+        let zamboni_damage_index_before = self.body_damage_index();
         self.body_health -= damage;
 
         // boss never dies from body damage — clamps to 1 // ref: 7952-7955
@@ -691,6 +707,27 @@ impl Zombie {
             }
             if self.body_health <= 0 {
                 self.body_health = 1;
+            }
+            return;
+        }
+
+        // ref: TakeBodyDamage (7837-7869) -- the zamboni's own armour branch:
+        // a spike hit or a body that reaches zero runs ZamboniDeath instead of
+        // the ordinary death animation. A surviving hit just swaps the dented
+        // art (the view derives it from body_damage_index) and, at damage
+        // index 2, attaches PARTICLE_ZAMBONI_SMOKE at (27, 72).
+        if self.zombie_type == ZombieType::ZombieZamboni {
+            if !flags.has(CppDamageFlag::DamageDoesntCauseFlash) {
+                events.push(ZombieDamageEvent::ZamboniHitSound);
+            }
+            if flags.has(CppDamageFlag::DamageSpike) || self.body_health <= 0 {
+                self.body_health = 0;
+                events.push(ZombieDamageEvent::Died);
+                return;
+            }
+            let damage_index_after = self.body_damage_index();
+            if zamboni_damage_index_before != damage_index_after && damage_index_after == 2 {
+                events.push(ZombieDamageEvent::ZamboniSmoke);
             }
             return;
         }
@@ -1150,6 +1187,8 @@ impl Default for Zombie {
             frame: 0,
             zombie_fade: -1,
             phase_counter: 0,
+            flat_tires: false,
+            zamboni_wheelie2: false,
         }
     }
 }
@@ -1219,6 +1258,8 @@ mod tests {
             dropped_loot: false,
             zombie_fade: -1,
             phase_counter: 0,
+            flat_tires: false,
+            zamboni_wheelie2: false,
         }
     }
 

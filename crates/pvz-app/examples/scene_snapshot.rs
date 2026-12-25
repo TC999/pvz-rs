@@ -199,6 +199,8 @@ fn snapshot_zombie(pos_x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie
         frame: 0,
         zombie_fade: -1,
         phase_counter: 0,
+        flat_tires: false,
+        zamboni_wheelie2: false,
         summon_counter: 0,
         follower_zombie_id: [0; 4],
     }
@@ -540,6 +542,8 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                     // mid-fade so the alpha dims the corpse a little
                     zombie_fade: 5,
                     phase_counter: 0,
+                    flat_tires: false,
+                    zamboni_wheelie2: false,
                     summon_counter: 0,
                     follower_zombie_id: [0; 4],
                 };

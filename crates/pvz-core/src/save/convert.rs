@@ -105,6 +105,10 @@ pub fn update_zombie_tail_from(zombie: &Zombie, object: &GameObject, tail: &mut 
     tail.dropped_loot = zombie.dropped_loot;
     // ref: mZombieFade (Zombie.cpp:4380-4386) -- the death fade counter
     tail.zombie_fade = zombie.zombie_fade;
+    // ref: SyncZombieTailPortable (SaveGame.cpp:794/798) -- the phase counter
+    // (zamboni dying countdown) and the popped tyres
+    tail.phase_counter = zombie.phase_counter;
+    tail.flat_tires = zombie.flat_tires;
 }
 
 /// Build a logic `Zombie` from a tail record.
@@ -169,7 +173,9 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         dropped_loot: tail.dropped_loot,
         // ref: mZombieFade (Zombie.cpp:4380-4386) -- the death fade counter
         zombie_fade: tail.zombie_fade,
-        phase_counter: 0,
+        phase_counter: tail.phase_counter,
+        flat_tires: tail.flat_tires,
+        zamboni_wheelie2: false,
     }
 }
 
@@ -201,6 +207,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         // mDoSpecialCountdown, so a mid-fuse cherry bomb reloads with the fuse
         // it had
         do_special_countdown: tail.do_special_countdown,
+        squished: tail.squished,
+        disappear_countdown: tail.disappear_countdown,
         // the roll accumulator is derived from the saved x, so a reloaded ball
         // picks up from its whole-pixel position
         roll_subpixel: 0.0,
@@ -232,6 +240,8 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
     tail.shooting_counter = plant.shooting_counter;
     tail.eaten_flash_countdown = plant.eaten_flash_countdown;
     tail.do_special_countdown = plant.do_special_countdown;
+    tail.squished = plant.squished;
+    tail.disappear_countdown = plant.disappear_countdown;
     tail.dead = plant.dead;
     tail.target_x = plant.target_x;
     tail.start_row = plant.start_row;

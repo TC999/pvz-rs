@@ -187,7 +187,11 @@ impl Zombie {
                 // frame gate is only the no-reanimation fallback).
                 | ZombiePhase::PhaseDancerDancingIn
         );
-        if !action_phase && !(matches!(self.frame, 0..=2 | 6..=8)) {
+        // ref: 4122-4126 -- the zamboni moves on every tick at its own speed;
+        // only the ordinary walkers whose ground speed is read off the
+        // reanimation are frame-gated in this port.
+        let zamboni = self.zombie_type == ZombieType::ZombieZamboni;
+        if !action_phase && !zamboni && !(matches!(self.frame, 0..=2 | 6..=8)) {
             return self.pos_x;
         }
 
@@ -372,6 +376,43 @@ impl Zombie {
         }
     }
 
+    /// ref: Zombie::UpdateZamboni (Zombie.cpp:4023-4052) -- the zamboni's own
+    /// per-tick action: its speed curve and the ice trail it leaves behind.
+    ///
+    /// Before x = 400 it accelerates into a cruise by the linear curve
+    /// 0.25 -> 0.05 (700 -> 300, clamped); once its tyres are popped it
+    /// instead bleeds its speed off 0.0005 per tick. Every tick it pushes the
+    /// ice front forward to its nose (+118) and refreshes the row's 3000-tick
+    /// melt timer; on Bobsled Bonanza the ice never melts (INT_MAX).
+    pub fn update_zamboni(&mut self, board: &mut dyn ZombieBoard) {
+        if self.pos_x > 400.0 && !self.flat_tires {
+            // ref: 4027 -- PvzpAnimateCurveFloat(700, 300, mPosX, 0.25, 0.05,
+            // CURVE_LINEAR). The C++ signature takes the age as an int, so the
+            // float mPosX is truncated here too.
+            self.vel_x = crate::curve::animate_curve_f32(
+                700,
+                300,
+                self.pos_x as i32,
+                0.25,
+                0.05,
+                crate::enums::PvzpCurves::CurveLinear,
+            );
+        } else if self.flat_tires && self.vel_x > 0.0005 {
+            // ref: 4029-4032 -- a flat-tyred zamboni coasts to a stop
+            self.vel_x -= 0.0005;
+        }
+
+        // ref: 4034-4051 -- the ice front sits 118 px ahead of the body and is
+        // clamped to the board (500 on the roof, 25 elsewhere).
+        let mut an_ice_x = self.pos_x as i32 + 118;
+        if board.stage_has_roof() {
+            an_ice_x = an_ice_x.max(500);
+        } else {
+            an_ice_x = an_ice_x.max(25);
+        }
+        board.zamboni_ice_trail(self.row, an_ice_x);
+    }
+
     /// ref: UpdateZombiePosition (4251-4282) — vertical settle toward the row
     /// baseline and the blow-away drift. Returns Some(false) when the zombie
     /// blew off the board (DieWithLoot).
@@ -381,14 +422,14 @@ impl Zombie {
 
     /// ref: UpdateZombiePosition (4251-4282) with the board in hand, so the
     /// `GetPosYBasedOnRow` high-ground side effects run at the same point.
-    pub fn update_zombie_position_on_board(&mut self, board: &dyn ZombieBoard) -> Option<bool> {
+    pub fn update_zombie_position_on_board(&mut self, board: &mut dyn ZombieBoard) -> Option<bool> {
         self.update_zombie_position_inner(None, Some(board))
     }
 
     fn update_zombie_position_inner(
         &mut self,
         fixed_y: Option<f32>,
-        board: Option<&dyn ZombieBoard>,
+        mut board: Option<&mut dyn ZombieBoard>,
     ) -> Option<bool> {
         // ref: 4253-4255 — bungee/boss/grave-riser/zombiquarium skip position
         if self.zombie_type == ZombieType::ZombieBungee
@@ -401,6 +442,12 @@ impl Zombie {
 
         self.update_zombie_walking();
 
+        // ref: 4258 -- CheckForZombieStep runs right after the walk, before
+        // the blow-away drift and the vertical settle.
+        if let Some(board) = board.as_deref_mut() {
+            board.check_for_zombie_step(self);
+        }
+
         // ref: 4260-4268 — blover blow-away drift
         if self.blowing_away {
             self.pos_x += 10.0;
@@ -411,7 +458,7 @@ impl Zombie {
 
         // ref: 4270-4281 — settle vertically toward the row baseline
         if self.zombie_height == ZombieHeight::HeightZombieNormal {
-            let desired_y = match (board, fixed_y) {
+            let desired_y = match (board.as_deref(), fixed_y) {
                 (Some(board), _) => self.get_pos_y_based_on_row(board, self.row),
                 (None, Some(y)) => y,
                 (None, None) => self.pos_y,
@@ -483,6 +530,12 @@ impl Zombie {
             }
             // ref: 4333-4337 -- the dying zombie still slides to a stop
             ZombiePhase::PhaseZombieDying => {
+                // ref: UpdateDeath (9251-9269) -- a flat-tyred zamboni burns
+                // its 280-tick wheelie down here; the explosion itself is the
+                // board's half (it needs the particle queue and the loot).
+                if self.zombie_type == ZombieType::ZombieZamboni && self.phase_counter > 0 {
+                    self.phase_counter -= 1;
+                }
                 self.update_zombie_walking();
             }
             _ => {
@@ -560,12 +613,13 @@ impl Zombie {
             board.update_zombie_actions(zombie_index, self);
             // ref: 4645-4649 -- UpdateZombiePosition (with its GetPosY side
             // effects), then CheckForHighGround.
-            self.update_zombie_position_on_board(&*board);
+            self.update_zombie_position_on_board(&mut *board);
             // ref: 4647 -- CheckForPool runs between the position update and
             // CheckForHighGround
             board.check_for_pool(self);
             self.check_for_high_ground(&*board);
         }
+
     }
 
     /// ref: Zombie::UpdateZombiePool (3262-3294) -- the pool height
@@ -665,6 +719,16 @@ pub trait ZombieBoard {
     /// PARTICLE_ICE_TRAP_RELEASE attached at (+75, +106). A board without
     /// particles (the tests) keeps the default no-op.
     fn ice_trap_released(&mut self, _zombie: &Zombie) {}
+    /// ref: Board::StageHasRoof -- whether this board has the roof pitch.
+    fn stage_has_roof(&self) -> bool {
+        false
+    }
+    /// ref: Zombie::UpdateZamboni (Zombie.cpp:4034-4051) -- push the row's ice
+    /// front forward and refresh its melt timer. The board holds the ice rows.
+    fn zamboni_ice_trail(&mut self, _row: i32, _an_ice_x: i32) {}
+    /// ref: Zombie::CheckForZombieStep (Zombie.cpp:4243-4249) -- the zamboni /
+    /// catapult drive-over check. The board owns the plants it runs over.
+    fn check_for_zombie_step(&mut self, _zombie: &mut Zombie) {}
 }
 
 #[cfg(test)]
@@ -724,6 +788,8 @@ mod tests {
             dropped_loot: false,
             zombie_fade: -1,
             phase_counter: 0,
+            flat_tires: false,
+            zamboni_wheelie2: false,
             summon_counter: 0,
             follower_zombie_id: [0; 4],
         }

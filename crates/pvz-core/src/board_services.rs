@@ -369,6 +369,25 @@ impl PlantBoard for Board {
         true
     }
 
+    fn remove_ladder_at(&mut self, grid_x: i32, grid_y: i32) {
+        // ref: Plant::Squish (Plant.cpp:2349-2353) -- GridItemDie the ladder
+        // standing on this square
+        for index in 0..self.grid_items.max_used_count() {
+            let Some(item) = self.grid_items.get_at(index) else {
+                continue;
+            };
+            if !item.dead
+                && item.grid_item_type == crate::enums::GridItemType::GriditemLadder
+                && item.grid_x == grid_x
+                && item.grid_y == grid_y
+            {
+                if let Some(slot) = self.grid_items.get_at_mut(index) {
+                    slot.dead = true;
+                }
+            }
+        }
+    }
+
     fn drop_loot_piece(&mut self, x: i32, y: i32, drop_factor: i32) {
         // ref: Plant.cpp:1127 -- mBoard->DropLootPiece(mX + 40, mY, 12)
         let packet_upgrades = self.packet_upgrades;
@@ -630,6 +649,45 @@ impl ZombieBoard for Board {
         // ref: 4475-4478 -- UpdateActions' newspaper branch
         if zombie.zombie_type == crate::enums::ZombieType::ZombieNewspaper {
             crate::gameplay::update_zombie_newspaper(self, zombie);
+        }
+        // ref: 4495-4498 -- UpdateActions' zamboni branch (the speed curve and
+        // the ice trail it lays down)
+        if zombie.zombie_type == crate::enums::ZombieType::ZombieZamboni {
+            zombie.update_zamboni(self);
+        }
+    }
+
+    fn stage_has_roof(&self) -> bool {
+        self.stage.has_roof()
+    }
+
+    fn zamboni_ice_trail(&mut self, row: i32, an_ice_x: i32) {
+        // ref: Zombie::UpdateZamboni (Zombie.cpp:4034-4051) -- the ice front
+        // moves only forward and the melt timer is refreshed to 3000 ticks
+        // (never, on Bobsled Bonanza) while the front is on the board.
+        let row_index = row as usize;
+        if row_index >= self.base.ice_min_x.len() {
+            return;
+        }
+        self.base.ice_min_x[row_index] = self.base.ice_min_x[row_index].min(an_ice_x);
+        if an_ice_x < 800 {
+            self.base.ice_timer[row_index] =
+                if self.game_mode == GameMode::GamemodeChallengeBobsledBonanza {
+                    i32::MAX
+                } else {
+                    3000
+                };
+        }
+    }
+
+    fn check_for_zombie_step(&mut self, zombie: &mut crate::zombie::Zombie) {
+        use crate::enums::ZombieType;
+        // ref: CheckForZombieStep (Zombie.cpp:4243-4249) -- a zamboni (or a
+        // catapult) that still has its tyres runs plants over as it drives.
+        if matches!(zombie.zombie_type, ZombieType::ZombieZamboni | ZombieType::ZombieCatapult)
+            && !zombie.flat_tires
+        {
+            self.zombie_check_squish_drive_over(zombie);
         }
     }
 
@@ -1131,10 +1189,164 @@ impl Board {
     /// animation, the award/loot still resolves. The planted-eaten path
     /// (PlantBoard) and the burn path share it.
     pub fn die_with_loot(&mut self, zombie_index: usize) {
+        // ref: Zombie::DieWithLoot (Zombie.cpp:7320-7324) -- DieNoLoot + DropLoot
+        // for the zamboni too: the car vanishes at once without the ordinary
+        // death animation and without ZamboniDeath's explosion (that one is
+        // only the damage-driven death).
+        if self.zombies.get_at(zombie_index as u32).is_some_and(|z| {
+            z.zombie_type == crate::enums::ZombieType::ZombieZamboni
+        }) {
+            self.zombie_drop_loot_and_die(zombie_index);
+            return;
+        }
         self.on_zombie_died(zombie_index, 0);
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             slot.dead = true;
         }
+    }
+
+    /// ref: Zombie::DieNoLoot + DropLoot (Zombie.cpp:7419-7442, 7320-7324) --
+    /// the body leaves the board immediately (no death animation) and the
+    /// award / loot resolves. Used by the zamboni explosion and DieWithLoot.
+    pub fn zombie_drop_loot_and_die(&mut self, zombie_index: usize) {
+        if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+            slot.dead = true;
+            slot.vel_x = 0.0;
+            slot.is_eating = false;
+        }
+        crate::level_end::drop_loot(
+            self,
+            zombie_index,
+            self.finished_adventure,
+            self.packet_upgrades,
+        );
+    }
+
+    /// ref: Zombie::ZamboniDeath (Zombie.cpp:6498-6532) -- the zamboni's two
+    /// deaths. A spike kill (DAMAGE_SPIKE) pops the tyres: the car slows to a
+    /// stop, enters PHASE_ZOMBIE_DYING for 280 ticks and the board plays the
+    /// wheelie track; the explosion and the loot follow when that counter
+    /// reaches zero. Any other kill blows the car up on the spot and drops the
+    /// loot through DieWithLoot.
+    pub fn zamboni_death(&mut self, zombie_index: usize, damage_flags: u32) {
+        use crate::enums::ParticleEffect;
+        let Some(zombie) = self.zombies.get_at(zombie_index as u32).cloned() else {
+            return;
+        };
+        let spike =
+            damage_flags & (1 << crate::enums::DamageFlags::DamageSpike as u32) != 0;
+        if spike {
+            // ref: 6508-6524 -- one in four rolls (and only left of x=600)
+            // picks the long wheelie2; the rest use wheelie1 with smoke.
+            let wheelie2 = self.rand.next_bounded(4) == 0 && zombie.pos_x < 600.0;
+            if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+                slot.flat_tires = true;
+                slot.zombie_phase = crate::enums::ZombiePhase::PhaseZombieDying;
+                slot.phase_counter = 280;
+                slot.vel_x = 0.0;
+                slot.is_eating = false;
+                slot.zamboni_wheelie2 = wheelie2;
+            }
+            self.pending_sounds.push("FOLEY_TIRE_POP");
+            self.add_particle(
+                ParticleEffect::ParticleZamboniTire,
+                zombie.pos_x + 29.0,
+                zombie.pos_y + 114.0,
+                zombie.render_order + 1,
+            );
+            // ref: 6516-6521 -- the smoke is attached to the body track
+            // (zombie_zamboni_1); the view derives it from flat_tires. No
+            // DropLoot here: TakeBodyDamage's tail drops it on the hit.
+            crate::level_end::drop_loot(
+                self,
+                zombie_index,
+                self.finished_adventure,
+                self.packet_upgrades,
+            );
+        } else {
+            self.add_particle(
+                ParticleEffect::ParticleZamboniExplosion,
+                zombie.pos_x + 80.0,
+                zombie.pos_y + 60.0,
+                zombie.render_order + 1,
+            );
+            self.pending_sounds.push("FOLEY_EXPLOSION");
+            self.zombie_drop_loot_and_die(zombie_index);
+        }
+    }
+
+    /// ref: Zombie::CheckSquish (Zombie.cpp:6555-6572) with ATTACKTYPE_DRIVE_OVER
+    /// -- the zamboni's attack rect runs over the first plant of its row it
+    /// overlaps by 20 px or more. The plants in the square are flattened by
+    /// SquishAllInSquare (6476-6496). iZombie's brain target (6574-6585) is
+    /// not modelled on the board.
+    pub fn zombie_check_squish_drive_over(&mut self, zombie: &crate::zombie::Zombie) {
+        let attack_rect = zombie.bite_rect();
+        let mut target: Option<(i32, i32)> = None;
+        for (id, plant) in self.plants.iter() {
+            if plant.dead || plant.row != zombie.row {
+                continue;
+            }
+            let plant_rect = plant.plant_rect();
+            if Rect::overlap(&attack_rect, &plant_rect) >= 20
+                && crate::gameplay::can_target_plant(
+                    self,
+                    zombie,
+                    id.index() as usize,
+                    crate::gameplay::PlantAttack::DriveOver,
+                )
+                && !crate::plant_table::is_spiky(plant.seed_type)
+            {
+                target = Some((plant.plant_col, plant.row));
+                break;
+            }
+        }
+        if let Some((col, row)) = target {
+            self.squish_all_in_square(col, row, true);
+        }
+    }
+
+    /// ref: Zombie::SquishAllInSquare (Zombie.cpp:6476-6496) -- every live
+    /// plant in the square is flattened (a spiky plant is skipped under the
+    /// drive-over attack; the spikerock is never counted as eaten).
+    pub fn squish_all_in_square(&mut self, grid_x: i32, grid_y: i32, drive_over: bool) {
+        let indices: Vec<usize> = self
+            .plants
+            .iter()
+            .filter(|(_, p)| !p.dead && p.row == grid_y && p.plant_col == grid_x)
+            .map(|(id, _)| id.index() as usize)
+            .collect();
+        for index in indices {
+            let Some(plant) = self.plants.get_at(index as u32) else {
+                continue;
+            };
+            if drive_over && crate::plant_table::is_spiky(plant.seed_type) {
+                continue;
+            }
+            if plant.seed_type != SeedType::SeedSpikerock {
+                self.base.plants_eaten = self.base.plants_eaten.wrapping_add(1);
+            }
+            let Some(mut plant) = self.plants.get_at(index as u32).cloned() else {
+                continue;
+            };
+            plant.squish(self);
+            if let Some(slot) = self.plants.get_at_mut(index as u32) {
+                *slot = plant;
+            }
+        }
+    }
+
+    /// ref: Board::IsIceAt (Board.cpp:2679-2686) -- the zamboni's ice sheet
+    /// covers a row from its front to the right edge after the 12 px lead-in.
+    pub fn is_ice_at(&self, grid_x: i32, grid_y: i32) -> bool {
+        let row = grid_y as usize;
+        if !(0..self.base.ice_timer.len()).contains(&row) {
+            return false;
+        }
+        if self.base.ice_timer[row] == 0 || self.base.ice_min_x[row] > 750 {
+            return false;
+        }
+        grid_x >= self.pixel_to_grid_x_keep_on_board(self.base.ice_min_x[row] + 12, 0)
     }
 
     /// Queue a charred corpse animation (`Zombie::ApplyBurn`'s
@@ -1214,6 +1426,21 @@ impl Board {
             // ref: Zombie.cpp:7524-7527 -- FOLEY_FROZEN on the first chill
             self.pending_sounds.push("FOLEY_FROZEN");
         }
+        // ref: TakeBodyDamage (Zombie.cpp:7840-7843) -- every body hit on the
+        // zamboni plays FOLEY_SHIELD_HIT unless the hit suppresses the flash.
+        if events.contains(&Ev::ZamboniHitSound) {
+            self.pending_sounds.push("FOLEY_SHIELD_HIT");
+        }
+        // ref: TakeBodyDamage (Zombie.cpp:7862-7867) -- the damage index just
+        // reached 2: attach PARTICLE_ZAMBONI_SMOKE at (27, 72) above the body.
+        if events.contains(&Ev::ZamboniSmoke) {
+            self.add_particle(
+                crate::enums::ParticleEffect::ParticleZamboniSmoke,
+                snapshot.pos_x + 27.0,
+                snapshot.pos_y + 72.0,
+                snapshot.render_order + 1,
+            );
+        }
         for (effect, x, y, order, scale) in crate::board_update::zombie_drop_particles(&snapshot, events) {
             self.add_particle_scaled(effect, x, y, order, scale);
         }
@@ -1262,6 +1489,17 @@ impl Board {
     /// zombie simply vanishes. DropLoot still runs first, so the loot and the
     /// level award resolve exactly as before.
     pub fn on_zombie_died(&mut self, zombie_index: usize, damage_flags: u32) {
+        // ref: TakeBodyDamage (Zombie.cpp:7837-7869) -- the zamboni does not
+        // fall over like an ordinary zombie: a spike hit pops the tyres and
+        // any other death blows it up (ZamboniDeath, 6498-6532).
+        if self
+            .zombies
+            .get_at(zombie_index as u32)
+            .is_some_and(|z| z.zombie_type == crate::enums::ZombieType::ZombieZamboni)
+        {
+            self.zamboni_death(zombie_index, damage_flags);
+            return;
+        }
         let hides_body = damage_flags & (1 << DamageFlags::DamageDoesntLeaveBody as u32) != 0;
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             // ref: 8935-8942 -- the gargantuar and the boss are the only

@@ -373,11 +373,9 @@ fn zombie_has_shadow(zombie: &pvz_core::zombie::Zombie) -> bool {
 }
 
 /// ref: `Board::GetIceZPos` (Board.cpp) — the ice sheet for a row.
-fn ice_z_pos(board: &Board, row: i32) -> i32 {
-    if board.stage.has_roof() && row == 2 {
-        return Board::make_render_order(RenderLayer::RenderLayerTop, row, -100);
-    }
-    Board::make_render_order(RenderLayer::RenderLayerLawn, row, 2)
+fn ice_z_pos(_board: &Board, row: i32) -> i32 {
+    // ref: Board.cpp:5816-5819 -- MakeRenderOrder(RENDER_LAYER_GROUND, row, 2)
+    Board::make_render_order(RenderLayer::RenderLayerGround, row, 2)
 }
 // =====================================================================
 // Where an entity actually draws
@@ -862,10 +860,18 @@ pub fn placement_for(
                 );
             }
             let (scale_x, scale_y, shift_x, shift_y) = plant_reanim_scale(plant.seed_type);
+            // ref: Plant::Draw (Plant.cpp:3941-3962) -- a squished plant draws
+            // flattened to a quarter height near the ground (the C++ paints
+            // the seed sprite at 60 + offsetY with scale(1, 0.25)).
+            let (scale_y, squish_shift_y) = if plant.squished {
+                (scale_y * 0.25, 50.0)
+            } else {
+                (scale_y, 0.0)
+            };
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
                 x: plant.x as f32 + shift_x,
-                y: plant.y as f32 + offset + shift_y,
+                y: plant.y as f32 + offset + shift_y + squish_shift_y,
                 reanim_z_offset: 1,
                 scale_x,
                 scale_y,
@@ -1535,6 +1541,8 @@ mod tests {
             dropped_loot: false,
             zombie_fade: -1,
             phase_counter: 0,
+            flat_tires: false,
+            zamboni_wheelie2: false,
             summon_counter: 0,
             follower_zombie_id: [0; 4],
         }

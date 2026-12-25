@@ -307,6 +307,9 @@ pub trait PlantBoard {
     /// buster finishes its meal (Plant.cpp:1118-1123). Returns true when a
     /// grave was actually destroyed.
     fn kill_grave_stone_at(&mut self, grid_x: i32, grid_y: i32) -> bool;
+    /// ref: Plant::Squish (Plant.cpp:2349-2353) -- GetLadderAt -> GridItemDie:
+    /// the ladder on a squished plant's square dies with it.
+    fn remove_ladder_at(&mut self, _grid_x: i32, _grid_y: i32) {}
     /// ref: mBoard->DropLootPiece(mX + 40, mY, 12) -- the coin roll a dying
     /// grave buster makes (Plant.cpp:1127).
     fn drop_loot_piece(&mut self, x: i32, y: i32, drop_factor: i32);
@@ -554,6 +557,14 @@ pub struct Plant {
     /// rising curve (Plant.cpp:1532-1533). The save tail carries it as
     /// `start_row`.
     pub start_row: i32,
+    /// ref: mSquished (Plant.h:210) -- flattened by the zamboni (or a squash
+    /// landing). A squished plant stops acting, draws flat and disappears when
+    /// `disappear_countdown` runs out.
+    pub squished: bool,
+    /// ref: mDisappearCountdown (Plant.h:177) -- 200 on a fresh plant, 500 once
+    /// squished (Plant.cpp:135, 2345). UpdateAbilities counts it down and
+    /// calls Die when it drops below zero (2518-2526).
+    pub disappear_countdown: i32,
 }
 
 impl Plant {
@@ -585,6 +596,8 @@ impl Plant {
             target_zombie_index: None,
             target_x: -1,
             start_row: row,
+            squished: false,
+            disappear_countdown: 200,
         }
     }
 
@@ -592,9 +605,13 @@ impl Plant {
     /// square (dead, or a squash mid-leap) is not a thing the board returns
     /// from its square lookups.
     ///
-    /// The port does not model `mSquished` or the bungee state yet, so those
-    /// two terms of the C++ expression are missing here.
+    /// The bungee state is not modelled yet, so that term of the C++ expression
+    /// is missing here.
     pub fn not_on_ground(&self) -> bool {
+        // ref: 2887 -- mSquished is genuinely off the ground
+        if self.squished {
+            return true;
+        }
         if self.seed_type == SeedType::SeedSquash
             && matches!(
                 self.state,
@@ -837,12 +854,39 @@ impl Plant {
                 continue;
             }
 
-            // ref: 696-712 -- the C++ spike branch (zamboni/catapult take 1800,
-            // the spike rock loses 50) only runs for SpikeweedAttack's
-            // DoRowAreaDamage(20, 33U); the port's spikeweed update is not
-            // wired yet. The fume/gloom callers pass 2, so no spike bit.
-            board.damage_zombie_with_flags(z.index, the_damage, damage_flags);
+            // ref: 696-712 -- the spike branch: a zamboni or catapult driving
+            // over the spikes takes 1800 (a flat-tyre kill), and the spikeweed
+            // is spent (the spikerock only loses 50 health and survives until
+            // its health runs out). The fume/gloom callers pass flags 2, so
+            // they never take this branch.
+            let mut a_damage = the_damage;
+            if matches!(
+                z.zombie_type,
+                ZombieType::ZombieZamboni | ZombieType::ZombieCatapult
+            ) && damage_flags & (1 << crate::enums::DamageFlags::DamageSpike as u32) != 0
+            {
+                a_damage = 1800;
+                if self.seed_type == SeedType::SeedSpikerock {
+                    self.spike_rock_take_damage(board);
+                } else {
+                    self.die(board);
+                }
+            }
+            board.damage_zombie_with_flags(z.index, a_damage, damage_flags);
             board.queue_sound("FOLEY_SPLAT");
+        }
+    }
+
+    /// ref: Plant::SpikeRockTakeDamage (Plant.cpp:646-666) -- the spikerock
+    /// loses 50 health per car it takes down, restarts its attack state and
+    /// dies when its health runs out (the three-spike art stages at 300/150
+    /// are view-side and derive from plant_health).
+    fn spike_rock_take_damage(&mut self, board: &mut dyn PlantBoard) {
+        self.spikeweed_attack();
+        self.plant_health -= 50;
+        if self.plant_health <= 0 {
+            board.queue_sound("FOLEY_SQUISH");
+            self.die(board);
         }
     }
 
@@ -1952,6 +1996,83 @@ impl Plant {
         self.dead = true;
     }
 
+    /// ref: Plant::Squish (Plant.cpp:2320-2359) -- a plant run over by the
+    /// zamboni. An awake instant-effect plant fires DoSpecial instead of
+    /// flattening (a sleeping one just flattens), an armed potato mine
+    /// detonates, and a squash that already left NOTREADY is skipped.
+    /// Everything else becomes flattened for 500 ticks and stops acting.
+    pub fn squish(&mut self, board: &mut dyn PlantBoard) {
+        if self.not_on_ground() {
+            return;
+        }
+        if !self.is_asleep {
+            if matches!(
+                self.seed_type,
+                SeedType::SeedCherrybomb
+                    | SeedType::SeedJalapeno
+                    | SeedType::SeedDoomshroom
+                    | SeedType::SeedIceshroom
+            ) {
+                self.do_special(board);
+                return;
+            }
+            if self.seed_type == SeedType::SeedPotatomine
+                && self.state != PlantState::Notready
+            {
+                self.do_special(board);
+                return;
+            }
+        }
+        if self.seed_type == SeedType::SeedSquash && self.state != PlantState::Notready {
+            return;
+        }
+
+        self.squished = true;
+        self.disappear_countdown = 500;
+        board.queue_sound("FOLEY_SQUISH");
+        // ref: 2347 -- RemoveEffects is view-side in the port (the torchwood
+        // glow and the magnet links draw from the plant state)
+        // ref: 2349-2353 -- a ladder standing on the square dies with the plant
+        board.remove_ladder_at(self.plant_col, self.row);
+        // ref: 2355-2358 -- iZombie's IZombiePlantDropRemainingSun is not
+        // ported (the challenge layer has no plant-drop sun yet)
+    }
+
+    /// ref: Plant::SpikeweedAttack (Plant.cpp:1267-1279) -- arm the attack
+    /// state for 100 ticks. The tick's sound (SOUND_THROW) and the attack
+    /// reanimation are view-side; the state is what gates the damage ticks.
+    fn spikeweed_attack(&mut self) {
+        if self.state != PlantState::SpikeweedAttacking {
+            self.state = PlantState::SpikeweedAttacking;
+            self.state_countdown = 100;
+        }
+    }
+
+    /// ref: Plant::UpdateSpikeweed (Plant.cpp:1281-1311) -- the spikeweed /
+    /// spikerock trigger: while attacking, the damage lands on the animation's
+    /// own frames (spikeweed once at 75; spikerock at 70 and 32); otherwise
+    /// any zombie standing in the spikes starts the attack.
+    fn update_spikeweed(&mut self, board: &mut dyn PlantBoard) {
+        if self.state == PlantState::SpikeweedAttacking {
+            if self.state_countdown == 0 {
+                self.state = PlantState::Notready;
+            } else if self.seed_type == SeedType::SeedSpikerock {
+                if self.state_countdown == 70 || self.state_countdown == 32 {
+                    // ref: 1292-1295 -- DoRowAreaDamage(20, 33U)
+                    self.do_row_area_damage(board, 20, 33);
+                }
+            } else if self.state_countdown == 75 {
+                // ref: 1297-1300
+                self.do_row_area_damage(board, 20, 33);
+            }
+        } else if self
+            .find_target_zombie(board, self.row, PlantWeapon::Primary)
+            .is_some()
+        {
+            self.spikeweed_attack();
+        }
+    }
+
     /// The plant's per-tick logic -- the dispatcher the board calls.
     ///
     /// ref: Plant::Update (Plant.cpp:2855-2877) -> Plant::UpdateAbilities
@@ -1989,6 +2110,18 @@ impl Plant {
         }
         // ref: 2541-2542 -- a sleeping plant does not shoot, count states or
         // run its ability
+        // ref: 2518-2526 -- a squished plant counts its disappear counter
+        // down and dies when it drops below zero; it never acts again.
+        if self.squished {
+            self.disappear_countdown -= 1;
+            if self.disappear_countdown < 0 {
+                self.die(board);
+            }
+            if self.eaten_flash_countdown > 0 {
+                self.eaten_flash_countdown -= 1;
+            }
+            return;
+        }
         if self.is_asleep {
             // the view's Animate still counts the bite flash down
             if self.eaten_flash_countdown > 0 {
@@ -2026,6 +2159,10 @@ impl Plant {
                 SeedType::SeedDoomshroom => self.update_doom_shroom(board),
                 SeedType::SeedTanglekelp => self.update_tanglekelp(board),
                 SeedType::SeedSquash => self.update_squash(board),
+                // ref: 2573-2574 -- the spikeweed / spikerock attack trigger
+                SeedType::SeedSpikeweed | SeedType::SeedSpikerock => {
+                    self.update_spikeweed(board)
+                }
                 // ref: UpdateDoomShroom / UpdateBlover /
                 // UpdateFlowerPot / UpdateLilypad /
                 // UpdateImitater / UpdateUmbrella /

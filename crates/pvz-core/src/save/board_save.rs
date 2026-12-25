@@ -1021,6 +1021,9 @@ fn zombie_tail(z: &Zombie) -> ZombieTail {
     tail.from_wave = z.from_wave;
     tail.dropped_loot = z.dropped_loot;
     tail.zombie_fade = z.zombie_fade;
+    // ref: SyncZombieTailPortable (SaveGame.cpp:794/798)
+    tail.phase_counter = z.phase_counter;
+    tail.flat_tires = z.flat_tires;
     tail.target_col = z.target_col;
     tail.related_zombie_id = z.related_zombie_id;
     tail.follower_zombie_id = z.follower_zombie_id;
@@ -1192,7 +1195,9 @@ fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         anim_counter: tail.anim_counter,
         frame: tail.frame,
         zombie_fade: tail.zombie_fade,
-        phase_counter: 0,
+        phase_counter: tail.phase_counter,
+        flat_tires: tail.flat_tires,
+        zamboni_wheelie2: false,
     }
 }
 
@@ -1229,6 +1234,9 @@ fn plant_tail(p: &Plant) -> PlantTail {
     tail.wake_up_counter = p.wake_up_counter;
     tail.eaten_flash_countdown = p.eaten_flash_countdown;
     tail.do_special_countdown = p.do_special_countdown;
+    // ref: SaveGame.cpp:866/900 -- the squished plant and its fade counter
+    tail.squished = p.squished;
+    tail.disappear_countdown = p.disappear_countdown;
     tail.imitater_type = p.imitater_type as i32;
     tail.dead = p.dead;
     tail.target_x = p.target_x;
@@ -1262,6 +1270,8 @@ fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
     plant.is_asleep = tail.is_asleep;
     plant.wake_up_counter = tail.wake_up_counter;
     plant.do_special_countdown = tail.do_special_countdown;
+    plant.squished = tail.squished;
+    plant.disappear_countdown = tail.disappear_countdown;
     plant.imitater_type = SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
     plant.target_x = tail.target_x;
     plant.start_row = tail.start_row;

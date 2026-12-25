@@ -633,6 +633,8 @@ pub fn initialize_zombie(
         dropped_loot: false,
         zombie_fade: -1,
         phase_counter: 0,
+        flat_tires: false,
+        zamboni_wheelie2: false,
         summon_counter: 0,
         follower_zombie_id: [0; 4],
     };
@@ -1477,6 +1479,11 @@ impl Board {
             .is_some()
         {
             return PlantingReason::PlantingNotOnCrater;
+        }
+        // ref: Board::CanPlantAt (Board.cpp:2763-2766) -- the zamboni's ice
+        // sheet blocks planting (GetScaryPotAt is not modelled here)
+        if self.is_ice_at(grid_x, grid_y) {
+            return PlantingReason::PlantingNotHere;
         }
         if matches!(
             seed_type,
@@ -4212,6 +4219,9 @@ pub(crate) enum PlantAttack {
     Chew,
     /// ref: ATTACKTYPE_VAULT -- the pole vaulter / dolphin rider
     Vault,
+    /// ref: ATTACKTYPE_DRIVE_OVER -- the zamboni / catapult running a plant
+    /// over (CheckForZombieStep -> CheckSquish).
+    DriveOver,
 }
 
 /// ref: Zombie::FindPlantTarget (6422-6441) -- the first plant of the row
@@ -4280,6 +4290,23 @@ pub(crate) fn can_target_plant(
                 | ZombieType::ZombieZamboni
         ) || board.is_pool_square(plant.plant_col, plant.row)
             || flower_pot;
+    }
+    // ref: 6369-6380 -- a car cannot run over the plants that trigger on
+    // contact during the day; a sleeping doom shroom / ice-shroom can be
+    // flattened, an awake one goes off instead.
+    if attack == PlantAttack::DriveOver {
+        if matches!(
+            plant.seed_type,
+            SeedType::SeedCherrybomb
+                | SeedType::SeedJalapeno
+                | SeedType::SeedBlover
+                | SeedType::SeedSquash
+        ) {
+            return false;
+        }
+        if matches!(plant.seed_type, SeedType::SeedDoomshroom | SeedType::SeedIceshroom) {
+            return plant.is_asleep;
+        }
     }
     // ref: 6401-6408 -- Chew only reaches the top plant in eating order
     let on_lawn = board.plants_on_lawn(plant.plant_col, plant.row);

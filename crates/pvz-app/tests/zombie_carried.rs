@@ -73,6 +73,8 @@ fn zombie(zombie_type: ZombieType) -> pvz_core::zombie::Zombie {
         frame: 0,
         zombie_fade: -1,
         phase_counter: 0,
+        flat_tires: false,
+        zamboni_wheelie2: false,
         summon_counter: 0,
         follower_zombie_id: [0; 4],
     };

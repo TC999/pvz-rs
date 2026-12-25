@@ -1015,6 +1015,11 @@ impl Board {
     /// pumpkin, flyers; the tail term `order * 5 - x + 800` makes a plant
     /// further left draw in front of its neighbour.
     pub fn plant_render_order(&self, plant: &Plant) -> i32 {
+        // ref: Plant::Squish (Plant.cpp:2343) -- a flattened plant draws on
+        // the gravestone layer so the car passes in front of it.
+        if plant.squished {
+            return Self::make_render_order(RenderLayer::RenderLayerGraveStone, plant.row, 8);
+        }
         // ref: Plant::UpdateSquash (Plant.cpp:1522) -- once the squash leaps
         // it draws on the particle layer, above the zombies, through its
         // landing; the port recomputes every frame, so mirror that state

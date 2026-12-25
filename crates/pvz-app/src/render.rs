@@ -4423,6 +4423,14 @@ fn draw_board_entities(
             draw_splash_reanim(board, item.index, store, list, canvas);
             continue;
         }
+        // ref: Board::DrawGameObjects (6065-6073) -> DrawIce (5821-5848) -- the
+        // zamboni's ice sheet: the ground strip is tiled from the ice front to
+        // the right edge and capped at the front, both fading with the melt
+        // timer (alpha = clamp(255 * timer / 10, 0, 255)).
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Ice {
+            draw_ice(board, item.index as i32, store, list, canvas);
+            continue;
+        }
         let Some(place) =
             pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
         else {
@@ -6251,6 +6259,74 @@ fn animate_sod(sod_position: i32, max_width: i32) -> i32 {
         return max_width;
     }
     max_width * sod_position / 1000
+}
+
+/// ref: Board::DrawIce (Board.cpp:5821-5848) -- the zamboni's ice sheet.
+///
+/// The strip starts 13 px right of the ice front and is tiled to the right
+/// edge; the first tile is clipped to the remainder so the strip always ends
+/// exactly at the board edge, and IMAGE_ICE_CAP sits on the front itself.
+/// Both use alpha = clamp(255 * mIceTimer / 10, 0, 255).
+fn draw_ice(
+    board: &pvz_core::board::Board,
+    row: i32,
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    if row < 0 || row as usize >= board.base.ice_timer.len() {
+        return;
+    }
+    let row_index = row as usize;
+    let Some(sprite) = store.sprite_of("IMAGE_ICE") else {
+        return;
+    };
+    let Some((texture_w, texture_h)) = store.size_of("IMAGE_ICE") else {
+        return;
+    };
+    let (width, height) = (texture_w as i32, texture_h as i32);
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let timer = board.base.ice_timer[row_index];
+    let alpha = ((255i64 * timer as i64 / 10).clamp(0, 255)) as f32 / 255.0;
+    let y = (board.grid_to_pixel_y(8, row) + 20) as f32;
+    let board_offset = board.offset_x as f32;
+    let board_width = pvz_core::constants::BOARD_WIDTH;
+    let beginning = board.base.ice_min_x[row_index] + 13;
+
+    let mut pos_x = beginning;
+    while pos_x < board_width {
+        let delta_x = if pos_x == beginning {
+            let remainder = (board_width - beginning) % width;
+            if remainder == 0 { width } else { remainder }
+        } else {
+            width
+        };
+        let src = [width - delta_x, 0, delta_x, height];
+        pvz_render::push_image_rect(
+            list,
+            sprite,
+            &canvas,
+            pos_x as f32 + board_offset,
+            y,
+            src,
+            [1.0, 1.0, 1.0],
+            alpha,
+        );
+        pos_x += delta_x;
+    }
+    if let Some(cap) = store.sprite_of("IMAGE_ICE_CAP") {
+        pvz_render::push_image(
+            list,
+            cap,
+            &canvas,
+            board.base.ice_min_x[row_index] as f32 + board_offset,
+            y,
+            [1.0, 1.0, 1.0],
+            alpha,
+        );
+    }
 }
 
 fn push_image_at(
