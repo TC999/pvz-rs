@@ -348,12 +348,27 @@ pub fn shovel_button_rect(
     pvz_core::rect::Rect::new(x, 0, bank_width, bank_height)
 }
 
-/// Draw the shovel button.
-/// // ref: `Board::DrawShovel` (Board.cpp:6855-6881)
-pub fn draw_shovel(canvas: &mut dyn Canvas, rect: pvz_core::rect::Rect) {
+/// Draw the shovel plate.
+/// // ref: `Board::DrawShovel` (Board.cpp:6861-6862) -- the stone plate stays
+/// on screen for as long as mShowShovel, including while the shovel is in hand.
+pub fn draw_shovel_bank(canvas: &mut dyn Canvas, rect: pvz_core::rect::Rect) {
     canvas.draw_image(IMAGE_SHOVELBANK, rect.x, rect.y);
+}
+
+/// Draw the idle shovel inside the plate.
+/// // ref: `Board::DrawShovel` (Board.cpp:6864-6873) -- the shovel art is
+/// hidden while CURSOR_TYPE_SHOVEL holds it; the challenge-state flashing
+/// (6866-6870) is not ported.
+pub fn draw_shovel_icon(canvas: &mut dyn Canvas, rect: pvz_core::rect::Rect) {
     // ref: 6871 -- the shovel art sits 7 px left and 3 px up inside the plate
     canvas.draw_image(IMAGE_SHOVEL, rect.x - 7, rect.y - 3);
+}
+
+/// Draw the plate and the idle shovel inside it.
+/// // ref: `Board::DrawShovel` (Board.cpp:6855-6881)
+pub fn draw_shovel(canvas: &mut dyn Canvas, rect: pvz_core::rect::Rect) {
+    draw_shovel_bank(canvas, rect);
+    draw_shovel_icon(canvas, rect);
 }
 
 /// ref: IMAGE_WALLNUT_BOWLINGSTRIPE (Challenge.cpp:2155) -- the foul line the

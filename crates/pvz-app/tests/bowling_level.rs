@@ -615,6 +615,50 @@ fn the_shovel_follows_the_pointer() {
             .any(|(x, y, _, _)| (*x - 385).abs() <= 2 && (*y - 235).abs() <= 2),
         "the shovel trails the pointer at (385, 235), got {boxes:?}"
     );
+    // ref: Board::DrawShovel (6857-6874) -- the stone plate keeps drawing
+    // while the shovel is in the cursor, even though the shovel art inside it
+    // is hidden
+    let plate_quads = list
+        .batches
+        .iter()
+        .filter_map(|batch| list.batch_sprite(batch).map(|s| (s.id.as_str(), batch.quads.len())))
+        .filter(|(id, _)| *id == pvz_ui::board_hud::IMAGE_SHOVELBANK)
+        .map(|(_, n)| n)
+        .sum::<usize>();
+    assert!(plate_quads > 0, "the shovel plate stays on screen");
+    assert_eq!(
+        boxes.len(),
+        1,
+        "only the cursor shovel draws, not the idle one in the plate: {boxes:?}"
+    );
+
+    // Putting the shovel down brings the plate shovel back (6864-6872).
+    session.board.as_mut().unwrap().cursor_tool = None;
+    let list =
+        pvz_app::render::build_frame(&mut session, &mut store, pvz_render::Canvas::new(800, 600));
+    let plate_rect = {
+        let board = session.board.as_ref().unwrap();
+        pvz_app::render::shovel_button_rect(&store, board).expect("the plate rect")
+    };
+    let mut idle = Vec::new();
+    for batch in &list.batches {
+        let Some(sprite) = list.batch_sprite(batch) else {
+            continue;
+        };
+        if sprite.id != pvz_ui::board_hud::IMAGE_SHOVEL {
+            continue;
+        }
+        for quad in &batch.quads {
+            idle.push(quad_pixel_box(&quad.quad));
+        }
+    }
+    // ref: 6871 -- the idle shovel sits 7 px left and 3 px up inside the plate
+    assert!(
+        idle.iter()
+            .any(|(x, y, _, _)| (*x - (plate_rect.x - 7)).abs() <= 2 && *y <= 3),
+        "the idle shovel is back in the plate at ({}, -3), got {idle:?}",
+        plate_rect.x - 7
+    );
 }
 /// The seed in hand is the plant itself (not the card), and it has to follow
 /// the pointer.

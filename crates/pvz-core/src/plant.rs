@@ -2236,6 +2236,14 @@ impl Plant {
             }
         }
         self.dead = true;
+        // ref: 4945-4952 -- a plant leaving the board takes the ladder on its
+        // square with it; the flying coffee bean never carries one
+        if !crate::plant_table::is_flying(self.seed_type)
+            && self.plant_col >= 0
+            && self.row >= 0
+        {
+            board.remove_ladder_at(self.plant_col, self.row);
+        }
     }
 
     /// ref: Plant::Squish (Plant.cpp:2320-2359) -- a plant run over by the

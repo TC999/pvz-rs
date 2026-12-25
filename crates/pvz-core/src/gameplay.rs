@@ -1409,6 +1409,11 @@ impl Board {
             } else if plant.plant_col != grid_x {
                 continue;
             }
+            // ref: 2180-2183 -- a plant that is off the ground (squashed, a
+            // squash mid-leap, or floating) is not on its square for lookups
+            if plant.not_on_ground() {
+                continue;
+            }
             let index = id.index() as usize;
             if crate::plant_table::is_flying(seed) {
                 result.flying_plant = Some(index);
@@ -2620,12 +2625,111 @@ pub fn pick_up_tool(
     effects
 }
 
-/// The plant a shovel click would dig up.
-/// // ref: GetTopPlantAt (2208-2249) with TOPPLANT_DIGGING_ORDER
-fn top_plant_for_digging(board: &Board, grid_x: i32, grid_y: i32) -> Option<usize> {
-    let on_lawn = board.plants_on_lawn(grid_x, grid_y);
-    // ref: 2225-2227 -- the normal plant first, then whatever it grows in
-    on_lawn.normal_plant.or(on_lawn.under_plant)
+/// ref: Board::SpecialPlantHitTest (Board.cpp:4026-4050) -- a pumpkin head is
+/// hit by the ring around its centre (the hole radius is 25 once a normal
+/// plant stands inside) and the flying coffee bean by a 15 px circle at its
+/// floating body. These win over the grid lookup.
+fn special_plant_hit_test(board: &Board, x: i32, y: i32) -> Option<usize> {
+    for (id, plant) in board.plants.iter() {
+        if plant.dead {
+            continue;
+        }
+        if plant.seed_type == SeedType::SeedPumpkinshell {
+            // ref: 4032-4039 -- the hole in the ring opens when a normal plant
+            // stands inside it
+            let min_dist = if board
+                .get_top_plant_at(
+                    plant.plant_col,
+                    plant.row,
+                    crate::enums::PlantPriority::TopplantOnlyNormalPosition,
+                )
+                .is_some()
+            {
+                25.0
+            } else {
+                0.0
+            };
+            let dx = (x - (plant.x + 40)) as f32;
+            let dy = (y - (plant.y + 40)) as f32;
+            let distance = (dx * dx + dy * dy).sqrt();
+            if distance >= min_dist && distance <= 50.0 && y > plant.y + 25 {
+                return Some(id.index() as usize);
+            }
+        } else if crate::plant_table::is_flying(plant.seed_type) {
+            // ref: 4041-4047 -- the coffee bean's falling body, not its square
+            let dx = (x - (plant.x + 40)) as f32;
+            let dy = (y - plant.y) as f32;
+            if (dx * dx + dy * dy).sqrt() < 15.0 {
+                return Some(id.index() as usize);
+            }
+        }
+    }
+    None
+}
+
+/// ref: Board::MouseHitTestPlant (Board.cpp:4052-4106) -- the plant under the
+/// pointer: the special pumpkin/coffee-bean hits first, then the square's
+/// TOPPLANT_DIGGING_ORDER. A lily pad or flower pot inside a pumpkin is not
+/// hit (a shovel reaches the pumpkin instead).
+fn plant_at_for_cursor(board: &Board, x: i32, y: i32) -> Option<usize> {
+    // ref: 4054-4055 -- these cursors do not hit plants at all
+    if board.cursor_cobcannon.is_some() || board.cursor_tool == Some(CursorTool::Hammer) {
+        return None;
+    }
+    if let Some(index) = special_plant_hit_test(board, x, y) {
+        return Some(index);
+    }
+    let grid_x = board.pixel_to_grid_x(x);
+    let grid_y = board.pixel_to_grid_y(x, y);
+    if board.game_mode == GameMode::GamemodeChallengeZenGarden {
+        return board.get_top_plant_at(
+            grid_x,
+            grid_y,
+            crate::enums::PlantPriority::TopplantZenToolOrder,
+        );
+    }
+    let plant = board.get_top_plant_at(
+        grid_x,
+        grid_y,
+        crate::enums::PlantPriority::TopplantDiggingOrder,
+    );
+    // ref: 4083-4089 -- a pot or lily under a pumpkin is unreachable
+    if let Some(index) = plant {
+        let seed = board
+            .plants
+            .get_at(index as u32)
+            .map(|p| p.seed_type)
+            .unwrap_or(SeedType::SeedNone);
+        if matches!(seed, SeedType::SeedLilypad | SeedType::SeedFlowerpot)
+            && board
+                .get_top_plant_at(
+                    grid_x,
+                    grid_y,
+                    crate::enums::PlantPriority::TopplantOnlyPumpkin,
+                )
+                .is_some()
+        {
+            return None;
+        }
+    }
+    plant
+}
+
+/// ref: Board::ToolHitTest (Board.cpp:3952-3967) -- the plant a tool targets.
+/// The grave buster is not a tool target outside the zen garden: the shovel
+/// cannot dig up a plant that is eating a grave.
+fn tool_hit_test(board: &Board, x: i32, y: i32) -> Option<usize> {
+    let index = plant_at_for_cursor(board, x, y)?;
+    // ref: 3952-3956 ToolHitTestHelper -- mSeedType is the raw seed, so an
+    // imitater grave buster is not excluded
+    let is_gravebuster = board
+        .plants
+        .get_at(index as u32)
+        .is_some_and(|p| p.seed_type == SeedType::SeedGravebuster);
+    if is_gravebuster && board.game_mode != GameMode::GamemodeChallengeZenGarden {
+        return None;
+    }
+    Some(index)
 }
 
 /// ref: Board::MouseDownWithTool (3982-4024) -- the shovel half: dig the plant
@@ -2637,13 +2741,13 @@ pub fn mouse_down_with_tool(
     shovel: ShovelButtonRect,
 ) -> (ClickOutcome, Vec<TutorialEffect>) {
     let mut effects = Vec::new();
-    // ref: 3984-3988 -- nothing is in hand
-    if board.cursor_tool.is_none() {
+    // ref: 3984-3988 -- only the shovel cursor takes this path (the hammer has
+    // its own challenge click); anything else has no tool target
+    if board.cursor_tool != Some(CursorTool::Shovel) {
         return (ClickOutcome::Nothing, effects);
     }
-    let grid_x = board.pixel_to_grid_x(x);
-    let grid_y = board.pixel_to_grid_y(x, y);
-    let Some(index) = top_plant_for_digging(board, grid_x, grid_y) else {
+    // ref: 4002-4006 -- ToolHitTest, not the raw square
+    let Some(index) = tool_hit_test(board, x, y) else {
         // ref: 4005-4006 -- an empty square drops the tool back; the
         // ClearCursor at 4023 then hands the lesson back to "click the shovel"
         board.pending_sounds.push("FOLEY_DROP");
@@ -2651,14 +2755,40 @@ pub fn mouse_down_with_tool(
         return (ClickOutcome::Dropped, effects);
     };
     // ref: 4007-4011 -- the shovel takes the plant out
+    board.pending_sounds.push("FOLEY_USE_SHOVEL");
+    board.base.plants_shoveled = board.base.plants_shoveled.wrapping_add(1);
+    let Some((seed_type, plant_col, row)) = board
+        .plants
+        .get_at(index as u32)
+        .map(|p| (p.seed_type, p.plant_col, p.row))
+    else {
+        return (ClickOutcome::Nothing, effects);
+    };
     if let Some(mut plant) = board.plants.get_at(index as u32).cloned() {
         plant.die(board);
         if let Some(slot) = board.plants.get_at_mut(index as u32) {
             *slot = plant;
         }
     }
-    board.base.plants_shoveled = board.base.plants_shoveled.wrapping_add(1);
-    board.pending_sounds.push("FOLEY_USE_SHOVEL");
+    // ref: 4013-4016 -- a cattail standing in a pumpkin leaves a lily pad
+    // behind, so the square still holds water for the replacement plant
+    if seed_type == SeedType::SeedCattail
+        && board
+            .get_top_plant_at(
+                plant_col,
+                row,
+                crate::enums::PlantPriority::TopplantOnlyPumpkin,
+            )
+            .is_some()
+    {
+        add_plant(
+            board,
+            plant_col,
+            row,
+            SeedType::SeedLilypad,
+            SeedType::SeedNone,
+        );
+    }
     // ref: 4017-4020 -- the tutorial watches for the last peashooter
     if matches!(
         board.base.tutorial_state,
@@ -2675,8 +2805,8 @@ pub fn mouse_down_with_tool(
     effects.extend(clear_cursor(board, shovel));
     (
         ClickOutcome::Dug {
-            col: grid_x,
-            row: grid_y,
+            col: plant_col,
+            row,
         },
         effects,
     )
@@ -3155,33 +3285,72 @@ pub fn board_mouse_down_with_tool(
     y: i32,
     shovel: ShovelButtonRect,
 ) -> (ClickOutcome, Vec<TutorialEffect>) {
+    // ref: 4128-4140 -- whether the click lands on the shovel plate at all.
+    // The plate needs mShowShovel; whether the board accepts the press is
+    // checked below, because a tool in hand still gets its MouseDown first.
+    let on_shovel_plate = board.base.show_shovel
+        && x >= shovel.x
+        && x < shovel.x + shovel.width
+        && y >= shovel.y
+        && y < shovel.y + shovel.height;
     // ref: Challenge::MouseDown (1074-1079) -- on a whack-a-zombie level a
     // hammer click whose hit test finds no object swings at the zombies. The
     // hammer's own hit test only finds the menu / store plates, seed packets
     // and coins (Board.cpp:4117-4165; MouseHitTestPlant returns false for the
-    // hammer at 4054-4055), and the shell already consumed the menu click.
+    // hammer at 4054-4055); the shovel plate is another hit object, so a
+    // swing is only allowed away from it. The shell already consumed the
+    // menu click.
     if board.is_whack_a_zombie_level()
         && board.cursor_tool == Some(CursorTool::Hammer)
+        && !on_shovel_plate
         && packet_at(board, x, y).is_none()
         && coin_at(board, x, y).is_none()
     {
         return mouse_down_whack_a_zombie(board, x, y, shovel);
     }
-    // ref: 4136-4140 -- the shovel plate takes the click
-    if board.base.show_shovel
-        && x >= shovel.x
-        && x < shovel.x + shovel.width
-        && y >= shovel.y
-        && y < shovel.y + shovel.height
-    {
-        let effects = pick_up_tool(board, CursorTool::Shovel, shovel);
-        return (ClickOutcome::PickedUpTool, effects);
-    }
-    // ref: 4420-4460 -- the shovel in hand digs instead of planting
+    // ref: 4436-4448 -- Board::MouseDown dispatches a tool in hand before the
+    // hit object's switch. A shovel already in hand therefore never picks
+    // itself up again: a click on its own plate is a dig at an empty square,
+    // which drops it through MouseDownWithTool's ClearCursor.
     if board.cursor_tool == Some(CursorTool::Shovel) {
         return mouse_down_with_tool(board, x, y, shovel);
     }
+    // ref: 4136-4140 + 4561-4579 -- the shovel plate takes the click only
+    // while the board accepts button interaction. A seed in hand is
+    // CURSOR_TYPE_PLANT_FROM_BANK, so the plate is inert and the click falls
+    // through to MouseDownWithPlant (which puts the seed back when the
+    // pointer is off the lawn).
+    if on_shovel_plate && can_interact_with_board_buttons(board) {
+        let effects = pick_up_tool(board, CursorTool::Shovel, shovel);
+        return (ClickOutcome::PickedUpTool, effects);
+    }
     board_mouse_down_with_effects(board, x, y, shovel)
+}
+
+/// ref: Board::CanInteractWithBoardButtons (Board.cpp:4561-4579) -- the
+/// board-level gates on button interaction. The C++ also refuses while a
+/// dialog is up and unless the mode is UPSELL or crazy Dave is OFF; the
+/// dialog count and Dave's state live in the app shell (pvz-ui), which routes
+/// its modal clicks before they reach the board, so the port checks the
+/// board's own switches here.
+pub fn can_interact_with_board_buttons(board: &Board) -> bool {
+    if board.base.board_fade_out_counter >= 0 {
+        return false;
+    }
+    if board.base.paused {
+        return false;
+    }
+    // ref: 4570-4573 -- only the normal pointer, the hammer and the cob
+    // cannon target cursor count as free hands
+    let free_hand = board.cursor_plant.is_none()
+        && matches!(board.cursor_tool, None | Some(CursorTool::Hammer));
+    if !free_hand {
+        return false;
+    }
+    if board.challenge.challenge_state == crate::enums::ChallengeState::StatechallengeZenFading {
+        return false;
+    }
+    true
 }
 
 /// ref: the coin hit test of Board::MouseDown

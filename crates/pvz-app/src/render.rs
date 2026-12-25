@@ -6268,9 +6268,19 @@ fn draw_seed_bank_ui(
     // ref: Board::Draw (7190) -- DrawShovel runs right after the seed bank, on
     // the same bottom-UI layer. The plate is pinned to the bank's resting
     // position, so it is drawn in screen space like the bank itself.
-    if board.base.show_shovel {
+    // ref: 6857-6874 -- DrawShovel skips the zen garden / tree of wisdom
+    // (their own tool row draws instead). The plate itself always draws while
+    // mShowShovel; only the shovel art inside it is hidden while the shovel
+    // is in the cursor.
+    if board.base.show_shovel
+        && board.game_mode != pvz_core::enums::GameMode::GamemodeChallengeZenGarden
+        && board.game_mode != pvz_core::enums::GameMode::GamemodeTreeOfWisdom
+    {
         if let Some(rect) = shovel_button_rect(store, board) {
-            pvz_ui::board_hud::draw_shovel(&mut rc, rect);
+            pvz_ui::board_hud::draw_shovel_bank(&mut rc, rect);
+            if board.cursor_tool != Some(pvz_core::board::CursorTool::Shovel) {
+                pvz_ui::board_hud::draw_shovel_icon(&mut rc, rect);
+            }
         }
     }
 }
