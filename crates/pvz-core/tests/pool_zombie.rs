@@ -44,6 +44,7 @@ fn zombie(x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie {
         vel_z: 0.0,
         row,
         altitude: 0.0,
+        scale_zombie: 1.0,
         dead: false,
         has_head: true,
         has_arm: true,

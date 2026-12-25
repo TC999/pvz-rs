@@ -990,29 +990,29 @@ impl MowerBoard for Board {
                         crate::zombie::MoweredFlavour::Mowered,
                     ),
                 ];
-                for (effect, x, y, render_order) in
+                for (effect, x, y, render_order, scale) in
                     crate::board_update::zombie_drop_particles(&snapshot, &events)
                 {
-                    self.add_particle(effect, x, y, render_order);
+                    self.add_particle_scaled(effect, x, y, render_order, scale);
                 }
                 if snapshot.helm_type != crate::enums::HelmType::HelmtypeNone {
                     let events = vec![crate::zombie::ZombieDamageEvent::HelmDropped(
                         snapshot.helm_type,
                     )];
-                    for (effect, x, y, render_order) in
+                    for (effect, x, y, render_order, scale) in
                         crate::board_update::zombie_drop_particles(&snapshot, &events)
                     {
-                        self.add_particle(effect, x, y, render_order);
+                        self.add_particle_scaled(effect, x, y, render_order, scale);
                     }
                 }
                 if snapshot.shield_type != crate::enums::ShieldType::ShieldtypeNone {
                     let events = vec![crate::zombie::ZombieDamageEvent::ShieldDropped(
                         snapshot.shield_type,
                     )];
-                    for (effect, x, y, render_order) in
+                    for (effect, x, y, render_order, scale) in
                         crate::board_update::zombie_drop_particles(&snapshot, &events)
                     {
-                        self.add_particle(effect, x, y, render_order);
+                        self.add_particle_scaled(effect, x, y, render_order, scale);
                     }
                 }
             }
@@ -1214,8 +1214,8 @@ impl Board {
             // ref: Zombie.cpp:7524-7527 -- FOLEY_FROZEN on the first chill
             self.pending_sounds.push("FOLEY_FROZEN");
         }
-        for (effect, x, y, order) in crate::board_update::zombie_drop_particles(&snapshot, events) {
-            self.add_particle(effect, x, y, order);
+        for (effect, x, y, order, scale) in crate::board_update::zombie_drop_particles(&snapshot, events) {
+            self.add_particle_scaled(effect, x, y, order, scale);
         }
         if events.contains(&Ev::IceTrapReleased) {
             self.queue_ice_trap_release_particle(&snapshot);

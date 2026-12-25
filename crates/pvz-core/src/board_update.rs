@@ -107,10 +107,13 @@ fn head_particle(kind: crate::zombie::HeadDropKind) -> crate::enums::ParticleEff
 pub fn zombie_drop_particles(
     zombie: &crate::zombie::Zombie,
     events: &[crate::zombie::ZombieDamageEvent],
-) -> Vec<(crate::enums::ParticleEffect, f32, f32, i32)> {
+) -> Vec<(crate::enums::ParticleEffect, f32, f32, i32, f32)> {
     use crate::enums::ParticleEffect as E;
     use crate::zombie::ZombieDamageEvent as Ev;
     let order = zombie.render_order + 1;
+    // ref: Zombie::DropHead/DropArm/DropFlag call OverrideParticleScale
+    // (Zombie.cpp:3342-3348, 3382, 3583, 3831) -- the system draws at mScaleZombie.
+    let drop_scale = zombie.scale_zombie;
     let head_x = zombie.pos_x + 11.0;
     let head_y = zombie.pos_y + 21.0;
     // ref: 7673-7674 -- the helmet anchors a little above the head
@@ -119,14 +122,16 @@ pub fn zombie_drop_particles(
     let mut out = Vec::new();
     for event in events {
         match event {
-            Ev::DroppedHead(kind) => out.push((head_particle(*kind), head_x, head_y, order)),
+            Ev::DroppedHead(kind) => {
+                out.push((head_particle(*kind), head_x, head_y, order, drop_scale))
+            }
             Ev::DroppedArm(flavour) => {
                 // ref: 3823-3827
                 let effect = match flavour {
                     crate::zombie::MoweredFlavour::Mowered => E::ParticleMoweredZombieArm,
                     crate::zombie::MoweredFlavour::Ordinary => E::ParticleZombieArm,
                 };
-                out.push((effect, head_x, head_y, order));
+                out.push((effect, head_x, head_y, order, drop_scale));
             }
             Ev::HelmDropped(helm) => {
                 let effect = match helm {
@@ -140,7 +145,7 @@ pub fn zombie_drop_particles(
                     _ => None,
                 };
                 if let Some(effect) = effect {
-                    out.push((effect, helm_x, helm_y, order));
+                    out.push((effect, helm_x, helm_y, order, drop_scale));
                 }
             }
             Ev::ShieldDropped(shield) => {
@@ -161,7 +166,7 @@ pub fn zombie_drop_particles(
                     _ => continue,
                 };
                 if let Some((x, y)) = anchor {
-                    out.push((effect, x, y, order));
+                    out.push((effect, x, y, order, drop_scale));
                 }
             }
             // ref: 3377-3383 -- the flag rides the flag hand, up and forward
@@ -170,6 +175,7 @@ pub fn zombie_drop_particles(
                 zombie.pos_x + 6.0,
                 zombie.pos_y - 45.0,
                 order,
+                drop_scale,
             )),
             Ev::ShieldHitSound
             | Ev::FlyerLanded

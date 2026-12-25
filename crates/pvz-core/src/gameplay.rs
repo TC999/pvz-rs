@@ -592,6 +592,7 @@ pub fn initialize_zombie(
         vel_z: 0.0,
         row,
         altitude: 0.0,
+        scale_zombie: 1.0,
         dead: false,
         has_head: true,
         has_arm: true,
@@ -652,8 +653,10 @@ pub fn initialize_zombie(
     // ref: 248-857 -- the per-type setup the logic reads
     apply_zombie_type_setup(board, &mut zombie);
 
-    // ref: 871-878 -- Little Trouble shrinks everything to a quarter
+    // ref: 871-878 -- Little Trouble halves the body scale and quarters
+    // every health pool
     if board.is_little_trouble_level() {
+        zombie.scale_zombie = 0.5;
         zombie.body_health /= 4;
         zombie.helm_health /= 4;
         zombie.shield_health /= 4;
@@ -730,31 +733,42 @@ pub fn rise_zombie_from_grave(board: &mut Board, zombie_index: usize, grid_x: i3
         // helmeted types), the outer arm and the ducky tube. They must follow
         // the track: creating them at (0, 0) without the attachment leaves the
         // seaweed stuck at the top-left of the board.
-        let zombie_type = board
+        let (zombie_type, zombie_scale) = board
             .zombies
             .get_at(zombie_index as u32)
-            .map(|zombie| zombie.zombie_type)
-            .unwrap_or(ZombieType::ZombieNormal);
+            .map(|zombie| (zombie.zombie_type, zombie.scale_zombie))
+            .unwrap_or((ZombieType::ZombieNormal, 1.0));
         let (head_track, head_x, head_y) = match zombie_type {
             ZombieType::ZombieTrafficCone => ("anim_cone", 37.0, 20.0),
             ZombieType::ZombiePail => ("anim_bucket", 37.0, 20.0),
             _ => ("anim_head1", 30.0, 20.0),
         };
         let seaweed = crate::enums::ParticleEffect::ParticleZombieSeaweed;
-        board.add_track_particle(seaweed, zombie_index as u32, head_track, head_x, head_y);
-        board.add_track_particle(
+        // ref: 8212/8230/8237 -- every seaweed calls OverrideParticleScale,
+        // so it draws at the zombie's Little Trouble scale too.
+        board.add_track_particle_scaled(
+            seaweed,
+            zombie_index as u32,
+            head_track,
+            head_x,
+            head_y,
+            zombie_scale,
+        );
+        board.add_track_particle_scaled(
             seaweed,
             zombie_index as u32,
             "Zombie_outerarm_upper",
             5.0,
             5.0,
+            zombie_scale,
         );
-        board.add_track_particle(
+        board.add_track_particle_scaled(
             seaweed,
             zombie_index as u32,
             "Zombie_duckytube",
             77.0,
             20.0,
+            zombie_scale,
         );
         // ref: 8241 -- PoolSplash(false)
         let render_order = board
@@ -1171,6 +1185,8 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
             zombie.zombie_attack_rect = Rect::new(20, 30, 50, 115);
         }
         ZombieDancer => {
+            // ref: 648-649
+            zombie.scale_zombie = 0.8;
             zombie.zombie_phase = ZombiePhase::PhaseDancerDancingIn;
             zombie.vel_x = 0.5;
             zombie.body_health = 500;
@@ -1178,6 +1194,8 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
             zombie.phase_counter = 300 + board.rand.next_bounded(12) as i32;
         }
         ZombieBackupDancer => {
+            // ref: 665-666
+            zombie.scale_zombie = 0.8;
             zombie.zombie_phase = ZombiePhase::PhaseDancerDancingLeft;
         }
         ZombieImp => {

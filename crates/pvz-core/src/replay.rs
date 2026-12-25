@@ -61,6 +61,7 @@ impl Simulation {
                 vel_z: 0.0,
                 row: 0,
                 altitude: 0.0,
+                scale_zombie: 1.0,
                 dead: false,
                 has_head: true,
                 has_arm: true,

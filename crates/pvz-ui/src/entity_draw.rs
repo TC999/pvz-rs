@@ -1158,17 +1158,13 @@ pub fn zombie_body_y_offset(zombie: &pvz_core::zombie::Zombie) -> f32 {
 
 /// The scale a zombie's body reanimation draws at.
 ///
-/// // ref: Zombie::ZombieInitialize (Zombie.cpp:648-666) -- the dancing
-/// zombie and its backup dancers set `mScaleZombie = 0.8`; every other
-/// zombie leaves it at 1.0. `UpdateReanim` (5357) writes it into the
-/// overlay matrix, so drawing the dancers at 1.0 made them a quarter larger
-/// than the original game.
+/// // ref: Zombie::ZombieInitialize (Zombie.cpp:648-666, 871-878) -- the
+/// dancing zombie and its backup dancers set `mScaleZombie = 0.8`; Little
+/// Trouble (adventure 3-5 and the challenge mode) overrides every zombie to
+/// 0.5. `UpdateReanim` (5357) writes the stored field into the overlay
+/// matrix, so the draw path reads it directly.
 pub fn zombie_reanim_scale(zombie: &pvz_core::zombie::Zombie) -> f32 {
-    use pvz_core::enums::ZombieType::*;
-    match zombie.zombie_type {
-        ZombieDancer | ZombieBackupDancer => 0.8,
-        _ => 1.0,
-    }
+    zombie.scale_zombie
 }
 
 /// The offset the tangle kelp's attached grab reanimation sits at.
@@ -1498,6 +1494,7 @@ mod tests {
             vel_z: 0.0,
             row,
             altitude: 0.0,
+            scale_zombie: 1.0,
             dead: false,
             has_head: true,
             has_arm: true,
@@ -2043,6 +2040,8 @@ mod tests {
         let mut board = lawn_board();
         let mut z = zombie(0, 700.0);
         z.zombie_type = zombie_type;
+        // mimic ZombieInitialize's per-type scale (0.8 for the dancer pair)
+        z.scale_zombie = pvz_core::zombie::zombie_type_scale(zombie_type);
         z.zombie_phase = phase;
         z.is_eating = eating;
         z.mind_controlled = controlled;
@@ -2148,11 +2147,32 @@ mod tests {
     }
 
     #[test]
+    fn a_little_trouble_zombie_draws_at_half_scale() {
+        // ref: Zombie.cpp:871-878 + UpdateReanim 5358 -- a 0.5 body draws at
+        // half size, shifted by 30 - 30*0.5 (x) and 120 - 120*0.5 (y).
+        let mut board = lawn_board();
+        let mut z = zombie(0, 700.0);
+        z.scale_zombie = 0.5;
+        board.zombies.alloc(z).expect("slot");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Zombie)
+            .expect("zombie item");
+        let place = placement_for(&board, item, 0).expect("placement");
+        assert_eq!(place.scale_x, 0.5);
+        assert_eq!(place.scale_y, 0.5);
+        assert!((place.x - 730.0).abs() < 0.01, "x {}", place.x);
+        assert!((place.y - 102.0).abs() < 0.01, "y {}", place.y);
+    }
+
+    #[test]
     fn the_dancer_shadow_shrinks_with_the_body() {
         // ref: Zombie::DrawShadow 9378 -- aScale starts at mScaleZombie.
         let board = lawn_board();
         let mut z = zombie(0, 700.0);
         z.zombie_type = ZombieType::ZombieDancer;
+        z.scale_zombie = 0.8;
         let shadow = zombie_shadow_placement(&board, &z).expect("shadow");
         assert!((shadow.scale_x - 0.8).abs() < 0.01, "{}", shadow.scale_x);
         assert!((shadow.scale_y - 0.8).abs() < 0.01, "{}", shadow.scale_y);

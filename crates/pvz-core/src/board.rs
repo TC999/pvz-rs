@@ -303,6 +303,11 @@ pub struct ParticleRequest {
     /// attached it with `Reanimation::AttachParticleToTrack` instead of a
     /// plain coordinate (the rise-from-grave seaweed).
     pub track: Option<ParticleTrack>,
+    /// ref: `PvzpParticleSystem::OverrideScale(nullptr, mScaleZombie)`
+    /// (Zombie.cpp:3342-3348) -- the zombie drops and its seaweed draw at the
+    /// zombie's own scale (0.8 for the dancer pair, 0.5 in Little Trouble).
+    /// 1.0 leaves the particle definitions' own scale untouched.
+    pub scale_override: f32,
 }
 
 /// A particle system that follows a zombie's body reanimation track.
@@ -663,6 +668,19 @@ impl Board {
         y: f32,
         render_order: i32,
     ) {
+        self.add_particle_scaled(effect, x, y, render_order, 1.0);
+    }
+
+    /// Queue one `AddPvzpParticle` whose systems are rescaled with
+    /// `PvzpParticleSystem::OverrideScale(nullptr, scale)`.
+    pub fn add_particle_scaled(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        x: f32,
+        y: f32,
+        render_order: i32,
+        scale_override: f32,
+    ) {
         self.pending_particles.push(ParticleRequest {
             effect,
             x,
@@ -670,6 +688,7 @@ impl Board {
             render_order,
             attachment: None,
             track: None,
+            scale_override,
         });
     }
 
@@ -690,6 +709,7 @@ impl Board {
             render_order,
             attachment: Some(attachment),
             track: None,
+            scale_override: 1.0,
         });
     }
 
@@ -707,6 +727,20 @@ impl Board {
         offset_x: f32,
         offset_y: f32,
     ) {
+        self.add_track_particle_scaled(effect, zombie_index, track, offset_x, offset_y, 1.0);
+    }
+
+    /// Like [`Self::add_track_particle`] but with the zombie's scale override
+    /// (`Zombie::RiseFromGrave` calls `OverrideParticleScale` on every seaweed).
+    pub fn add_track_particle_scaled(
+        &mut self,
+        effect: crate::enums::ParticleEffect,
+        zombie_index: u32,
+        track: &'static str,
+        offset_x: f32,
+        offset_y: f32,
+        scale_override: f32,
+    ) {
         self.pending_particles.push(ParticleRequest {
             effect,
             x: 0.0,
@@ -719,6 +753,7 @@ impl Board {
                 offset_x,
                 offset_y,
             }),
+            scale_override,
         });
     }
 

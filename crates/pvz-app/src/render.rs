@@ -4626,7 +4626,13 @@ fn draw_board_entities(
                     .map(pvz_ui::entity_anim::zombie_body_animation)
                     .unwrap_or_else(idle_body_animation);
                 let speed = zombie
-                    .map(|z| z.vel_x.abs() * pvz_ui::entity_anim::zombie_anim_rate_factor(z))
+                    .map(|z| {
+                        // ref: UpdateAnimSpeed (Zombie.cpp:6690) -- the walk
+                        // rate divides by the body scale, so a shrunken zombie
+                        // takes smaller steps faster
+                        z.vel_x.abs() * pvz_ui::entity_anim::zombie_anim_rate_factor(z)
+                            / z.scale_zombie
+                    })
                     .unwrap_or(0.0);
                 (anim, speed)
             }

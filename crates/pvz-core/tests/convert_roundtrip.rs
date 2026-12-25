@@ -56,6 +56,28 @@ fn zombie_tail_survives_a_logic_struct_round_trip() {
 }
 
 #[test]
+fn a_shrunken_zombie_keeps_its_scale_through_the_tail() {
+    let save = load("game1_31.v4");
+    let (object, tail) = save
+        .zombies
+        .slots
+        .iter()
+        .find_map(|slot| match (slot.game_object, slot.tail) {
+            (Some(object), Some(tail)) => Some((object, tail)),
+            _ => None,
+        })
+        .expect("a zombie in the fixture");
+    let mut zombie = zombie_from_tail(&tail, &object);
+    assert_eq!(zombie.scale_zombie, 1.0, "the fixture zombie draws at full scale");
+    // Little Trouble's 0.5 must travel through the save tail (SaveGame.cpp:836)
+    zombie.scale_zombie = 0.5;
+    let mut rebuilt = tail;
+    update_zombie_tail_from(&zombie, &object, &mut rebuilt);
+    assert_eq!(rebuilt.scale_zombie, 0.5);
+    assert_eq!(zombie_from_tail(&rebuilt, &object).scale_zombie, 0.5);
+}
+
+#[test]
 fn plant_tail_survives_a_logic_struct_round_trip() {
     for name in fixture_names() {
         let save = load(&name);

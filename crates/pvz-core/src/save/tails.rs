@@ -1224,6 +1224,8 @@ mod tests {
         assert_eq!(tail.from_wave, 6);
         assert_eq!(tail.phase_counter, 0);
         assert_eq!(tail.target_col, -1);
+        // ref: SaveGame.cpp:836 -- mScaleZombie is part of the zombie tail
+        assert_eq!(tail.scale_zombie, 1.0);
     }
 
     #[test]

@@ -280,7 +280,7 @@ impl Zombie {
                 -150.0,
                 -40.0,
                 crate::enums::PvzpCurves::CurveLinear,
-            ) * 1.0;
+            ) * self.scale_zombie;
         } else {
             // ref: 3048-3051 -- PvzpAnimateCurve(50, 0, mPhaseCounter, -200, 0, CURVE_LINEAR)
             self.altitude = crate::curve::animate_curve_f32(
@@ -590,7 +590,7 @@ impl Zombie {
             }
             ZombieHeight::HeightInToPool => {
                 self.altitude -= 1.0;
-                let depth = -40.0 * crate::zombie::scale_zombie(self.zombie_type);
+                let depth = -40.0 * self.scale_zombie;
                 if self.altitude <= depth {
                     self.altitude = depth;
                     self.zombie_height = ZombieHeight::HeightZombieNormal;
@@ -683,6 +683,7 @@ mod tests {
             vel_z: 0.0,
             row: 0,
             altitude: 0.0,
+            scale_zombie: 1.0,
             dead: false,
             has_head: true,
             has_arm: true,

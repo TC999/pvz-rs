@@ -3272,6 +3272,14 @@ impl AppSession {
         for request in requests {
             let spawned =
                 self.spawn_particle(request.effect, request.x, request.y, request.render_order);
+            // ref: Zombie::OverrideParticleScale (Zombie.cpp:3342-3348) --
+            // dropped heads, arms and the pool seaweed draw at the zombie's
+            // own scale (0.8 dancer pair, 0.5 Little Trouble).
+            if let Some(system_id) = spawned {
+                if request.scale_override != 1.0 {
+                    self.particles.override_scale(system_id, request.scale_override);
+                }
+            }
             // ref: Board.cpp:5779-5780 -- the persistent pool sparkly particle
             // handle is stored on the board (`mPoolSparklyParticleID`)
             if request.effect == pvz_particle::ParticleEffect::ParticlePoolSparkly {

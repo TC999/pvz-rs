@@ -292,6 +292,19 @@ impl ParticleHolder {
         true
     }
 
+    /// ref: `PvzpParticleSystem::OverrideScale` (PvzpParticle.cpp:1154-1161) --
+    /// the zombie's `OverrideParticleScale` passes a null emitter name, which
+    /// writes `mScaleOverride` on every emitter of the system.
+    pub fn override_scale(&mut self, id: u32, scale: f32) -> bool {
+        let Some(system) = self.systems.iter_mut().find(|system| system.id == id) else {
+            return false;
+        };
+        for emitter in system.emitters.iter_mut() {
+            emitter.scale_override = scale;
+        }
+        true
+    }
+
     /// The id of the system currently at `index`, if any.
     pub fn system_id_at(&self, index: usize) -> Option<u32> {
         self.systems.get(index).map(|system| system.id)
@@ -521,6 +534,35 @@ mod tests {
         assert!(!holder.die_by_id(arrow), "already gone");
         assert_eq!(holder.systems().len(), 1);
         assert_eq!(holder.system_id_at(0), Some(dust));
+    }
+
+    #[test]
+    fn override_scale_sets_every_emitter() {
+        // ref: PvzpParticle.cpp:1154-1161 -- a null emitter name covers all of them
+        let definition =
+            crate::def::parse_definition(SCREEN_FLASH).expect("the shipped flash definition");
+        let mut holder = ParticleHolder::new();
+        let id = holder
+            .add_system(
+                ParticleEffect::ParticleScreenFlash,
+                definition,
+                400.0,
+                300.0,
+                0,
+                7,
+            )
+            .expect("the holder takes the system");
+        assert!(holder.override_scale(id, 0.5));
+        let system = holder
+            .systems()
+            .iter()
+            .find(|system| system.id == id)
+            .expect("the system stays");
+        assert!(system
+            .emitters
+            .iter()
+            .all(|emitter| emitter.scale_override == 0.5));
+        assert!(!holder.override_scale(0, 0.5), "the null id finds nothing");
     }
 
     #[test]

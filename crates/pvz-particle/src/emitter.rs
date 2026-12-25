@@ -124,6 +124,10 @@ pub struct ParticleEmitter {
     /// how many ticks this emitter has run; the holder mixes it into the seed
     /// so each tick draws a fresh but reproducible stream
     pub ticks: u32,
+    /// ref: `PvzpEmitter::mScaleOverride` (PvzpParticle.h:335) -- set by
+    /// `PvzpParticleSystem::OverrideScale`; multiplies the drawn particle
+    /// scale (PvzpParticle.cpp:924).
+    pub scale_override: f32,
 }
 
 impl ParticleEmitter {
@@ -163,6 +167,7 @@ impl ParticleEmitter {
             track_interp: std::array::from_fn(|_| rng.next_f32(1.0)),
             system_field_interp,
             ticks: 0,
+            scale_override: 1.0,
         };
         emitter.update(def, rng);
         emitter
@@ -679,7 +684,9 @@ impl ParticleEmitter {
         let green = self.particle_track(particle, &def.particle_green, particle_track::GREEN);
         let blue = self.particle_track(particle, &def.particle_blue, particle_track::BLUE);
         let alpha = self.particle_track(particle, &def.particle_alpha, particle_track::ALPHA);
-        let scale = self.particle_track(particle, &def.particle_scale, particle_track::SCALE);
+        // ref: PvzpParticle.cpp:924 -- mParticleScale = track * mScaleOverride
+        let scale = self.particle_track(particle, &def.particle_scale, particle_track::SCALE)
+            * self.scale_override;
         let stretch = self.particle_track(particle, &def.particle_stretch, particle_track::STRETCH);
         ParticleRenderParams {
             red: red * system_red * brightness,
@@ -828,6 +835,19 @@ mod tests {
         assert_eq!(emitter.system_duration, 50);
         assert_eq!(emitter.particles[0].duration, 50);
         assert_eq!(emitter.particles[0].position, [400.0, 300.0]);
+    }
+
+    #[test]
+    fn the_scale_override_multiplies_the_particle_scale() {
+        // ref: PvzpParticle.cpp:924 -- mParticleScale = track * mScaleOverride
+        let def = parse_definition(SCREEN_FLASH).unwrap();
+        let emitter_def = &def.emitters[0];
+        let mut rng = MTRand::with_seed(1);
+        let mut emitter = ParticleEmitter::initialize(emitter_def, 0, 400.0, 300.0, &mut rng);
+        let base = emitter.render_params(emitter_def, &emitter.particles[0]).scale;
+        emitter.scale_override = 0.5;
+        let scaled = emitter.render_params(emitter_def, &emitter.particles[0]).scale;
+        assert_eq!(scaled, base * 0.5);
     }
 
     #[test]

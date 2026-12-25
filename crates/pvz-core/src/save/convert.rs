@@ -61,6 +61,7 @@ pub fn update_zombie_tail_from(zombie: &Zombie, object: &GameObject, tail: &mut 
     tail.vel_x = zombie.vel_x;
     tail.vel_z = zombie.vel_z;
     tail.altitude = zombie.altitude;
+    tail.scale_zombie = zombie.scale_zombie;
     tail.is_eating = zombie.is_eating;
     tail.mind_controlled = zombie.mind_controlled;
     tail.blowing_away = zombie.blowing_away;
@@ -119,6 +120,11 @@ pub fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         vel_z: tail.vel_z,
         row: object.row,
         altitude: tail.altitude,
+        scale_zombie: if tail.scale_zombie > 0.0 {
+            tail.scale_zombie
+        } else {
+            crate::zombie::zombie_type_scale(tail.zombie_type)
+        },
         dead: tail.dead,
         has_head: tail.has_head,
         has_arm: tail.has_arm,

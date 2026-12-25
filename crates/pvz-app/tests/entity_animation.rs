@@ -53,6 +53,7 @@ fn zombie(pos_x: f32, row: i32) -> Zombie {
         vel_z: 0.0,
         row,
         altitude: 0.0,
+        scale_zombie: 1.0,
         dead: false,
         has_head: true,
         has_arm: true,

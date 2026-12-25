@@ -163,3 +163,54 @@ fn a_pool_grave_seaweed_particle_rides_the_body_track() {
         "no track attachment survives its zombie"
     );
 }
+
+#[test]
+fn a_scaled_seaweed_request_scales_the_spawned_system() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut session, store) = pool_board_session(22, &pak);
+    let source = pvz_asset::ResourceSource {
+        pak: store.pak(),
+        dir: None,
+    };
+    assert!(
+        session.load_particle_definitions(&source) > 0,
+        "the pak carries the particle definitions"
+    );
+    let zombie_index = session
+        .board
+        .as_mut()
+        .expect("board")
+        .zombies
+        .alloc(pvz_core::zombie::Zombie::default())
+        .expect("zombie")
+        .index();
+    session
+        .board
+        .as_mut()
+        .expect("board")
+        .add_track_particle_scaled(
+            ParticleEffect::ParticleZombieSeaweed,
+            zombie_index,
+            "anim_head1",
+            30.0,
+            20.0,
+            0.5,
+        );
+    assert_eq!(session.drain_particle_requests(), 1);
+    let system_id = session.particle_tracks[0].system_id;
+    let system = session
+        .particles
+        .systems()
+        .iter()
+        .find(|system| system.id == system_id)
+        .expect("the seaweed system spawned");
+    assert!(
+        system
+            .emitters
+            .iter()
+            .all(|emitter| emitter.scale_override == 0.5),
+        "OverrideParticleScale (Zombie.cpp:8212) must shrink the seaweed"
+    );
+}

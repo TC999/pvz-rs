@@ -1026,6 +1026,7 @@ fn zombie_tail(z: &Zombie) -> ZombieTail {
     tail.follower_zombie_id = z.follower_zombie_id;
     tail.summon_counter = z.summon_counter;
     tail.altitude = z.altitude;
+    tail.scale_zombie = z.scale_zombie;
     tail.zombie_rect = z.zombie_rect;
     tail.zombie_attack_rect = z.zombie_attack_rect;
     tail.chilled_counter = z.chilled_counter;
@@ -1144,6 +1145,12 @@ fn zombie_from_tail(tail: &ZombieTail, object: &GameObject) -> Zombie {
         vel_z: tail.vel_z,
         row: object.row,
         altitude: tail.altitude,
+        scale_zombie: if tail.scale_zombie > 0.0 {
+            tail.scale_zombie
+        } else {
+            // a pre-scale port save wrote 0.0 here; fall back to the type default
+            crate::zombie::zombie_type_scale(tail.zombie_type)
+        },
         dead: tail.dead,
         has_head: tail.has_head,
         has_arm: tail.has_arm,

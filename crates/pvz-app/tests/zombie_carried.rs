@@ -32,6 +32,7 @@ fn zombie(zombie_type: ZombieType) -> pvz_core::zombie::Zombie {
         vel_z: 0.0,
         row: 2,
         altitude: 0.0,
+        scale_zombie: 1.0,
         dead: false,
         has_head: true,
         has_arm: true,

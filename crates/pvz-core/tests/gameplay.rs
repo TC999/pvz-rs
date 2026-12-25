@@ -275,6 +275,88 @@ fn little_trouble_quarters_every_health_pool() {
     let zombie = board.zombies.get_at(index as u32).unwrap();
     assert_eq!(zombie.helm_health, 1100 / 4);
     assert_eq!(zombie.body_health, 270 / 4);
+    assert_eq!(zombie.scale_zombie, 0.5);
+}
+
+#[test]
+fn adventure_3_5_shrinks_zombies_but_other_levels_do_not() {
+    // ref: LawnApp.cpp:2103-2106 -- adventure level 25 (3-5) is Little
+    // Trouble; Zombie.cpp:871-878 shrinks its zombies to 0.5 and quarters
+    // every health pool. Neighbouring levels stay at full scale.
+    let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
+    board.base.level = 25;
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieNormal, 1, 0)
+        .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.scale_zombie, 0.5);
+    assert_eq!(zombie.body_health, 270 / 4);
+    assert_eq!(zombie.body_max_health, 270 / 4);
+
+    let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
+    board.base.level = 24;
+    let index = pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieNormal, 1, 0)
+        .expect("a slot");
+    let zombie = board.zombies.get_at(index as u32).unwrap();
+    assert_eq!(zombie.scale_zombie, 1.0);
+    assert_eq!(zombie.body_health, 270);
+}
+
+#[test]
+fn the_dancer_pair_spawns_at_eight_tenths_scale() {
+    // ref: Zombie.cpp:648-666 -- mScaleZombie = 0.8 for both dancer types
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    board.base.level = 1;
+    for zombie_type in [ZombieType::ZombieDancer, ZombieType::ZombieBackupDancer] {
+        let index = pvz_core::gameplay::add_zombie_in_row(&mut board, zombie_type, 1, 0)
+            .expect("a slot");
+        let zombie = board.zombies.get_at(index as u32).unwrap();
+        assert_eq!(zombie.scale_zombie, 0.8);
+    }
+}
+
+#[test]
+fn little_trouble_dropped_parts_and_seaweed_use_the_zombie_scale() {
+    // ref: Zombie::OverrideParticleScale (Zombie.cpp:3342-3348) and the
+    // RiseFromGrave pool branch (8212/8230/8237): the dropped head/arm
+    // particles and all three seaweed systems draw at mScaleZombie.
+    use pvz_core::enums::ParticleEffect;
+    use pvz_core::zombie::{HeadDropKind, MoweredFlavour, ZombieDamageEvent};
+    let events = [
+        ZombieDamageEvent::DroppedHead(HeadDropKind::Normal),
+        ZombieDamageEvent::DroppedArm(MoweredFlavour::Ordinary),
+    ];
+    for (level, expected_scale) in [(25, 0.5), (24, 1.0)] {
+        let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
+        board.base.level = level;
+        // row 2 is a pool lane on the level-3 backdrop
+        let index =
+            pvz_core::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieNormal, 2, 0)
+                .expect("a slot");
+        let zombie = board.zombies.get_at(index as u32).expect("zombie").clone();
+        let parts = pvz_core::board_update::zombie_drop_particles(&zombie, &events);
+        assert_eq!(parts.len(), 2, "head + arm");
+        assert_eq!(parts[0].0, ParticleEffect::ParticleZombieHead);
+        assert_eq!(parts[1].0, ParticleEffect::ParticleZombieArm);
+        assert!(
+            parts.iter().all(|part| part.4 == expected_scale),
+            "level {level}: dropped parts draw at the zombie scale"
+        );
+
+        board.pending_particles.clear();
+        pvz_core::gameplay::rise_zombie_from_grave(&mut board, index, 1, 2);
+        let seaweed: Vec<_> = board
+            .pending_particles
+            .iter()
+            .filter(|request| request.effect == ParticleEffect::ParticleZombieSeaweed)
+            .collect();
+        assert_eq!(seaweed.len(), 3, "three seaweed systems");
+        assert!(
+            seaweed
+                .iter()
+                .all(|request| request.scale_override == expected_scale),
+            "level {level}: seaweed draws at the zombie scale"
+        );
+    }
 }
 
 // =====================================================================

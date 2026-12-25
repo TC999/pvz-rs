@@ -560,6 +560,7 @@ fn normal_zombie(x: f32, fade: i32) -> pvz_core::zombie::Zombie {
         vel_z: 0.0,
         row: 0,
         altitude: 0.0,
+        scale_zombie: 1.0,
         dead: fade == 0,
         has_head: true,
         has_arm: true,

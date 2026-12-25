@@ -125,11 +125,11 @@ pub fn row_y_anchor(zombie_type: ZombieType) -> f32 {
     }
 }
 
-/// ref: `Zombie::mScaleZombie` (Zombie.cpp:206 / 648-666) -- the dancing
-/// zombie and its backups draw at 0.8; everything else at 1.0. (The 0.5
-/// little-trouble scaling at 871-878 belongs to a mode the port does not
-/// model yet.)
-pub fn scale_zombie(zombie_type: ZombieType) -> f32 {
+/// The per-type default of `Zombie::mScaleZombie` before any mode override.
+/// // ref: Zombie.cpp:206 / 648-666 -- 1.0 for everything, 0.8 for the
+/// dancing zombie and its backups. The Little Trouble 0.5 (871-878) is
+/// applied at spawn time in `gameplay::initialize_zombie`, not by type.
+pub fn zombie_type_scale(zombie_type: ZombieType) -> f32 {
     match zombie_type {
         ZombieType::ZombieDancer | ZombieType::ZombieBackupDancer => 0.8,
         _ => 1.0,
@@ -207,6 +207,9 @@ pub struct Zombie {
     pub vel_z: f32,
     pub row: i32,
     pub altitude: f32,
+    /// ref: mScaleZombie (Zombie.h:146) -- the body reanimation's draw scale:
+    /// 1.0 normally, 0.8 for the dancer pair, 0.5 in Little Trouble (3-5).
+    pub scale_zombie: f32,
     pub dead: bool,
     pub has_head: bool,
     pub has_arm: bool,
@@ -945,10 +948,15 @@ impl Zombie {
             _ => {}
         }
         // ref: 8781-8785 -- `mScaleZombie` (0.8 for the dancer pair, 0.5 in
-        // Little Trouble) is forced to 1.0 for the dancers here. The port has
-        // no per-zombie scale field (the draw path derives the dancer's 0.8
-        // and nothing else), so the charred scale is 1.0.
-        let scale = 1.0f32;
+        // Little Trouble) is forced to 1.0 for the dancers here.
+        let scale = if matches!(
+            self.zombie_type,
+            ZombieType::ZombieDancer | ZombieType::ZombieBackupDancer
+        ) {
+            1.0
+        } else {
+            self.scale_zombie
+        };
         let mut layer = None;
         let mut blank_tracks: &'static [&'static str] = &[];
         if self.zombie_phase == ZombiePhase::PhaseDiggerWalkingWithoutAxe {
@@ -1099,6 +1107,7 @@ impl Default for Zombie {
             vel_z: 0.0,
             row: 0,
             altitude: 0.0,
+            scale_zombie: 1.0,
             dead: false,
             has_head: true,
             has_arm: true,
@@ -1167,6 +1176,7 @@ mod tests {
             vel_z: 0.0,
             row: 0,
             altitude: 0.0,
+            scale_zombie: 1.0,
             dead: false,
             has_head: true,
             has_arm: true,
