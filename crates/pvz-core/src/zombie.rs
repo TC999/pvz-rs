@@ -391,6 +391,50 @@ impl Zombie {
         0
     }
 
+    /// ref: Zombie::DetachShield (Zombie.cpp:8839-8880) -- drops the shield
+    /// without leaving a body. The magnet shroom's door / ladder branches
+    /// call this; the door branch then forces PHASE_ZOMBIE_NORMAL, while the
+    /// ladder branch relies on the phase change inside this call.
+    pub fn detach_shield(&mut self) {
+        match self.shield_type {
+            ShieldType::ShieldtypeDoor | ShieldType::ShieldtypeLadder => {
+                self.zombie_phase = ZombiePhase::PhaseZombieNormal;
+            }
+            _ => {}
+        }
+        self.shield_type = ShieldType::ShieldtypeNone;
+        self.shield_health = 0;
+    }
+
+    /// ref: Zombie::PogoBreak (Zombie.cpp:1397-1423) -- the magnet shroom
+    /// snaps the pogo stick: the zombie falls, loses the stick and drops back
+    /// into the ordinary walk. The 16 flag (DAMAGE_DOESNT_LEAVE_BODY) only
+    /// suppresses the falling-stick particle, which is view-side.
+    pub fn pogo_break(&mut self, _damage_flags: u32) {
+        if !self.has_object {
+            return;
+        }
+        self.zombie_height = ZombieHeight::HeightFalling;
+        self.zombie_phase = ZombiePhase::PhaseZombieNormal;
+        // ref: 1418-1419 -- the rects snap back to the pogo-less boxes
+        self.zombie_rect = Rect::new(36, 17, 42, 115);
+        self.zombie_attack_rect = Rect::new(20, 17, 50, 115);
+        self.shield_health = 0;
+        self.shield_type = ShieldType::ShieldtypeNone;
+        self.has_object = false;
+    }
+
+    /// ref: Zombie::DiggerLoseAxe (Zombie.cpp:2695-2710) -- the magnet shroom
+    /// takes the digger's pickaxe. A tunnelling digger halts without it for
+    /// 200 ticks (TUNNELING_PAUSE_WITHOUT_AXE); the object is gone.
+    pub fn digger_lose_axe(&mut self) {
+        if self.zombie_phase == ZombiePhase::PhaseDiggerTunneling {
+            self.zombie_phase = ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe;
+            self.phase_counter = 200;
+        }
+        self.has_object = false;
+    }
+
     /// ref: EffectedByDamage (8081-8174)
     pub fn effected_by_damage(&self, range_flags: DamageRangeBits) -> bool {
         if !range_flags.has(DamageRangeFlags::DamagesDying) && self.is_dead_or_dying() {

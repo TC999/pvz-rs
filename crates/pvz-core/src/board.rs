@@ -175,6 +175,11 @@ pub struct Board {
     /// CURSOR_TYPE_NORMAL). The shovel is picked up from its button and is
     /// what digs a plant up.
     pub cursor_tool: Option<CursorTool>,
+    /// ref: mCursorObject->mCobCannonPlantID with
+    /// CURSOR_TYPE_COBCANNON_TARGET -- the ready cob cannon the player picked
+    /// with a click. The next click on the lawn fires it. Runtime-only (the
+    /// C++ cursor object is not saved).
+    pub cursor_cobcannon: Option<usize>,
     /// ref: the `REANIM_HAMMER` cursor animation's `mAnimTime`.
     ///
     /// The hammer cursor reanimation lives in the shell (`pvz-app`), which
@@ -426,6 +431,7 @@ impl Board {
             easy_planting_cheat: false,
             cursor_plant: None,
             cursor_tool: None,
+            cursor_cobcannon: None,
             // ref: CursorObject::CursorObject -- mHammerDownCounter = 0; the
             // hammer reanimation itself starts on its held end frame once
             // StartLevel creates it (Challenge.cpp:198)

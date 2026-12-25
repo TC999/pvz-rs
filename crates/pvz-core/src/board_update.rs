@@ -261,6 +261,12 @@ impl Board {
             self.base.ice_trap_counter -= 1;
         }
 
+        // ref: Board::UpdateGame (5671-5674) -- the fog's blow-back counter
+        // ticks while the level is playing (the blower sets it to 4000).
+        if scene_playing && self.base.fog_blown_countdown > 0 {
+            self.base.fog_blown_countdown -= 1;
+        }
+
         // ref: Board::Update (5762-5765) -- the coin-bank counter counts down
         // every frame; the purchase dialog gate is not modelled on the board.
         if self.base.coin_bank_fade_count > 0 {

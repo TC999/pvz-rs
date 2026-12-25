@@ -4454,6 +4454,58 @@ fn draw_board_entities(
             draw_ice(board, item.index as i32, store, list, canvas);
             continue;
         }
+        // ref: Plant::DrawMagnetItems (Plant.cpp:3692-3801) -- the items a
+        // magnet shroom / gold magnet holds are static image cels drawn on
+        // top, each at its own board position plus the plant's draw-height
+        // offset; the pogo stick uses a three-cel sheet.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::PlantMagnetItems {
+            if let Some(plant) = board.plants.get_at(item.index) {
+                let offset_y = pvz_ui::entity_draw::plant_draw_height_offset(
+                    board,
+                    plant.seed_type,
+                    plant.plant_col,
+                    plant.row,
+                    false,
+                    board.base.main_counter as i32,
+                );
+                for magnet_item in plant.magnet_items.iter() {
+                    let Some((image, cel, scale)) = magnet_item_image(magnet_item.item_type) else {
+                        continue;
+                    };
+                    let Some(sprite) = store.sprite_of(image) else {
+                        continue;
+                    };
+                    let x = magnet_item.pos_x + board.offset_x as f32;
+                    let y = magnet_item.pos_y + offset_y;
+                    if scale == 1.0 {
+                        pvz_render::push_image_cel(
+                            list,
+                            sprite,
+                            &canvas,
+                            x,
+                            y,
+                            cel,
+                            [1.0, 1.0, 1.0],
+                            1.0,
+                        );
+                    } else {
+                        pvz_render::push_image_cel_scaled(
+                            list,
+                            sprite,
+                            &canvas,
+                            x,
+                            y,
+                            cel,
+                            scale,
+                            scale,
+                            [1.0, 1.0, 1.0],
+                            1.0,
+                        );
+                    }
+                }
+            }
+            continue;
+        }
         let Some(place) =
             pvz_ui::entity_draw::placement_for(board, item, board.base.main_counter as i32)
         else {
@@ -6184,6 +6236,20 @@ fn draw_cursor(
     let Some(board) = session.board.as_ref() else {
         return;
     };
+    // ref: CursorObject::Draw (211-220) -- the cob cannon target crosshair
+    // draws at the cursor object (-11, 7), i.e. pointer + (-36, -28), only
+    // while the pointer is over the lawn (y >= 80)
+    if board.cursor_cobcannon.is_some() && session.pointer.1 >= 80 {
+        push_image_at(
+            store,
+            list,
+            canvas,
+            "IMAGE_COBCANNON_TARGET",
+            session.pointer.0 - 36,
+            session.pointer.1 - 28,
+        );
+        return;
+    }
     // ref: CursorObject::Draw (80-86) -- the tool in hand
     if let Some(tool) = board.cursor_tool {
         // ref: CursorObject::Draw (207-209) -- the whack-a-zombie hammer is
@@ -6533,6 +6599,39 @@ fn push_pool_layer(
             pvz_render::DrawMode::Normal,
         );
     }
+}
+
+/// The static image, cel and scale a magnet item draws with.
+/// // ref: Plant::DrawMagnetItems (Plant.cpp:3692-3801)
+fn magnet_item_image(
+    item: pvz_core::enums::MagnetItemType,
+) -> Option<(&'static str, i32, f32)> {
+    use pvz_core::enums::MagnetItemType as M;
+    // 0.8 for the metal objects, 1.0 for the coins/diamond (3773-3784).
+    Some(match item {
+        M::MagnetItemPail1 => ("IMAGE_REANIM_ZOMBIE_BUCKET1", 0, 0.8),
+        M::MagnetItemPail2 => ("IMAGE_REANIM_ZOMBIE_BUCKET2", 0, 0.8),
+        M::MagnetItemPail3 => ("IMAGE_REANIM_ZOMBIE_BUCKET3", 0, 0.8),
+        M::MagnetItemFootballHelmet1 => ("IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET", 0, 0.8),
+        M::MagnetItemFootballHelmet2 => ("IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET2", 0, 0.8),
+        M::MagnetItemFootballHelmet3 => ("IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET3", 0, 0.8),
+        M::MagnetItemDoor1 => ("IMAGE_REANIM_ZOMBIE_SCREENDOOR1", 0, 0.8),
+        M::MagnetItemDoor2 => ("IMAGE_REANIM_ZOMBIE_SCREENDOOR2", 0, 0.8),
+        M::MagnetItemDoor3 => ("IMAGE_REANIM_ZOMBIE_SCREENDOOR3", 0, 0.8),
+        M::MagnetItemPogo1 => ("IMAGE_ZOMBIEPOGO", 0, 0.8),
+        M::MagnetItemPogo2 => ("IMAGE_ZOMBIEPOGO", 1, 0.8),
+        M::MagnetItemPogo3 => ("IMAGE_ZOMBIEPOGO", 2, 0.8),
+        M::MagnetItemLadder1 => ("IMAGE_REANIM_ZOMBIE_LADDER_1", 0, 0.8),
+        M::MagnetItemLadder2 => ("IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE1", 0, 0.8),
+        M::MagnetItemLadder3 => ("IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE2", 0, 0.8),
+        M::MagnetItemLadderPlaced => ("IMAGE_REANIM_ZOMBIE_LADDER_5", 0, 0.8),
+        M::MagnetItemJackInTheBox => ("IMAGE_REANIM_ZOMBIE_JACKBOX_BOX", 0, 0.8),
+        M::MagnetItemPickAxe => ("IMAGE_REANIM_ZOMBIE_DIGGER_PICKAXE", 0, 0.8),
+        M::MagnetItemSilverCoin => ("IMAGE_REANIM_COIN_SILVER_DOLLAR", 0, 1.0),
+        M::MagnetItemGoldCoin => ("IMAGE_REANIM_COIN_GOLD_DOLLAR", 0, 1.0),
+        M::MagnetItemDiamond => ("IMAGE_REANIM_DIAMOND", 0, 1.0),
+        M::MagnetItemNone => return None,
+    })
 }
 
 #[cfg(test)]

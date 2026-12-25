@@ -150,6 +150,10 @@ impl PlantBoard for Board {
                 on_high_ground: z.on_high_ground,
                 walking_backwards: z.is_walking_backwards(),
                 bobsled_with_sled: z.is_bobsled_team_with_sled(),
+                mind_controlled: z.mind_controlled,
+                dead_or_dying: z.is_dead_or_dying(),
+                has_object: z.has_object,
+                zombie_height: z.zombie_height,
             })
             .collect()
     }
@@ -162,6 +166,26 @@ impl PlantBoard for Board {
             return false;
         };
         zombie.effected_by_damage(flags)
+    }
+
+    fn zombie_effects_damage_weapon(
+        &self,
+        zombie_index: usize,
+        seed_type: SeedType,
+        weapon: PlantWeapon,
+    ) -> bool {
+        // ref: Plant::GetDamageRangeFlags (Plant.cpp:608-609) -- the cactus
+        // shoots at flying targets with WEAPON_PRIMARY (mask 2) and at the
+        // ground with WEAPON_SECONDARY (mask 1); every other plant has the
+        // same mask for both weapons.
+        if seed_type == SeedType::SeedCactus {
+            let mask = if weapon == PlantWeapon::Secondary { 1 } else { 2 };
+            let Some(zombie) = self.zombies.get_at(zombie_index as u32) else {
+                return false;
+            };
+            return zombie.effected_by_damage(crate::zombie::DamageRangeBits(mask));
+        }
+        PlantBoard::zombie_effects_damage(self, zombie_index, seed_type)
     }
 
     fn is_high_ground_square(&self, plant_col: i32, row: i32) -> bool {
@@ -301,6 +325,48 @@ impl PlantBoard for Board {
 
     fn rand_range_i32(&mut self, min: i32, max: i32) -> i32 {
         min + self.rand(max - min + 1)
+    }
+
+    fn rand_range_f32(&mut self, min: f32, max: f32) -> f32 {
+        // ref: RandRangeFloat (PvzpCommon.cpp:387-391) -- Rand(max - min) + min
+        min + self.rand.next_f32(max - min)
+    }
+
+    fn row_can_have_zombies(&self, row: i32) -> bool {
+        crate::level_init::row_can_have_zombies(self, row)
+    }
+
+    fn blow_away_fliers(&mut self) {
+        // ref: Plant::BlowAwayFliers (Plant.cpp:4258-4276) -- an airborne
+        // balloon zombie (PHASE_BALLOON_FLYING, not dying) starts drifting off;
+        // a balloon mid-pop is left alone.
+        for index in 0..self.zombies.max_used_count() {
+            let Some(zombie) = self.zombies.get_at_mut(index) else {
+                continue;
+            };
+            if zombie.dead || zombie.is_dead_or_dying() {
+                continue;
+            }
+            if zombie.zombie_phase == crate::enums::ZombiePhase::PhaseBalloonFlying {
+                zombie.blowing_away = true;
+            }
+        }
+        self.pending_sounds.push("SOUND_BLOVER");
+        // ref: 4275 -- the fog blows back for 4000 ticks
+        self.base.fog_blown_countdown = 4000;
+    }
+
+    fn imitater_morph(&mut self, grid_x: i32, grid_y: i32, imitater_type: SeedType) {
+        // ref: Plant::ImitaterMorph (Plant.cpp:4406-4409) -- AddPlant with the
+        // imitated seed as the type and SEED_IMITATER as the imitater type
+        // (the washed-out filter is applied by the view).
+        let _ = crate::gameplay::add_plant(
+            self,
+            grid_x,
+            grid_y,
+            imitater_type,
+            SeedType::SeedImitater,
+        );
     }
 
     fn is_izombie_level(&self) -> bool {
@@ -524,6 +590,10 @@ impl PlantBoard for Board {
         Board::pixel_to_grid_x_keep_on_board(self, x, y)
     }
 
+    fn pixel_to_grid_y_keep_on_board(&self, x: i32, y: i32) -> i32 {
+        Board::pixel_to_grid_y_keep_on_board(self, x, y)
+    }
+
     fn grid_to_pixel_x(&self, grid_x: i32, _grid_y: i32) -> i32 {
         Board::grid_to_pixel_x(self, grid_x)
     }
@@ -637,6 +707,199 @@ impl PlantBoard for Board {
             }
         }
     }
+
+    fn magnet_take_zombie_item(
+        &mut self,
+        zombie_index: usize,
+    ) -> Option<crate::enums::MagnetItemType> {
+        use crate::enums::{HelmType, MagnetItemType as M, ShieldType, ZombiePhase, ZombieType};
+        // ref: Plant::MagnetShroomAttactItem (Plant.cpp:1857-1969) -- the order
+        // of the branches is the C++ order: pail, football helmet, door,
+        // ladder, pogo, jack-in-the-box, digger.
+        let mut zombie = self.zombies.get_at(zombie_index as u32)?.clone();
+        if zombie.dead {
+            return None;
+        }
+        let (item_type, jack_box) = if zombie.helm_type == HelmType::HelmtypePail {
+            let idx = zombie.helm_damage_index();
+            zombie.helm_health = 0;
+            zombie.helm_type = HelmType::HelmtypeNone;
+            let item = match idx {
+                0 => M::MagnetItemPail1,
+                1 => M::MagnetItemPail2,
+                _ => M::MagnetItemPail3,
+            };
+            (item, false)
+        } else if zombie.helm_type == HelmType::HelmtypeFootball {
+            let idx = zombie.helm_damage_index();
+            zombie.helm_health = 0;
+            zombie.helm_type = HelmType::HelmtypeNone;
+            let item = match idx {
+                0 => M::MagnetItemFootballHelmet1,
+                1 => M::MagnetItemFootballHelmet2,
+                _ => M::MagnetItemFootballHelmet3,
+            };
+            (item, false)
+        } else if zombie.shield_type == ShieldType::ShieldtypeDoor {
+            let idx = zombie.shield_damage_index();
+            zombie.detach_shield();
+            // ref: 1902-1907 -- a door zombie goes back to PHASE_ZOMBIE_NORMAL
+            zombie.zombie_phase = ZombiePhase::PhaseZombieNormal;
+            let item = match idx {
+                0 => M::MagnetItemDoor1,
+                1 => M::MagnetItemDoor2,
+                _ => M::MagnetItemDoor3,
+            };
+            (item, false)
+        } else if zombie.shield_type == ShieldType::ShieldtypeLadder {
+            let idx = zombie.shield_damage_index();
+            // ref: DetachShield (8862-8870) sets the normal phase for a ladder
+            zombie.detach_shield();
+            let item = match idx {
+                0 => M::MagnetItemLadder1,
+                1 => M::MagnetItemLadder2,
+                _ => M::MagnetItemLadder3,
+            };
+            (item, false)
+        } else if zombie.zombie_type == ZombieType::ZombiePogo {
+            if !zombie.has_object {
+                return None;
+            }
+            zombie.pogo_break(1 << 4);
+            let item = if zombie.has_arm {
+                M::MagnetItemPogo1
+            } else {
+                M::MagnetItemPogo3
+            };
+            (item, false)
+        } else if zombie.zombie_phase == ZombiePhase::PhaseJackInTheBoxRunning {
+            // ref: 1943-1957 -- the box is gone, the zombie picks a new speed
+            zombie.zombie_phase = ZombiePhase::PhaseZombieNormal;
+            (M::MagnetItemJackInTheBox, true)
+        } else if zombie.zombie_type == ZombieType::ZombieDigger {
+            zombie.digger_lose_axe();
+            (M::MagnetItemPickAxe, false)
+        } else {
+            return None;
+        };
+        if jack_box {
+            // ref: 1946 -- PickRandomSpeed
+            crate::gameplay::pick_random_speed(self, &mut zombie);
+        }
+        if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
+            *slot = zombie;
+        }
+        Some(item_type)
+    }
+
+    fn magnet_take_ladder(&mut self, plant_col: i32, row: i32) -> Option<(f32, f32)> {
+        use crate::enums::GridItemType;
+        // ref: Plant::UpdateMagnetShroom (Plant.cpp:2117-2156) -- the closest
+        // ladder grid item whose Chebyshev square distance is at most 2, with
+        // the vertical distance as the tie-break.
+        let mut best: Option<(usize, i32, i32)> = None;
+        let mut best_distance = 0.0f32;
+        for index in 0..self.grid_items.max_used_count() {
+            let Some(item) = self.grid_items.get_at(index) else {
+                continue;
+            };
+            if item.dead || item.grid_item_type != GridItemType::GriditemLadder {
+                continue;
+            }
+            let diff_x = (item.grid_x - plant_col).abs();
+            let diff_y = (item.grid_y - row).abs();
+            let square_distance = diff_x.max(diff_y);
+            if square_distance > 2 {
+                continue;
+            }
+            let distance = square_distance as f32 + diff_y as f32 * 0.05;
+            if best.is_none() || distance < best_distance {
+                best = Some((index as usize, item.grid_x, item.grid_y));
+                best_distance = distance;
+            }
+        }
+        let (index, grid_x, grid_y) = best?;
+        // ref: 2148 -- GridItemDie
+        if let Some(slot) = self.grid_items.get_at_mut(index as u32) {
+            slot.dead = true;
+        }
+        let px = self.grid_to_pixel_x(grid_x) as f32 + 40.0;
+        let py = self.grid_to_pixel_y(grid_x, grid_y) as f32;
+        Some((px, py))
+    }
+
+    fn gold_magnet_take_coin(
+        &mut self,
+        plant_center_x: i32,
+        plant_center_y: i32,
+    ) -> Option<(CoinType, f32, f32)> {
+        let index = closest_gold_magnet_coin(self, plant_center_x, plant_center_y)?;
+        let coin = self.coins.get_at(index as u32)?.clone();
+        // ref: GoldMagnetFindTargets (Plant.cpp:2214) -- aCoin->Die()
+        if let Some(slot) = self.coins.get_at_mut(index as u32) {
+            slot.dead = true;
+        }
+        Some((coin.coin_type, coin.pos_x, coin.pos_y))
+    }
+
+    fn gold_magnet_has_target(&self, plant_center_x: i32, plant_center_y: i32) -> bool {
+        closest_gold_magnet_coin(self, plant_center_x, plant_center_y).is_some()
+    }
+
+    fn magnet_collect_coin(&mut self, coin_type: CoinType) {
+        // ref: Plant::UpdateGoldMagnetShroom (Plant.cpp:2260-2264) --
+        // AddCoins + mCoinsCollected + FOLEY_COIN
+        let value = crate::coin::coin_value(coin_type);
+        CoinBoard::add_money(self, value);
+        self.pending_sounds.push("FOLEY_COIN");
+    }
+
+    fn another_gold_magnet_about_to_suck(&self, plant_col: i32, row: i32) -> bool {
+        // ref: Plant::IsAGoldMagnetAboutToSuck (Plant.cpp:2218-2235) -- a
+        // gold magnet in SUCKING state whose attract animation is in its
+        // first half (anim time < 0.5 -> countdown > half the 259 ticks).
+        self.plants.iter().any(|(_, plant)| {
+            !plant.dead
+                && !plant.not_on_ground()
+                && plant.seed_type == SeedType::SeedGoldMagnet
+                && plant.state == crate::plant::PlantState::MagnetshroomSucking
+                && (plant.plant_col != plant_col || plant.row != row)
+                && plant.state_countdown > crate::plant::GOLD_MAGNET_HALF_TICKS
+        })
+    }
+
+    fn show_coin_bank(&mut self, duration: i32) {
+        // ref: Board::ShowCoinBank (Board.cpp:4643-4646)
+        Board::show_coin_bank(self, duration);
+    }
+}
+
+/// ref: Plant::FindGoldMagnetTarget (Plant.cpp:2160-2181) -- the index of the
+/// closest live money coin (not FROM_PRESENT, not being collected, age >= 50)
+/// to the plant's centre.
+fn closest_gold_magnet_coin(board: &Board, center_x: i32, center_y: i32) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for index in 0..board.coins.max_used_count() {
+        let Some(coin) = board.coins.get_at(index) else {
+            continue;
+        };
+        if coin.dead {
+            continue;
+        }
+        if coin.is_money()
+            && coin.coin_motion != CoinMotion::CoinMotionFromPresent
+            && !coin.is_being_collected
+            && coin.coin_age >= 50
+        {
+            let dx = center_x as f32 - (coin.pos_x + coin.width as f32 / 2.0);
+            let dy = center_y as f32 - (coin.pos_y + coin.height as f32 / 2.0);
+            let distance = (dx * dx + dy * dy).sqrt();
+            if best.iter().all(|(_, nearest)| distance < *nearest) {
+                best = Some((index as usize, distance));
+            }
+        }
+    }
+    best.map(|(index, _)| index)
 }
 
 // =====================================================================
@@ -982,6 +1245,134 @@ impl ProjectileBoard for Board {
         if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
             zombie.remove_cold_effects();
         }
+    }
+
+    fn collide_with_plant(
+        &mut self,
+        projectile: &Projectile,
+        lobbed: bool,
+    ) -> crate::projectile::PlantCollision {
+        use crate::enums::PlantPriority;
+        use crate::plant::PlantState;
+        use crate::projectile::PlantCollision;
+        // ref: Projectile::FindCollisionTargetPlant (Projectile.cpp:157-194) --
+        // the first plant in the projectile's row whose rect overlaps by more
+        // than 8 px; zombie peas skip the low plants, and the plant picked is
+        // the square's top plant in the eating (zombie pea) or catapult (lobbed
+        // shot) order.
+        let proj_rect = projectile.rect();
+        let is_zombie_pea = projectile.projectile_type == ProjectileType::ProjectileZombiePea;
+        let mut hit: Option<usize> = None;
+        for id in 0..self.plants.max_used_count() {
+            let Some(plant) = self.plants.get_at(id) else {
+                continue;
+            };
+            if plant.dead || plant.row != projectile.row {
+                continue;
+            }
+            if is_zombie_pea
+                && matches!(
+                    plant.seed_type,
+                    SeedType::SeedPuffshroom
+                        | SeedType::SeedSunshroom
+                        | SeedType::SeedPotatomine
+                        | SeedType::SeedSpikeweed
+                        | SeedType::SeedSpikerock
+                        | SeedType::SeedLilypad
+                )
+            {
+                continue;
+            }
+            let plant_rect = plant.plant_rect();
+            if Rect::overlap(&proj_rect, &plant_rect) > 8 {
+                let priority = if is_zombie_pea {
+                    PlantPriority::TopplantEatingOrder
+                } else {
+                    PlantPriority::TopplantCatapultOrder
+                };
+                hit = self.get_top_plant_at(plant.plant_col, plant.row, priority);
+                break;
+            }
+        }
+        let Some(plant_index) = hit else {
+            return PlantCollision::None;
+        };
+
+        if lobbed {
+            // ref: 597-614 -- the lobbed path checks the square for an
+            // umbrella leaf first. While the leaf is reflecting the shot is
+            // bounced (splat foley + umbrella particle, projectile dies); if
+            // it is not triggered yet, the hit starts its block animation and
+            // the projectile keeps flying; a TRIGGERED leaf leaves the shot
+            // alone. Only when there is no umbrella does the plant take the
+            // damage.
+            if let Some(plant) = self.plants.get_at(plant_index as u32).cloned() {
+                if let Some(umbrella_index) = self
+                    .find_umbrella_plant(plant.plant_col, plant.row)
+                {
+                    let state = self
+                        .plants
+                        .get_at(umbrella_index as u32)
+                        .map(|p| p.state);
+                    match state {
+                        Some(PlantState::UmbrellaReflecting) => {
+                            self.pending_sounds.push("FOLEY_SPLAT");
+                            let order = crate::board::Board::make_render_order(
+                                crate::enums::RenderLayer::RenderLayerTop,
+                                0,
+                                1,
+                            );
+                            Board::add_particle(
+                                self,
+                                crate::enums::ParticleEffect::ParticleUmbrellaReflect,
+                                projectile.pos_x + 20.0,
+                                projectile.pos_y + 20.0,
+                                order,
+                            );
+                            return PlantCollision::Consumed;
+                        }
+                        Some(PlantState::UmbrellaTriggered) => {
+                            return PlantCollision::None;
+                        }
+                        Some(_) => {
+                            self.pending_sounds.push("FOLEY_UMBRELLA");
+                            if let Some(mut umbrella) =
+                                self.plants.get_at(umbrella_index as u32).cloned()
+                            {
+                                umbrella.do_special(self);
+                                if let Some(slot) = self.plants.get_at_mut(umbrella_index as u32)
+                                {
+                                    *slot = umbrella;
+                                }
+                            }
+                            return PlantCollision::None;
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        // ref: 617-620 (lobbed) / 315-320 (straight) -- the plant takes the
+        // projectile's damage and flashes; both paths play FOLEY_SPLAT. The
+        // straight zombie-pea path also leaves a pea splat particle at
+        // (mPosX - 3, mPosY + 17, mRenderOrder + 1).
+        let damage = projectile.def().damage;
+        if let Some(plant) = self.plants.get_at_mut(plant_index as u32) {
+            plant.plant_health -= damage;
+            plant.eaten_flash_countdown = plant.eaten_flash_countdown.max(25);
+        }
+        self.pending_sounds.push("FOLEY_SPLAT");
+        if !lobbed {
+            Board::add_particle(
+                self,
+                crate::enums::ParticleEffect::ParticlePeaSplat,
+                projectile.pos_x - 3.0,
+                projectile.pos_y + 17.0,
+                projectile.render_order + 1,
+            );
+        }
+        PlantCollision::Consumed
     }
 }
 

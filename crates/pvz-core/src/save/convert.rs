@@ -226,7 +226,22 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
             Some(tail.target_zombie_id as usize - 1)
         },
         target_x: tail.target_x,
+        target_y: tail.target_y,
         start_row: tail.start_row,
+        // ref: SyncMagnetItemPortable (SaveGame.cpp:632-639) -- the five
+        // magnet items travel in the plant tail; their raw discriminator is
+        // mapped back to MagnetItemType with a NONE fallback.
+        magnet_items: std::array::from_fn(|i| {
+            let item = tail.magnet_items[i];
+            crate::plant::PlantMagnetItem {
+                pos_x: item.pos_x,
+                pos_y: item.pos_y,
+                dest_offset_x: item.dest_offset_x,
+                dest_offset_y: item.dest_offset_y,
+                item_type: crate::enums::MagnetItemType::try_from(item.item_type)
+                    .unwrap_or_default(),
+            }
+        }),
     }
 }
 
@@ -250,7 +265,16 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
     tail.disappear_countdown = plant.disappear_countdown;
     tail.dead = plant.dead;
     tail.target_x = plant.target_x;
+    tail.target_y = plant.target_y;
     tail.start_row = plant.start_row;
+    // ref: SyncMagnetItemPortable -- write the magnet items back as raw i32
+    for (slot, item) in tail.magnet_items.iter_mut().zip(plant.magnet_items.iter()) {
+        slot.pos_x = item.pos_x;
+        slot.pos_y = item.pos_y;
+        slot.dest_offset_x = item.dest_offset_x;
+        slot.dest_offset_y = item.dest_offset_y;
+        slot.item_type = item.item_type as i32;
+    }
     tail.target_zombie_id = plant
         .target_zombie_index
         .map(|index| (index as u32).wrapping_add(1))

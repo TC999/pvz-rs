@@ -465,12 +465,23 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
         S::ScaredyshroomScared => Some(("anim_scaredidle", Loop, 0.0)),
         // ref: 1350-1357 -- with the lawn clear it grows back upright
         S::ScaredyshroomRaising => Some(("anim_grow", PlayOnceAndHold, 10.0)),
-        // ref: 2304 -- the magnet-shroom yanks an item down (played once)
-        S::MagnetshroomSucking => Some(("anim_attract", PlayOnceAndHold, 12.0)),
-        // ref: 2045 -- the recharging magnet sits on its flat idle
+        // ref: 2304 -- the gold magnet yanks a coin in with anim_attract ...
+        S::MagnetshroomSucking if plant.seed_type == SeedType::SeedGoldMagnet => {
+            Some(("anim_attract", PlayOnceAndHold, 12.0))
+        }
+        // ... while the magnet-shroom itself plays anim_shooting (1861)
+        S::MagnetshroomSucking => Some(("anim_shooting", PlayOnceAndHold, 12.0)),
+        // ref: 2045 -- the recharging magnet sits on its flat idle ...
+        S::MagnetshroomCharging if plant.seed_type == SeedType::SeedGoldMagnet => {
+            Some(("anim_idle", Loop, 14.0))
+        }
+        // ... for the gold magnet PlayIdleAnim(14.0f) at 2295
         S::MagnetshroomCharging => Some(("anim_nonactive_idle2", Loop, 2.0)),
-        // ref: 4357 -- the umbrella leaf throws its leaf up to block a bungee
-        S::UmbrellaTriggered => Some(("anim_block", PlayOnceAndHold, 22.0)),
+        // ref: 4436-4458 -- the imitater's morph waits on anim_explode (26 fps)
+        S::ImitaterMorphing => Some(("anim_explode", PlayOnceAndHold, 26.0)),
+        // ref: 4357 + 1646-1666 -- the umbrella leaf blocks (TRIGGERED) and
+        // keeps the block animation playing into REFLECTING until it loops
+        S::UmbrellaTriggered | S::UmbrellaReflecting => Some(("anim_block", PlayOnceAndHold, 22.0)),
         // ref: SpikeweedAttack (Plant.cpp:1271-1278) -- the spikes snap at
         // anim_attack at 18 fps for the 100-tick attack state
         S::SpikeweedAttacking => Some(("anim_attack", PlayOnceAndHold, 18.0)),
@@ -478,6 +489,23 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
     };
     if let Some((layer, loop_type, rate)) = state_anim {
         return BodyAnimation::new(layer, loop_type, rate);
+    }
+
+    // ref: PlantInitialize 201-217 + UpdateBlover 1612-1620 -- the blower
+    // plays anim_blow once at 20 fps while its fuse runs, then settles on
+    // anim_loop after DoSpecial (which sets STATE_DOINGSPECIAL).
+    if plant.seed_type == SeedType::SeedBlover {
+        return if plant.state == S::DoingSpecial {
+            BodyAnimation::new("anim_loop", Loop, 20.0)
+        } else {
+            BodyAnimation::new("anim_blow", PlayOnceAndHold, 20.0)
+        };
+    }
+
+    // ref: PlantInitialize 315-319 -- the waiting imitater idles at 25-30 fps
+    // (the port uses the midpoint; the morph state is covered above)
+    if plant.seed_type == SeedType::SeedImitater {
+        return BodyAnimation::new("anim_idle", Loop, 27.0);
     }
 
     // ref: 320-336 -- the cherry bomb and the jalapeno play their explosion
@@ -551,6 +579,8 @@ fn plant_shooting_body_animation(plant: &Plant) -> Option<BodyAnimation> {
         }
         // ref: 780-783 -- the cattail whips its tail
         SeedType::SeedCattail => Some(BodyAnimation::new("anim_shooting", PlayOnceAndHold, 30.0)),
+        // ref: 4466 -- the fired cob cannon's shot plays at 12 fps
+        SeedType::SeedCobcannon => Some(BodyAnimation::new("anim_shooting", PlayOnceAndHold, 12.0)),
         // ref: 770-774 -- a raised cactus fires high
         _ if plant.state == PlantState::CactusHigh => Some(BodyAnimation::new(
             "anim_shootinghigh",
@@ -1459,9 +1489,18 @@ mod tests {
         p.state = PlantState::ScaredyshroomRaising;
         assert_eq!(plant_body_animation(&p).layer, "anim_grow");
 
+        // ref: 1861 -- the magnet-shroom's suck is anim_shooting; anim_attract
+        // belongs to the gold magnet (2304)
         let mut p = plant(SeedType::SeedMagnetshroom);
         p.state = PlantState::MagnetshroomSucking;
-        assert_eq!(plant_body_animation(&p).layer, "anim_attract");
+        assert_eq!(plant_body_animation(&p).layer, "anim_shooting");
+        let mut gold = plant(SeedType::SeedGoldMagnet);
+        gold.state = PlantState::MagnetshroomSucking;
+        assert_eq!(plant_body_animation(&gold).layer, "anim_attract");
+        gold.state = PlantState::MagnetshroomCharging;
+        let gold_charge = plant_body_animation(&gold);
+        assert_eq!(gold_charge.layer, "anim_idle");
+        assert_eq!(gold_charge.rate, Some(14.0));
         p.state = PlantState::MagnetshroomCharging;
         assert_eq!(plant_body_animation(&p).layer, "anim_nonactive_idle2");
 

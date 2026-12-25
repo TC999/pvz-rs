@@ -1336,6 +1336,96 @@ impl TryFrom<i32> for EmitterType {
     }
 }
 
+/// ref: enum MagnetItemType (Plant.h:122-147) -- the metal objects the
+/// magnet shroom can pull off a zombie, the variants are the wear stages of
+/// the pail / football helmet / door / ladder, plus the gold magnet's coins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(i32)]
+pub enum MagnetItemType {
+    #[default]
+    MagnetItemNone = 0,
+    MagnetItemPail1 = 1,
+    MagnetItemPail2 = 2,
+    MagnetItemPail3 = 3,
+    MagnetItemFootballHelmet1 = 4,
+    MagnetItemFootballHelmet2 = 5,
+    MagnetItemFootballHelmet3 = 6,
+    MagnetItemDoor1 = 7,
+    MagnetItemDoor2 = 8,
+    MagnetItemDoor3 = 9,
+    MagnetItemPogo1 = 10,
+    MagnetItemPogo2 = 11,
+    MagnetItemPogo3 = 12,
+    MagnetItemJackInTheBox = 13,
+    MagnetItemLadder1 = 14,
+    MagnetItemLadder2 = 15,
+    MagnetItemLadder3 = 16,
+    MagnetItemLadderPlaced = 17,
+    MagnetItemSilverCoin = 18,
+    MagnetItemGoldCoin = 19,
+    MagnetItemDiamond = 20,
+    MagnetItemPickAxe = 21,
+}
+
+impl MagnetItemType {
+    pub const ALL: [MagnetItemType; 22] = [
+        MagnetItemType::MagnetItemNone,
+        MagnetItemType::MagnetItemPail1,
+        MagnetItemType::MagnetItemPail2,
+        MagnetItemType::MagnetItemPail3,
+        MagnetItemType::MagnetItemFootballHelmet1,
+        MagnetItemType::MagnetItemFootballHelmet2,
+        MagnetItemType::MagnetItemFootballHelmet3,
+        MagnetItemType::MagnetItemDoor1,
+        MagnetItemType::MagnetItemDoor2,
+        MagnetItemType::MagnetItemDoor3,
+        MagnetItemType::MagnetItemPogo1,
+        MagnetItemType::MagnetItemPogo2,
+        MagnetItemType::MagnetItemPogo3,
+        MagnetItemType::MagnetItemJackInTheBox,
+        MagnetItemType::MagnetItemLadder1,
+        MagnetItemType::MagnetItemLadder2,
+        MagnetItemType::MagnetItemLadder3,
+        MagnetItemType::MagnetItemLadderPlaced,
+        MagnetItemType::MagnetItemSilverCoin,
+        MagnetItemType::MagnetItemGoldCoin,
+        MagnetItemType::MagnetItemDiamond,
+        MagnetItemType::MagnetItemPickAxe,
+    ];
+}
+
+impl TryFrom<i32> for MagnetItemType {
+    type Error = i32;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(MagnetItemType::MagnetItemNone),
+            1 => Ok(MagnetItemType::MagnetItemPail1),
+            2 => Ok(MagnetItemType::MagnetItemPail2),
+            3 => Ok(MagnetItemType::MagnetItemPail3),
+            4 => Ok(MagnetItemType::MagnetItemFootballHelmet1),
+            5 => Ok(MagnetItemType::MagnetItemFootballHelmet2),
+            6 => Ok(MagnetItemType::MagnetItemFootballHelmet3),
+            7 => Ok(MagnetItemType::MagnetItemDoor1),
+            8 => Ok(MagnetItemType::MagnetItemDoor2),
+            9 => Ok(MagnetItemType::MagnetItemDoor3),
+            10 => Ok(MagnetItemType::MagnetItemPogo1),
+            11 => Ok(MagnetItemType::MagnetItemPogo2),
+            12 => Ok(MagnetItemType::MagnetItemPogo3),
+            13 => Ok(MagnetItemType::MagnetItemJackInTheBox),
+            14 => Ok(MagnetItemType::MagnetItemLadder1),
+            15 => Ok(MagnetItemType::MagnetItemLadder2),
+            16 => Ok(MagnetItemType::MagnetItemLadder3),
+            17 => Ok(MagnetItemType::MagnetItemLadderPlaced),
+            18 => Ok(MagnetItemType::MagnetItemSilverCoin),
+            19 => Ok(MagnetItemType::MagnetItemGoldCoin),
+            20 => Ok(MagnetItemType::MagnetItemDiamond),
+            21 => Ok(MagnetItemType::MagnetItemPickAxe),
+            _ => Err(value),
+        }
+    }
+}
+
 /// ref: enum GameMode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i32)]

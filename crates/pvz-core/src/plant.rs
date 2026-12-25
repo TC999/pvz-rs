@@ -8,10 +8,10 @@
 //! `DistanceToClosestZombie` (4907-4929). Reanimation and particle effects
 //! are view hooks.
 
-use crate::curve::animate_curve;
+use crate::curve::{animate_curve, animate_curve_f32_time};
 use crate::enums::{
-    CoinMotion, CoinType, GameMode, HelmType, ProjectileType, PvzpCurves, SeedType, ShieldType,
-    ZombiePhase, ZombieType,
+    CoinMotion, CoinType, GameMode, HelmType, MagnetItemType, ProjectileType, PvzpCurves, SeedType,
+    ShieldType, ZombieHeight, ZombiePhase, ZombieType,
 };
 use crate::plant_table::{plant_def, PlantSubClass, PlantWeapon};
 use crate::rect::Rect;
@@ -178,6 +178,18 @@ pub struct PlantTargetZombie {
     /// ref: IsBobsledTeamWithSled (Zombie.cpp:7068) -- a bobsled team with
     /// its sled is skipped by FindSquashTarget.
     pub bobsled_with_sled: bool,
+    /// ref: mMindControlled -- the scaredy shroom ignores a hypnotized zombie
+    /// (Plant.cpp:1326).
+    pub mind_controlled: bool,
+    /// ref: Zombie::IsDeadOrDying() -- the scaredy shroom ignores a dying
+    /// zombie (Plant.cpp:1326, 2076).
+    pub dead_or_dying: bool,
+    /// ref: mHasObject -- the pogo stick / pickaxe the magnet shroom has to
+    /// see before it will pull (Plant.cpp:2087-2088).
+    pub has_object: bool,
+    /// ref: mZombieHeight -- the magnet shroom only targets
+    /// HEIGHT_ZOMBIE_NORMAL zombies (Plant.cpp:2073).
+    pub zombie_height: ZombieHeight,
 }
 
 /// One projectile as `Plant::UpdateTorchwood` sees it.
@@ -211,6 +223,17 @@ pub trait PlantBoard {
     ///
     /// ref: Plant::FindTargetZombie (Plant.cpp:4800-4884)
     fn zombie_effects_damage(&self, zombie_index: usize, seed_type: SeedType) -> bool;
+    /// ref: Plant::FindTargetZombie -- the C++ asks
+    /// `GetDamageRangeFlags(thePlantWeapon)`, which differs per weapon for
+    /// the cactus (primary hits flying, secondary the ground).
+    fn zombie_effects_damage_weapon(
+        &self,
+        zombie_index: usize,
+        seed_type: SeedType,
+        _weapon: PlantWeapon,
+    ) -> bool {
+        self.zombie_effects_damage(zombie_index, seed_type)
+    }
     /// ref: Plant::IsOnHighGround (Plant.cpp:641-644) -- the square the plant
     /// stands on is GRIDSQUARE_HIGH_GROUND.
     fn is_high_ground_square(&self, plant_col: i32, row: i32) -> bool;
@@ -269,6 +292,12 @@ pub trait PlantBoard {
     fn rand(&mut self, range: i32) -> i32;
     /// ref: RandRangeInt (derived from the same MTRand)
     fn rand_range_i32(&mut self, min: i32, max: i32) -> i32;
+    /// ref: RandRangeFloat (PvzpCommon.cpp:387-391) -- `Rand(max - min) + min`.
+    /// The plant layer uses it for the scaredy shroom's grow rate and the
+    /// magnet shroom's item scatter offsets.
+    fn rand_range_f32(&mut self, min: f32, _max: f32) -> f32 {
+        min
+    }
     /// ref: mApp->IsIZombieLevel()
     fn is_izombie_level(&self) -> bool;
     /// ref: mApp->IsWallnutBowlingLevel()
@@ -290,6 +319,11 @@ pub trait PlantBoard {
     /// ref: Board::PixelToGridXKeepOnBoard (Board.cpp:8800-8804) -- the column
     /// the squash's target x falls in.
     fn pixel_to_grid_x_keep_on_board(&self, _x: i32, _y: i32) -> i32 {
+        0
+    }
+    /// ref: Board::PixelToGridYKeepOnBoard (Board.cpp:8840-8844) -- the row
+    /// the cob cannon's target y falls in.
+    fn pixel_to_grid_y_keep_on_board(&self, _x: i32, _y: i32) -> i32 {
         0
     }
     /// ref: Board::GridToPixelX (Board.cpp:8846-8861) -- the squash's origin
@@ -380,9 +414,78 @@ pub trait PlantBoard {
     /// the entity queues the id and the shell plays it after the tick.
     fn queue_sound(&mut self, sound: &'static str);
 
+    /// ref: Board::RowCanHaveZombies (Board.cpp:5808-5814) -- a row the lawn
+    /// treats as dirt cannot hold zombies. The threepeater uses it to decide
+    /// whether the rows above and below it need a head animation.
+    fn row_can_have_zombies(&self, row: i32) -> bool {
+        (0..crate::board::MAX_GRID_SIZE_Y as i32).contains(&row)
+    }
+
+    /// ref: Plant::BlowAwayFliers (Plant.cpp:4258-4276) -- the blover sets
+    /// every airborne balloon zombie's mBlowingAway, plays SOUND_BLOVER and
+    /// starts the fog's 4000-tick blow-back.
+    fn blow_away_fliers(&mut self) {}
+
+    /// ref: Plant::ImitaterMorph (Plant.cpp:4406-4434) -- the imitater dies,
+    /// and the board adds the real plant on its square with the washed-out
+    /// filter applied (the filter is view-side).
+    fn imitater_morph(&mut self, _grid_x: i32, _grid_y: i32, _imitater_type: SeedType) {}
+
     /// ref: Plant.cpp:4389-4393 -- `GetTopPlantAt(...TOPPLANT_ONLY_NORMAL_POSITION)`
     /// and, when that plant is asleep, `aPlant->mWakeUpCounter = 100`.
     fn wake_sleeping_plant_at(&mut self, _grid_x: i32, _grid_y: i32) {}
+
+    // =================================================================
+    // Magnet shroom / gold magnet (Plant::UpdateMagnetShroom, 2007-2158)
+    // =================================================================
+
+    /// ref: Plant::MagnetShroomAttactItem (Plant.cpp:1857-1969) -- strips the
+    /// zombie's metal item and returns which MagnetItemType the plant keeps.
+    /// The view-side track hiding / StartWalkAnim stay with the shell; the
+    /// logic state (helm/shield cleared, pogo/stomp/digger phases) is the
+    /// board's.
+    fn magnet_take_zombie_item(&mut self, _zombie_index: usize) -> Option<MagnetItemType> {
+        None
+    }
+
+    /// ref: Plant::UpdateMagnetShroom (2120-2156) -- the closest ladder grid
+    /// item within two squares is destroyed; returns its pixel anchor
+    /// (GridToPixelX + 40, GridToPixelY).
+    fn magnet_take_ladder(&mut self, _plant_col: i32, _row: i32) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// ref: Plant::FindGoldMagnetTarget (2160-2181) + `aCoin->Die()` in
+    /// GoldMagnetFindTargets (2214) -- consumes the closest eligible coin
+    /// (money, not FROM_PRESENT, not being collected, age >= 50) and returns
+    /// its type and position. `plant_center_x/y` is the plant's rect centre.
+    fn gold_magnet_take_coin(
+        &mut self,
+        _plant_center_x: i32,
+        _plant_center_y: i32,
+    ) -> Option<(CoinType, f32, f32)> {
+        None
+    }
+
+    /// ref: Plant::FindGoldMagnetTarget without consuming -- the "is there
+    /// anything to pull" test of UpdateGoldMagnetShroom (2300).
+    fn gold_magnet_has_target(&self, _plant_center_x: i32, _plant_center_y: i32) -> bool {
+        false
+    }
+
+    /// ref: Plant::UpdateGoldMagnetShroom (2260-2265) -- AddCoins + the
+    /// mCoinsCollected counter + FOLEY_COIN when a pulled coin arrives.
+    fn magnet_collect_coin(&mut self, _coin_type: CoinType) {}
+
+    /// ref: Plant::IsAGoldMagnetAboutToSuck (2218-2235) -- whether another
+    /// gold magnet (not the one at plant_col,row) is in the first half of its
+    /// attract animation.
+    fn another_gold_magnet_about_to_suck(&self, _plant_col: i32, _row: i32) -> bool {
+        false
+    }
+
+    /// ref: mBoard->ShowCoinBank() (Board.cpp:4643-4646) -- 1000 ticks.
+    fn show_coin_bank(&mut self, _duration: i32) {}
 
     /// ref: theZombie->DieWithLoot() (Zombie.cpp:7320-7324) -- the chomper's
     /// meal vanishes on the spot: no death animation, but the kill still
@@ -471,6 +574,51 @@ pub const GRAVEBUSTER_LANDING_TICKS: i32 = 59;
 /// 69th.
 pub const COFFEE_CRUMBLE_TICKS: i32 = 69;
 
+/// ref: Plant::UpdateScaredyShroom (Plant.cpp:1313-1375) -- `anim_scared`
+/// spans 13 visible frames and plays at 10 fps: the loop count flips on the
+/// 130th 100 Hz tick (13 / (0.01 * 10) = 130). The raise is computed from
+/// the random rate (RandRangeFloat(7, 12)) at the transition instead.
+pub const SCAREDY_HIDE_TICKS: i32 = 130;
+
+/// ref: UpdateCactus (Plant.cpp:1707-1749) -- `anim_rise` / `anim_lower`
+/// play at the reanimation's own 12 fps (Cactus.reanim). `anim_rise` spans
+/// 15 frames -> 125 ticks; `anim_lower` 13 frames -> 109 ticks.
+pub const CACTUS_RISE_TICKS: i32 = 125;
+pub const CACTUS_LOWER_TICKS: i32 = 109;
+
+/// ref: Plant::DoSpecial / UpdateUmbrella (Plant.cpp:4350-4361, 1646-1666) --
+/// the trigger keeps UMBRELLA_TRIGGERED for 5 ticks; `anim_block` plays at
+/// 22 fps over 13 frames = 60 ticks, so REFLECTING lasts 55 ticks after the
+/// switch (the animation starts when DoSpecial runs).
+pub const UMBRELLA_TRIGGER_TICKS: i32 = 5;
+pub const UMBRELLA_BLOCK_TICKS: i32 = 60;
+
+/// ref: Plant::UpdateImitater (Plant.cpp:4436-4458) / ImitaterMorph --
+/// `anim_explode` plays at 26 fps over 31 frames -> 120 ticks (Imitater.reanim).
+pub const IMITATER_MORPH_TICKS: i32 = 120;
+
+/// ref: Plant::UpdateCobCannon (Plant.cpp:1668-1705) -- `anim_charge` plays
+/// at 12 fps over 15 frames -> 125 ticks. After the shot, `anim_shooting`
+/// (42 frames at 12 fps) loops after 350 ticks; then the cannon waits 3000
+/// ticks before rearming (3400-3409).
+pub const COBCANNON_CHARGE_TICKS: i32 = 125;
+pub const COBCANNON_FIRE_TICKS: i32 = 350;
+pub const COBCANNON_REARM_TICKS: i32 = 3000;
+
+/// ref: Plant::MagnetShroomAttactItem (Plant.cpp:1859-1860) /
+/// UpdateMagnetShroom (2040-2053) -- the magnet-shroom's suck waits for
+/// `anim_shooting` to loop: 26 visible frames at 12 fps -> 217 ticks.
+pub const MAGNET_ATTACK_TICKS: i32 = 217;
+
+/// ref: Plant::UpdateGoldMagnetShroom (2293-2305) -- `anim_attract` spans 31
+/// frames at 12 fps -> 259 ticks. The timed event fires at 0.4 s (about
+/// 103 ticks in, i.e. 156 ticks before the loop ends); IsAGoldMagnetAboutToSuck
+/// treats the first half (<0.5 anim time, i.e. countdown > 130) as "about to
+/// suck" and the coin-suck countdown is the same 259-tick attract.
+pub const GOLD_MAGNET_SUCK_TICKS: i32 = 259;
+pub const GOLD_MAGNET_FIND_TICK: i32 = 156;
+pub const GOLD_MAGNET_HALF_TICKS: i32 = 130;
+
 /// ref: Plant.cpp:1159-1177 -- the mine only leaves STATE_POTATO_RISING once
 /// the body animation's loop count is positive, i.e. after the `anim_rise`
 /// layer played through once (`PlayBodyReanim("anim_rise",
@@ -536,6 +684,22 @@ fn is_bouncing_pogo_phase(phase: ZombiePhase) -> bool {
         .contains(&(phase as i32))
 }
 
+/// ref: MAX_MAGNET_ITEMS (Plant.h:28) -- how many metal items a magnet
+/// shroom / gold magnet can hold at once.
+pub const MAGNET_ITEM_COUNT: usize = 5;
+
+/// ref: class MagnetItem (Plant.h:149-157) -- one item a magnet shroom has
+/// pulled off a zombie (or a coin the gold magnet is pulling in). The
+/// positions are top-left board pixels, like the C++.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PlantMagnetItem {
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub dest_offset_x: f32,
+    pub dest_offset_y: f32,
+    pub item_type: MagnetItemType,
+}
+
 /// ref: class Plant logic fields
 #[derive(Debug, Clone)]
 pub struct Plant {
@@ -585,6 +749,9 @@ pub struct Plant {
     /// ref: mTargetX -- the squash's landing x (Plant.cpp:1494, 1517). The
     /// save tail carries it as `target_x`.
     pub target_x: i32,
+    /// ref: mTargetY -- the cob cannon's landing y (Plant.cpp:4468-4469).
+    /// The save tail carries it as `target_y`.
+    pub target_y: i32,
     /// ref: mStartRow -- the row the plant was placed in, used by the squash
     /// rising curve (Plant.cpp:1532-1533). The save tail carries it as
     /// `start_row`.
@@ -597,6 +764,9 @@ pub struct Plant {
     /// squished (Plant.cpp:135, 2345). UpdateAbilities counts it down and
     /// calls Die when it drops below zero (2518-2526).
     pub disappear_countdown: i32,
+    /// ref: mMagnetItems (Plant.h:202) -- the five slots a magnet shroom
+    /// (and its gold upgrade) keeps its pulled items in.
+    pub magnet_items: [PlantMagnetItem; MAGNET_ITEM_COUNT],
 }
 
 impl Plant {
@@ -627,9 +797,11 @@ impl Plant {
             roll_subpixel: 0.0,
             target_zombie_index: None,
             target_x: -1,
+            target_y: -1,
             start_row: row,
             squished: false,
             disappear_countdown: 200,
+            magnet_items: [PlantMagnetItem::default(); MAGNET_ITEM_COUNT],
         }
     }
 
@@ -764,7 +936,7 @@ impl Plant {
                 }
             }
 
-            if board.zombie_effects_damage(z.index, self.seed_type) {
+            if board.zombie_effects_damage_weapon(z.index, self.seed_type, weapon) {
                 let mut extra_range = 0i32;
 
                 // chomper adjustments // ref: 4830-4847
@@ -1107,6 +1279,19 @@ impl Plant {
                 projectile.vel_x = 2.0;
                 projectile.target_zombie_index = target_index;
             }
+            SeedType::SeedCobcannon => {
+                // ref: 4757-4766 -- the cob is lobbed from (mX-44, mY-184) at
+                // the target CobCannonFire recorded (mTargetX / mTargetY) and
+                // snaps to the target row when it climbs out of the screen.
+                projectile.motion_type = ProjectileMotion::MotionLobbed;
+                projectile.vel_x = 0.001;
+                projectile.vel_y = 0.0;
+                projectile.acc_z = 0.0;
+                projectile.vel_z = -8.0;
+                projectile.cob_target_x = self.target_x as f32 - 40.0;
+                projectile.cob_target_row =
+                    board.pixel_to_grid_y_keep_on_board(self.target_x, self.target_y);
+            }
             _ => {}
         }
 
@@ -1217,10 +1402,10 @@ impl Plant {
             self.launch_counter = launch_rate - board.rand(15);
 
             match self.seed_type {
-                // threepeater/starfruit fan out via board-level Fire calls
-                SeedType::SeedThreepeater | SeedType::SeedStarfruit => {
-                    self.find_target_and_fire(board, self.row, PlantWeapon::Primary);
-                }
+                // ref: 952-959 -- the threepeater and the star fruit have
+                // their own multi-shot launch routines
+                SeedType::SeedThreepeater => self.launch_threepeater(board),
+                SeedType::SeedStarfruit => self.launch_star_fruit(board),
                 SeedType::SeedSplitpea => {
                     self.find_target_and_fire(board, self.row, PlantWeapon::Primary);
                     self.find_target_and_fire(board, self.row, PlantWeapon::Secondary);
@@ -2009,6 +2194,25 @@ impl Plant {
                 self.state_countdown = COFFEE_CRUMBLE_TICKS;
                 board.queue_sound("FOLEY_COFFEE");
             }
+            // ref: 4299-4307 -- the blover starts its gust once: every
+            // airborne balloon zombie is blown away and the fog turns around.
+            SeedType::SeedBlover => {
+                if self.state != PlantState::DoingSpecial {
+                    self.state = PlantState::DoingSpecial;
+                    board.blow_away_fliers();
+                }
+            }
+            // ref: 4350-4361 -- the umbrella leaf opens for its reflect: the
+            // triggered state holds for 5 ticks before UpdateUmbrella moves
+            // it to REFLECTING (which checks the block animation's loop).
+            SeedType::SeedUmbrella => {
+                if self.state != PlantState::UmbrellaTriggered
+                    && self.state != PlantState::UmbrellaReflecting
+                {
+                    self.state = PlantState::UmbrellaTriggered;
+                    self.state_countdown = UMBRELLA_TRIGGER_TICKS;
+                }
+            }
             _ => {}
         }
     }
@@ -2230,13 +2434,24 @@ impl Plant {
                 SeedType::SeedSpikeweed | SeedType::SeedSpikerock => {
                     self.update_spikeweed(board)
                 }
-                // ref: UpdateDoomShroom / UpdateBlover /
-                // UpdateFlowerPot / UpdateLilypad /
-                // UpdateImitater / UpdateUmbrella /
-                // UpdateCobCannon / UpdateCactus / UpdateMagnetShroom /
-                // UpdateGoldMagnetShroom / UpdateGraveBuster /
-                // UpdateSpikeweed / UpdateTanglekelp /
-                // UpdateScaredyShroom -- not ported yet, so nothing runs for them
+                // ref: 2559-2561 -- the flower pot and lily pad are immune for
+                // 100 ticks after planting (UpdateFlowerPot / UpdateLilypad)
+                SeedType::SeedFlowerpot => self.update_flower_pot(),
+                SeedType::SeedLilypad => self.update_lilypad(),
+                // ref: 2562 -- the imitater's morph
+                SeedType::SeedImitater => self.update_imitater(board),
+                // ref: 2564-2568 -- umbrella, cob cannon, cactus and the
+                // magnet family
+                SeedType::SeedUmbrella => self.update_umbrella(board),
+                SeedType::SeedCobcannon => self.update_cobcannon(),
+                SeedType::SeedCactus => self.update_cactus(board),
+                SeedType::SeedMagnetshroom => self.update_magnet_shroom(board),
+                SeedType::SeedGoldMagnet => self.update_gold_magnet_shroom(board),
+                // ref: 2576 -- the scaredy shroom's hide/show state machine
+                SeedType::SeedScaredyshroom => self.update_scaredy_shroom(board),
+                // ref: UpdateBlover (1612-1620) -- only swaps the body
+                // reanimation back to its idle loop after the gust; the view
+                // owns that, so the logic has nothing to do here.
                 _ => {}
             }
 
@@ -2480,6 +2695,14 @@ impl Plant {
                 order,
             );
         }
+        // ref: 3247-3305 -- at counter 1 the shot leaves the barrel. Only the
+        // cob cannon takes this path in the port: the other shooters fire
+        // from find_target_and_fire on the trigger tick, so their counter is
+        // just the aim animation. The cob spawns here so it keeps the
+        // original 205-tick launch delay.
+        if self.seed_type == SeedType::SeedCobcannon && self.shooting_counter == 1 {
+            self.fire(board, self.row, PlantWeapon::Primary, None);
+        }
     }
 
     /// ref: Plant::UpdateCoffeeBean (Plant.cpp:1634-1644) -- the coffee bean
@@ -2490,6 +2713,643 @@ impl Plant {
         if self.state == PlantState::DoingSpecial && self.state_countdown == 0 {
             self.die(board);
         }
+    }
+
+    /// ref: Plant::UpdateFlowerPot (Plant.cpp:1622-1626) -- the freshly
+    /// planted pot is invulnerable (and cannot be eaten) for 100 ticks.
+    fn update_flower_pot(&mut self) {
+        if self.state == PlantState::FlowerpotInvulnerable && self.state_countdown == 0 {
+            self.state = PlantState::Notready;
+        }
+    }
+
+    /// ref: Plant::UpdateLilypad (Plant.cpp:1628-1632) -- same 100-tick
+    /// invulnerable start as the flower pot.
+    fn update_lilypad(&mut self) {
+        if self.state == PlantState::LilypadInvulnerable && self.state_countdown == 0 {
+            self.state = PlantState::Notready;
+        }
+    }
+
+    /// ref: Plant::UpdateScaredyShroom (Plant.cpp:1313-1375) -- the scaredy
+    /// shroom lowers its head when a zombie that can hurt plants stands
+    /// within 120 px of (mX, mY+20) in its own or an adjacent row, and
+    /// raises it again once the zombie is gone. While it is not READY the
+    /// launch counter is pinned to the launch rate (so it cannot shoot).
+    fn update_scaredy_shroom(&mut self, board: &mut dyn PlantBoard) {
+        if self.shooting_counter > 0 {
+            return;
+        }
+        let mut has_zombie_nearby = false;
+        for z in board.zombies() {
+            if z.dead_or_dying || z.mind_controlled {
+                continue;
+            }
+            // ref: 1325 -- the boss counts as the same row whatever its own row is
+            let diff_y = if z.zombie_type == ZombieType::ZombieBoss {
+                0
+            } else {
+                z.row - self.row
+            };
+            if !(-1..=1).contains(&diff_y) {
+                continue;
+            }
+            // ref: 1326 -- GetCircleRectOverlap(mX, mY + 20, 120, zombie rect)
+            if Rect::circle_overlaps(self.x, self.y + 20, 120, &z.rect) {
+                has_zombie_nearby = true;
+                break;
+            }
+        }
+        match self.state {
+            PlantState::Ready => {
+                if has_zombie_nearby {
+                    // ref: 1338-1339 -- anim_scared at 10 fps (13 frames = 130 ticks)
+                    self.state = PlantState::ScaredyshroomLowering;
+                    self.state_countdown = SCAREDY_HIDE_TICKS;
+                }
+            }
+            PlantState::ScaredyshroomLowering => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::ScaredyshroomScared;
+                }
+            }
+            PlantState::ScaredyshroomScared => {
+                if !has_zombie_nearby {
+                    self.state = PlantState::ScaredyshroomRaising;
+                    // ref: 1356-1357 -- anim_grow at RandRangeFloat(7.0, 12.0) fps;
+                    // the layer spans 10 visible frames.
+                    let rate = board.rand_range_f32(7.0, 12.0);
+                    self.state_countdown = ((10.0 * 100.0) / rate).ceil() as i32;
+                }
+            }
+            PlantState::ScaredyshroomRaising => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::Ready;
+                }
+            }
+            _ => {}
+        }
+        // ref: 1371-1374 -- while not ready the launch counter rests at the rate
+        if self.state != PlantState::Ready {
+            self.launch_counter = plant_def(self.seed_type).map(|d| d.launch_rate).unwrap_or(150);
+        }
+    }
+
+    /// ref: Plant::UpdateCactus (Plant.cpp:1707-1749) -- a cactus rises when
+    /// a zombie is in its column, stays high while one is there and lowers
+    /// again when the lane is clear. The rise starts at launch_counter = 1
+    /// so the first shot comes immediately (1724).
+    fn update_cactus(&mut self, board: &mut dyn PlantBoard) {
+        if self.shooting_counter > 0 {
+            return;
+        }
+        match self.state {
+            PlantState::CactusRising => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::CactusHigh;
+                    self.launch_counter = 1;
+                }
+            }
+            PlantState::CactusHigh => {
+                if self
+                    .find_target_zombie(board, self.row, PlantWeapon::Primary)
+                    .is_none()
+                {
+                    self.state = PlantState::CactusLowering;
+                    self.state_countdown = CACTUS_LOWER_TICKS;
+                }
+            }
+            PlantState::CactusLowering => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::CactusLow;
+                }
+            }
+            _ => {
+                if self
+                    .find_target_zombie(board, self.row, PlantWeapon::Primary)
+                    .is_some()
+                {
+                    self.state = PlantState::CactusRising;
+                    self.state_countdown = CACTUS_RISE_TICKS;
+                    board.queue_sound("FOLEY_PLANTGROW");
+                }
+            }
+        }
+    }
+
+    /// ref: Plant::UpdateImitater (Plant.cpp:4436-4458) -- after its 200-tick
+    /// countdown the imitater explodes (anim_explode at 26 fps = 120 ticks)
+    /// and turns into the imitated plant on the same square.
+    fn update_imitater(&mut self, board: &mut dyn PlantBoard) {
+        if self.state != PlantState::ImitaterMorphing {
+            if self.state_countdown == 0 {
+                self.state = PlantState::ImitaterMorphing;
+                self.state_countdown = IMITATER_MORPH_TICKS;
+            }
+        } else if self.state_countdown == 0 {
+            // ref: 4453-4456 -- ImitaterMorph does Die() and AddPlant; the
+            // board owns the array the new plant joins.
+            let col = self.plant_col;
+            let row = self.row;
+            let imitater_type = self.imitater_type;
+            board.imitater_morph(col, row, imitater_type);
+            self.die(board);
+        }
+    }
+
+    /// ref: Plant::UpdateUmbrella (Plant.cpp:1646-1666) -- TRIGGERED holds
+    /// for the 5-tick DoSpecial countdown, then the leaf moves to the
+    /// projectile render layer as it reflects; once anim_block has looped
+    /// (60 ticks total) it returns to NOTREADY and its normal draw order.
+    fn update_umbrella(&mut self, board: &mut dyn PlantBoard) {
+        if self.state == PlantState::UmbrellaTriggered {
+            if self.state_countdown == 0 {
+                self.render_order = crate::board::Board::make_render_order(
+                    crate::enums::RenderLayer::RenderLayerProjectile,
+                    self.row + 1,
+                    0,
+                );
+                self.state = PlantState::UmbrellaReflecting;
+                self.state_countdown = UMBRELLA_BLOCK_TICKS - UMBRELLA_TRIGGER_TICKS;
+            }
+        } else if self.state == PlantState::UmbrellaReflecting && self.state_countdown == 0 {
+            self.state = PlantState::Notready;
+            self.render_order = board.plant_render_order(self);
+        }
+    }
+
+    /// ref: Plant::UpdateCobCannon (Plant.cpp:1668-1705) -- ARMING (3000
+    /// ticks) -> LOADING (anim_charge, 125 ticks) -> READY; FIRING waits for
+    /// anim_shooting to loop (350 ticks) and then returns to ARMING with the
+    /// 3000-tick rearm wait. The flashing "CobCannon_cob" track colour and
+    /// the timed FOLEY_SHOOP / FOLEY_COB_LAUNCH events are view-side.
+    fn update_cobcannon(&mut self) {
+        match self.state {
+            PlantState::CobcannonArming => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::CobcannonLoading;
+                    self.state_countdown = COBCANNON_CHARGE_TICKS;
+                }
+            }
+            PlantState::CobcannonLoading => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::CobcannonReady;
+                }
+            }
+            PlantState::CobcannonFiring => {
+                if self.state_countdown == 0 {
+                    self.state = PlantState::CobcannonArming;
+                    self.state_countdown = COBCANNON_REARM_TICKS;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// ref: Plant::CobCannonFire (Plant.cpp:4460-4474) -- only a READY
+    /// cannon can fire. The shot starts the firing state, arms the 206-tick
+    /// shooting counter and records the target (x is nudged 47 px left).
+    pub fn cobcannon_fire(&mut self, target_x: i32, target_y: i32) {
+        if self.state != PlantState::CobcannonReady {
+            return;
+        }
+        self.state = PlantState::CobcannonFiring;
+        self.shooting_counter = 206;
+        self.state_countdown = COBCANNON_FIRE_TICKS;
+        self.target_x = target_x - 47;
+        self.target_y = target_y;
+    }
+
+    /// ref: Plant::LaunchThreepeater (Plant.cpp:820-856) -- only one of the
+    /// three rows needs a target for the heads to play; the shot then covers
+    /// every row that can hold zombies (the outer ones only when
+    /// RowCanHaveZombies is true).
+    fn launch_threepeater(&mut self, board: &mut dyn PlantBoard) {
+        let row_above = self.row - 1;
+        let row_below = self.row + 1;
+        let center = self
+            .find_target_zombie(board, self.row, PlantWeapon::Primary)
+            .is_some();
+        let above_can = board.row_can_have_zombies(row_above);
+        let below_can = board.row_can_have_zombies(row_below);
+        let above = above_can
+            && self
+                .find_target_zombie(board, row_above, PlantWeapon::Primary)
+                .is_some();
+        let below = below_can
+            && self
+                .find_target_zombie(board, row_below, PlantWeapon::Primary)
+                .is_some();
+        if !(center || above || below) {
+            return;
+        }
+        // ref: 833-854 -- the three head animations play; the logic keeps the
+        // counter (35 ticks) the heads would run for
+        self.shooting_counter = 35;
+        if below_can {
+            self.fire(board, row_below, PlantWeapon::Primary, None);
+        }
+        self.fire(board, self.row, PlantWeapon::Primary, None);
+        if above_can {
+            self.fire(board, row_above, PlantWeapon::Primary, None);
+        }
+    }
+
+    /// ref: Plant::FindStarFruitTarget (Plant.cpp:858-910) -- the star fruit
+    /// fires when a zombie that its damage mask reaches stands somewhere in
+    /// the star's five directions (or a boss stands at column 5+), using the
+    /// zombie's lead position for the diagonal shots.
+    fn find_star_fruit_target(&self, board: &mut dyn PlantBoard) -> bool {
+        if self.recently_eaten_countdown > 0 {
+            return true;
+        }
+        let center_x = self.x + 40;
+        let center_y = self.y + 40;
+        for z in board.zombies() {
+            if !board.zombie_effects_damage(z.index, self.seed_type) {
+                continue;
+            }
+            if z.zombie_type == ZombieType::ZombieBoss && self.plant_col >= 5 {
+                return true;
+            }
+            let mut rect = z.rect;
+            if z.row == self.row {
+                // ref: 877-881 -- a zombie in the star's own row must have its
+                // right edge left of the star's centre
+                if rect.x + rect.width < center_x {
+                    return true;
+                }
+            } else {
+                // ref: 883-890 -- the diagonal shots lead the zombie by the
+                // flight time (3.33 px per tick)
+                if z.zombie_type == ZombieType::ZombieDigger {
+                    rect.width += 10;
+                }
+                let dx = (rect.x + rect.width / 2 - center_x) as f32;
+                let dy = (rect.y + rect.height / 2 - center_y) as f32;
+                let time = (dx * dx + dy * dy).sqrt() / 3.33;
+                let hit_x = board.zombie_target_lead_x(z.index, time) - rect.width as f32 / 2.0;
+                if hit_x + rect.width as f32 > center_x as f32 && hit_x < center_x as f32 {
+                    return true;
+                }
+                let zombie_cx = hit_x + rect.width as f32 / 2.0;
+                let zombie_cy = (rect.y + rect.height / 2) as f32;
+                let angle = (zombie_cy - center_y as f32).atan2(zombie_cx - center_x as f32).to_degrees();
+                if (z.row - self.row).abs() < 2 {
+                    // ref: 895-899
+                    if (angle > 20.0 && angle < 40.0) || (angle < -25.0 && angle > -45.0) {
+                        return true;
+                    }
+                } else if (angle > 25.0 && angle < 35.0) || (angle < -28.0 && angle > -38.0) {
+                    // ref: 900-904
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// ref: Plant::LaunchStarFruit (Plant.cpp:912-919) -- the star fruit only
+    /// plays its shoot animation (and arms the 40-tick counter) when
+    /// FindStarFruitTarget finds something.
+    fn launch_star_fruit(&mut self, board: &mut dyn PlantBoard) {
+        if self.find_star_fruit_target(board) {
+            self.shooting_counter = 40;
+            // the C++ fires from UpdateShooting at counter 1; the port fires
+            // on the trigger tick like every other shooter
+            self.star_fruit_fire(board);
+        }
+    }
+
+    /// ref: Plant::StarFruitFire (Plant.cpp:921-943) -- five stars from
+    /// (mX + 25, mY + 25): one left, two vertical and two at +-30 degrees.
+    fn star_fruit_fire(&mut self, board: &mut dyn PlantBoard) {
+        use crate::enums::{ProjectileMotion, ProjectileType};
+        const SPEED: f32 = 3.33;
+        let angle_x = (30.0f32.to_radians().cos()) * SPEED;
+        let angle_y = (30.0f32.to_radians().sin()) * SPEED;
+        let velocities = [
+            (-SPEED, 0.0f32),
+            (0.0, SPEED),
+            (0.0, -SPEED),
+            (angle_x, angle_y),
+            (angle_x, -angle_y),
+        ];
+        board.queue_sound("FOLEY_THROW");
+        for (vel_x, vel_y) in velocities {
+            let mut projectile = crate::projectile::Projectile::new(
+                ProjectileType::ProjectileStar,
+                ProjectileMotion::MotionStar,
+                self.row,
+                (self.x + 25) as f32,
+                (self.y + 25) as f32,
+            );
+            projectile.render_order = self.render_order - 1;
+            projectile.vel_x = vel_x;
+            projectile.vel_y = vel_y;
+            projectile.set_damage_range_bits(crate::board_services::plant_damage_range_flags(
+                self.seed_type,
+            ));
+            board.add_projectile(projectile);
+        }
+    }
+
+    /// ref: Plant::UpdateMagnetShroom (Plant.cpp:2007-2158) -- held items
+    /// drift toward their destination; CHARGING counts down and frees the
+    /// first slot; SUCKING waits for the attract animation to loop; READY
+    /// looks for the closest metal-carrying zombie (or a ladder grid item)
+    /// and starts the suck.
+    fn update_magnet_shroom(&mut self, board: &mut dyn PlantBoard) {
+        // ref: 2009-2021 -- items drift 5% of the remaining vector each tick
+        for item in self.magnet_items.iter_mut() {
+            if item.item_type != MagnetItemType::MagnetItemNone {
+                let vx = self.x as f32 + item.dest_offset_x - item.pos_x;
+                let vy = self.y as f32 + item.dest_offset_y - item.pos_y;
+                if (vx * vx + vy * vy).sqrt() > 20.0 {
+                    item.pos_x += vx * 0.05;
+                    item.pos_y += vy * 0.05;
+                }
+            }
+        }
+        if self.state == PlantState::MagnetshroomCharging {
+            if self.state_countdown == 0 {
+                self.state = PlantState::Ready;
+                self.magnet_items[0].item_type = MagnetItemType::MagnetItemNone;
+            }
+            return;
+        }
+        if self.state == PlantState::MagnetshroomSucking {
+            // ref: 2040-2053 -- anim_shooting looped -> recharge
+            if self.state_countdown == 0 {
+                self.state = PlantState::MagnetshroomCharging;
+                self.state_countdown = board.rand_range_i32(200, 300);
+            }
+            return;
+        }
+        // ref: 2057-2109 -- the closest eligible zombie in reach
+        let mut closest: Option<(usize, f32)> = None;
+        for z in board.zombies() {
+            if z.mind_controlled || !z.has_head || z.dead_or_dying {
+                continue;
+            }
+            if z.zombie_height != ZombieHeight::HeightZombieNormal
+                || z.phase == ZombiePhase::PhaseRisingFromGrave
+            {
+                continue;
+            }
+            let diff_y = z.row - self.row;
+            if z.x > crate::constants::BOARD_WIDTH as i32 || !(-2..=2).contains(&diff_y) {
+                continue;
+            }
+            let digger_or_pogo = matches!(
+                z.phase,
+                ZombiePhase::PhaseDiggerTunneling
+                    | ZombiePhase::PhaseDiggerStunned
+                    | ZombiePhase::PhaseDiggerWalking
+            ) || z.zombie_type == ZombieType::ZombiePogo;
+            if digger_or_pogo {
+                if !z.has_object {
+                    continue;
+                }
+            } else if !(z.helm_type == HelmType::HelmtypePail
+                || z.helm_type == HelmType::HelmtypeFootball
+                || z.shield_type == ShieldType::ShieldtypeDoor
+                || z.shield_type == ShieldType::ShieldtypeLadder
+                || z.phase == ZombiePhase::PhaseJackInTheBoxRunning)
+            {
+                continue;
+            }
+            let radius = if z.is_eating { 320 } else { 270 };
+            if !Rect::circle_overlaps(self.x, self.y + 20, radius, &z.rect) {
+                continue;
+            }
+            // ref: 2100-2102 -- distance from (mX, mY) to the rect corner,
+            // plus 80 per row away
+            let dx = (self.x - z.rect.x) as f32;
+            let dy = (self.y - z.rect.y) as f32;
+            let distance = (dx * dx + dy * dy).sqrt() + diff_y.abs() as f32 * 80.0;
+            if closest.iter().all(|(_, best)| distance < *best) {
+                closest = Some((z.index, distance));
+            }
+        }
+        if let Some((zombie_index, _)) = closest {
+            self.magnet_shroom_attack_item(board, zombie_index);
+            return;
+        }
+        // ref: 2117-2156 -- a ladder grid item within two squares
+        if let Some((px, py)) = board.magnet_take_ladder(self.plant_col, self.row) {
+            self.state = PlantState::MagnetshroomSucking;
+            self.state_countdown = MAGNET_ATTACK_TICKS;
+            board.queue_sound("FOLEY_MAGNETSHROOM");
+            let dest_x = board.rand_range_f32(-10.0, 10.0) + 10.0;
+            let dest_y = board.rand_range_f32(-10.0, 10.0);
+            if let Some(slot) = self
+                .magnet_items
+                .iter_mut()
+                .find(|item| item.item_type == MagnetItemType::MagnetItemNone)
+            {
+                slot.pos_x = px;
+                slot.pos_y = py;
+                slot.dest_offset_x = dest_x;
+                slot.dest_offset_y = dest_y;
+                slot.item_type = MagnetItemType::MagnetItemLadderPlaced;
+            }
+        }
+    }
+
+    /// ref: Plant::MagnetShroomAttactItem (Plant.cpp:1857-1969) -- the magnet
+    /// shroom starts its suck and stores the item the board stripped off the
+    /// zombie in a free slot. The start position in the C++ is a reanimation
+    /// track (GetTrackPosition) minus half the item art; the core has no
+    /// reanimation, so magnet_item_anchor approximates it off the zombie
+    /// snapshot (the same view-side-anchor compromise the drop particles make).
+    fn magnet_shroom_attack_item(&mut self, board: &mut dyn PlantBoard, zombie_index: usize) {
+        self.state = PlantState::MagnetshroomSucking;
+        self.state_countdown = MAGNET_ATTACK_TICKS;
+        board.queue_sound("FOLEY_MAGNETSHROOM");
+        let Some(item_type) = board.magnet_take_zombie_item(zombie_index) else {
+            return;
+        };
+        let Some(zombie) = board
+            .zombies()
+            .into_iter()
+            .find(|z| z.index == zombie_index)
+        else {
+            return;
+        };
+        if !self
+            .magnet_items
+            .iter()
+            .any(|item| item.item_type == MagnetItemType::MagnetItemNone)
+        {
+            return;
+        }
+        let (dx, dy) = magnet_item_dest_offset(item_type);
+        let dest_x = board.rand_range_f32(-10.0, 10.0) + dx;
+        let dest_y = board.rand_range_f32(-10.0, 10.0) + dy;
+        let (px, py) = magnet_item_anchor(item_type, &zombie);
+        let slot = self
+            .magnet_items
+            .iter_mut()
+            .find(|item| item.item_type == MagnetItemType::MagnetItemNone)
+            .expect("checked above");
+        slot.pos_x = px;
+        slot.pos_y = py;
+        slot.dest_offset_x = dest_x;
+        slot.dest_offset_y = dest_y;
+        slot.item_type = item_type;
+    }
+
+    /// ref: Plant::UpdateGoldMagnetShroom (Plant.cpp:2237-2306) -- the pulled
+    /// coins fly toward the magnet (2%..5% of the vector per tick, linear over
+    /// 30..0 px); within 20 px they are collected. The attract animation timed
+    /// event at 0.4 s pulls fresh coins; when it loops (and no coin is still
+    /// in flight) the magnet recharges for 200-300 ticks. Otherwise a 1-in-50
+    /// roll starts a suck if a coin exists and no other gold magnet suck is
+    /// about to grab one.
+    fn update_gold_magnet_shroom(&mut self, board: &mut dyn PlantBoard) {
+        let mut is_sucking_coin = false;
+        for item in self.magnet_items.iter_mut() {
+            if item.item_type == MagnetItemType::MagnetItemNone {
+                continue;
+            }
+            let vx = self.x as f32 + item.dest_offset_x - item.pos_x;
+            let vy = self.y as f32 + item.dest_offset_y - item.pos_y;
+            let distance = (vx * vx + vy * vy).sqrt();
+            if distance < 20.0 {
+                let coin = match item.item_type {
+                    MagnetItemType::MagnetItemSilverCoin => CoinType::CoinSilver,
+                    MagnetItemType::MagnetItemGoldCoin => CoinType::CoinGold,
+                    MagnetItemType::MagnetItemDiamond => CoinType::CoinDiamond,
+                    _ => return,
+                };
+                board.magnet_collect_coin(coin);
+                item.item_type = MagnetItemType::MagnetItemNone;
+            } else {
+                // ref: 2269-2273 -- PvzpAnimateCurveFloatTime(30, 0, distance,
+                // 0.02, 0.05, CURVE_LINEAR)
+                let speed = animate_curve_f32_time(
+                    30.0,
+                    0.0,
+                    distance,
+                    0.02,
+                    0.05,
+                    PvzpCurves::CurveLinear,
+                );
+                item.pos_x += vx * speed;
+                item.pos_y += vy * speed;
+                is_sucking_coin = true;
+            }
+        }
+        if self.state == PlantState::MagnetshroomCharging {
+            if self.state_countdown == 0 {
+                self.state = PlantState::Ready;
+            }
+            return;
+        }
+        if self.state == PlantState::MagnetshroomSucking {
+            // ref: 2287-2291 -- the timed event at 0.4 s of anim_attract
+            if self.state_countdown == GOLD_MAGNET_FIND_TICK {
+                board.queue_sound("FOLEY_MAGNETSHROOM");
+                self.gold_magnet_find_targets(board);
+            }
+            // ref: 2293-2298 -- the attract looped and no coin is still coming
+            if self.state_countdown == 0 && !is_sucking_coin {
+                self.state = PlantState::MagnetshroomCharging;
+                self.state_countdown = board.rand_range_i32(200, 300);
+            }
+            return;
+        }
+        // ref: 2300-2305 -- 1-in-50 chance to start pulling a coin
+        let center_x = self.x + self.width / 2;
+        let center_y = self.y + self.height / 2;
+        if !board.another_gold_magnet_about_to_suck(self.plant_col, self.row)
+            && board.rand(50) == 0
+            && board.gold_magnet_has_target(center_x, center_y)
+        {
+            board.show_coin_bank(1000);
+            self.state = PlantState::MagnetshroomSucking;
+            self.state_countdown = GOLD_MAGNET_SUCK_TICKS;
+        }
+    }
+
+    /// ref: Plant::GoldMagnetFindTargets (Plant.cpp:2183-2216) -- fills every
+    /// free slot with the closest coin until the board has no more.
+    fn gold_magnet_find_targets(&mut self, board: &mut dyn PlantBoard) {
+        loop {
+            if !self
+                .magnet_items
+                .iter()
+                .any(|item| item.item_type == MagnetItemType::MagnetItemNone)
+            {
+                break;
+            }
+            let center_x = self.x + self.width / 2;
+            let center_y = self.y + self.height / 2;
+            let Some((coin, px, py)) = board.gold_magnet_take_coin(center_x, center_y) else {
+                break;
+            };
+            let dest_x = board.rand_range_f32(20.0, 40.0);
+            let dest_y = board.rand_range_f32(-20.0, 0.0) + 20.0;
+            let item_type = match coin {
+                CoinType::CoinSilver => MagnetItemType::MagnetItemSilverCoin,
+                CoinType::CoinGold => MagnetItemType::MagnetItemGoldCoin,
+                CoinType::CoinDiamond => MagnetItemType::MagnetItemDiamond,
+                _ => break,
+            };
+            let slot = self
+                .magnet_items
+                .iter_mut()
+                .find(|item| item.item_type == MagnetItemType::MagnetItemNone)
+                .expect("checked above");
+            slot.pos_x = px + 15.0;
+            slot.pos_y = py + 15.0;
+            slot.dest_offset_x = dest_x;
+            slot.dest_offset_y = dest_y;
+            slot.item_type = item_type;
+        }
+    }
+}
+
+/// ref: the per-item mDestOffset constants of MagnetShroomAttactItem
+/// (Plant.cpp:1877-1967)
+fn magnet_item_dest_offset(item_type: MagnetItemType) -> (f32, f32) {
+    use MagnetItemType::*;
+    match item_type {
+        MagnetItemPail1 | MagnetItemPail2 | MagnetItemPail3 => (25.0, 20.0),
+        MagnetItemFootballHelmet1 | MagnetItemFootballHelmet2 | MagnetItemFootballHelmet3 => {
+            (20.0, 20.0)
+        }
+        MagnetItemDoor1 | MagnetItemDoor2 | MagnetItemDoor3 => (30.0, 0.0),
+        MagnetItemLadder1 | MagnetItemLadder2 | MagnetItemLadder3 | MagnetItemLadderPlaced => {
+            (30.0, 0.0)
+        }
+        MagnetItemPogo1 | MagnetItemPogo2 | MagnetItemPogo3 => (30.0, 0.0),
+        MagnetItemJackInTheBox => (20.0, 15.0),
+        MagnetItemPickAxe => (45.0, 15.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// The approximate start position of a magnet item. In the C++ each item
+/// reads a zombie reanimation track (GetTrackPosition) and then subtracts
+/// half the item art; the core has no reanimation, so these offsets stand in
+/// for the tracks, measured from the zombie body rect.
+fn magnet_item_anchor(item_type: MagnetItemType, zombie: &PlantTargetZombie) -> (f32, f32) {
+    use MagnetItemType::*;
+    let x = zombie.x as f32;
+    let y = zombie.rect.y as f32;
+    match item_type {
+        MagnetItemPail1 | MagnetItemPail2 | MagnetItemPail3 => (x + 10.0, y + 5.0),
+        MagnetItemFootballHelmet1 | MagnetItemFootballHelmet2 | MagnetItemFootballHelmet3 => {
+            (x + 20.0, y - 10.0)
+        }
+        MagnetItemDoor1 | MagnetItemDoor2 | MagnetItemDoor3 => (x + 20.0, y + 30.0),
+        MagnetItemLadder1 | MagnetItemLadder2 | MagnetItemLadder3 => (x + 31.0, y + 80.0),
+        MagnetItemPogo1 | MagnetItemPogo2 | MagnetItemPogo3 => (x + 40.0, y + 60.0),
+        MagnetItemJackInTheBox => (x + 15.0, y - 20.0),
+        MagnetItemPickAxe => (x + 20.0, y + 40.0),
+        _ => (x, y),
     }
 }
 
@@ -2611,6 +3471,10 @@ mod tests {
                 on_high_ground: false,
                 walking_backwards: false,
                 bobsled_with_sled: false,
+                mind_controlled: false,
+                dead_or_dying: false,
+                has_object: false,
+                zombie_height: ZombieHeight::HeightZombieNormal,
             }
         }
     }

@@ -163,6 +163,26 @@ pub trait ProjectileBoard {
     fn apply_butter(&mut self, zombie_index: usize);
     /// ref: theZombie->RemoveColdEffects() on fireball impact
     fn remove_cold_effects(&mut self, zombie_index: usize);
+
+    /// ref: Projectile::FindCollisionTargetPlant (157-194), the plant branch
+    /// of UpdateLobMotion (597-622) and CheckForCollision (309-323). The board
+    /// owns the plants and the umbrella leaf, so it resolves the hit and
+    /// reports whether the projectile died. `lobbed` picks the lobbed path
+    /// (with the umbrella check) over the straight zombie-pea path.
+    fn collide_with_plant(&mut self, _projectile: &Projectile, _lobbed: bool) -> PlantCollision {
+        PlantCollision::None
+    }
+}
+
+/// What a projectile's plant collision did.
+///
+/// // ref: the two plant branches of Projectile.cpp -- the projectile either
+/// dies (a plant took the hit, or a reflecting umbrella leaf bounced it) or
+/// keeps flying (nothing there, or the umbrella only started to open).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlantCollision {
+    None,
+    Consumed,
 }
 
 /// ref: class Projectile logic fields
@@ -480,9 +500,14 @@ impl Projectile {
             return CollisionOutcome::None;
         }
 
-        // zombie pea hits plants (plant damage is resolved by the board)
+        // ref: 309-323 -- a zombie pea hits the first plant in its row and
+        // damages it; this straight-flight path never consults an umbrella.
         if self.projectile_type == ProjectileType::ProjectileZombiePea {
-            return CollisionOutcome::None; // plant collision handled by Board layer
+            if board.collide_with_plant(self, false) == PlantCollision::Consumed {
+                self.dead = true;
+                return CollisionOutcome::Expired;
+            }
+            return CollisionOutcome::None;
         }
 
         if let Some(idx) = self.find_collision_target(board) {
@@ -782,8 +807,20 @@ impl Projectile {
             return CollisionOutcome::None;
         }
 
+        // ref: 575-622 -- basketballs and (lobbed) zombie peas hit plants
+        // instead of zombies. A reflecting umbrella leaf bounces the shot and
+        // a triggered one only starts its block animation (the projectile
+        // keeps flying in that tick).
+        if matches!(
+            self.projectile_type,
+            ProjectileType::ProjectileBasketball | ProjectileType::ProjectileZombiePea
+        ) && board.collide_with_plant(self, true) == PlantCollision::Consumed
+        {
+            self.dead = true;
+            return CollisionOutcome::Expired;
+        }
+
         // zombie projectiles hit plants; plant projectiles hit zombies
-        // (plant collision resolved by the Board layer)
         let target = self.find_collision_target(board);
         let ground_z = if self.projectile_type == ProjectileType::ProjectileCobbig {
             -40.0

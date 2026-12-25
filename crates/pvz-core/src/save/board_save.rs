@@ -1242,7 +1242,16 @@ fn plant_tail(p: &Plant) -> PlantTail {
     tail.imitater_type = p.imitater_type as i32;
     tail.dead = p.dead;
     tail.target_x = p.target_x;
+    tail.target_y = p.target_y;
     tail.start_row = p.start_row;
+    // ref: SyncMagnetItemPortable (SaveGame.cpp:632-639)
+    for (slot, item) in tail.magnet_items.iter_mut().zip(p.magnet_items.iter()) {
+        slot.pos_x = item.pos_x;
+        slot.pos_y = item.pos_y;
+        slot.dest_offset_x = item.dest_offset_x;
+        slot.dest_offset_y = item.dest_offset_y;
+        slot.item_type = item.item_type as i32;
+    }
     // ref: SyncPlantTailPortable SyncEnumU32(mTargetZombieID) -- encoded like
     // the projectile's target id: 0 means none, otherwise slot index + 1.
     tail.target_zombie_id = p
@@ -1276,7 +1285,17 @@ fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
     plant.disappear_countdown = tail.disappear_countdown;
     plant.imitater_type = SeedType::try_from(tail.imitater_type).unwrap_or(SeedType::SeedNone);
     plant.target_x = tail.target_x;
+    plant.target_y = tail.target_y;
     plant.start_row = tail.start_row;
+    // ref: SyncMagnetItemPortable -- map the raw discriminator back
+    for (item, slot) in tail.magnet_items.iter().zip(plant.magnet_items.iter_mut()) {
+        slot.pos_x = item.pos_x;
+        slot.pos_y = item.pos_y;
+        slot.dest_offset_x = item.dest_offset_x;
+        slot.dest_offset_y = item.dest_offset_y;
+        slot.item_type = crate::enums::MagnetItemType::try_from(item.item_type)
+            .unwrap_or_default();
+    }
     plant.target_zombie_index = if tail.target_zombie_id == 0 {
         None
     } else {

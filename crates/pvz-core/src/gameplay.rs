@@ -1426,6 +1426,66 @@ impl Board {
         result
     }
 
+    /// ref: Board::GetTopPlantAt (Board.cpp:2208-2249) -- the top plant on a
+    /// square under the given priority order. A bowling level returns nothing
+    /// unless the shovel lesson is running.
+    pub fn get_top_plant_at(
+        &self,
+        grid_x: i32,
+        grid_y: i32,
+        priority: crate::enums::PlantPriority,
+    ) -> Option<usize> {
+        use crate::enums::PlantPriority as P;
+        if !(0..MAX_GRID_SIZE_X as i32).contains(&grid_x)
+            || !(0..MAX_GRID_SIZE_Y as i32).contains(&grid_y)
+        {
+            return None;
+        }
+        if self.is_wallnut_bowling_level()
+            && !crate::cutscene::Cutscene::is_in_shovel_tutorial(self.base.tutorial_state)
+        {
+            return None;
+        }
+        let on = self.plants_on_lawn(grid_x, grid_y);
+        match priority {
+            P::TopplantEatingOrder => on.pumpkin_plant.or(on.normal_plant).or(on.under_plant),
+            P::TopplantDiggingOrder => on.normal_plant.or(on.under_plant),
+            P::TopplantBungeeOrder | P::TopplantCatapultOrder | P::TopplantAny => {
+                on.flying_plant
+                    .or(on.normal_plant)
+                    .or(on.pumpkin_plant)
+                    .or(on.under_plant)
+            }
+            P::TopplantZenToolOrder => on
+                .flying_plant
+                .or(on.pumpkin_plant)
+                .or(on.normal_plant)
+                .or(on.under_plant),
+            P::TopplantOnlyNormalPosition => on.normal_plant,
+            P::TopplantOnlyFlying => on.flying_plant,
+            P::TopplantOnlyPumpkin => on.pumpkin_plant,
+            P::TopplantOnlyUnderPlant => on.under_plant,
+        }
+    }
+
+    /// ref: Board::FindUmbrellaPlant (Board.cpp:9187-9197) -- a live umbrella
+    /// leaf within one square of (theGridX, theGridY) in either direction.
+    pub fn find_umbrella_plant(&self, grid_x: i32, grid_y: i32) -> Option<usize> {
+        for (id, plant) in self.plants.iter() {
+            if plant.dead {
+                continue;
+            }
+            if plant.seed_type == SeedType::SeedUmbrella
+                && !plant.not_on_ground()
+                && (plant.plant_col - 1..=plant.plant_col + 1).contains(&grid_x)
+                && (plant.row - 1..=plant.row + 1).contains(&grid_y)
+            {
+                return Some(id.index() as usize);
+            }
+        }
+        None
+    }
+
     /// ref: Board::CanPlantAt (2688-2900) -- the adventure subset.
     ///
     /// The challenge layer's veto (mChallenge->CanPlantAt) and the
@@ -1771,9 +1831,26 @@ pub fn add_plant(
         }
         SeedType::SeedSunshroom => plant.state = PlantState::SunshroomSmall,
         SeedType::SeedCactus => plant.state = PlantState::CactusLow,
-        SeedType::SeedCobcannon => plant.state = PlantState::CobcannonArming,
-        SeedType::SeedFlowerpot => plant.state = PlantState::FlowerpotInvulnerable,
-        SeedType::SeedLilypad => plant.state = PlantState::LilypadInvulnerable,
+        // ref: 442-450 -- the cob cannon starts unarmed with a 500-tick arming
+        // countdown
+        SeedType::SeedCobcannon => {
+            plant.state = PlantState::CobcannonArming;
+            plant.state_countdown = 500;
+        }
+        // ref: 466-479 -- pot and lily pad are invulnerable for 100 ticks
+        SeedType::SeedFlowerpot => {
+            plant.state = PlantState::FlowerpotInvulnerable;
+            plant.state_countdown = 100;
+        }
+        SeedType::SeedLilypad => {
+            plant.state = PlantState::LilypadInvulnerable;
+            plant.state_countdown = 100;
+        }
+        // ref: 315-319 -- the imitater waits 200 ticks before it morphs
+        SeedType::SeedImitater => {
+            plant.state = PlantState::Notready;
+            plant.state_countdown = 200;
+        }
         // ref: Plant.cpp:128 + 1483-1499 -- a freshly planted squash stays
         // NOTREADY; UpdateSquash starts from that state, so marking it READY
         // here (the port's generic default) kept it from ever looking around.
@@ -2119,6 +2196,12 @@ pub enum ClickOutcome {
     /// (ref: Challenge::MouseDownWhackAZombie -- the click never reaches the
     /// planting logic, whether or not it found a zombie)
     Hammered,
+    /// a ready cob cannon was clicked: the target cursor is now active
+    /// (ref: Plant::MouseDown 4184-4201)
+    CobcannonTargeted,
+    /// the target cursor's click was consumed (fire or misclick guard)
+    /// (ref: Board::MouseDownCobcannonFire 3564-3583)
+    CobcannonFired,
 }
 
 // =====================================================================
@@ -2528,6 +2611,9 @@ pub fn pick_up_tool(
         }
         board.cursor_tool = Some(CursorTool::Shovel);
         board.cursor_plant = None;
+        // the single cursor-type field: picking a tool replaces any cob
+        // cannon target (C++ CursorType is one field)
+        board.cursor_cobcannon = None;
         // ref: 4270 PlayFoley(FOLEY_SHOVEL)
         board.pending_sounds.push("FOLEY_SHOVEL");
     }
@@ -2719,9 +2805,14 @@ pub fn cursor_kind(
             return CursorKind::Hand;
         }
     }
-    // ref: 2966-2975 -- a ready cob cannon is clickable; the port's plant
-    // states do not carry STATE_COBCANNON_READY yet, so no plant asks for the
-    // hand here
+    // ref: 2966-2975 -- a ready cob cannon is clickable
+    if let Some(index) = plant_at_for_click(board, x, y) {
+        if board.plants.get_at(index as u32).is_some_and(|p| {
+            p.seed_type == SeedType::SeedCobcannon && p.state == PlantState::CobcannonReady
+        }) {
+            return CursorKind::Hand;
+        }
+    }
     // ref: 2977-2982 -- the hammer hides the OS pointer everywhere else
     if board.cursor_tool == Some(CursorTool::Hammer) {
         return CursorKind::Hidden;
@@ -2739,6 +2830,8 @@ pub fn cursor_kind(
 pub fn clear_cursor(board: &mut Board, shovel: ShovelButtonRect) -> Vec<TutorialEffect> {
     board.cursor_plant = None;
     board.cursor_tool = None;
+    // ref: ClearCursor (Board.cpp:4524) -- mCobCannonPlantID = PLANTID_NULL
+    board.cursor_cobcannon = None;
     use TutorialState::*;
     // ref: 4529-4558 -- the lesson steps that go back a step when the hand empties
     let next = match board.base.tutorial_state {
@@ -2785,6 +2878,13 @@ pub fn cancel_cursor_with_effects(
 ) -> (ClickOutcome, Vec<TutorialEffect>) {
     let mut effects = Vec::new();
     let mut dropped = false;
+    // ref: MouseDownCobcannonFire with theClickCount < 0 (3566-3583) -- a right
+    // click drops the target cursor without touching a seed or a tool and
+    // without the drop foley.
+    if board.cursor_cobcannon.is_some() {
+        effects.extend(clear_cursor(board, shovel));
+        return (ClickOutcome::Dropped, effects);
+    }
     if board.cursor_plant.is_some() {
         // ref: 2001-2006 -- the packet becomes usable again, then ClearCursor
         board.refresh_seed_packet_from_cursor();
@@ -2820,6 +2920,13 @@ pub fn board_mouse_down_with_effects(
     y: i32,
     shovel: ShovelButtonRect,
 ) -> (ClickOutcome, Vec<TutorialEffect>) {
+    // ref: 4415-4424 -- with the cob cannon target cursor active a click on
+    // the lawn fires the picked cannon; the C++ hit test skips coins and
+    // plants in that cursor state, so this branch runs before the coin test.
+    if board.cursor_cobcannon.is_some() {
+        let effects = mouse_down_cobcannon_fire(board, x, y, shovel);
+        return (ClickOutcome::CobcannonFired, effects);
+    }
     // ref: 4420-4440 -- a coin under the pointer starts its flight
     if let Some(index) = coin_at(board, x, y) {
         let mut collected_coin = None;
@@ -2920,6 +3027,7 @@ pub fn board_mouse_down_with_effects(
             // CURSOR_TYPE_PLANT_FROM_BANK`: the seed replaces the hammer in
             // the single cursor-type field.
             board.cursor_tool = None;
+            board.cursor_cobcannon = None;
             board.cursor_plant = Some(CursorPlant {
                 seed_type: packet_type,
                 imitater_type,
@@ -2965,7 +3073,68 @@ pub fn board_mouse_down_with_effects(
             board.base.out_of_money_counter = OUT_OF_MONEY_COUNTER;
         }
     }
+    // ref: 4486-4488 -- a plant click goes to Plant::MouseDown. The only
+    // reaction the port needs is a READY cob cannon: Plant::MouseDown
+    // (4184-4201) clears the cursor and enters the target mode with a
+    // 30-tick misclick guard around the click position.
+    if let Some(index) = plant_at_for_click(board, x, y) {
+        if board.plants.get_at(index as u32).is_some_and(|p| {
+            p.seed_type == SeedType::SeedCobcannon && p.state == PlantState::CobcannonReady
+        }) {
+            let effects = clear_cursor(board, shovel);
+            board.cursor_cobcannon = Some(index);
+            board.base.cob_cannon_cursor_delay_counter = 30;
+            board.base.cob_cannon_mouse_x = x;
+            board.base.cob_cannon_mouse_y = y;
+            return (ClickOutcome::CobcannonTargeted, effects);
+        }
+    }
     (ClickOutcome::Nothing, Vec::new())
+}
+
+/// ref: Board::MouseHitTestPlant (4052-4106) with TOPPLANT_DIGGING_ORDER --
+/// the plant under a click. The port only uses it for the cob cannon
+/// selection; a cob cannon spans two columns and plants_on_lawn accounts for
+/// that.
+fn plant_at_for_click(board: &Board, x: i32, y: i32) -> Option<usize> {
+    let grid_x = board.pixel_to_grid_x(x);
+    let grid_y = board.pixel_to_grid_y(x, y);
+    if !(0..crate::board::MAX_GRID_SIZE_X as i32).contains(&grid_x)
+        || !(0..crate::board::MAX_GRID_SIZE_Y as i32).contains(&grid_y)
+    {
+        return None;
+    }
+    let on_lawn = board.plants_on_lawn(grid_x, grid_y);
+    on_lawn.normal_plant.or(on_lawn.under_plant)
+}
+
+/// ref: Board::MouseDownCobcannonFire (3564-3583) -- the target cursor's
+/// click. Only a click on the lawn (y >= 80) fires; a click within 100 px of
+/// the crosshair while the 30-tick delay still runs is ignored (the misclick
+/// guard), and the cursor is cleared either way.
+fn mouse_down_cobcannon_fire(
+    board: &mut Board,
+    x: i32,
+    y: i32,
+    shovel: ShovelButtonRect,
+) -> Vec<TutorialEffect> {
+    if y >= 80 {
+        let dx = x - board.base.cob_cannon_mouse_x;
+        let dy = y - board.base.cob_cannon_mouse_y;
+        let guarded = board.base.cob_cannon_cursor_delay_counter > 0
+            && ((dx as f32) * (dx as f32) + (dy as f32) * (dy as f32)).sqrt() < 100.0;
+        if !guarded {
+            if let Some(index) = board.cursor_cobcannon {
+                if let Some(mut plant) = board.plants.get_at(index as u32).cloned() {
+                    plant.cobcannon_fire(x, y);
+                    if let Some(slot) = board.plants.get_at_mut(index as u32) {
+                        *slot = plant;
+                    }
+                }
+            }
+        }
+    }
+    clear_cursor(board, shovel)
 }
 
 /// ref: Board::MouseDown (4363-4460) -- outcome-only entry point for callers
