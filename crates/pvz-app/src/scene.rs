@@ -995,11 +995,10 @@ impl AppSession {
             .as_ref()
             .map(|p| Board::seeds_available(p.level.max(1), p.finished_adventure > 0))
             .unwrap_or_else(|| Board::seeds_available(self.level, false));
-        let packet_upgrades = self
-            .player
-            .as_ref()
-            .map(|p| p.purchases.get(6).copied().unwrap_or(0) as i32)
-            .unwrap_or(0);
+        // ref: mPurchases[STORE_ITEM_PACKET_UPGRADE] -- 21, not the compact
+        // plant index 6 (which is STORE_ITEM_PLANT_SPIKEROCK). Reading 6 here
+        // kept the bank at 6 slots no matter how many extra slots were bought.
+        let packet_upgrades = self.packet_upgrades();
         let is_whack = self.game_mode == GameMode::GamemodeChallengeWhackAZombie
             || (self.game_mode == GameMode::GamemodeAdventure && self.level == 15);
         let is_scary = (GameMode::GamemodeScaryPotter1 as i32
@@ -4958,6 +4957,10 @@ impl AppSession {
             return;
         };
         let packets = board.num_seeds_in_bank(upgrades, seeds);
+        // C++ reads mPurchases[STORE_ITEM_PACKET_UPGRADE] live on every loot
+        // roll; the port caches that value on the board, so refresh it with
+        // the slot count the player just bought.
+        board.packet_upgrades = upgrades;
         board.seed_bank.update_width(packets);
         let conveyor = board.has_conveyor_belt_seed_bank();
         for (index, packet) in board
@@ -4973,6 +4976,17 @@ impl AppSession {
                 conveyor,
             );
         }
+    }
+
+    /// ref: StoreScreen.cpp:1056-1059 -- an open seed chooser re-lays its
+    /// bank cards out after a purchase (the extra-slot upgrade changes the
+    /// spacing table, so the banked cards must move with it).
+    pub fn update_chooser_after_purchase(&mut self) {
+        if self.chooser.is_none() {
+            return;
+        }
+        let (chooser, rest) = self.split_chooser();
+        chooser.update_after_purchase(rest as &mut dyn ChooserContext);
     }
 
     /// ref: LawnApp::CrazyDaveEnter (2452-2472) -- the store is never a stormy
@@ -5308,10 +5322,13 @@ impl ChooserContext for AppSession {
     }
 
     fn num_packets(&self) -> i32 {
-        let packet_upgrades = self.purchase(6) as i32;
+        // ref: mBoard->mSeedBank->mNumPackets -- InitLevel / UpdateWidth write
+        // the live count (6 + packet upgrades, capped by the modes). Reading
+        // the compact purchases index 6 treated the Spikerock purchase as an
+        // upgrade and pinned the chooser bank at 6.
         self.board
             .as_ref()
-            .map(|b| b.num_seeds_in_bank(packet_upgrades, self.seeds_available()))
+            .map(|b| b.seed_bank.num_packets)
             .unwrap_or(6)
     }
 
@@ -5570,6 +5587,7 @@ impl pvz_ui::store::StoreResponses for NullStoreResponses {
     fn crazy_dave_stop(&mut self) {}
     fn set_cursor(&mut self, _hand: bool) {}
     fn seed_bank_update_width(&mut self) {}
+    fn seed_chooser_update_after_purchase(&mut self) {}
     fn write_user_config(&mut self) {}
     fn give_achievement_morticulturalist(&mut self) {}
     fn add_coins(&mut self, _amount: i32) {}

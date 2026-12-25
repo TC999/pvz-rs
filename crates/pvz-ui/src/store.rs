@@ -276,6 +276,10 @@ pub trait StoreResponses {
     fn set_cursor(&mut self, hand: bool);
     /// ref: mApp->mBoard->mSeedBank->UpdateWidth() (977-980)
     fn seed_bank_update_width(&mut self);
+    /// ref: mApp->mSeedChooserScreen->UpdateAfterPurchase() (1056-1059) --
+    /// after a purchase the open seed chooser re-lays its bank cards out and
+    /// re-derives the start button.
+    fn seed_chooser_update_after_purchase(&mut self);
     /// ref: mApp->WriteCurrentUserConfig() (1075) -- persist the profile
     fn write_user_config(&mut self);
     /// ref: ReportAchievement::GiveAchievement(Morticulturalist) (1071)
@@ -393,6 +397,9 @@ impl StoreResponses for SplitHost<'_> {
     }
     fn seed_bank_update_width(&mut self) {
         self.responses.seed_bank_update_width()
+    }
+    fn seed_chooser_update_after_purchase(&mut self) {
+        self.responses.seed_chooser_update_after_purchase()
     }
     fn write_user_config(&mut self) {
         self.responses.write_user_config()
@@ -1030,6 +1037,10 @@ impl StoreScreen {
                 self.pending_dialog = None;
                 // ref: 977-980 -- if a board is up, re-measure the seed bank.
                 host.seed_bank_update_width();
+                // ref: 1056-1059 -- the chooser is told right after the wider
+                // bank has been measured, so its bank cards re-lay out with
+                // the new slot count.
+                host.seed_chooser_update_after_purchase();
             }
             PendingStoreDialog::PurchaseConfirm { item } => {
                 self.confirm_purchase_host(host, item, accepted);

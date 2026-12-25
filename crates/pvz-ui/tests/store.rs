@@ -168,6 +168,7 @@ struct Recorder {
     stopped: usize,
     hand: Option<bool>,
     bank_width_updates: usize,
+    chooser_updates: usize,
     writes: usize,
     achievements: usize,
     coin_delta: i32,
@@ -194,6 +195,9 @@ impl StoreResponses for Recorder {
     }
     fn seed_bank_update_width(&mut self) {
         self.bank_width_updates += 1;
+    }
+    fn seed_chooser_update_after_purchase(&mut self) {
+        self.chooser_updates += 1;
     }
     fn write_user_config(&mut self) {
         self.writes += 1;
@@ -464,8 +468,16 @@ fn packet_upgrade_buys_slots_and_updates_the_bank() {
         "NOW_YOU_CAN_CHOOSE_X_SEEDS shows 6+1"
     );
     assert_eq!(rec.writes, 1, "profile persisted");
+    assert_eq!(
+        rec.chooser_updates, 0,
+        "the chooser waits until the MORE SLOTS box closes"
+    );
     s.answer_dialog(&mut app, &mut rec, true);
     assert_eq!(rec.bank_width_updates, 1, "the bank re-measures");
+    assert_eq!(
+        rec.chooser_updates, 1,
+        "the chooser re-lays its cards out after the wider bank is measured"
+    );
     assert!(s.pending_dialog.is_none());
 }
 

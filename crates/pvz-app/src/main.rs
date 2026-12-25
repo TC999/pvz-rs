@@ -237,6 +237,9 @@ impl pvz_ui::store::StoreResponses for StoreAppHost<'_> {
     fn seed_bank_update_width(&mut self) {
         self.session.update_seed_bank_width();
     }
+    fn seed_chooser_update_after_purchase(&mut self) {
+        self.session.update_chooser_after_purchase();
+    }
     fn write_user_config(&mut self) {
         self.effects.write_user = true;
     }

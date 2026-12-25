@@ -394,3 +394,63 @@ fn the_chooser_menu_opens_its_own_options_box() {
     assert!(in_game.stone_button_visible(OptionsButton::RestartLevel));
     assert!(in_game.stone_button_visible(OptionsButton::ViewAlmanac));
 }
+
+/// Extra seed slots bought in the store raise the bank past the default six.
+/// // ref: Board::GetNumSeedsInBank (Board.cpp:8619) -- 6 +
+/// // mPurchases[STORE_ITEM_PACKET_UPGRADE], and the chooser reads
+/// // mSeedBank->mNumPackets.
+#[test]
+fn purchased_slots_raise_the_bank_past_six() {
+    let mut session = AppSession::new(None, false, false);
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.level = 12;
+    player.purchases[pvz_core::enums::StoreItem::StoreItemPacketUpgrade as usize] = 2;
+    session.player = Some(player);
+    session.level = 12;
+    session.pre_new_game();
+    let (num_packets, cached_upgrades, bank_x) = {
+        let board = session.board.as_ref().expect("the board is built");
+        (
+            board.seed_bank.num_packets,
+            board.packet_upgrades,
+            board.seed_bank.x,
+        )
+    };
+    assert_eq!(num_packets, 8, "six + two bought slots");
+    assert_eq!(cached_upgrades, 2, "the cached count is live");
+    assert_eq!(ChooserContext::num_packets(&session), 8);
+
+    // the chooser's bank layout follows the wider count: slot 7 is placed by
+    // the 8-packet spacing table, not the 6-packet one
+    let chooser = pvz_ui::seed_chooser::SeedChooserScreen::new(&mut session);
+    let x7 = chooser.seed_position_in_bank(&session, 7).0;
+    let expect_x = bank_x - ChooserContext::screen_origin(&session).0
+        + pvz_core::seed_bank::SeedBank::packet_position_x(7, 8, false, false);
+    assert_eq!(x7, expect_x);
+
+    // A second purchase (8 -> 10 slots) goes through the store's two hooks:
+    // UpdateWidth re-measures the bank, then UpdateAfterPurchase re-lays the
+    // existing banked cards out for the new spacing table.
+    session
+        .player
+        .as_mut()
+        .unwrap()
+        .purchases[pvz_core::enums::StoreItem::StoreItemPacketUpgrade as usize] = 4;
+    let mut chooser = pvz_ui::seed_chooser::SeedChooserScreen::new(&mut session);
+    let peashooter = pvz_core::enums::SeedType::SeedPeashooter;
+    {
+        let cs = &mut chooser.chosen_seeds[peashooter as usize];
+        cs.seed_state = ChosenSeedState::SeedInBank;
+        cs.seed_index_in_bank = 1;
+    }
+    session.chooser = Some(chooser);
+    session.update_chooser_after_purchase();
+    let x = session.chooser.as_ref().unwrap().chosen_seeds[peashooter as usize].x;
+    assert_eq!(x, bank_x + 135, "8-slot pitch: 1 * 54 + 81");
+    session.update_seed_bank_width();
+    assert_eq!(ChooserContext::num_packets(&session), 10);
+    session.update_chooser_after_purchase();
+    let x = session.chooser.as_ref().unwrap().chosen_seeds[peashooter as usize].x;
+    assert_eq!(x, bank_x + 130, "10-slot pitch: 1 * 51 + 79");
+}
+
