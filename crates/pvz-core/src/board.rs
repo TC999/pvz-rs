@@ -729,6 +729,14 @@ impl Board {
         0x4000_0000 | (zombie_index as u32 & 0x0fff_ffff)
     }
 
+    /// ref: `Plant::mParticleID` (Plant.h:187) -- the plantern's lantern-shine
+    /// particle is spawned with this handle so `Plant::RemoveEffects` can kill
+    /// the same system when the plant dies or is squished. The high bit keeps
+    /// it clear of the coin and zombie attachment ids.
+    pub fn plant_attachment_id(plant_index: usize) -> u32 {
+        0x2000_0000 | (plant_index as u32 & 0x0fff_ffff)
+    }
+
     /// ref: `AttachParticle` (Attachment.cpp) -- a system that hangs off one
     /// `mAttachmentID`, so a later detach can find and kill it.
     pub fn add_attached_particle(

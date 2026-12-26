@@ -285,6 +285,15 @@ pub trait PlantBoard {
         y: f32,
         render_order: i32,
     );
+    /// ref: `mApp->RemoveParticle(mParticleID)` (Plant.cpp:2310) -- the shell
+    /// owns the live system; the board queues its death by the attachment the
+    /// plant was spawned with. The default is a no-op for test boards.
+    fn detach_particle_type(
+        &mut self,
+        _attachment: u32,
+        _effect: crate::enums::ParticleEffect,
+    ) {
+    }
     /// ref: `Plant::IceZombies` (Plant.cpp:4203-4214) -- the ice-shroom freezes
     /// every live zombie and starts the trap counter.
     fn ice_zombies(&mut self);
@@ -772,6 +781,11 @@ pub struct Plant {
     /// it as an int on the Plant and both SaveGame.cpp:897 and the zen
     /// interaction code read it.
     pub potted_plant_index: i32,
+    /// ref: Plant::mParticleID (Plant.h:187) -- the particle system the plant
+    /// owns (the plantern's lantern shine, Plant.cpp:412-419). The port keeps
+    /// the attachment handle it was spawned with so `RemoveEffects` can kill
+    /// the same system when the plant dies or is squished. Runtime-only.
+    pub particle_attachment: Option<u32>,
 }
 
 impl Plant {
@@ -808,6 +822,7 @@ impl Plant {
             disappear_countdown: 200,
             magnet_items: [PlantMagnetItem::default(); MAGNET_ITEM_COUNT],
             potted_plant_index: -1,
+            particle_attachment: None,
         }
     }
 
@@ -2238,6 +2253,18 @@ impl Plant {
         }
     }
 
+    /// ref: Plant::RemoveEffects (Plant.cpp:2308-2318) -- the particle half.
+    /// The shell owns the live particle system; killing it by its attachment
+    /// handle is the port's `mApp->RemoveParticle(mParticleID)`.
+    fn remove_particle_effects(&mut self, board: &mut dyn PlantBoard) {
+        if let Some(attachment) = self.particle_attachment.take() {
+            board.detach_particle_type(
+                attachment,
+                crate::enums::ParticleEffect::ParticleLanternShine,
+            );
+        }
+    }
+
     /// ref: Plant::Die (4931-4964) -- the logic half. A tangle kelp on the
     /// board takes its catch with it (DieWithLoot on mTargetZombieID); the
     /// view half (removing the reanimation, the ladder it holds up) rides on
@@ -2251,6 +2278,9 @@ impl Plant {
             }
         }
         self.dead = true;
+        // ref: 4942-4943 -- Die calls RemoveEffects, which kills the plant's
+        // particle system (the plantern's lantern shine).
+        self.remove_particle_effects(board);
         // ref: 4945-4952 -- a plant leaving the board takes the ladder on its
         // square with it; the flying coffee bean never carries one
         if !crate::plant_table::is_flying(self.seed_type)
@@ -2295,8 +2325,10 @@ impl Plant {
         self.squished = true;
         self.disappear_countdown = 500;
         board.queue_sound("FOLEY_SQUISH");
-        // ref: 2347 -- RemoveEffects is view-side in the port (the torchwood
-        // glow and the magnet links draw from the plant state)
+        // ref: 2347 -- RemoveEffects kills the plant's particle system (the
+        // plantern's lantern shine); the remaining view effects draw from the
+        // plant state.
+        self.remove_particle_effects(board);
         // ref: 2349-2353 -- a ladder standing on the square dies with the plant
         board.remove_ladder_at(self.plant_col, self.row);
         // ref: 2355-2358 -- iZombie's IZombiePlantDropRemainingSun is not

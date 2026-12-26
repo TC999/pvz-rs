@@ -436,3 +436,115 @@ fn animate_board_reports_the_fog_roll_in_point() {
     scene.cutscene_time = roll_at + 1;
     assert!(scene.animate_board(false, 87, 800, false, 0).fog_roll_in);
 }
+
+#[test]
+fn planting_a_plantern_spawns_its_lantern_shine_above_the_fog() {
+    // ref: Plant.cpp:412-425 -- PlanternInitialize: mStateCountdown = 50;
+    // AddAttachedParticle(mX + 40, mY + 40, RENDER_LAYER_FOG + 1,
+    // PARTICLE_LANTERN_SHINE); PlaySample(SOUND_PLANTERN).
+    use pvz_core::enums::{ParticleEffect, RenderLayer};
+
+    let mut board = fog_board(31);
+    let index = add_plant(&mut board, 4, 2, SeedType::SeedPlantern, SeedType::SeedNone)
+        .expect("a plantern plants");
+    let plant = board.plants.get_at(index as u32).expect("plantern");
+    let (x, y) = (plant.x as f32, plant.y as f32);
+    assert_eq!(plant.state_countdown, 50, "ref: 414 -- mStateCountdown = 50");
+    let attachment = plant
+        .particle_attachment
+        .expect("the plantern keeps its particle handle");
+
+    let shine: Vec<_> = board
+        .pending_particles
+        .iter()
+        .filter(|request| request.effect == ParticleEffect::ParticleLanternShine)
+        .collect();
+    assert_eq!(shine.len(), 1, "one lantern shine per plantern");
+    assert_eq!(shine[0].x, x + 40.0, "ref: 418 -- mX + 40");
+    assert_eq!(shine[0].y, y + 40.0, "ref: 418 -- mY + 40");
+    assert_eq!(
+        shine[0].render_order,
+        RenderLayer::RenderLayerFog as i32 + 1,
+        "ref: 418 -- the shine rides just above the fog veil"
+    );
+    assert_eq!(
+        shine[0].attachment,
+        Some(attachment),
+        "the plant owns the system so RemoveEffects can kill it"
+    );
+    assert_eq!(
+        attachment,
+        Board::plant_attachment_id(index),
+        "the handle is derived from the plant slot"
+    );
+    assert!(
+        board.pending_sounds.contains(&"SOUND_PLANTERN"),
+        "ref: 420-423 -- PlaySample(SOUND_PLANTERN)"
+    );
+}
+
+#[test]
+fn the_lantern_shine_dies_with_the_plantern() {
+    // ref: Plant::RemoveEffects (Plant.cpp:2308-2318) from Die (4943) and
+    // Squish (2347): mApp->RemoveParticle(mParticleID).
+    use pvz_core::enums::ParticleEffect;
+
+    for squish in [false, true] {
+        let mut board = fog_board(31);
+        let index = add_plant(&mut board, 4, 2, SeedType::SeedPlantern, SeedType::SeedNone)
+            .expect("a plantern plants");
+        let attachment = board
+            .plants
+            .get_at(index as u32)
+            .expect("plantern")
+            .particle_attachment
+            .expect("the plantern keeps its particle handle");
+        board.pending_particles.clear();
+        board.pending_particle_detaches.clear();
+
+        let mut plant = board.plants.get_at(index as u32).expect("plantern").clone();
+        if squish {
+            plant.squish(&mut board);
+        } else {
+            plant.die(&mut board);
+        }
+        assert_eq!(
+            plant.particle_attachment, None,
+            "squish={squish}: RemoveEffects drops the handle"
+        );
+        assert!(
+            board.pending_particle_detaches.iter().any(|detach| {
+                detach.attachment == attachment
+                    && detach.effect == ParticleEffect::ParticleLanternShine
+            }),
+            "squish={squish}: the shine is queued to die with the plant"
+        );
+    }
+}
+
+#[test]
+fn the_zen_garden_plantern_has_no_lantern_shine() {
+    // ref: Plant.cpp:416-423 -- the zen garden skips AddAttachedParticle and
+    // IsInPlay() is false there, so no particle and no sample.
+    use pvz_core::enums::ParticleEffect;
+
+    let mut board = Board::new(
+        BackgroundType::Background4Fog,
+        GameMode::GamemodeChallengeZenGarden,
+    );
+    let index = add_plant(&mut board, 4, 2, SeedType::SeedPlantern, SeedType::SeedNone)
+        .expect("a plantern plants");
+    let plant = board.plants.get_at(index as u32).expect("plantern");
+    assert_eq!(plant.particle_attachment, None, "no shine in the zen garden");
+    assert!(
+        !board
+            .pending_particles
+            .iter()
+            .any(|request| request.effect == ParticleEffect::ParticleLanternShine),
+        "no lantern-shine request in the zen garden"
+    );
+    assert!(
+        !board.pending_sounds.contains(&"SOUND_PLANTERN"),
+        "no plant sample in the zen garden"
+    );
+}

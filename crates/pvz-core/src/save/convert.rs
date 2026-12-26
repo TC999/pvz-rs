@@ -244,6 +244,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         }),
         // ref: SaveGame.cpp:897 -- the plant tail carries the potted-plant link
         potted_plant_index: tail.potted_plant_index,
+        // the reloaded plant has no live particle system; the shell owns it
+        particle_attachment: None,
     }
 }
 

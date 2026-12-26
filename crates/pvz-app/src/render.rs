@@ -3105,8 +3105,13 @@ fn draw_board(
     // (800000) during the intro, but `RENDER_LAYER_UI_BOTTOM + 1` (100001) once
     // the level is playing (or the seed chooser is behind us, or the shovel
     // tutorial is running, or `ADVICE_CLICK_TO_CONTINUE` is up). Dave's speech
-    // bubble rides `RENDER_ITEM_TOP_UI` = `RENDER_LAYER_UI_TOP` (700000) and
-    // the particle systems sit at `RENDER_LAYER_PARTICLE` (307000).
+    // bubble rides `RENDER_ITEM_TOP_UI` = `RENDER_LAYER_UI_TOP` (700000). Most
+    // particle systems sit at `RENDER_LAYER_PARTICLE` (307000), but each one
+    // actually carries its own `mRenderOrder` -- the plantern's lantern shine
+    // is spawned at `RENDER_LAYER_FOG + 1` (500001) so it lights the night
+    // fog (Plant.cpp:418). Group the live systems by that order and sort each
+    // group with the screen layers, the way the C++ sorts the whole item list
+    // (Board.cpp:6285).
     //
     // Painting the bank last unconditionally is what put the strip *over*
     // Dave's bubble: in the bowling level's 2410 "we're going bowling" pitch
@@ -3123,37 +3128,51 @@ fn draw_board(
                 0,
             )
         });
-    let mut layers = [
-        (
-            pvz_core::enums::RenderLayer::RenderLayerParticle as i32,
-            BoardScreenLayer::Particles,
-        ),
-        (bank_z, BoardScreenLayer::SeedBank),
-        (
-            pvz_core::enums::RenderLayer::RenderLayerCoinBank as i32,
-            BoardScreenLayer::CoinBank,
-        ),
-        (
-            pvz_core::enums::RenderLayer::RenderLayerUiTop as i32,
-            BoardScreenLayer::CrazyDave,
-        ),
-        // ref: Board.cpp:6275-6278 -- RENDER_ITEM_FOG sits on RENDER_LAYER_FOG
-        (
-            pvz_core::enums::RenderLayer::RenderLayerFog as i32,
-            BoardScreenLayer::Fog,
-        ),
-        // ref: Board.cpp:6261 -- RENDER_ITEM_SCREEN_FADE tops the sorted list
-        (
-            pvz_core::enums::RenderLayer::RenderLayerScreenFade as i32,
-            BoardScreenLayer::ScreenFade,
-        ),
-    ];
+    let particle_snapshots = session.particles.snapshots();
+    let mut particle_orders: Vec<i32> = particle_snapshots
+        .iter()
+        .map(|snapshot| snapshot.render_order)
+        .collect();
+    particle_orders.sort_unstable();
+    particle_orders.dedup();
+    let mut layers: Vec<(i32, BoardScreenLayer)> = particle_orders
+        .into_iter()
+        .map(|order| (order, BoardScreenLayer::Particles(order)))
+        .collect();
+    layers.push((bank_z, BoardScreenLayer::SeedBank));
+    layers.push((
+        pvz_core::enums::RenderLayer::RenderLayerCoinBank as i32,
+        BoardScreenLayer::CoinBank,
+    ));
+    layers.push((
+        pvz_core::enums::RenderLayer::RenderLayerUiTop as i32,
+        BoardScreenLayer::CrazyDave,
+    ));
+    // ref: Board.cpp:6275-6278 -- RENDER_ITEM_FOG sits on RENDER_LAYER_FOG
+    layers.push((
+        pvz_core::enums::RenderLayer::RenderLayerFog as i32,
+        BoardScreenLayer::Fog,
+    ));
+    // ref: Board.cpp:6261 -- RENDER_ITEM_SCREEN_FADE tops the sorted list
+    layers.push((
+        pvz_core::enums::RenderLayer::RenderLayerScreenFade as i32,
+        BoardScreenLayer::ScreenFade,
+    ));
+    // stable sort: a particle group at the same z as a UI layer keeps the
+    // original order (particles first), like the C++ list insertion.
     layers.sort_by_key(|(z, _)| *z);
     for (_, layer) in layers {
         match layer {
-            // ref: Board::DrawGameObjects (6176-6204) -- the particle systems
-            // sit in the sorted render list, above the entities
-            BoardScreenLayer::Particles => draw_particles(session, store, list, canvas, board_x),
+            // ref: Board::DrawGameObjects (6176-6204) -- each particle system
+            // sits in the sorted render list at its own mRenderOrder
+            BoardScreenLayer::Particles(order) => draw_particles(
+                &particle_snapshots,
+                order,
+                store,
+                list,
+                canvas,
+                board_x,
+            ),
             BoardScreenLayer::SeedBank => draw_seed_bank_ui(session, store, list, canvas),
             // ref: Board::DrawGameObjects (6258) -- RENDER_ITEM_COIN_BANK sits
             // on RENDER_LAYER_COIN_BANK, above the seed bank, below Dave
@@ -3181,7 +3200,8 @@ fn draw_board(
 /// render-list sort at Board.cpp:6285).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoardScreenLayer {
-    Particles,
+    /// One group of live particle systems sharing this render order.
+    Particles(i32),
     SeedBank,
     CoinBank,
     CrazyDave,
@@ -4268,18 +4288,18 @@ fn ground_track_rate(reanim: &pvz_reanim::Reanimation, layer: &str, speed: f32) 
 /// The commands are already screen-space: the C++ adds `g->mTransX/mTransY`
 /// inside `DrawParticle` (1055-1057), and the board offset is the same value.
 fn draw_particles(
-    session: &AppSession,
+    snapshots: &[pvz_particle::ParticleSnapshot],
+    render_order: i32,
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
     board_offset_x: i32,
 ) {
-    if session.particles.is_empty() {
-        return;
-    }
-    let snapshots = session.particles.snapshots();
-    for snapshot in snapshots {
-        for command in snapshot.commands {
+    for snapshot in snapshots
+        .iter()
+        .filter(|snapshot| snapshot.render_order == render_order)
+    {
+        for command in &snapshot.commands {
             match command.kind {
                 // ref: 1012-1021 -- the full-screen flash is a flat fill
                 pvz_particle::DrawKind::FullScreen => {

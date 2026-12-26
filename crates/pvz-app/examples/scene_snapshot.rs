@@ -361,6 +361,12 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                     board.update_fog();
                 }
             }
+            // the plantern's lantern shine is a looping particle system: spawn
+            // it and let the emitters fill before the frame is drawn
+            session.drain_particle_requests();
+            for _ in 0..20 {
+                session.update_particles();
+            }
         }
         // a resumed level: the board paints behind the saved-game box
         "board_continue" => {

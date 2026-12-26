@@ -291,6 +291,14 @@ impl PlantBoard for Board {
         Board::add_particle(self, effect, x, y, render_order);
     }
 
+    fn detach_particle_type(
+        &mut self,
+        attachment: u32,
+        effect: crate::enums::ParticleEffect,
+    ) {
+        Board::detach_particle_type(self, attachment, effect);
+    }
+
     fn ice_zombies(&mut self) {
         // ref: Plant::IceZombies (Plant.cpp:4203-4224) -- every live zombie is
         // frozen and the trap counter starts. Each HitIceTrap draws its trap

@@ -1860,6 +1860,12 @@ pub fn add_plant(
         // NOTREADY; UpdateSquash starts from that state, so marking it READY
         // here (the port's generic default) kept it from ever looking around.
         SeedType::SeedSquash => plant.state = PlantState::Notready,
+        // ref: 412-425 -- the plantern sets its 50-tick state delay; the
+        // lantern-shine particle and plant sample follow after the add below.
+        SeedType::SeedPlantern => {
+            plant.state = PlantState::Ready;
+            plant.state_countdown = 50;
+        }
         _ => plant.state = PlantState::Ready,
     }
 
@@ -1899,6 +1905,34 @@ pub fn add_plant(
         + board.count_plant_by_type(SeedType::SeedSunflower);
     if sun_plants > board.base.max_sun_plants {
         board.base.max_sun_plants = sun_plants;
+    }
+    // ref: Plant.cpp:412-425 -- the plantern's lantern shine:
+    // `AddAttachedParticle(mX + 40, mY + 40, RENDER_LAYER_FOG + 1,
+    // PARTICLE_LANTERN_SHINE)` when not in the zen garden, then
+    // `PlaySample(SOUND_PLANTERN)` while in play. The shine is a looping
+    // particle system that lights the night fog, so its z sits just above
+    // the fog veil. The plant keeps the attachment handle so `RemoveEffects`
+    // (Die / Squish) can kill the same system.
+    if seed_type == SeedType::SeedPlantern
+        && board.game_mode != GameMode::GamemodeChallengeZenGarden
+    {
+        let index = id.index();
+        let attachment = Board::plant_attachment_id(index as usize);
+        let position = board.plants.get_at_mut(index).map(|plant| {
+            plant.particle_attachment = Some(attachment);
+            (plant.x as f32 + 40.0, plant.y as f32 + 40.0)
+        });
+        if let Some((x, y)) = position {
+            let order = crate::enums::RenderLayer::RenderLayerFog as i32 + 1;
+            board.add_attached_particle(
+                attachment,
+                crate::enums::ParticleEffect::ParticleLanternShine,
+                x,
+                y,
+                order,
+            );
+            board.pending_sounds.push("SOUND_PLANTERN");
+        }
     }
     // ref: Board::AddPlant (2071-2074) -- `NewPlant` then `DoPlantingEffects`
     do_planting_effects(board, grid_x, grid_y, seed_type);

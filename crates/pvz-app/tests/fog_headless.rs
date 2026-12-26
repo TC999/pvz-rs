@@ -243,3 +243,92 @@ fn a_day_level_never_draws_the_fog_veil() {
         "no IMAGE_FOG quad on a non-fog stage"
     );
 }
+
+#[test]
+fn a_planted_plantern_paints_its_lantern_shine_over_the_fog() {
+    // ref: Plant.cpp:418 -- AddAttachedParticle(mX + 40, mY + 40,
+    // RENDER_LAYER_FOG + 1, PARTICLE_LANTERN_SHINE). The shine (Renderer item
+    // z 500001) must sort after the fog veil (500000), which is the whole
+    // point of the glow in a night-fog level.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = start_fog_level(&pak);
+    {
+        let source = pvz_asset::ResourceSource {
+            pak: store.pak(),
+            dir: None,
+        };
+        assert!(
+            session.load_particle_definitions(&source) > 0,
+            "the pak carries the particle definitions"
+        );
+    }
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        board.base.main_counter = 0;
+        board.base.fog_offset = 0.0;
+        board.base.grid_cel_fog = [[0; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+        board.base.grid_cel_fog[6][0] = 255;
+        board.base.grid_cel_look = [[0; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X];
+        pvz_core::gameplay::add_plant(
+            board,
+            7,
+            2,
+            pvz_core::enums::SeedType::SeedPlantern,
+            pvz_core::enums::SeedType::SeedNone,
+        )
+        .expect("the plantern plants");
+    }
+    session.drain_particle_requests();
+    assert!(
+        session
+            .particles
+            .systems()
+            .iter()
+            .any(|system| system.effect == pvz_particle::ParticleEffect::ParticleLanternShine),
+        "the plantern spawned its lantern-shine system"
+    );
+    for _ in 0..20 {
+        session.update_particles();
+    }
+    assert!(
+        session.particles.particle_count() > 0,
+        "the lantern-shine emitter has live particles"
+    );
+
+    // the first frame resolves the particle image, the next one draws it
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    assert!(
+        list.sprites
+            .iter()
+            .any(|sprite| sprite.id == "IMAGE_LANTERNSHINE"),
+        "IMAGE_LANTERNSHINE is in the sprite table"
+    );
+    let shine_indices: Vec<usize> = list
+        .batches
+        .iter()
+        .enumerate()
+        .filter(|(_, batch)| {
+            list.batch_sprite(batch)
+                .is_some_and(|sprite| sprite.id == "IMAGE_LANTERNSHINE")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!shine_indices.is_empty(), "the lantern shine is drawn");
+    let shine_quads: usize = shine_indices
+        .iter()
+        .map(|index| list.batches[*index].quads.len())
+        .sum();
+    assert!(shine_quads > 0, "the lantern shine emits quads");
+
+    let fog_index = fog_batch_indices(&list)[0];
+    assert!(
+        fog_index < shine_indices[0],
+        "the lantern shine (z 500001) must paint over the fog (z 500000); fog at {fog_index}, shine at {:?}",
+        shine_indices[0]
+    );
+}
