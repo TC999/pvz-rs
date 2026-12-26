@@ -197,3 +197,73 @@ fn a_headless_flat_tyred_wheelie_reaches_its_explosion() {
     );
     assert!(exploded, "the flat-tyred zamboni must explode (wheelie looped at {looped_at:?})");
 }
+
+#[test]
+fn the_zamboni_damage_smoke_dies_with_the_exploded_car() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (store, mut session) = start_board(&pak);
+    let source = pvz_asset::ResourceSource {
+        pak: store.pak(),
+        dir: None,
+    };
+    assert!(
+        session.load_particle_definitions(&source) > 0,
+        "the pak carries the particle definitions"
+    );
+    let index = spawn_zamboni(&mut session, 500.0);
+
+    // ref: TakeBodyDamage (Zombie.cpp:7862-7867) -- below one third health the
+    // zamboni attaches PARTICLE_ZAMBONI_SMOKE; 1350 - 1000 = 350 (< 1350/3).
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.damage_zombie(index, 1000, 0);
+        let zombie = board.zombies.get_at(index as u32).expect("the zombie");
+        assert_eq!(zombie.body_health, 350);
+        assert!(!zombie.dead, "the car survives the hit");
+    }
+    assert!(
+        session.drain_particle_requests() > 0,
+        "the smoke spawn request was queued"
+    );
+    assert!(
+        session
+            .particles
+            .systems()
+            .iter()
+            .any(|system| system.effect == ParticleEffect::ParticleZamboniSmoke),
+        "the damaged car smokes"
+    );
+
+    // a spike hit starts the wheelie; the explosion then removes the car
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        let spike = 1 << DamageFlags::DamageSpike as u32;
+        board.damage_zombie(index, 1800, spike);
+    }
+    let mut dead = false;
+    for _ in 0..400 {
+        {
+            let board = session.board.as_mut().expect("the board is up");
+            board.update(true);
+            dead = board
+                .zombies
+                .get_at(index as u32)
+                .is_some_and(|zombie| zombie.dead);
+        }
+        session.drain_particle_requests();
+        if dead {
+            break;
+        }
+    }
+    assert!(dead, "the car explodes at the end of the wheelie");
+    assert!(
+        !session
+            .particles
+            .systems()
+            .iter()
+            .any(|system| system.effect == ParticleEffect::ParticleZamboniSmoke),
+        "the smoke must die with the exploded car, not linger behind"
+    );
+}

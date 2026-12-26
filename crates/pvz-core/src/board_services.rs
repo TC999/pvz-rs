@@ -1789,6 +1789,13 @@ impl Board {
     /// the body leaves the board immediately (no death animation) and the
     /// award / loot resolves. Used by the zamboni explosion and DieWithLoot.
     pub fn zombie_drop_loot_and_die(&mut self, zombie_index: usize) {
+        // ref: Zombie::DieNoLoot (Zombie.cpp:7421-7422) -- AttachmentDie: every
+        // system attached to the zombie (the zamboni's damage smoke) dies with
+        // it instead of staying on the lawn as a lone column of smoke.
+        self.detach_particle_type(
+            Board::zombie_attachment_id(zombie_index),
+            crate::enums::ParticleEffect::ParticleZamboniSmoke,
+        );
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             slot.dead = true;
             slot.vel_x = 0.0;
@@ -2034,9 +2041,13 @@ impl Board {
             self.pending_sounds.push("FOLEY_SHIELD_HIT");
         }
         // ref: TakeBodyDamage (Zombie.cpp:7862-7867) -- the damage index just
-        // reached 2: attach PARTICLE_ZAMBONI_SMOKE at (27, 72) above the body.
+        // reached 2: AddAttachedParticle(27, 72, PARTICLE_ZAMBONI_SMOKE). The
+        // system is attached to the zombie so DieNoLoot's AttachmentDie kills
+        // it with the body; a loose AddPvzpParticle smoke kept rising after the
+        // car exploded.
         if events.contains(&Ev::ZamboniSmoke) {
-            self.add_particle(
+            self.add_attached_particle(
+                Board::zombie_attachment_id(zombie_index),
                 crate::enums::ParticleEffect::ParticleZamboniSmoke,
                 snapshot.pos_x + 27.0,
                 snapshot.pos_y + 72.0,

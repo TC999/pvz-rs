@@ -721,6 +721,14 @@ impl Board {
         });
     }
 
+    /// ref: Zombie::mAttachmentID (Zombie.cpp:213, 7422) -- the handle every
+    /// particle attached to one zombie hangs off. The port derives it from the
+    /// slot index instead of allocating one; the high bit keeps it clear of the
+    /// coin attachment ids (`coin index + 1`).
+    pub fn zombie_attachment_id(zombie_index: usize) -> u32 {
+        0x4000_0000 | (zombie_index as u32 & 0x0fff_ffff)
+    }
+
     /// ref: `AttachParticle` (Attachment.cpp) -- a system that hangs off one
     /// `mAttachmentID`, so a later detach can find and kill it.
     pub fn add_attached_particle(
