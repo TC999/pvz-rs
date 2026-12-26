@@ -948,6 +948,12 @@ impl Cutscene {
         // ref: 1244-1247 -- the lawn items land when the board starts panning left
         let place_lawn_items = t == pan_left_start;
 
+        // ref: 1267-1279 -- the fog rolls in once the intro reaches
+        // TimeFogRollIn + sod + grave + Dave time: the blow-back countdown is
+        // clamped to 200 and ticks down each tick after that point.
+        let fog_roll_in = t
+            > TIME_FOG_ROLL_IN + self.durations.sod_time + self.durations.grave_stone_time + dave;
+
         // ref: 1304-1321 -- the Ready Set Plant banner
         let ready_set_at = TIME_READY_SET_PLANT_START
             + self.durations.lawn_mower_time
@@ -973,6 +979,7 @@ impl Cutscene {
             place_lawn_items,
             ready_set_plant,
             music_fade_early,
+            fog_roll_in,
         }
     }
 }
@@ -1004,6 +1011,10 @@ pub struct BoardStaging {
     pub ready_set_plant: bool,
     /// ref: 1315-1321 -- the banner-less levels fade the music early
     pub music_fade_early: bool,
+    /// ref: 1267-1279 -- the fog roll-in point was passed this tick: the board
+    /// clamps its blow-back countdown to 200 and ticks it down one
+    /// (`Board::roll_in_fog_for_intro`).
+    pub fog_roll_in: bool,
 }
 
 /// The chooser's per-tick placement (AnimateBoard 1149-1162).

@@ -396,7 +396,10 @@ fn a_blover_blows_fliers_away_and_turns_the_fog() {
         board.update(true);
     }
     assert!(board.zombies.get_at(zid.index()).unwrap().blowing_away);
-    assert_eq!(board.base.fog_blown_countdown, 4000);
+    // ref: Board::UpdateGame (Board.cpp:5671-5674) -- the tick's decrement runs
+    // AFTER UpdateGameObjects (where BlowAwayFliers sets 4000), so the same tick
+    // the blower fires leaves the counter at 3999.
+    assert_eq!(board.base.fog_blown_countdown, 3999);
     assert!(board.pending_sounds.contains(&"SOUND_BLOVER"));
 }
 

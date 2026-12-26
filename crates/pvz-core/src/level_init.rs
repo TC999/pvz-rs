@@ -1225,6 +1225,14 @@ pub fn init_level(board: &mut Board, facts: &InitLevelFacts) {
     // ref: 1517-1518
     board.base.paused = false;
     board.base.out_of_money_counter = 0;
+
+    // ref: 1519-1523 -- fog levels start with the fog pushed right and a
+    // 200-tick blow-back countdown, so the fog rolls in once the level plays.
+    if board.stage_has_fog() {
+        board.base.fog_blown_countdown = 200;
+        // ref: mFogOffset = 1065 - LeftFogColumn() * 80 (int, stored as float)
+        board.base.fog_offset = (1065 - board.left_fog_column() * 80) as f32;
+    }
 }
 
 /// ref: the fixed-bank branches of InitLevel (1386-1514).

@@ -47,6 +47,19 @@ fn into_playing(level: i32) -> AppSession {
 }
 
 #[test]
+fn the_playing_loop_increments_the_main_counter_once_per_tick() {
+    // ref: Board::UpdateGame (Board.cpp:5654) -- mMainCounter++ happens once per
+    // playing board tick. The timer-driven animations read this counter (the
+    // fog wobble at Board.cpp:7326 among them), so a second increment in the
+    // shell runs them at twice the original speed.
+    let mut s = into_playing(6);
+    let before = s.board.as_ref().unwrap().base.main_counter;
+    tick(&mut s, 1.0, &mut Vec::new());
+    let after = s.board.as_ref().unwrap().base.main_counter;
+    assert_eq!(after, before + 1, "one playing tick, one main_counter increment");
+}
+
+#[test]
 fn the_started_level_has_a_wave_plan() {
     // ref: Board::InitLevel (1338) -- InitZombieWaves fills mNumWaves
     let s = into_playing(1);

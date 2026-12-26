@@ -2614,6 +2614,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 board.seed_bank.y = staging.seed_bank_y;
                 board.seed_bank.cut_scene_darken = staging.seed_bank_darken;
                 board.base.sod_position = staging.sod_position;
+                // ref: CutScene::AnimateBoard (1267-1279) -- the fog's blow-back
+                // countdown is clamped to 200 and ticks down once the fog
+                // roll-in point of the intro is reached.
+                if staging.fog_roll_in {
+                    board.roll_in_fog_for_intro();
+                }
                 // ref: CutScene.cpp:1233-1241 -- the night level's gravestones
                 // start growing out of the ground here and puff their dirt.
                 if staging.gravestones_started {
@@ -2754,10 +2760,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     }
                 }
 
-                // ref: UpdateGame (5651-5691) -- the main counter, then the sun
-                // and the waves. The board's own `update` above only walks the
-                // entity arrays; these are the level's timers.
-                board.base.main_counter = board.base.main_counter.wrapping_add(1);
+                // ref: UpdateGame (5651-5691) -- the sun and the waves. The
+                // board's own `update` above already did the single
+                // `mMainCounter++` of UpdateGame (Board.cpp:5654); the port
+                // used to add a second increment here, which ran every
+                // main_counter-keyed animation (the fog wobble among them) at
+                // double speed.
                 pvz_core::gameplay::update_sun_spawning(board, true);
                 tutorial_effects.extend(pvz_core::gameplay::update_zombie_spawning(
                     board,

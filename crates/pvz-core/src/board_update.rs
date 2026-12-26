@@ -232,8 +232,8 @@ impl Board {
     /// 4. the fog (`UpdateFog`),
     /// 5. the challenge and the level-end sequence.
     ///
-    /// Only the game-object step is ported so far; the other steps are
-    /// named in the comments so the remaining gaps stay visible.
+    /// The game-object and fog steps are ported; the challenge and level-end
+    /// steps run from the shell, where the wave and end-of-level timers live.
     pub fn update(&mut self, scene_playing: bool) {
         // ref: LawnApp::UpdateFrames (LawnApp.cpp:1584-1588) -- every frame
         // starts by reaping the entities that marked themselves dead. The C++
@@ -265,12 +265,6 @@ impl Board {
         // resume; that persistent system is view-side and not modelled here.
         if scene_playing && self.base.ice_trap_counter > 0 {
             self.base.ice_trap_counter -= 1;
-        }
-
-        // ref: Board::UpdateGame (5671-5674) -- the fog's blow-back counter
-        // ticks while the level is playing (the blower sets it to 4000).
-        if scene_playing && self.base.fog_blown_countdown > 0 {
-            self.base.fog_blown_countdown -= 1;
         }
 
         // ref: Board::Update (5762-5765) -- the coin-bank counter counts down
@@ -321,6 +315,22 @@ impl Board {
         self.update_projectiles();
         self.update_coins(scene_playing);
         self.update_lawn_mowers(scene_playing);
+
+        // ref: Board::UpdateGame (5634-5649) -- the fog drift runs after the
+        // entities and before the blow-back counter ticks down (the C++ reads
+        // the countdown before the decrement at 5671-5674). The port's
+        // `scene_playing` flag is false exactly on SCENE_LEVEL_INTRO, which is
+        // the branch the C++ tests for.
+        self.update_fog_offset(!scene_playing);
+
+        // ref: Board::UpdateGame (5671-5674) -- the fog's blow-back counter
+        // ticks while the level is playing (the blower sets it to 4000).
+        if scene_playing && self.base.fog_blown_countdown > 0 {
+            self.base.fog_blown_countdown -= 1;
+        }
+
+        // ref: Board::Update (5786) -- UpdateFog runs after UpdateGame.
+        self.update_fog();
     }
 
     /// ref: Board::ProcessDeleteQueue (Board.cpp:8489-8547) -- free every

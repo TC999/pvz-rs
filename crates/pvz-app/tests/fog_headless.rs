@@ -1,0 +1,245 @@
+//! Headless checks for the night-fog veil in the real frame pipeline.
+//!
+//! build_frame only builds the render list (no window, no GPU), the same way
+//! the other pvz-app integration tests do.
+
+use std::path::{Path, PathBuf};
+
+use pvz_app::assets::AssetStore;
+use pvz_app::render;
+use pvz_app::scene::{AppSession, Scene};
+use pvz_core::board::{MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
+use pvz_render::Canvas;
+
+fn pak() -> Option<PathBuf> {
+    ["main.pak", "../../main.pak", "../../../main.pak"]
+        .iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+}
+
+fn canvas() -> Canvas {
+    Canvas::new(800, 600)
+}
+
+fn start_fog_level(pak: &Path) -> (AssetStore, AppSession) {
+    let store = AssetStore::open(Some(pak));
+    let mut session = AppSession::new(None, false, false);
+    session.level = 31;
+    session.scene = Scene::Playing;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    (store, session)
+}
+
+fn fog_batch_indices(list: &pvz_render::RenderList) -> Vec<usize> {
+    list.batches
+        .iter()
+        .enumerate()
+        .filter(|(_, batch)| {
+            list.batch_sprite(batch)
+                .is_some_and(|sprite| sprite.id == "IMAGE_FOG")
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+#[test]
+fn a_4_1_session_starts_with_the_cpp_fog_state() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (_store, session) = start_fog_level(&pak);
+    let board = session.board.as_ref().expect("the board is up");
+    // ref: Board::InitLevel (Board.cpp:1519-1523) through the real session
+    // pre_new_game path (PickBackground -> Background4Fog for 4-1).
+    assert_eq!(board.base.level, 31);
+    assert_eq!(board.base.background, pvz_core::enums::BackgroundType::Background4Fog);
+    assert!(board.stage_has_fog());
+    assert_eq!(board.left_fog_column(), 6);
+    assert_eq!(board.base.fog_blown_countdown, 200);
+    assert_eq!(board.base.fog_offset, 585.0);
+}
+
+#[test]
+fn a_headless_frame_draws_the_fog_cels_with_the_animated_tint() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = start_fog_level(&pak);
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        board.base.main_counter = 0;
+        board.base.fog_offset = 0.0;
+        board.base.grid_cel_fog = [[0; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+        board.base.grid_cel_fog[6][0] = 128;
+        board.base.grid_cel_look = [[0; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X];
+    }
+
+    // the first frame decodes the scene's images, the next one draws them
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    let sprite = list
+        .sprites
+        .iter()
+        .find(|sprite| sprite.id == "IMAGE_FOG")
+        .expect("IMAGE_FOG is in the sprite table");
+    assert_eq!(sprite.cols, 8, "ref: IMAGE_FOG is an 8-cel sheet");
+
+    let indices = fog_batch_indices(&list);
+    assert!(!indices.is_empty(), "the fog veil is drawn");
+    let quads: Vec<_> = indices
+        .iter()
+        .flat_map(|index| list.batches[*index].quads.iter())
+        .collect();
+    assert_eq!(quads.len(), 1, "one non-zero cell paints one quad");
+    let quad = quads[0];
+
+    assert!(
+        (quad.alpha - 128.0 / 255.0).abs() < 1e-4,
+        "alpha is mGridCelFog / 255 (got {})",
+        quad.alpha
+    );
+    // ref: 7345-7346 at main_counter 0: a celLook of 0 and a motion of ~13 give
+    // aColorVariant 235, aLightnessVariant 242.
+    assert!((quad.tint[0] - 235.0 / 255.0).abs() < 0.02, "red tint {:?}", quad.tint);
+    assert!((quad.tint[1] - 235.0 / 255.0).abs() < 0.02, "green tint {:?}", quad.tint);
+    assert!((quad.tint[2] - 242.0 / 255.0).abs() < 0.02, "blue tint {:?}", quad.tint);
+
+    let c = canvas();
+    let (cel_w, cel_h) = sprite.cel_size();
+    let pos_x = 6.0 * 80.0 - 15.0;
+    let pos_y = 20.0;
+    let bl = c.to_ndc(pos_x, pos_y + cel_h);
+    let br = c.to_ndc(pos_x + cel_w, pos_y + cel_h);
+    let tr = c.to_ndc(pos_x + cel_w, pos_y);
+    let tl = c.to_ndc(pos_x, pos_y);
+    for (got, want) in quad
+        .quad
+        .corners
+        .iter()
+        .zip([bl, br, tr, tl])
+    {
+        assert!(
+            (got.0 - want[0]).abs() < 1e-4 && (got.1 - want[1]).abs() < 1e-4,
+            "quad corner {got:?} != {want:?}"
+        );
+    }
+    // ref: 7337-7338 -- celLook 0 picks cel column 0 of IMAGE_FOG.
+    assert!((quad.quad.uv.u0 - 0.0).abs() < 1e-6);
+    assert!((quad.quad.uv.u1 - 0.125).abs() < 1e-4);
+    assert!((quad.quad.uv.v0 - 0.0).abs() < 1e-6);
+    assert!((quad.quad.uv.v1 - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn the_rightmost_fog_column_paints_a_second_quad_for_the_board_edge() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = start_fog_level(&pak);
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        board.base.main_counter = 0;
+        board.base.fog_offset = 0.0;
+        board.base.grid_cel_fog = [[0; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+        board.base.grid_cel_fog[MAX_GRID_SIZE_X - 1][3] = 255;
+        board.base.grid_cel_look = [[0; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X];
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    let indices = fog_batch_indices(&list);
+    let quads: Vec<_> = indices
+        .iter()
+        .flat_map(|index| list.batches[*index].quads.iter())
+        .collect();
+    assert_eq!(quads.len(), 2, "ref: 7359-7362 draws the last column twice");
+    let left_x = quads[0].quad.corners[0].0;
+    let right_x = quads[1].quad.corners[0].0;
+    let canvas = canvas();
+    let step = canvas.to_ndc(80.0, 0.0)[0] - canvas.to_ndc(0.0, 0.0)[0];
+    assert!(
+        ((right_x - left_x) - step).abs() < 1e-4,
+        "the second quad sits 80 px right ({left_x} -> {right_x}, step {step})"
+    );
+    assert!((quads[0].alpha - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn the_fog_paints_over_the_seed_bank_and_under_the_screen_fade() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = start_fog_level(&pak);
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        board.base.main_counter = 0;
+        board.base.fog_offset = 0.0;
+        board.base.grid_cel_fog = [[0; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+        board.base.grid_cel_fog[6][0] = 255;
+        board.base.grid_cel_look = [[0; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X];
+        // ref: Board::DrawFadeOut (7094-7109) -- the end-of-level veil
+        board.base.board_fade_out_counter = 100;
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    let fog = fog_batch_indices(&list);
+    assert!(!fog.is_empty(), "the fog veil is drawn");
+    let fog_index = fog[0];
+    // the seed bank rides RENDER_LAYER_UI_BOTTOM + 1 (100001) while playing,
+    // so it is below the fog (500000); the fade is on 900000, above it.
+    let seed_bank_index = list
+        .batches
+        .iter()
+        .position(|batch| {
+            list.batch_sprite(batch)
+                .is_some_and(|sprite| sprite.id == "IMAGE_SEEDBANK")
+        })
+        .expect("the seed bank is drawn");
+    let fade_index = list
+        .batches
+        .iter()
+        .position(|batch| batch.sprite.is_none())
+        .expect("the faded screen veil is drawn");
+    assert!(
+        seed_bank_index < fog_index,
+        "the seed bank (z 100001) must sit under the fog (z 500000)"
+    );
+    assert!(
+        fog_index < fade_index,
+        "the fog (z 500000) must sit under the screen fade (z 900000)"
+    );
+}
+
+#[test]
+fn a_day_level_never_draws_the_fog_veil() {
+    let Some(pak) = pak() else {
+        return;
+    };
+    let mut store = AssetStore::open(Some(&pak));
+    let mut session = AppSession::new(None, false, false);
+    session.level = 1;
+    session.scene = Scene::Playing;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        // force the cell grid: even a non-zero fog grid must stay invisible on
+        // a stage without fog (ref: the StageHasFog gate at Board.cpp:6275).
+        board.base.grid_cel_fog = [[1; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+    assert!(
+        fog_batch_indices(&list).is_empty(),
+        "no IMAGE_FOG quad on a non-fog stage"
+    );
+}

@@ -12,6 +12,7 @@ pub mod cutscene;
 pub mod data_array;
 pub mod demo;
 pub mod enums;
+pub mod fog;
 pub mod gameplay;
 pub mod grid_item;
 pub mod lawn_mower;

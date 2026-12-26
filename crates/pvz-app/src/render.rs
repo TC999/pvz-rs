@@ -27,6 +27,11 @@ use crate::scene::{AppSession, CutsceneReanim, OverlayKind, Scene};
 /// ref: GameConstants.h:31 -- the board sits 220 px right of the canvas origin.
 pub const BOARD_OFFSET: i32 = 220;
 
+/// ref: `DrawFog` (Board.cpp:7323) -- the GPU path's 8-cel fog sheet.
+/// (`IMAGE_FOG_SOFTWARE` is the 3-cel software-renderer fallback and is not
+/// used: the port always runs the GPU path.)
+const IMAGE_FOG: &str = "IMAGE_FOG";
+
 /// The reanimation that draws the selector backdrop.
 /// // ref: GameSelector.cpp:80 mSelectorReanim
 pub const SELECTOR_REANIM: &str = "reanim/SelectorScreen.reanim";
@@ -3090,7 +3095,10 @@ fn draw_board(
     // overlays, so they take no board offset.
     draw_cutscene_reanims(session, store, list, canvas);
 
-    // The last three screen layers paint in z order, not in a fixed sequence.
+    // The screen layers paint in z order, not in a fixed sequence. This now
+    // includes the fog veil (500000) and the end-of-level fade (900000), which
+    // used to be painted inside the entity pass and so always sat under the
+    // seed bank / particles even when their z said otherwise.
     //
     // // ref: `Board::DrawGameObjects` (6237-6261) -- the seed bank rides
     // `RENDER_ITEM_BOTTOM_UI`, whose z is *live*: `RENDER_LAYER_ABOVE_UI`
@@ -3129,6 +3137,16 @@ fn draw_board(
             pvz_core::enums::RenderLayer::RenderLayerUiTop as i32,
             BoardScreenLayer::CrazyDave,
         ),
+        // ref: Board.cpp:6275-6278 -- RENDER_ITEM_FOG sits on RENDER_LAYER_FOG
+        (
+            pvz_core::enums::RenderLayer::RenderLayerFog as i32,
+            BoardScreenLayer::Fog,
+        ),
+        // ref: Board.cpp:6261 -- RENDER_ITEM_SCREEN_FADE tops the sorted list
+        (
+            pvz_core::enums::RenderLayer::RenderLayerScreenFade as i32,
+            BoardScreenLayer::ScreenFade,
+        ),
     ];
     layers.sort_by_key(|(z, _)| *z);
     for (_, layer) in layers {
@@ -3143,17 +3161,32 @@ fn draw_board(
             // ref: Board.cpp:7411-7423 -- mApp->DrawCrazyDave runs from
             // DrawUITop, i.e. RENDER_LAYER_UI_TOP
             BoardScreenLayer::CrazyDave => draw_crazy_dave_over(session, store, list, canvas),
+            // ref: Board::DrawFog (7320-7366) via RENDER_ITEM_FOG
+            BoardScreenLayer::Fog => {
+                if let Some(board) = session.board.as_ref() {
+                    draw_fog(board, store, list, canvas);
+                }
+            }
+            // ref: Board::DrawFadeOut (7094-7109) via RENDER_ITEM_SCREEN_FADE
+            BoardScreenLayer::ScreenFade => {
+                if let Some(board) = session.board.as_ref() {
+                    draw_screen_fade(board, list, canvas);
+                }
+            }
         }
     }
 }
 
-/// The three board-space screen layers whose order is not fixed.
+/// The board-space screen layers whose order follows their z (ref: the global
+/// render-list sort at Board.cpp:6285).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoardScreenLayer {
     Particles,
     SeedBank,
     CoinBank,
     CrazyDave,
+    Fog,
+    ScreenFade,
 }
 
 /// The live z of `RENDER_ITEM_BOTTOM_UI` -- the seed bank's layer.
@@ -4305,6 +4338,87 @@ fn draw_particles(
     }
 }
 
+/// ref: Board::DrawFog (Board.cpp:7320-7366) -- the night-fog veil.
+///
+/// Every grid cell with a nonzero fog alpha paints its fog cel. The cel comes
+/// from `mGridCelLook` (the same per-cell random shape the gravestones use),
+/// the tint and alpha from the 900/500-frame wobble of `mMainCounter`. The
+/// port runs the GPU path: IMAGE_FOG (8 cels) with the eased motion tint, not
+/// the 3-cel IMAGE_FOG_SOFTWARE fallback. The board's pan offset applies
+/// because the C++ widget manager translates the whole board by mX/mY.
+fn draw_fog(
+    board: &pvz_core::board::Board,
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    // ref: Board.cpp:6275-6278 -- RENDER_ITEM_FOG is only emitted when
+    // StageHasFog(); the port's sorted screen-layer pass has to check the same
+    // gate.
+    if !board.stage_has_fog() {
+        return;
+    }
+    let Some(sprite) = store.sprite_of(IMAGE_FOG) else {
+        return;
+    };
+    // ref: 7324-7326 -- mod by the lcm (4500) of the 900/500 frame periods; the
+    // C++ PI is a double, so the product is computed in double then stored in a
+    // float (matching aTime's rounding).
+    const FOG_ANIM_PERIOD: u32 = 4500;
+    let time = ((board.base.main_counter % FOG_ANIM_PERIOD) as f64
+        * std::f64::consts::PI
+        * 2.0) as f32;
+    // ref: 7327 -- SetColorizeImages(true): the tint multiplies the cel color.
+    for x in 0..pvz_core::board::MAX_GRID_SIZE_X {
+        for y in 0..=pvz_core::board::MAX_GRID_SIZE_Y {
+            let fade_amount = board.base.grid_cel_fog[x][y];
+            if fade_amount == 0 {
+                continue;
+            }
+            // ref: 7337-7338 -- the extra fog row 6 reuses row 0's shape.
+            let cel_look = board.base.grid_cel_look[x][y % pvz_core::board::MAX_GRID_SIZE_Y];
+            let cel_col = cel_look % 8;
+            let pos_x = x as f32 * 80.0 + board.base.fog_offset - 15.0
+                + board.offset_x as f32;
+            let pos_y = y as f32 * 85.0 + 20.0;
+            // ref: 7341-7343 -- the two sine wobbles (phases in 6*PI steps).
+            let phase_x = (6.0 * std::f64::consts::PI * x as f64
+                / pvz_core::board::MAX_GRID_SIZE_X as f64) as f32;
+            let phase_y = (6.0 * std::f64::consts::PI * y as f64
+                / (pvz_core::board::MAX_GRID_SIZE_Y + 1) as f64) as f32;
+            let motion = 13.0
+                + 4.0 * (time / 900.0 + phase_y).sin()
+                + 8.0 * (time / 500.0 + phase_x).sin();
+            // ref: 7345-7346 -- the per-cell tint: the shape index cools the red
+            // and green, the motion cools the green a little more.
+            let color_variant =
+                (255.0 - cel_look as f64 * 1.5 - motion as f64 * 1.5) as i32;
+            let lightness_variant = (255.0f32 - cel_look as f32 - motion) as i32;
+            let red_green = color_variant as f32 / 255.0;
+            let blue = lightness_variant as f32 / 255.0;
+            let tint = [red_green, red_green, blue];
+            let alpha = fade_amount as f32 / 255.0;
+            pvz_render::push_image_cel(
+                list, sprite, &canvas, pos_x, pos_y, cel_col, tint, alpha,
+            );
+            // ref: 7359-7362 -- the rightmost column paints its cel twice, one
+            // cel width to the right, so the fog covers the board edge.
+            if x == pvz_core::board::MAX_GRID_SIZE_X - 1 {
+                pvz_render::push_image_cel(
+                    list,
+                    sprite,
+                    &canvas,
+                    pos_x + 80.0,
+                    pos_y,
+                    cel_col,
+                    tint,
+                    alpha,
+                );
+            }
+        }
+    }
+}
+
 fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {
     let counter = board.base.board_fade_out_counter;
     if counter < 0 {
@@ -4403,10 +4517,17 @@ fn draw_board_entities(
     let plant_art = decoded(&pvz_ui::entity_anim::PLANT_DAMAGE_IMAGES, store);
 
     for item in &items {
-        // ref: Board::DrawFadeOut (7094-7109) -- the end-of-level veil is a flat
-        // fill, not a sprite, so it is handled before the placement lookup
-        if item.kind == pvz_ui::entity_draw::RenderItemKind::ScreenFade {
-            draw_screen_fade(board, list, canvas);
+        // The fog veil (RENDER_LAYER_FOG) and the end-of-level fade
+        // (RENDER_LAYER_SCREEN_FADE) compare their z against the UI pseudo
+        // layers. draw_board paints them in its z-sorted screen-layer pass so
+        // that particles / the seed bank sit under the fog while the coin bank,
+        // Dave and the fade sit above it -- exactly the global render-order sort
+        // the C++ does (Board.cpp:6285).
+        if matches!(
+            item.kind,
+            pvz_ui::entity_draw::RenderItemKind::Fog
+                | pvz_ui::entity_draw::RenderItemKind::ScreenFade
+        ) {
             continue;
         }
         // ref: ZenGarden::DrawPlantOverlay (2289-2325) -- the need bubble over
@@ -6020,6 +6141,11 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
         has_roof: board.stage.has_roof(),
     };
     let items = pvz_ui::entity_draw::collect_render_items(board, &facts);
+    // ref: Board::DrawFog (Board.cpp:7320-7366) -- the fog sheet has to be
+    // decoded before the sprite table is copied or every fog cel is zero-sized.
+    if facts.has_fog {
+        let _ = store.ensure_resolved(IMAGE_FOG);
+    }
     let mut wanted: Vec<&'static str> = Vec::new();
     for item in &items {
         if let Some(place) =

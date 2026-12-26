@@ -324,6 +324,44 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                 board.offset_x = 0;
             }
         }
+        // the fog lawn (adventure 4-1): the fog veil has filled in, phase 0
+        "board_fog" => {
+            session.scene = Scene::Playing;
+            session.level = 31;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.offset_x = 0;
+                board.base.fog_offset = 0.0;
+                board.base.fog_blown_countdown = 0;
+                // fill the grid like a level that has been running a few seconds
+                for _ in 0..90 {
+                    board.update_fog();
+                }
+            }
+        }
+        // the same fog lawn with a plantern punching its four-cell hole
+        "board_fog_plantern" => {
+            session.scene = Scene::Playing;
+            session.level = 31;
+            session.pre_new_game();
+            session.scene = Scene::Playing;
+            if let Some(board) = session.board.as_mut() {
+                board.offset_x = 0;
+                board.base.fog_offset = 0.0;
+                board.base.fog_blown_countdown = 0;
+                let _ = pvz_core::gameplay::add_plant(
+                    board,
+                    7,
+                    2,
+                    pvz_core::enums::SeedType::SeedPlantern,
+                    pvz_core::enums::SeedType::SeedNone,
+                );
+                for _ in 0..90 {
+                    board.update_fog();
+                }
+            }
+        }
         // a resumed level: the board paints behind the saved-game box
         "board_continue" => {
             session.scene = Scene::Playing;

@@ -1438,6 +1438,27 @@ impl Board {
             && self.base.background == BackgroundType::Background4Fog
     }
 
+    /// ref: Board::LeftFogColumn (Board.cpp:8693-8703) -- the leftmost grid
+    /// column the fog covers. Air Raid pushes it right; the adventure fog
+    /// levels (4-1..4-10) depend on the level; every other mode sits at 5.
+    pub fn left_fog_column(&self) -> i32 {
+        if self.game_mode == GameMode::GamemodeChallengeAirRaid {
+            return 6;
+        }
+        if !self.is_adventure_mode() {
+            return 5;
+        }
+        match self.level() {
+            31 => 6,
+            32..=36 => 5,
+            37..=40 => 4,
+            // ref: 8700-8702 -- the C++ asserts and is unreachable on any
+            // other adventure level. The fog only exists on 4-1..4-10, so this
+            // fallback only keeps a stray call deterministic.
+            _ => 5,
+        }
+    }
+
     /// ref: Board::StageHasGraveStones (Board.cpp:8634-8647)
     pub fn stage_has_grave_stones(&self) -> bool {
         if self.is_wallnut_bowling_level()
