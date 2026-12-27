@@ -1514,7 +1514,13 @@ impl MowerBoard for Board {
                 zombie_type: z.zombie_type,
                 phase: z.zombie_phase,
                 has_head: z.has_head,
-                effected_by_damage: Board::zombie_effected_by_damage(z),
+                // ref: LawnMower.cpp:221 -- the C++ passes 127U to
+                // EffectedByDamage: every damage-range bit except
+                // DAMAGES_ONLY_MINDCONTROLLED (bits 0..6). The plain shooter
+                // mask (DAMAGES_GROUND) excludes a flying balloon, so a
+                // flying balloon zombie could never trigger or be hit by the
+                // mower.
+                effected_by_damage: z.effected_by_damage(crate::zombie::DamageRangeBits(0x7F)),
                 // ref: LawnMower.cpp:220 -- IsTangleKelpTarget skips a
                 // zombie the kelp already holds.
                 is_tangle_kelp_target: self.zombie_is_tangle_kelp_target(index),

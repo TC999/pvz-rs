@@ -2,7 +2,7 @@
 
 use pvz_core::board::Board;
 use pvz_core::enums::{
-    BackgroundType, GameMode, PlantRowType, ZombieHeight, ZombiePhase, ZombieType,
+    BackgroundType, GameMode, LawnMowerState, PlantRowType, ZombieHeight, ZombiePhase, ZombieType,
 };
 use pvz_core::gameplay::add_zombie_in_row;
 use pvz_core::zombie_move::BALLOON_POP_TICKS;
@@ -81,4 +81,37 @@ fn a_high_gravity_balloon_sinks_and_pops_at_minus_35() {
     assert_eq!(z.zombie_phase, ZombiePhase::PhaseBalloonPopping);
     assert_eq!(z.zombie_type, ZombieType::ZombieBalloon);
     assert_eq!(z.phase_counter, BALLOON_POP_TICKS);
+}
+
+#[test]
+fn the_lawn_mower_clears_a_flying_balloon_zombie() {
+    // ref: LawnMower.cpp:221-231 -- the mower asks EffectedByDamage(127U),
+    // whose bit 1 is DAMAGES_FLYING; a flying balloon is mowable with the
+    // 20 px balloon overlap threshold.
+    let mut board = board(GameMode::GamemodeAdventure);
+    board.base.level = 1;
+    board.init_lawn_mowers(false, false);
+    let index = add_zombie_in_row(&mut board, ZombieType::ZombieBalloon, 0, 1)
+        .expect("balloon") as u32;
+    {
+        let z = board.zombies.get_at_mut(index).expect("zombie");
+        assert_eq!(z.zombie_phase, ZombiePhase::PhaseBalloonFlying);
+        // attack rect x = -21..29, zombie rect x = -30 + 36 = 6: 23 px overlap
+        z.pos_x = -30.0;
+    }
+    {
+        let mower = board.lawn_mowers.get_at_mut(0).expect("row-0 mower");
+        assert_eq!(mower.row, 0);
+        assert_eq!(mower.mower_state, LawnMowerState::MowerReady);
+        mower.pos_x = -21.0;
+    }
+    board.update(true);
+    let mower = board.lawn_mowers.get_at(0).expect("row-0 mower");
+    assert_eq!(
+        mower.mower_state,
+        LawnMowerState::MowerTriggered,
+        "the flying balloon zombie must trigger the mower"
+    );
+    let cleared = board.zombies.get_at(index).map_or(true, |z| z.dead);
+    assert!(cleared, "the mower must clear the flying balloon zombie");
 }
