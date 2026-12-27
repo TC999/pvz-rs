@@ -1393,7 +1393,14 @@ pub fn zombie_row_y_offset(zombie: &pvz_core::zombie::Zombie) -> f32 {
 /// of the per-type image nudge and the body lift.
 pub fn zombie_body_y_offset(zombie: &pvz_core::zombie::Zombie) -> f32 {
     let draw = zombie_draw_pos(zombie);
-    zombie_row_y_offset(zombie) + zombie_image_y_nudge(zombie.zombie_type) + draw.body_y - 8.0
+    // `draw.image_offset_y` is the C++ mImageOffsetY: the sub-pixel part of
+    // pos_y, the per-type nudge and the phase offsets (the dolphin rider gets
+    // +50 while walking in the pool -- Zombie.cpp:6068). The placement below
+    // already uses the full pos_y, so drop only the sub-pixel part and keep
+    // the nudge and the phase offsets; otherwise the dolphin rider walked in
+    // the air 50 px above the water after its jump.
+    let fractional_y = zombie.pos_y - (zombie.pos_y as i32) as f32;
+    zombie_row_y_offset(zombie) + (draw.image_offset_y - fractional_y) + draw.body_y - 8.0
 }
 
 /// The scale a zombie's body reanimation draws at.
@@ -2769,6 +2776,24 @@ mod tests {
         assert_eq!(zombie_draw_pos(&z).clip_height, 40.0);
         z.zombie_phase = PhaseDolphinWalking;
         assert_eq!(zombie_draw_pos(&z).clip_height, 40.0);
+    }
+
+    #[test]
+    fn the_dolphin_rider_body_drops_50_px_while_walking_in_the_pool() {
+        // ref: GetDrawPos (Zombie.cpp:6066-6078) -- the +50 image y after the
+        // vault jump has to reach UpdateReanim's anOffsetY (5306 / 5358), or
+        // the rider keeps walking 50 px above the water in mid-air.
+        use pvz_core::enums::ZombiePhase::*;
+        let mut z = zombie(2, 400.0);
+        z.zombie_type = ZombieType::ZombieDolphinRider;
+        z.in_pool = true;
+        z.zombie_phase = PhaseDolphinWalking;
+        let before_jump = zombie_body_y_offset(&z);
+        z.zombie_phase = PhaseDolphinWalkingInPool;
+        assert_eq!(zombie_body_y_offset(&z) - before_jump, 50.0);
+        // the dying rider in the pool keeps the same offset
+        z.zombie_phase = PhaseZombieDying;
+        assert_eq!(zombie_body_y_offset(&z) - before_jump, 50.0);
     }
 
     #[test]
