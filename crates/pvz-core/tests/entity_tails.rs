@@ -127,7 +127,13 @@ fn tail_widths_are_exactly_as_measured() {
     // measured widths documented on each struct
     for name in fixture_names() {
         for payload in tail_payloads(&name, 2) {
-            assert_eq!(payload.len(), 288, "{name} zombie tail");
+            // 288 = pre-Zombatar fixtures; 292 = current C++ (adds
+            // mZombatarHeadReanimID, SaveGame.cpp:851).
+            assert!(
+                payload.len() == 288 || payload.len() == 292,
+                "{name} zombie tail width {}",
+                payload.len()
+            );
         }
         for payload in tail_payloads(&name, 3) {
             assert_eq!(payload.len(), 290, "{name} plant tail");

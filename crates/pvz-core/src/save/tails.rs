@@ -24,10 +24,11 @@ pub const MAX_ZOMBIE_FOLLOWERS: usize = 4;
 
 /// ref: SyncZombieTailPortable (SaveGame.cpp:774-851).
 ///
-/// Measured width: 288 bytes against every fixture. The current C++ source
-/// writes `mZombatarHeadReanimID` last (line 851), which would make the record
+/// Measured width: 288 bytes against the original fixtures. The current C++
+/// source writes `mZombatarHeadReanimID` last (line 851), making the record
 /// 292 bytes; the fixtures predate that field, so it is read only when four
-/// bytes remain. Writing always emits it, matching the current C++ writer.
+/// bytes remain. `has_zombatar_head_reanim_id` remembers which width the
+/// record had (see `sync`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZombieTail {
     pub zombie_type: ZombieType,
@@ -106,6 +107,10 @@ pub struct ZombieTail {
     pub mowered_reanim_id: u32,
     pub last_portal_x: i32,
     pub zombatar_head_reanim_id: u32,
+    /// Tracks the tail width, not a disk field: `true` means the record carries
+    /// `zombatar_head_reanim_id` and is written as the current 292-byte C++
+    /// layout. A pre-Zombatar 288-byte record keeps its width on rewrite.
+    pub has_zombatar_head_reanim_id: bool,
 }
 
 impl Default for ZombieTail {
@@ -189,6 +194,8 @@ impl Default for ZombieTail {
             mowered_reanim_id: 0,
             last_portal_x: 0,
             zombatar_head_reanim_id: 0,
+            // a freshly built tail uses the current C++ writer's 292-byte layout
+            has_zombatar_head_reanim_id: true,
         }
     }
 }
@@ -271,10 +278,20 @@ impl ZombieTail {
         sync.sync_bool(&mut self.is_fireball)?;
         sync.sync_u32(&mut self.mowered_reanim_id)?;
         sync.sync_i32(&mut self.last_portal_x)?;
-        // ref: SaveGame.cpp:851 — optional trailing field (see the note above).
-        // Read it only when four bytes remain, so a pre-Zombatar save parses
-        // and writing it back stays byte-identical to the input.
-        if sync.remaining() >= 4 {
+        // ref: SaveGame.cpp:851 — mZombatarHeadReanimID is the current writer's
+        // last field (292-byte tail). Pre-Zombatar saves are 288 bytes: read the
+        // field only when four bytes remain and remember it was absent, so a
+        // read/write cycle of such a save stays byte-identical. Newly built
+        // tails emit it, matching the current C++ writer.
+        if sync.is_reading() {
+            if sync.remaining() >= 4 {
+                sync.sync_u32(&mut self.zombatar_head_reanim_id)?;
+                self.has_zombatar_head_reanim_id = true;
+            } else {
+                self.has_zombatar_head_reanim_id = false;
+            }
+        } else if self.has_zombatar_head_reanim_id || self.zombatar_head_reanim_id != 0 {
+            // A non-zero id must never be dropped, even on a legacy record.
             sync.sync_u32(&mut self.zombatar_head_reanim_id)?;
         }
         Ok(())
@@ -1244,5 +1261,70 @@ mod tests {
             tail.sync(&mut sync).unwrap();
         }
         assert_eq!(out, bytes);
+    }
+
+    #[test]
+    fn a_new_zombie_tail_uses_the_current_292_byte_layout() {
+        // ref: SaveGame.cpp:851 -- the current C++ writer always emits
+        // mZombatarHeadReanimID as the last u32.
+        let mut tail = ZombieTail::default();
+        assert!(tail.has_zombatar_head_reanim_id);
+        tail.zombatar_head_reanim_id = 0xDEAD_BEEF;
+
+        let mut out = Vec::new();
+        {
+            let mut sync = DataSync::writer(&mut out);
+            tail.sync(&mut sync).unwrap();
+        }
+        assert_eq!(out.len(), 292, "current C++ zombie tail width");
+        assert_eq!(
+            &out[288..],
+            &0xDEAD_BEEFu32.to_le_bytes(),
+            "mZombatarHeadReanimID is the last field"
+        );
+    }
+
+    #[test]
+    fn a_292_byte_zombie_tail_reads_and_rewrites_byte_for_byte() {
+        let mut bytes = zombie_tail_bytes();
+        bytes.extend_from_slice(&0x0102_0304u32.to_le_bytes());
+
+        let mut tail = ZombieTail::default();
+        {
+            let mut sync = DataSync::reader(&bytes);
+            tail.sync(&mut sync).unwrap();
+        }
+        assert_eq!(tail.zombatar_head_reanim_id, 0x0102_0304);
+        assert!(tail.has_zombatar_head_reanim_id);
+
+        let mut out = Vec::new();
+        {
+            let mut sync = DataSync::writer(&mut out);
+            tail.sync(&mut sync).unwrap();
+        }
+        assert_eq!(out, bytes);
+    }
+
+    #[test]
+    fn a_legacy_288_byte_tail_gains_the_field_when_it_becomes_non_zero() {
+        let bytes = zombie_tail_bytes();
+        let mut tail = ZombieTail::default();
+        {
+            let mut sync = DataSync::reader(&bytes);
+            tail.sync(&mut sync).unwrap();
+        }
+        assert!(!tail.has_zombatar_head_reanim_id, "legacy tail flagged");
+        assert_eq!(tail.zombatar_head_reanim_id, 0);
+
+        // An untouched legacy tail keeps its 288-byte width (see the test
+        // above); a non-zero value must not be dropped, so it grows to 292.
+        tail.zombatar_head_reanim_id = 77;
+        let mut out = Vec::new();
+        {
+            let mut sync = DataSync::writer(&mut out);
+            tail.sync(&mut sync).unwrap();
+        }
+        assert_eq!(out.len(), 292);
+        assert_eq!(&out[288..], &77u32.to_le_bytes());
     }
 }
