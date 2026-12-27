@@ -6,8 +6,8 @@
 
 use pvz_core::board::Board;
 use pvz_core::enums::{
-    AdviceType, BackgroundType, CoinType, GameMode, MessageStyle, PlantingReason, SeedType,
-    ZombieType,
+    AdviceType, BackgroundType, CoinType, GameMode, MessageStyle, ParticleEffect, PlantingReason,
+    SeedType, ZombieType,
 };
 use pvz_core::gameplay::{
     add_plant, board_mouse_down, update_sun_spawning, update_zombie_spawning, zombie_eating,
@@ -826,6 +826,82 @@ fn a_plant_dies_after_75_bites() {
     );
     assert_eq!(board.base.plants_eaten, 1);
     assert!(events.contains(&GameEvent::PlantEaten));
+}
+
+#[test]
+fn eating_a_plantern_detaches_its_lantern_shine() {
+    // ref: Zombie::EatPlant (Zombie.cpp:7109-7114) -- the bite empties the
+    // plant and calls `thePlant->Die()`, whose RemoveEffects kills the
+    // lantern-shine particle. Marking the slot dead directly left the glow
+    // hanging in the night fog.
+    // 1-6 is a plain day lawn; 4-1 has a pool on row 2, where a land zombie
+    // refuses to chew a plantern planted without a lily pad (Zombie.cpp:6351).
+    let mut board = lawn(6);
+    let plant_index = add_plant(
+        &mut board,
+        2,
+        2,
+        SeedType::SeedPlantern,
+        SeedType::SeedNone,
+    )
+    .unwrap();
+    let plant_x = board.plants.get_at(plant_index as u32).unwrap().x;
+    let mut zombie =
+        pvz_core::gameplay::initialize_zombie(&mut board, ZombieType::ZombieNormal, 2, 0, false);
+    zombie.pos_x = plant_x as f32 - 40.0;
+    zombie.pos_y = board.grid_to_pixel_y(2, 2) as f32;
+    let zombie_id = board.add_zombie(zombie).unwrap();
+    // the plantern owns its shine particle, so the board tracked its detach
+    let attachment = board
+        .plants
+        .get_at(plant_index as u32)
+        .unwrap()
+        .particle_attachment
+        .expect("the plantern keeps its shine handle");
+    board.pending_particle_detaches.clear();
+
+    let mut events = Vec::new();
+    // zombie_eating returns the bitten index only while the plant is alive;
+    // once Die empties it the next call has no target. Track the last bite.
+    let mut last_bitten = None;
+    for age in 0..300 {
+        if let Some(slot) = board.zombies.get_at_mut(zombie_id.index()) {
+            slot.zombie_age = age;
+        }
+        if let Some(bitten) =
+            zombie_eating(&mut board, zombie_id.index() as usize, &mut events)
+        {
+            last_bitten = Some(bitten);
+        }
+        if board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(false)
+        {
+            break;
+        }
+    }
+    assert_eq!(last_bitten, Some(plant_index), "the plantern was bitten");
+    assert!(
+        events.contains(&GameEvent::PlantEaten),
+        "the eaten-plant event fired"
+    );
+    assert!(
+        board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|p| p.dead)
+            .unwrap_or(false),
+        "the plantern is eaten"
+    );
+    assert!(
+        board.pending_particle_detaches.iter().any(|detach| {
+            detach.attachment == attachment
+                && detach.effect == ParticleEffect::ParticleLanternShine
+        }),
+        "Die removed the plantern's lantern shine"
+    );
 }
 
 #[test]

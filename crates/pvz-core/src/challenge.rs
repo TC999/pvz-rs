@@ -2207,8 +2207,15 @@ pub fn grave_danger_spawn_grave_at(board: &mut Board, grid_x: i32, grid_y: i32) 
             .map(|p| !p.dead && p.plant_col == grid_x && p.row == grid_y)
             .unwrap_or(false);
         if kill {
-            if let Some(plant) = board.plants.get_at_mut(index) {
-                plant.dead = true;
+            // ref: 2679 -- `aPlant->Die()`, which also removes the plant's
+            // view effects (the plantern's lantern shine) instead of only
+            // setting mDead.
+            let Some(mut plant) = board.plants.get_at(index).cloned() else {
+                continue;
+            };
+            plant.die(board);
+            if let Some(slot) = board.plants.get_at_mut(index) {
+                *slot = plant;
             }
         }
     }

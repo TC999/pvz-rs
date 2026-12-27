@@ -362,3 +362,90 @@ fn a_planted_plantern_paints_its_lantern_shine_over_the_fog() {
     }
     assert!(rotated, "the lantern shine particles spin around the plantern");
 }
+
+#[test]
+fn a_zombie_eating_the_plantern_takes_its_lantern_shine_away() {
+    // ref: Zombie::EatPlant (Zombie.cpp:7109-7114) -- the bite that empties a
+    // plant calls Die(), whose RemoveEffects kills the plantern's lantern
+    // shine. Marking the slot dead directly left the glow hanging in the fog.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (store, mut session) = start_fog_level(&pak);
+    {
+        let source = pvz_asset::ResourceSource {
+            pak: store.pak(),
+            dir: None,
+        };
+        assert!(
+            session.load_particle_definitions(&source) > 0,
+            "the pak carries the particle definitions"
+        );
+    }
+    let (plant_index, zombie_id) = {
+        let board = session.board.as_mut().expect("the board is up");
+        // row 0 is a lawn row; rows 2/3 are the 4-1 pool
+        let plant_index = pvz_core::gameplay::add_plant(
+            board,
+            4,
+            0,
+            pvz_core::enums::SeedType::SeedPlantern,
+            pvz_core::enums::SeedType::SeedNone,
+        )
+        .expect("the plantern plants");
+        let plant_x = {
+            let plant = board
+                .plants
+                .get_at_mut(plant_index as u32)
+                .expect("the plantern");
+            plant.plant_health = 1; // one bite empties it
+            plant.x
+        };
+        let mut zombie = pvz_core::gameplay::initialize_zombie(
+            board,
+            pvz_core::enums::ZombieType::ZombieNormal,
+            0,
+            0,
+            false,
+        );
+        zombie.pos_x = plant_x as f32 - 40.0;
+        zombie.pos_y = board.grid_to_pixel_y(4, 0) as f32;
+        zombie.zombie_age = 0;
+        let zombie_id = board.add_zombie(zombie).expect("the zombie spawns");
+        (plant_index, zombie_id)
+    };
+    session.drain_particle_requests();
+    let has_shine = |session: &AppSession| {
+        session.particles.systems().iter().any(|system| {
+            system.effect == pvz_particle::ParticleEffect::ParticleLanternShine
+        })
+    };
+    assert!(has_shine(&session), "the plantern's lantern shine is live");
+
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        let mut events = Vec::new();
+        let mut eaten = false;
+        for age in 0..8 {
+            if let Some(slot) = board.zombies.get_at_mut(zombie_id.index()) {
+                slot.zombie_age = age;
+            }
+            pvz_core::gameplay::zombie_eating(board, zombie_id.index() as usize, &mut events);
+            if board
+                .plants
+                .get_at(plant_index as u32)
+                .map(|plant| plant.dead)
+                .unwrap_or(false)
+            {
+                eaten = true;
+                break;
+            }
+        }
+        assert!(eaten, "the zombie ate the plantern");
+    }
+    session.drain_particle_requests();
+    assert!(
+        !has_shine(&session),
+        "the lantern shine died with the plantern"
+    );
+}

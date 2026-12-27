@@ -3753,9 +3753,19 @@ fn replace_plant_for(board: &mut Board, grid_x: i32, grid_y: i32, seed_type: See
             doomed.push(index);
         }
     }
+    // ref: 3796-3829 -- the C++ calls `Die()` on each replaced plant. Die is
+    // what removes the plant's view effects (the plantern's lantern shine),
+    // so marking the slot dead directly left the glow behind.
     for index in doomed {
+        let Some(mut plant) = board.plants.get_at(index as u32).cloned() else {
+            continue;
+        };
+        if plant.dead {
+            continue;
+        }
+        plant.die(board);
         if let Some(slot) = board.plants.get_at_mut(index as u32) {
-            slot.dead = true;
+            *slot = plant;
         }
     }
 }
@@ -4858,15 +4868,25 @@ fn eat_plant(
         return;
     }
 
-    // ref: 7099-7100 -- the bite
+    // ref: 7099-7114 -- the bite. The C++ calls `thePlant->Die()` when the
+    // bite empties the plant, and Die's RemoveEffects kills the plant's
+    // view-side effects -- for the plantern that is its lantern-shine
+    // particle. Setting `dead` directly left the shine hanging in the fog
+    // (and skipped Die's ladder / tangle-kelp side effects).
     let mut died = false;
-    if let Some(slot) = board.plants.get_at_mut(plant_index as u32) {
+    let mut plant = board.plants.get_at(plant_index as u32).cloned();
+    if let Some(slot) = plant.as_mut() {
         slot.plant_health -= DAMAGE_PER_EAT;
         slot.recently_eaten_countdown = 50;
         if slot.plant_health <= 0 {
             slot.plant_health = 0;
-            slot.dead = true;
+            slot.die(board);
             died = true;
+        }
+    }
+    if let Some(plant) = plant {
+        if let Some(slot) = board.plants.get_at_mut(plant_index as u32) {
+            *slot = plant;
         }
     }
     if died {
