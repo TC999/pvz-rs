@@ -74,6 +74,10 @@ pub enum ZombieDamageEvent {
     ShieldDropped(ShieldType),
     /// flyer landed (balloon popped)
     FlyerLanded,
+    /// ref: `LandFlyer` (Zombie.cpp:1651-1658) -- a flyer over a pool row dies
+    /// with its loot; anywhere else the body starts falling. The board owns
+    /// the row/pool test, so the zombie only reports that LandFlyer ran.
+    FlyerLanding,
     /// body health hit 0 → death anim + loot
     Died,
     /// ref: `DropHead`'s tail (Zombie.cpp:3544-3581) -- the head came off on
@@ -323,9 +327,15 @@ impl Zombie {
             || self.zombie_phase == ZombiePhase::PhaseZombieMowered
     }
 
-    /// ref: IsFlying — balloon in the damage-pipeline context
+    /// ref: IsFlying (Zombie.cpp:9575-9578) -- the balloon's two flight
+    /// phases, not the type: a balloon that lost its balloon lands as a
+    /// `ZombieBalloon` and walks (`PHASE_BALLOON_WALKING`), so it no longer
+    /// counts as flying for damage ranges, freezing and biting.
     pub fn is_flying(&self) -> bool {
-        self.zombie_type == ZombieType::ZombieBalloon
+        matches!(
+            self.zombie_phase,
+            ZombiePhase::PhaseBalloonFlying | ZombiePhase::PhaseBalloonPopping
+        )
     }
 
     /// ref: GetZombieRect (Zombie.cpp:8298-8316) -- the body box in board space.
@@ -725,12 +735,34 @@ impl Zombie {
         let remaining = damage - actual;
         self.flying_health -= actual;
         if self.flying_health == 0 {
-            // ref: LandFlyer — the balloon pops and the zombie lands
-            self.zombie_phase = ZombiePhase::PhaseBalloonPopping;
-            self.zombie_type = ZombieType::ZombieNormal;
-            events.push(ZombieDamageEvent::FlyerLanded);
+            // ref: TakeFlyingDamage (7803-7819) -> LandFlyer (1642-1659)
+            self.land_flyer(flags, events);
         }
         remaining
+    }
+
+    /// ref: `Zombie::LandFlyer` (Zombie.cpp:1642-1659).
+    ///
+    /// The balloon pops (`anim_pop`, one-shot) and the body starts falling.
+    /// The zombie keeps its type: `Zombie_balloon.reanim` carries the
+    /// `anim_pop` and `anim_walk` layers too, and losing the balloon must not
+    /// turn the body into an ordinary `Zombie_normal.reanim`.
+    ///
+    /// The pool branch of the C++ (`DieWithLoot` on a pool row) needs the
+    /// board, so it rides the `FlyerLanding` event and the board applies it.
+    pub(crate) fn land_flyer(
+        &mut self,
+        flags: ZombieDamageFlags,
+        events: &mut Vec<ZombieDamageEvent>,
+    ) {
+        if !flags.has(CppDamageFlag::DamageDoesntLeaveBody)
+            && self.zombie_phase == ZombiePhase::PhaseBalloonFlying
+        {
+            self.zombie_phase = ZombiePhase::PhaseBalloonPopping;
+            self.phase_counter = crate::zombie_move::BALLOON_POP_TICKS;
+            events.push(ZombieDamageEvent::FlyerLanded);
+        }
+        events.push(ZombieDamageEvent::FlyerLanding);
     }
 
     /// ref: TakeBodyDamage (7821-7968)
@@ -1344,6 +1376,7 @@ mod tests {
         // balloon zombie with door shield and pail helm
         let mut z = plain_zombie();
         z.zombie_type = ZombieType::ZombieBalloon;
+        z.zombie_phase = ZombiePhase::PhaseBalloonFlying;
         z.flying_health = 50;
         z.flying_max_health = 50;
         z.shield_type = ShieldType::ShieldtypeDoor;
@@ -1363,6 +1396,11 @@ mod tests {
         // more damage pops the balloon then moves down the layers
         let events = z.take_damage(40, ZombieDamageFlags::default());
         assert!(events.contains(&ZombieDamageEvent::FlyerLanded));
+        assert!(events.contains(&ZombieDamageEvent::FlyerLanding));
+        // the balloon zombie keeps its type and switches to the popping pose
+        assert_eq!(z.zombie_type, ZombieType::ZombieBalloon);
+        assert_eq!(z.zombie_phase, ZombiePhase::PhaseBalloonPopping);
+        assert_eq!(z.phase_counter, crate::zombie_move::BALLOON_POP_TICKS);
         // balloon had 20 → absorbed, remaining 20 → shield
         assert_eq!(z.shield_health, 1080);
         assert_eq!(z.body_health, 200);
@@ -1483,9 +1521,14 @@ mod tests {
     fn balloon_flying_needs_flying_flag() {
         let mut z = plain_zombie();
         z.zombie_type = ZombieType::ZombieBalloon;
+        z.zombie_phase = ZombiePhase::PhaseBalloonFlying;
         let ground = DamageRangeBits::default().with(DamageRangeFlags::DamagesGround);
         assert!(!z.effected_by_damage(ground));
         assert!(z.effected_by_damage(ground.with(DamageRangeFlags::DamagesFlying)));
+        // ref: IsFlying (9575-9578) is phase-based: a landed balloon zombie
+        // (PHASE_BALLOON_WALKING) is an ordinary ground target
+        z.zombie_phase = ZombiePhase::PhaseBalloonWalking;
+        assert!(z.effected_by_damage(ground));
     }
 
     #[test]

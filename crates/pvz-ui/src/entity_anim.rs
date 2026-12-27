@@ -354,6 +354,37 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
 
     // ref: StartWalkAnim (6762-6765) -- swimmers play `anim_swim` while the
     // pool swallow phases keep the walk layer
+    // ref: ZombieInitialize (Zombie.cpp:619-634), LandFlyer (1642-1649) and
+    // UpdateZombieFlyer (1672-1680) -- the balloon zombie's real body layers
+    // come from Zombie_balloon.reanim: the balloon (top/bottom/string) only
+    // has frames on the `anim_idle` layer (0..=30), popping plays `anim_pop`
+    // once at 24 fps (31..=58), and after the pop StartWalkAnim picks the
+    // ordinary walk layer (84..=124) without the balloon. Flying used to
+    // fall through to `anim_walk`, whose balloon tracks are blank, so the
+    // balloon zombie was drawn without its balloon.
+    if zombie.zombie_type == ZombieType::ZombieBalloon {
+        match zombie.zombie_phase {
+            ZombiePhase::PhaseBalloonFlying => {
+                return BodyAnimation {
+                    layer: "anim_idle",
+                    loop_type: BodyLoop::Loop,
+                    // ref: 628 -- PlayZombieReanim keeps the reanim's own rate
+                    // (the definition's 12 fps); only immobilisation stops it.
+                    rate: if frozen { Some(0.0) } else { Some(12.0) },
+                };
+            }
+            ZombiePhase::PhaseBalloonPopping => {
+                return BodyAnimation {
+                    layer: "anim_pop",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    // ref: 1648 -- anim_pop at 24 fps
+                    rate: if frozen { Some(0.0) } else { Some(24.0) },
+                };
+            }
+            _ => {}
+        }
+    }
+
     let swimming = zombie.in_pool
         && zombie.zombie_height != ZombieHeight::HeightInToPool
         && zombie.zombie_height != ZombieHeight::HeightOutOfPool;
@@ -848,6 +879,11 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
     // head, hair or tongue
     if !zombie.has_head {
         out.hidden.extend(["anim_head", "anim_hair", "anim_tongue"]);
+        // ref: DropHead (Zombie.cpp:3566-3571) -- the balloon zombie's
+        // propeller hat hangs off the head; it disappears with it.
+        if zombie.zombie_type == ZombieType::ZombieBalloon {
+            out.hidden.extend(["anim_hat", "hat"]);
+        }
     }
 
     // ref: SetupReanimForLostArm (3695-3818) -- the lower arm is hidden and the
@@ -870,6 +906,11 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
                     &["Zombie_polevaulter_outerarm_lower", "Zombie_outerarm_hand"],
                     "Zombie_polevaulter_outerarm_upper",
                     "IMAGE_REANIM_ZOMBIE_POLEVAULTER_OUTERARM_UPPER2",
+                ),
+                Z::ZombieBalloon => (
+                    &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_BALLOON_OUTERARM_UPPER2",
                 ),
                 Z::ZombieDancer => (
                     &["Zombie_disco_outerarm_lower", "Zombie_disco_outerhand_point"],
@@ -1209,6 +1250,56 @@ mod tests {
         z.in_pool = true;
         z.zombie_height = ZombieHeight::HeightInToPool;
         assert_eq!(zombie_body_animation(&z).layer, "anim_walk");
+    }
+
+    #[test]
+    fn a_balloon_zombie_flies_with_its_balloon_then_walks_without_it() {
+        // ref: ZombieInitialize 619-634 -- flying plays anim_idle, the only
+        // layer whose balloon tracks (frames 0..=30) are not blank
+        let mut z = zombie(ZombieType::ZombieBalloon);
+        z.zombie_phase = ZombiePhase::PhaseBalloonFlying;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_idle");
+        assert_eq!(anim.loop_type, BodyLoop::Loop);
+        assert_eq!(anim.rate, Some(12.0));
+
+        // ref: LandFlyer 1648 -- the balloon pop is a 24 fps one-shot
+        z.zombie_phase = ZombiePhase::PhaseBalloonPopping;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_pop");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(24.0));
+
+        // ref: UpdateZombieFlyer 1672-1680 + StartWalkAnim -- after the pop
+        // it walks without the balloon (the type stays ZombieBalloon)
+        z.zombie_phase = ZombiePhase::PhaseBalloonWalking;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_walk");
+        assert_eq!(anim.loop_type, BodyLoop::Loop);
+
+        // the balloon zombie landed still eats with its slow 20 fps layer
+        z.is_eating = true;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_eat");
+        assert_eq!(zombie_body_animation(&z).rate, Some(20.0));
+    }
+
+    #[test]
+    fn a_balloon_zombie_loses_its_hat_and_uses_its_stump_art() {
+        // ref: DropHead 3566-3571 -- the hat track hides when the head is gone
+        let mut z = zombie(ZombieType::ZombieBalloon);
+        z.has_head = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.hidden.contains(&"hat"));
+        assert!(visuals.hidden.contains(&"anim_hat"));
+
+        // ref: SetupReanimForLostArm 3751-3753 -- balloon stump art
+        let mut z = zombie(ZombieType::ZombieBalloon);
+        z.has_arm = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.overrides.contains(&(
+            "Zombie_outerarm_upper",
+            "IMAGE_REANIM_ZOMBIE_BALLOON_OUTERARM_UPPER2"
+        )));
     }
 
     #[test]

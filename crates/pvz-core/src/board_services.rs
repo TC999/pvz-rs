@@ -964,6 +964,10 @@ impl ZombieBoard for Board {
         if zombie.zombie_type == crate::enums::ZombieType::ZombieSnorkel {
             crate::gameplay::update_zombie_snorkel(self, zombie);
         }
+        // ref: 4471-4474 -- UpdateActions' balloon/flyer branch
+        if zombie.zombie_type == crate::enums::ZombieType::ZombieBalloon {
+            crate::gameplay::update_zombie_flyer(self, zombie_index, zombie);
+        }
         // ref: 4455-4458 -- UpdateActions' pole vaulter branch
         if zombie.zombie_type == crate::enums::ZombieType::ZombiePolevaulter {
             crate::gameplay::update_zombie_polevaulter(self, zombie);
@@ -1793,6 +1797,21 @@ impl Board {
         }
     }
 
+    /// ref: `Zombie::LandFlyer` (Zombie.cpp:1651-1658) -- the board half.
+    ///
+    /// A balloon zombie that pops over a pool row leaves the board at once
+    /// with its loot; anywhere else the body starts falling back to the row.
+    pub fn apply_flyer_landing(&mut self, zombie_index: usize) {
+        let Some(row) = self.zombies.get_at(zombie_index as u32).map(|z| z.row) else {
+            return;
+        };
+        if self.plant_row(row) == crate::enums::PlantRowType::PlantrowPool {
+            self.die_with_loot(zombie_index);
+        } else if let Some(zombie) = self.zombies.get_at_mut(zombie_index as u32) {
+            zombie.zombie_height = crate::enums::ZombieHeight::HeightFalling;
+        }
+    }
+
     /// ref: Zombie::DieNoLoot + DropLoot (Zombie.cpp:7419-7442, 7320-7324) --
     /// the body leaves the board immediately (no death animation) and the
     /// award / loot resolves. Used by the zamboni explosion and DieWithLoot.
@@ -2024,6 +2043,13 @@ impl Board {
         // ref: LandFlyer (Zombie.cpp:1644-1648) -- the balloon pop sample
         if events.contains(&Ev::FlyerLanded) {
             self.pending_sounds.push("SOUND_BALLOON_POP");
+        }
+        // ref: LandFlyer (Zombie.cpp:1651-1658) -- the board half of the
+        // landing: a flyer over a pool row dies with its loot, anywhere else
+        // the body falls. Runs before the death pipeline (the C++ LandFlyer
+        // runs inside TakeFlyingDamage, before the body layer).
+        if events.contains(&Ev::FlyerLanding) {
+            self.apply_flyer_landing(zombie_index);
         }
         // ref: TakeShieldDamage (Zombie.cpp:7611-7614) -- a door / ladder takes
         // the shield-hit foley unless the hit does not cause a flash

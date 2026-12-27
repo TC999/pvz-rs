@@ -5150,6 +5150,80 @@ fn draw_board_entities(
                 }
             }
         }
+        // ref: ZombieInitialize (Zombie.cpp:636-639) -- the balloon zombie's
+        // propeller is a second Reanimation of the same Zombie_balloon.reanim,
+        // playing its `Propeller` layer and attached to the body's `hat` track.
+        // BalloonPropellerHatSpin (8468-8484) runs it at the definition's fps
+        // while the body is free and stops it for ice / butter (8411-8414,
+        // 8541-8544, 8376-8379, 8488-8491).
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Zombie {
+            let balloon_propeller = board.zombies.get_at(item.index).filter(|z| {
+                z.zombie_type == pvz_core::enums::ZombieType::ZombieBalloon
+            });
+            if let Some(zombie) = balloon_propeller {
+                let hat_track = store
+                    .reanim_instance_by_key(&format!("{}#{}", path, body_tag))
+                    .and_then(|body| {
+                        let index = body.find_track_index("hat")?;
+                        Some((index, body.track_render_group(index)))
+                    });
+                // the C++ draws an attachment only while its parent track is
+                // in the current render group (Reanimator.cpp:937-948);
+                // DropHead hides `hat` with the head (Zombie.cpp:3566-3571)
+                if let Some((hat_index, hat_group)) = hat_track {
+                    if hat_group == pvz_reanim::RENDER_GROUP_NORMAL {
+                        if let Some(propeller_path) = pvz_core::reanim_defs::reanim_file(
+                            pvz_core::reanim_defs::zombie_reanim(zombie.zombie_type),
+                        ) {
+                            let propeller_tag = format!("zombie:{}:propeller", item.index);
+                            let spin_rate = if zombie.is_immobilized() { 0.0 } else { 12.0 };
+                            let overlay = track_attach_overlay(store, path, &body_tag, "hat")
+                                .unwrap_or(placement_overlay);
+                            if let Some(propeller) = store.reanim_instance(
+                                propeller_path,
+                                &propeller_tag,
+                                "propeller",
+                                pvz_reanim::ReanimLoopType::LoopFullLastFrame,
+                                spin_rate,
+                            ) {
+                                // ref: AttachReanim -- the propeller rides `hat`
+                                propeller.overlay_matrix = overlay;
+                                // ref: BalloonPropellerHatSpin (8468-8484) --
+                                // the frozen / buttered body stops the spin
+                                propeller.anim_rate = spin_rate;
+                                // ref: AttachmentPropogateColor -- the rotor
+                                // takes the body's colour (chill / flash / fade)
+                                let color = pvz_ui::entity_anim::zombie_color(zombie);
+                                propeller.color_override = color.color;
+                                propeller.extra_additive_color = color.extra_additive;
+                                propeller.enable_extra_additive_draw = color.enable_extra_additive;
+                                let propeller_commands =
+                                    propeller.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+                                // draw it in the body's track order right after
+                                // `hat`, like the C++ attachment draw
+                                let insert_at = commands
+                                    .iter()
+                                    .position(|command| {
+                                        command.render_group == pvz_reanim::RENDER_GROUP_NORMAL
+                                            && command.track_index > hat_index
+                                    })
+                                    .or_else(|| {
+                                        commands
+                                            .iter()
+                                            .rposition(|command| {
+                                                command.render_group
+                                                    == pvz_reanim::RENDER_GROUP_NORMAL
+                                            })
+                                            .map(|index| index + 1)
+                                    })
+                                    .unwrap_or(0);
+                                commands.splice(insert_at..insert_at, propeller_commands);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // ref: Plant::UpdateTanglekelp (Plant.cpp:1209-1227) -- the grab
         // reanimation is attached to the zombie's attachment id, which the
         // zombie moves to its own position every update (Zombie.cpp:4392).

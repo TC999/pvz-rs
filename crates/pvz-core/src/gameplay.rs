@@ -4351,6 +4351,47 @@ pub fn update_zombie_newspaper(board: &mut Board, zombie: &mut Zombie) {
     pick_random_speed(board, zombie);
 }
 
+/// ref: `UpdateZombieFlyer` (Zombie.cpp:1661-1686) -- the balloon zombie's
+/// high-gravity sink, the pop-to-walk transition and the IZombie landing.
+///
+/// The C++ waits for `anim_pop`'s first loop (`mLoopCount > 0`) before it
+/// calls `StartWalkAnim(0)`; `LandFlyer` arms `phase_counter` with
+/// [`BALLOON_POP_TICKS`](crate::zombie_move::BALLOON_POP_TICKS) for the same
+/// 28-frame one-shot, and this branch turns PHASE_BALLOON_POPPING into
+/// PHASE_BALLOON_WALKING when it reaches zero.
+pub fn update_zombie_flyer(board: &mut Board, zombie_index: usize, zombie: &mut Zombie) {
+    // ref: 1663-1670 -- HIGH GRAVITY: the balloon sinks until it pops
+    if board.game_mode == GameMode::GamemodeChallengeHighGravity && zombie.pos_x < 720.0 {
+        zombie.altitude -= 0.1;
+        if zombie.altitude < -35.0 {
+            // ref: LandFlyer(0U) -- the pop sample, then the pool / falling branch
+            let mut events = Vec::new();
+            zombie.land_flyer(ZombieDamageFlags(0), &mut events);
+            if events.contains(&crate::zombie::ZombieDamageEvent::FlyerLanded) {
+                board.pending_sounds.push("SOUND_BALLOON_POP");
+            }
+            if events.contains(&crate::zombie::ZombieDamageEvent::FlyerLanding) {
+                if board.plant_row(zombie.row) == crate::enums::PlantRowType::PlantrowPool {
+                    board.die_with_loot(zombie_index);
+                    // `update_zombies` writes this local copy back after the
+                    // tick; keep it dead so the DieWithLoot is not undone.
+                    zombie.dead = true;
+                } else {
+                    zombie.zombie_height = ZombieHeight::HeightFalling;
+                }
+            }
+        }
+    }
+    // ref: 1672-1680 -- the pop animation's first loop is over: the zombie
+    // walks with the balloon gone (StartWalkAnim(0) -> PickRandomSpeed)
+    if zombie.zombie_phase == ZombiePhase::PhaseBalloonPopping && zombie.phase_counter <= 0 {
+        zombie.zombie_phase = ZombiePhase::PhaseBalloonWalking;
+        pick_random_speed(board, zombie);
+    }
+    // ref: 1682-1685 -- an IZombie balloon that reached its brain lands.
+    // The port has no IZombieGetBrainTarget yet, so this branch is not ported.
+}
+
 /// ref: NUM_BACKUP_DANCERS (Zombie.h:31) -- the four follower slots the
 /// dancing zombie keeps.
 pub const NUM_BACKUP_DANCERS: usize = 4;

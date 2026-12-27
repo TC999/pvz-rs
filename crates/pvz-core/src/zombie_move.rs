@@ -22,6 +22,14 @@ pub const CHILLED_SPEED_FACTOR: f32 = 0.4;
 /// the C++ loop completes on the 163rd update (13 / 8 * 100 = 162.5).
 pub const NEWSPAPER_GASP_TICKS: i32 = 163;
 
+/// How long the balloon zombie stays in PHASE_BALLOON_POPPING.
+///
+/// // ref: LandFlyer (1648) plays `anim_pop` once-and-hold at 24 fps and
+/// UpdateZombieFlyer (1672-1680) waits for its first loop. `anim_pop` in
+/// `Zombie_balloon.reanim` spans 28 non-blank frames (indices 31..=58), so
+/// the C++ loop completes on the 117th update (28 / 24 * 100 = 116.7).
+pub const BALLOON_POP_TICKS: i32 = 117;
+
 impl Zombie {
     /// ref: Zombie::IsOnBoard (Zombie.cpp:4284-4293) -- the intro's street
     /// props and the UI zombies are not on the board, so `UpdatePlaying`
