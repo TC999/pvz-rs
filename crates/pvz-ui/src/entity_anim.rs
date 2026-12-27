@@ -119,6 +119,21 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
         || zombie.buttered_counter > 0
         || zombie.zombie_phase == ZombiePhase::PhaseZombieBurned;
 
+    // ref: UpdateZombieJackInTheBox (Zombie.cpp:2031-2078) -- once the
+    // countdown starts the zombie stops walking and plays `anim_pop`
+    // (one-shot, 28 fps) while the box opens before the explosion. Without
+    // this branch the popping zombie fell through to the walk/eat layer and
+    // kept its ordinary pose for the whole 110-tick countdown.
+    if zombie.zombie_type == ZombieType::ZombieJackInTheBox
+        && zombie.zombie_phase == ZombiePhase::PhaseJackInTheBoxPopping
+    {
+        return BodyAnimation {
+            layer: "anim_pop",
+            loop_type: BodyLoop::PlayOnceAndHold,
+            rate: if frozen { Some(0.0) } else { Some(28.0) },
+        };
+    }
+
     // ref: UpdateZombieDolphinRider (Zombie.cpp:1818-1930) -- every dolphin
     // phase holds its own body layer, with the PlayZombieReanim rate unless a
     // frozen body zeroes it (UpdateAnimSpeed 6651-6655).
@@ -1348,6 +1363,24 @@ mod tests {
             "Zombie_outerarm_upper",
             "IMAGE_REANIM_ZOMBIE_BALLOON_OUTERARM_UPPER2"
         )));
+    }
+
+    #[test]
+    fn a_jack_in_the_box_pops_its_box_before_exploding() {
+        // ref: UpdateZombieJackInTheBox (Zombie.cpp:2038-2042) -- entering
+        // the popping phase plays anim_pop once-and-hold at 28 fps
+        let mut z = zombie(ZombieType::ZombieJackInTheBox);
+        z.zombie_phase = ZombiePhase::PhaseJackInTheBoxPopping;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_pop");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(28.0));
+
+        // ref: the running phase still uses the ordinary walk layer
+        z.zombie_phase = ZombiePhase::PhaseJackInTheBoxRunning;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_walk");
+        assert_eq!(anim.loop_type, BodyLoop::Loop);
     }
 
     #[test]
