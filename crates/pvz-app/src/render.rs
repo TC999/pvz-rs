@@ -4321,37 +4321,48 @@ fn draw_particles(
                     };
                     let x = command.x + board_offset_x as f32;
                     let y = command.y;
-                    let cel_scale = [command.scale_x, command.scale_y];
-                    if command.rotation.abs() < 1e-4 {
-                        pvz_render::push_image_cel_scaled(
-                            list,
-                            sprite,
-                            &canvas,
-                            x,
-                            y,
-                            command.cel,
-                            cel_scale[0],
-                            cel_scale[1],
-                            command.tint,
-                            command.alpha,
-                        );
+                    let sprite_ref = &list.sprites[sprite as usize];
+                    let Some(uv) = sprite_ref.cel_uv(command.cel) else {
+                        continue;
+                    };
+                    let (cel_w, cel_h) = sprite_ref.cel_size();
+                    // ref: RenderParticle (PvzpParticle.cpp:960-1037) +
+                    // PvzpScaleRotateTransformMatrix (PvzpCommon.cpp:617-628) +
+                    // AddTriangle (EffectSystem.cpp:415-442): the quad's local
+                    // corners start at (-celW/2, -celH/2), so the particle
+                    // position is the **centre** of the cel and the rotation /
+                    // scale pivot there. Anchoring the cel at its top-left and
+                    // dropping the rotation shifted every particle half a cel
+                    // right/down and kept the plantern's lantern shine from
+                    // orbiting the lamp.
+                    let (cos, sin) = command.rotation.sin_cos();
+                    let transform = pvz_reanim::Matrix3 {
+                        m00: cos * command.scale_x,
+                        m10: -sin * command.scale_x,
+                        m20: 0.0,
+                        m01: sin * command.scale_y,
+                        m11: cos * command.scale_y,
+                        m21: 0.0,
+                        m02: x,
+                        m12: y,
+                        m22: 1.0,
+                    };
+                    let centre = pvz_reanim::Matrix3::translation(-cel_w / 2.0, -cel_h / 2.0);
+                    let matrix = pvz_reanim::Matrix3::multiply(&transform, &centre);
+                    let quad = pvz_render::quad_from_matrix(&matrix, (cel_w, cel_h), uv);
+                    let quad = pvz_render::Quad {
+                        corners: quad.corners.map(|(cx, cy)| {
+                            let ndc = canvas.to_ndc(cx, cy);
+                            (ndc[0], ndc[1])
+                        }),
+                        uv: quad.uv,
+                    };
+                    let draw_mode = if command.additive {
+                        pvz_render::DrawMode::Additive
                     } else {
-                        // a rotated particle goes through the same centre-anchored
-                        // scaled path, which is what PvzpScaleRotateTransformMatrix
-                        // composes in the C++
-                        pvz_render::push_image_cel_center_scaled(
-                            list,
-                            sprite,
-                            &canvas,
-                            x,
-                            y,
-                            command.cel,
-                            cel_scale[0],
-                            cel_scale[1],
-                            command.tint,
-                            command.alpha,
-                        );
-                    }
+                        pvz_render::DrawMode::Normal
+                    };
+                    list.push_tinted(sprite, quad, command.alpha, command.tint, draw_mode);
                 }
             }
         }

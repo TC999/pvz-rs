@@ -331,4 +331,34 @@ fn a_planted_plantern_paints_its_lantern_shine_over_the_fog() {
         "the lantern shine (z 500001) must paint over the fog (z 500000); fog at {fog_index}, shine at {:?}",
         shine_indices[0]
     );
+
+    // ref: RenderParticle (PvzpParticle.cpp:960-1037) + AddTriangle
+    // (EffectSystem.cpp:415-442) -- the particle position is the cel centre and
+    // the spin pivots there. The old draw path anchored at the top-left and
+    // ignored the rotation, shifting the shine right/down and keeping it from
+    // orbiting the lamp.
+    let c = canvas();
+    let board = session.board.as_ref().expect("the board is up");
+    let centre = (
+        board.grid_to_pixel_x(7) as f32 + 40.0,
+        board.grid_to_pixel_y(7, 2) as f32 + 40.0,
+    );
+    let want = c.to_ndc(centre.0, centre.1);
+    let mut rotated = false;
+    for index in &shine_indices {
+        for batched in &list.batches[*index].quads {
+            let corners = batched.quad.corners;
+            let cx = corners.iter().map(|(x, _)| *x).sum::<f32>() / 4.0;
+            let cy = corners.iter().map(|(_, y)| *y).sum::<f32>() / 4.0;
+            assert!(
+                (cx - want[0]).abs() < 1e-3 && (cy - want[1]).abs() < 1e-3,
+                "the shine quad is centred on the plantern (got {cx},{cy}; want {want:?})"
+            );
+            // the top edge of a spun quad is not horizontal
+            if (corners[2].1 - corners[3].1).abs() > 1e-4 {
+                rotated = true;
+            }
+        }
+    }
+    assert!(rotated, "the lantern shine particles spin around the plantern");
 }
