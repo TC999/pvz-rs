@@ -9,7 +9,7 @@
 //! the `CoinBoard` trait.
 
 use crate::curve::animate_curve_f32;
-use crate::enums::{CoinMotion, CoinType, GameMode, PvzpCurves};
+use crate::enums::{CoinMotion, CoinType, GameMode, PvzpCurves, SeedType};
 use crate::rect::Rect;
 
 /// ref: class Coin fields used by the logic
@@ -31,6 +31,9 @@ pub struct Coin {
     pub coin_type: CoinType,
     pub coin_motion: CoinMotion,
     pub collection_distance: f32,
+    /// ref: mUsableSeedType -- the plant a COIN_USABLE_SEED_PACKET holds
+    /// (set by the scary-pot opener).
+    pub usable_seed_type: SeedType,
     pub width: i32,
     pub height: i32,
     pub needs_bouncy_arrow: bool,
@@ -67,6 +70,7 @@ impl Default for Coin {
             coin_type: CoinType::CoinSilver,
             coin_motion: CoinMotion::CoinMotionCoin,
             collection_distance: 0.0,
+            usable_seed_type: SeedType::SeedNone,
             width: 60,
             height: 60,
             needs_bouncy_arrow: false,
@@ -88,6 +92,11 @@ pub trait CoinBoard {
     fn store_dialog_open(&self) -> bool;
     /// ref: mApp->mCrazyDaveState != CRAZY_DAVE_OFF
     fn crazy_dave_talking(&self) -> bool;
+    /// ref: mApp->IsScaryPotterLevel() -- the usable seed packet's lifetime
+    /// is longer in the puzzle modes (Coin::GetDisappearTime).
+    fn is_scary_potter_level(&self) -> bool {
+        false
+    }
     /// ref: mBoard->mChallenge->mChallengeState — Last Stand pre-onslaught
     fn last_stand_onslaught(&self) -> bool;
     /// ref: mBoard->AddSunMoney
@@ -187,6 +196,7 @@ impl Coin {
         self.is_being_collected = false;
         self.fade_count = 0;
         self.coin_motion = motion;
+        self.usable_seed_type = SeedType::SeedNone;
         self.coin_age = 0;
         self.scale = 1.0;
         self.needs_bouncy_arrow = false;
@@ -349,8 +359,10 @@ impl Coin {
                 // ref: 562-563 -- AttachParticle ties the arrow to the coin, so
                 // collecting the coin can kill it
                 board.add_attached_particle(self.attachment_id, effect, x, y, 0);
+                // ref: Coin.cpp:564 -- only the spawned arrow sets this flag;
+                // it is also what stretches GetDisappearTime to 1500.
+                self.has_bouncy_arrow = true;
             }
-            self.has_bouncy_arrow = true;
             self.hit_ground = true;
             self.pos_y = self.ground_y as f32;
             // ref: mPosX = FloatRoundToInt(mPosX)
@@ -361,7 +373,7 @@ impl Coin {
                 && !board.last_stand_onslaught();
             if !last_stand_hold && !self.is_level_award() {
                 self.disappear_counter += 1;
-                if self.disappear_counter >= self.get_disappear_time() {
+                if self.disappear_counter >= self.get_disappear_time(board) {
                     self.start_fade();
                 }
             }
@@ -378,11 +390,35 @@ impl Coin {
         }
     }
 
-    /// ref: Coin::GetDisappearTime — the common 12 s ground lifetime.
-    /// (The C++ switch has special cases for note/present; those types are
-    /// level-awards that never reach this path.)
-    pub fn get_disappear_time(&self) -> i32 {
-        720
+    /// ref: Coin::GetDisappearTime (Coin.cpp:1495-1515).
+    pub fn get_disappear_time(&self, board: &dyn CoinBoard) -> i32 {
+        let mut time = 750;
+        if matches!(
+            self.coin_type,
+            CoinType::CoinDiamond | CoinType::CoinPresentPlant | CoinType::CoinChocolate
+        ) || self.has_bouncy_arrow
+        {
+            time = 1500;
+        }
+        if board.is_scary_potter_level()
+            && self.coin_type == CoinType::CoinUsableSeedPacket
+        {
+            time = 1500;
+        }
+        if board.game_mode() == GameMode::GamemodeChallengeZenGarden {
+            time = 6000;
+        }
+        time
+    }
+
+    /// ref: Coin::DroppedUsableSeed (Coin.cpp:1371-1381) -- the plant cursor
+    /// was dropped: the packet goes back to the lawn.
+    pub fn dropped_usable_seed(&mut self) {
+        self.is_being_collected = false;
+        if self.times_dropped == 0 {
+            self.disappear_counter = self.disappear_counter.min(1200);
+        }
+        self.times_dropped += 1;
     }
 
     /// ref: Coin::UpdateCollected (Coin.cpp:605-728)
@@ -703,9 +739,9 @@ mod tests {
         let mut c = sun_coin();
         c.vel_y = 5.0;
         c.update(&mut board, true); // lands
-                                    // 720 ticks → fade starts; one more tick chain kills it
+                                    // 750 ticks → fade starts; one more tick chain kills it
         let mut faded = false;
-        for _ in 0..800 {
+        for _ in 0..900 {
             c.update(&mut board, true);
             if c.fade_count != 0 {
                 faded = true;

@@ -770,6 +770,45 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                 );
             }
         }
+        // adventure 4-5 (level 35) -- the vase-breaker: fifteen pots on the
+        // night lawn. The pointer hovers the first pot so the additive
+        // highlight and the use-the-shovel advice are both visible.
+        "vase" | "vase_swing" => {
+            let mut player = pvz_core::save::player::PlayerInfo::new();
+            player.name = "Dave".into();
+            player.level = 35;
+            player.finished_adventure = 0;
+            session.player = Some(player);
+            session.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+            session.level = 35;
+            session.scene = Scene::Playing;
+            session.pre_new_game();
+            session.start_playing();
+            let (x, y) = {
+                let board = session.board.as_ref().expect("the level-35 board");
+                let (_, pot) = board
+                    .grid_items
+                    .iter()
+                    .find(|(_, item)| !item.dead)
+                    .expect("a pot");
+                (
+                    board.grid_to_pixel_x(pot.grid_x) + 40,
+                    board.grid_to_pixel_y(pot.grid_x, pot.grid_y) + 40,
+                )
+            };
+            session.pointer = (x, y);
+            if let Some(board) = session.board.as_mut() {
+                pvz_core::gameplay::update_scary_pot_highlight(board, x, y);
+            }
+            if which == "vase_swing" {
+                let _ = session.board_click(x, y);
+                session.drain_particle_requests();
+                for _ in 0..6 {
+                    pvz_app::scene::advance_challenge_mallet(session, store);
+                }
+                session.update_particles();
+            }
+        }
         // adventure 2-5 (Whack-a-Zombie): the REANIM_HAMMER cursor over a
         // zombie. `whack` rests the hammer on its held last frame;
         // `whack_swing` has just clicked, so the cursor reanimation sits at

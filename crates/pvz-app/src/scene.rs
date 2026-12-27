@@ -299,6 +299,9 @@ pub struct AppSession {
     /// ref: Board::NextWaveComing (Board.cpp:5220) -- the FINAL WAVE banner
     /// reanimation the board adds above the UI on the last wave.
     pub final_wave_reanim: Option<CutsceneReanim>,
+    /// ref: Challenge::mReanimChallenge for the vase-breaker -- REANIM_HAMMER
+    /// playing `anim_pot_open` at the pot's square. Runtime-only view state.
+    pub challenge_mallet: Option<CutsceneReanim>,
     /// ref: `MusicTitleScreenInit` runs once, on the first-draw transition
     /// (TitleScreen.cpp:228); the flag keeps the music event one-shot.
     pub title_music_started: bool,
@@ -527,6 +530,7 @@ impl AppSession {
             title_reanims: Vec::new(),
             zombies_won_reanim: None,
             final_wave_reanim: None,
+            challenge_mallet: None,
             title_music_started: false,
             message: pvz_core::message::Message::none(),
             // ref: Board::Board (Board.cpp:184) -- mToolTip starts hidden
@@ -987,6 +991,7 @@ impl AppSession {
         // the lost cut scene's brain graphic is screen-space (no board owns it)
         self.zombies_won_reanim = None;
         self.final_wave_reanim = None;
+        self.challenge_mallet = None;
         self.imitater_dialog = None;
         self.options_from_chooser = false;
         // ref: the level -> background map (LawnApp.cpp:2076-2155 maps
@@ -1525,9 +1530,14 @@ impl AppSession {
         // first wall-nut, its belt timer and the fifteen-tick zombie countdown,
         // and the conveyor modes their first packets.
         let first_time = !self.has_finished_adventure();
+        let mut start_advice = Vec::new();
         if let Some(board) = self.board.as_mut() {
             let effects = pvz_core::challenge::challenge_start_level(board);
             let _shell_effects = pvz_core::challenge::apply_board_effects(board, &effects);
+            start_advice = std::mem::take(&mut board.pending_tutorial_effects);
+            if board.is_scary_potter_level() {
+                start_advice.extend(pvz_core::challenge::scary_potter_start(board));
+            }
             // ref: CutScene::Update (1447) -> ShowShovel (1326-1342) -- the
             // shovel button appears once the intro is over, for every level
             // past the tutorial's first four. The port never set it, so no
@@ -1543,6 +1553,7 @@ impl AppSession {
                 board.base.show_shovel = true;
             }
         }
+        self.apply_tutorial_effects(&start_advice);
         // ref: Board.cpp:5676-5688 -- the tutorial texts and the tutorial arrow
         // are the core's call (the same block runs on the original's first
         // playing tick); the shell only applies the resulting advice writes.
@@ -2265,6 +2276,54 @@ pub fn advance_cursor_reanim(session: &mut AppSession, assets: &mut crate::asset
     board.cursor_hammer_anim_time = reanim.anim_time;
 }
 
+/// Advance the vase-breaker's hammer reanimation one tick and open the pot
+/// once the swing has completed its first loop.
+///
+/// // ref: Challenge::ScaryPotterMalletPot (3802-3813) + Challenge::Update ->
+/// ScaryPotterUpdate (1919-1922, 3780-3800).
+pub fn advance_challenge_mallet(
+    session: &mut AppSession,
+    assets: &mut crate::assets::AssetStore,
+) {
+    let Some(entry) = session.challenge_mallet.as_mut() else {
+        return;
+    };
+    let loop_count = {
+        let Some(reanim) = assets.reanim_whole(entry.path) else {
+            return;
+        };
+        if entry.age == 0 {
+            reanim.dead = false;
+            reanim.last_frame_time = -1.0;
+            reanim.play_reanim(
+                "anim_pot_open",
+                pvz_reanim::ReanimLoopType::PlayOnceAndHold,
+                0,
+                40.0,
+            );
+        }
+        reanim.loop_type = pvz_reanim::ReanimLoopType::PlayOnceAndHold;
+        reanim.anim_rate = 40.0;
+        reanim.anim_time = entry.anim_time;
+        reanim.update();
+        entry.anim_time = reanim.anim_time;
+        reanim.loop_count
+    };
+    entry.age = entry.age.saturating_add(1);
+    if loop_count <= 0 {
+        return;
+    }
+    let effects = {
+        session.challenge_mallet = None;
+        if let Some(board) = session.board.as_mut() {
+            pvz_core::challenge::scary_potter_update(board, loop_count)
+        } else {
+            Vec::new()
+        }
+    };
+    session.apply_tutorial_effects(&effects);
+}
+
 /// Apply an entry's layer / colour / shake / rate / loop settings to the shared
 /// `Reanimation` instance before it is advanced or drawn.
 ///
@@ -2718,6 +2777,8 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 session.tick_zen(events);
                 return;
             }
+            let mut pending_clear_advice = false;
+            let mut pending_dave_talk: Option<i32> = None;
             // ref: Board::Update 5709 -- mApp->UpdateCrazyDave() every tick
             let loop_count = session.dave_loop_count;
             let mut rand = |min: i32, max: i32| {
@@ -2735,9 +2796,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // six entity arrays every tick. This is what makes the zombies
             // walk, the plants fire and the coins fall.
             let shovel = session.shovel_button;
+            let dave_on_screen =
+                session.crazy_dave.state != pvz_core::enums::CrazyDaveState::CrazyDaveOff;
             let mut tutorial_effects = Vec::new();
             if let Some(board) = session.board.as_mut() {
                 board.update(true);
+                // advice written by a pot opened inside a zombie's explosion
+                tutorial_effects.extend(std::mem::take(&mut board.pending_tutorial_effects));
 
                 // ref: Board::Update (5734) -- UpdateTutorial runs before the
                 // level clock below, so a hint that fires on the wave/packet
@@ -2769,6 +2834,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                                 events.push(SceneEvent::Sound("SOUND_POINTS"))
                             }
                             pvz_core::level_end::LevelEndEvent::LevelComplete => {}
+                            pvz_core::level_end::LevelEndEvent::ClearAdvice => {
+                                pending_clear_advice = true;
+                            }
+                            pvz_core::level_end::LevelEndEvent::ScaryPotterDaveTalk(index) => {
+                                pending_dave_talk = Some(index);
+                            }
                         }
                     }
                 }
@@ -2945,7 +3016,9 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     }
                 } else {
                     // ref: UpdateLevelEndSequence (1677-1772)
-                    for event in pvz_core::level_end::update_level_end_sequence(board, finished) {
+                    for event in
+                        pvz_core::level_end::update_level_end_sequence(board, finished, dave_on_screen)
+                    {
                         match event {
                             pvz_core::level_end::LevelEndEvent::LevelComplete => {
                                 level_complete = true
@@ -2962,10 +3035,26 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                             pvz_core::level_end::LevelEndEvent::FinalFanfare => {
                                 events.push(SceneEvent::Sound("FOLEY_FINAL_FANFARE"))
                             }
+                            pvz_core::level_end::LevelEndEvent::ClearAdvice => {
+                                pending_clear_advice = true;
+                            }
+                            pvz_core::level_end::LevelEndEvent::ScaryPotterDaveTalk(index) => {
+                                pending_dave_talk = Some(index);
+                            }
                         }
+                    }
+                    for sound in board.pending_sounds.drain(..) {
+                        events.push(SceneEvent::Sound(sound));
                     }
                 }
                 let _ = packet_upgrades;
+            }
+            if pending_clear_advice {
+                session.message.clear();
+            }
+            if let Some(index) = pending_dave_talk {
+                session.crazy_dave_enter();
+                events.push(SceneEvent::DaveTalk(index));
             }
 
             // ref: LawnApp::CheckForGameEnd (1396-1496) -- the board latched
@@ -5407,6 +5496,38 @@ impl AppSession {
         pvz_core::cutscene::advance_crazy_dave_dialog(&mut shell, false, &mut events);
     }
 
+    /// ref: Board::IsScaryPotterDaveTalking (Board.cpp:7368-7371)
+    pub fn scary_potter_dave_talking(&self) -> bool {
+        self.crazy_dave.state != pvz_core::enums::CrazyDaveState::CrazyDaveOff
+            && self.board.as_ref().is_some_and(|board| {
+                board.is_scary_potter_level() && board.base.next_survival_stage_counter > 0
+            })
+    }
+
+    /// ref: Challenge::AdvanceCrazyDaveDialog (993-1011) -- one click or key
+    /// while the vase-breaker's mid-level Dave is on screen. Past line 2702 /
+    /// 2801 the next stage's pots appear (and the rake is placed).
+    pub fn advance_scary_potter_dave(&mut self, strings: &pvz_asset::StringTable) {
+        if !self.scary_potter_dave_talking() || self.crazy_dave.message_index == -1 {
+            return;
+        }
+        if !self.advance_dave_text_index(strings) {
+            self.crazy_dave.leave();
+            self.crazy_dave.message_index = -1;
+            if let Some(cutscene) = self.cutscene.as_mut() {
+                cutscene.crazy_dave_message_index = -1;
+            }
+            return;
+        }
+        let message = self.crazy_dave.message_index;
+        if message == 2702 || message == 2801 {
+            if let Some(board) = self.board.as_mut() {
+                pvz_core::challenge::scary_potter_populate_board(board);
+                board.pending_sounds.push("FOLEY_PLANT");
+            }
+        }
+    }
+
     /// One board click, shovel included: hit test, apply, report.
     ///
     /// // ref: Board::MouseDown (4363-4460) -- the shovel plate (4128-4140),
@@ -5421,6 +5542,34 @@ impl AppSession {
             pvz_core::gameplay::board_mouse_down_with_tool(board, x, y, shovel)
         };
         self.apply_tutorial_effects(&effects);
+        // ref: Challenge::ScaryPotterMalletPot (3802-3813) -- AddReanimation at
+        // the pot's pixel square, REANIM_HAMMER playing anim_pot_open at 40 fps.
+        if outcome == pvz_core::gameplay::ClickOutcome::MalletPot {
+            if let Some(board) = self.board.as_ref() {
+                if let Some(path) = pvz_core::reanim_defs::reanim_file(
+                    pvz_core::reanim_defs::ReanimationType::ReanimHammer,
+                ) {
+                    let grid_x = board.challenge.challenge_grid_x;
+                    let grid_y = board.challenge.challenge_grid_y;
+                    self.challenge_mallet = Some(CutsceneReanim {
+                        path,
+                        x: board.grid_to_pixel_x(grid_x) as f32 + board.offset_x as f32,
+                        y: board.grid_to_pixel_y(grid_x, grid_y) as f32 + board.offset_y as f32,
+                        age: 0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        anim_time: 0.0,
+                        anim_rate: 40.0,
+                        loop_once_and_hold: true,
+                        play_once: false,
+                        layer: Some("anim_pot_open"),
+                        track_color: None,
+                        shake_track: None,
+                        shake_override: 0.0,
+                    });
+                }
+            }
+        }
         outcome
     }
 

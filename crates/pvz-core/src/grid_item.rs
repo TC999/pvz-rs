@@ -37,6 +37,8 @@ pub struct GridItem {
     pub goal_y: f32,
     pub zombie_type: Option<crate::enums::ZombieType>,
     pub seed_type: Option<SeedType>,
+    /// ref: mScaryPotType -- which payload a scary pot holds.
+    pub scary_pot_type: crate::enums::ScaryPotType,
     pub highlighted: bool,
     pub transparent_counter: i32,
     pub sun_count: i32,
@@ -63,6 +65,7 @@ impl Default for GridItem {
             goal_y: 0.0,
             zombie_type: None,
             seed_type: None,
+            scary_pot_type: crate::enums::ScaryPotType::ScarypotNone,
             highlighted: false,
             transparent_counter: 0,
             sun_count: 0,

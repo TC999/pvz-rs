@@ -203,7 +203,7 @@ fn the_fade_runs_six_hundred_ticks_and_then_completes() {
 
     let mut completed_at = None;
     for tick in 1..=700 {
-        let events = level_end::update_level_end_sequence(&mut board, false);
+        let events = level_end::update_level_end_sequence(&mut board, false, false);
         if events.contains(&LevelEndEvent::LevelComplete) {
             completed_at = Some(tick);
             break;
@@ -246,7 +246,7 @@ fn the_bonus_mower_turns_into_gold_during_the_fade() {
     // the mower coin waits 200 ticks (1892)
     let mut saw_mower_coin = false;
     for _ in 0..400 {
-        let events = level_end::update_level_end_sequence(&mut board, false);
+        let events = level_end::update_level_end_sequence(&mut board, false, false);
         if events.contains(&LevelEndEvent::MowerScore) {
             saw_mower_coin = true;
             break;

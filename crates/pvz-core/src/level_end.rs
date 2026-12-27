@@ -63,6 +63,12 @@ pub enum LevelEndEvent {
     WinMusic,
     /// ref: `FOLEY_FINAL_FANFARE` -- the last level, or the last trophy
     FinalFanfare,
+    /// ref: `ClearAdviceImmediately` (Board.cpp:1941-1945) -- the shell clears
+    /// the advice line
+    ClearAdvice,
+    /// ref: Board.cpp:1684-1689 / 2700 / 2800 -- Dave enters and starts the
+    /// scary-potter stage-clear line with this index
+    ScaryPotterDaveTalk(i32),
 }
 
 /// ref: `Board::HasLevelAwardDropped` (5172-5175).
@@ -193,8 +199,10 @@ pub fn try_spawn_level_award(
         }
     } else if board.is_scary_potter_level() {
         // ref: 7151-7157 -- the pot level only awards once the last pot is
-        // cleared; the challenge layer owns that counter and is not wired yet.
-        return None;
+        // cleared.
+        if !crate::challenge::scary_potter_is_completed_on_board(board) {
+            return None;
+        }
     } else if board.is_continuous_challenge()
         || board.base.current_wave < board.base.num_waves
         || are_enemy_zombies_on_screen(board)
@@ -221,15 +229,22 @@ pub fn try_spawn_level_award(
         remove_all_zombies(board, finished_adventure);
     }
 
-    // ref: 7180-7259 -- the coin type, then 7261-7265 its motion
-    let coin = level_award_coin(board, finished_adventure).map(|(coin_type, motion)| {
-        let motion = if zombie.zombie_type == ZombieType::ZombieBoss {
-            CoinMotion::CoinMotionFromBoss
-        } else {
-            motion
-        };
-        (center_x, center_y, coin_type, motion)
-    });
+    // ref: 7180-7259 -- the coin type, then 7261-7265 its motion. A
+    // non-final scary-potter stage pays no coin; it advances the stage.
+    let coin = if board.is_scary_potter_level() && !board.is_final_scary_potter_stage() {
+        let grid_x = board.pixel_to_grid_x_keep_on_board(zombie.pos_x as i32 + 75, zombie.pos_y as i32);
+        crate::challenge::puzzle_phase_complete(board, grid_x, zombie.row);
+        None
+    } else {
+        level_award_coin(board, finished_adventure).map(|(coin_type, motion)| {
+            let motion = if zombie.zombie_type == ZombieType::ZombieBoss {
+                CoinMotion::CoinMotionFromBoss
+            } else {
+                motion
+            };
+            (center_x, center_y, coin_type, motion)
+        })
+    };
 
     if let Some((x, y, coin_type, motion)) = coin {
         // ref: TrySpawnLevelAward (Zombie.cpp:7267-7270) -- FOLEY_SPAWN_SUN
@@ -473,6 +488,15 @@ pub fn fade_out_level(board: &mut Board, finished_adventure: bool) -> Vec<LevelE
         return events;
     }
 
+    // ref: 1818-1821 + 1843-1860 -- a non-final scary-potter stage does not
+    // fade: it starts the 500-tick stage-clear timer and clears the advice in
+    // adventure mode. The minted sound effect is suppressed for this branch.
+    if board.is_scary_potter_level() && !board.is_final_scary_potter_stage() {
+        board.base.next_survival_stage_counter = 500;
+        events.push(LevelEndEvent::ClearAdvice);
+        return events;
+    }
+
     // ref: 1826-1841 -- the win music
     events.push(LevelEndEvent::WinMusic);
     if board.is_adventure_mode() && board.base.level == 50 {
@@ -514,19 +538,44 @@ pub fn fade_out_level(board: &mut Board, finished_adventure: bool) -> Vec<LevelE
 pub fn update_level_end_sequence(
     board: &mut Board,
     finished_adventure: bool,
+    dave_on_screen: bool,
 ) -> Vec<LevelEndEvent> {
     let mut events = Vec::new();
     let _ = finished_adventure;
 
-    // ref: 1679-1726 -- the survival stage counter
+    // ref: 1679-1726 -- the survival stage counter (paused while Dave talks in
+    // the scary-potter adventure)
     if board.base.next_survival_stage_counter > 0 {
-        board.base.next_survival_stage_counter -= 1;
-        if board.base.next_survival_stage_counter == 0 {
-            // ref: 1720-1724 -- the adventure board completes
-            if !board.is_scary_potter_level() {
-                board.base.level_complete = true;
-                remove_zombies_for_repick(board, finished_adventure);
+        if !crate::challenge::is_scary_potter_dave_talking(board, dave_on_screen) {
+            board.base.next_survival_stage_counter -= 1;
+            if board.is_adventure_mode()
+                && board.is_scary_potter_level()
+                && board.base.next_survival_stage_counter == 300
+            {
+                let talk = if board.challenge.survival_stage == 0 {
+                    2700
+                } else {
+                    2800
+                };
+                events.push(LevelEndEvent::ScaryPotterDaveTalk(talk));
+                events.extend(crate::challenge::puzzle_next_stage_clear(board));
+                board.base.next_survival_stage_counter = 100;
             }
+        }
+        if board.base.next_survival_stage_counter == 0 {
+            if board.is_scary_potter_level() {
+                if board.is_adventure_mode() {
+                    return events;
+                }
+                if !board.is_final_scary_potter_stage() {
+                    events.extend(crate::challenge::puzzle_next_stage_clear(board));
+                    crate::challenge::scary_potter_populate_board(board);
+                }
+                return events;
+            }
+            // ref: 1720-1724 -- the adventure board completes
+            board.base.level_complete = true;
+            remove_zombies_for_repick(board, finished_adventure);
             return events;
         }
     }

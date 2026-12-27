@@ -600,6 +600,11 @@ impl App {
                 self.scene.shovel_button.height,
             )
         });
+        if self.scene.scene == pvz_app::scene::Scene::Playing {
+            if let Some(board) = self.scene.board.as_mut() {
+                pvz_core::gameplay::update_scary_pot_highlight(board, mx, my);
+            }
+        }
         let Some(kind) =
             self.scene.board.as_ref().map(|board| {
                 pvz_core::gameplay::cursor_kind(board, mx, my, over_menu_button, shovel)
@@ -799,6 +804,9 @@ impl App {
         // ref: CursorObject::Update (49-72) -- the whack-a-zombie hammer
         // reanimation rides the cursor list and advances on the logic tick.
         pvz_app::scene::advance_cursor_reanim(&mut self.scene, &mut self.assets);
+        // ref: Challenge::Update (1919-1922) -- the vase-breaker hammer opens
+        // its pot once anim_pot_open has played through.
+        pvz_app::scene::advance_challenge_mallet(&mut self.scene, &mut self.assets);
         // The title screen must not advance on its own: the C++ waits for the
         // player to press start (TitleScreen.cpp:531-537). `tick` reports
         // `StartPlaying` only once a cutscene is running, so the title never
@@ -1045,6 +1053,16 @@ impl App {
                 }
             }
             pvz_app::scene::Scene::Playing => {
+                // ref: Board::KeyDown (7638-7643) -- Enter/Space advances the
+                // vase-breaker stage-clear dialogue while Dave is talking.
+                if matches!(key, Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space))
+                    && self.scene.scary_potter_dave_talking()
+                    && self.scene.crazy_dave.message_index != -1
+                {
+                    let strings = self.assets.strings();
+                    self.scene.advance_scary_potter_dave(strings);
+                    return;
+                }
                 if !self.scene.zen_active() {
                     return;
                 }
@@ -2106,6 +2124,14 @@ impl App {
     /// every click land 220 px to the right, so no seed packet could ever be
     /// picked up and nothing could be planted.
     fn board_press(&mut self, mx: i32, my: i32) {
+        // ref: Challenge::MouseDown (1023-1027) -- while the vase-breaker's
+        // Dave is on screen a click advances his line and never reaches the
+        // board (it runs before Board::MouseDown's menu-button branch).
+        if self.scene.scary_potter_dave_talking() && self.scene.crazy_dave.message_index != -1 {
+            let strings = self.assets.strings();
+            self.scene.advance_scary_potter_dave(strings);
+            return;
+        }
         // ref: Board.cpp:4376 -- the menu button takes the click before the
         // board does, and only while the board accepts interaction
         if self.scene.menu_button_visible && !self.scene.menu_button_disabled {

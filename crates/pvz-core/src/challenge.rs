@@ -1626,6 +1626,14 @@ pub fn apply_board_effects(board: &mut Board, effects: &[ChallengeEffect]) -> Ve
             ChallengeEffect::ZenGardenInitLevel => {
                 crate::zen_runtime::zen_init_level(board);
             }
+            // ref: 164-167 -- ScaryPotterPopulate() during InitLevel
+            ChallengeEffect::Subsystem("ScaryPotterPopulate") => {
+                scary_potter_populate_board(board);
+            }
+            // ref: 230-233 -- ScaryPotterStart() during StartLevel (the shell
+            // drives it through `scary_potter_start` so the advice reaches
+            // the message widget)
+            ChallengeEffect::Subsystem("ScaryPotterStart") => {}
             other => for_shell.push(other.clone()),
         }
     }
@@ -2676,6 +2684,8 @@ pub struct ScaryPotSpawn {
     pub grid_x: i32,
     pub grid_y: i32,
     pub pot_type: ScaryPotType,
+    /// ref: mGridItemState -- question until ScaryPotterChangePotType hints it
+    pub state: GridItemState,
     pub zombie_type: ZombieType,
     pub seed_type: SeedType,
     /// ref: SCARYPOT_SUN rolls Rand(3) + 1
@@ -2730,6 +2740,7 @@ pub fn scary_potter_place_pot(
             grid_x,
             grid_y,
             pot_type,
+            state: GridItemState::GriditemStateScaryPotQuestion,
             zombie_type,
             seed_type,
             sun_count,
@@ -3147,7 +3158,453 @@ pub fn scary_potter_populate(
             scary_potter_place_pot(pot_type, zombie_type, seed_type, count, &mut grid, rng);
         spawns.extend(placed);
     }
+
+    // ref: 3579-3741 -- the leaf hints ScaryPotterChangePotType places after
+    // the layout is built (adventure stage 1 hides 2, stage 2 hides 3; the
+    // puzzle modes hide 2).
+    let leaf_count = if board.is_adventure_mode() && board.level() == 35 {
+        match survival_stage {
+            0 => 0,
+            1 => 2,
+            _ => 3,
+        }
+    } else if board.is_scary_potter_level() {
+        2
+    } else {
+        0
+    };
+    if leaf_count > 0 {
+        let pots: Vec<(ScaryPotType, ZombieType)> = spawns
+            .iter()
+            .map(|spawn| (spawn.pot_type, spawn.zombie_type))
+            .collect();
+        for index in scary_potter_change_pot_type(
+            GridItemState::GriditemStateScaryPotLeaf,
+            leaf_count,
+            &pots,
+            rng,
+        ) {
+            if let Some(spawn) = spawns.get_mut(index) {
+                spawn.state = GridItemState::GriditemStateScaryPotLeaf;
+            }
+        }
+    }
     spawns
+}
+
+/// ref: ScaryPotterCountPots (3815-3828)
+pub fn scary_potter_count_pots(board: &Board) -> usize {
+    board
+        .grid_items
+        .iter()
+        .filter(|(_, item)| {
+            !item.dead && item.grid_item_type == crate::enums::GridItemType::GriditemScaryPot
+        })
+        .count()
+}
+
+/// ref: ScaryPotterPopulate (3534-3755) -- create the GridItems on a live
+/// board and update `mScaryPotterPots`.
+pub fn scary_potter_populate_board(board: &mut Board) {
+    let survival_stage = board.challenge.survival_stage;
+    let mut rng = board.rand.clone();
+    let spawns = scary_potter_populate(board, survival_stage, &mut rng);
+    board.rand = rng;
+    for spawn in spawns {
+        let mut item = crate::grid_item::GridItem::default();
+        item.grid_item_type = crate::enums::GridItemType::GriditemScaryPot;
+        item.grid_item_state = spawn.state;
+        item.grid_x = spawn.grid_x;
+        item.grid_y = spawn.grid_y;
+        item.render_order = Board::make_render_order(
+            crate::enums::RenderLayer::RenderLayerPlant,
+            spawn.grid_y,
+            0,
+        );
+        item.zombie_type = if spawn.zombie_type == ZombieType::ZombieInvalid {
+            None
+        } else {
+            Some(spawn.zombie_type)
+        };
+        item.seed_type = if spawn.seed_type == SeedType::SeedNone {
+            None
+        } else {
+            Some(spawn.seed_type)
+        };
+        item.scary_pot_type = match spawn.pot_type {
+            ScaryPotType::Seed => crate::enums::ScaryPotType::ScarypotSeed,
+            ScaryPotType::Zombie => crate::enums::ScaryPotType::ScarypotZombie,
+            ScaryPotType::Sun => crate::enums::ScaryPotType::ScarypotSun,
+        };
+        item.sun_count = spawn.sun_count;
+        let _ = board.add_grid_item(item);
+    }
+    board.challenge.scary_potter_pots = scary_potter_count_pots(board) as i32;
+}
+
+/// ref: ScaryPotterStart (3757-3763) -- the adventure tutorial advice.
+pub fn scary_potter_start(board: &mut Board) -> Vec<crate::gameplay::TutorialEffect> {
+    if !board.is_adventure_mode() {
+        return Vec::new();
+    }
+    crate::gameplay::display_advice(
+        board,
+        "[ADVICE_USE_SHOVEL_ON_POTS]",
+        crate::enums::MessageStyle::MessageStyleHintStay,
+        crate::enums::AdviceType::AdviceUseShovelOnPots,
+    )
+    .into_iter()
+    .collect()
+}
+
+/// ref: Board::MouseHitTest's scary-pot branch (Board.cpp:4226-4240).
+///
+/// Only a normal cursor can hit a pot; while the hammer is swinging, while
+/// the board fades or while the player holds a seed/tool the pot stays out of
+/// reach, exactly like the C++ hit test.
+pub fn scary_potter_hit_test(
+    board: &Board,
+    x: i32,
+    y: i32,
+) -> Option<crate::data_array::DataArrayId> {
+    if !board.is_scary_potter_level()
+        || board.challenge.challenge_state
+            == ChallengeState::StatechallengeScaryPotterMalleting
+        || board.base.paused
+        || board.base.board_fade_out_counter >= 0
+    {
+        return None;
+    }
+    if board.cursor_plant.is_some()
+        || board.cursor_tool.is_some()
+        || board.cursor_cobcannon.is_some()
+    {
+        return None;
+    }
+    let grid_x = board.pixel_to_grid_x(x);
+    let grid_y = board.pixel_to_grid_y(x, y);
+    if grid_x < 0 || grid_y < 0 {
+        return None;
+    }
+    board.get_scary_pot_at(grid_x, grid_y)
+}
+
+/// ref: Challenge::ScaryPotterMalletPot (3802-3813) -- remember the pot and
+/// start the hammer swing (the shell adds the REANIM_HAMMER at that square).
+pub fn scary_potter_mallet_pot(
+    board: &mut Board,
+    pot_id: crate::data_array::DataArrayId,
+) -> bool {
+    let Some(pot) = board.grid_items.get_at(pot_id.index()) else {
+        return false;
+    };
+    if pot.dead || pot.grid_item_type != crate::enums::GridItemType::GriditemScaryPot {
+        return false;
+    }
+    board.challenge.challenge_grid_x = pot.grid_x;
+    board.challenge.challenge_grid_y = pot.grid_y;
+    board.challenge.challenge_state = ChallengeState::StatechallengeScaryPotterMalleting;
+    board.pending_sounds.push("FOLEY_SWING");
+    true
+}
+
+/// ref: Challenge::ScaryPotterUpdate (3780-3800) -- the hammer reanimation
+/// has played through its first loop, so the pot it hit opens now.
+pub fn scary_potter_update(
+    board: &mut Board,
+    mallet_loop_count: i32,
+) -> Vec<crate::gameplay::TutorialEffect> {
+    let mut effects = Vec::new();
+    if board.challenge.challenge_state != ChallengeState::StatechallengeScaryPotterMalleting
+        || mallet_loop_count <= 0
+    {
+        return effects;
+    }
+    let grid_x = board.challenge.challenge_grid_x;
+    let grid_y = board.challenge.challenge_grid_y;
+    if let Some(pot_id) = board.get_scary_pot_at(grid_x, grid_y) {
+        effects.extend(scary_potter_open_pot(board, pot_id));
+    }
+    board.challenge.challenge_grid_x = 0;
+    board.challenge.challenge_grid_y = 0;
+    board.challenge.challenge_state = ChallengeState::StatechallengeNormal;
+    effects
+}
+
+/// ref: Challenge::ScaryPotterOpenPot (3873-3924) -- reveal the payload, die
+/// the pot, switch the hint and check whether the stage is cleared.
+pub fn scary_potter_open_pot(
+    board: &mut Board,
+    pot_id: crate::data_array::DataArrayId,
+) -> Vec<crate::gameplay::TutorialEffect> {
+    let mut effects = Vec::new();
+    let Some(pot) = board.grid_items.get_at(pot_id.index()).cloned() else {
+        return effects;
+    };
+    if pot.dead || pot.grid_item_type != crate::enums::GridItemType::GriditemScaryPot {
+        return effects;
+    }
+    let x = board.grid_to_pixel_x(pot.grid_x);
+    let y = board.grid_to_pixel_y(pot.grid_x, pot.grid_y);
+    match pot.scary_pot_type {
+        crate::enums::ScaryPotType::ScarypotSeed => {
+            if let Some(coin_id) = board.add_coin_at(
+                x + 20,
+                y,
+                crate::enums::CoinType::CoinUsableSeedPacket,
+                crate::enums::CoinMotion::CoinMotionFromPlant,
+            ) {
+                if let Some(coin) = board.coins.get_at_mut(coin_id.index()) {
+                    coin.usable_seed_type = pot.seed_type.unwrap_or(SeedType::SeedNone);
+                }
+            }
+        }
+        crate::enums::ScaryPotType::ScarypotZombie => {
+            if let Some(zombie_type) = pot.zombie_type {
+                if let Some(index) =
+                    crate::gameplay::add_zombie_in_row(board, zombie_type, pot.grid_y, 0)
+                {
+                    if let Some(slot) = board.zombies.get_at_mut(index as u32) {
+                        slot.pos_x = x as f32;
+                    }
+                }
+            }
+        }
+        crate::enums::ScaryPotType::ScarypotSun => {
+            for i in 0..pot.sun_count {
+                board.add_coin_at(
+                    x + 15 * i,
+                    y,
+                    crate::enums::CoinType::CoinSun,
+                    crate::enums::CoinMotion::CoinMotionFromPlant,
+                );
+            }
+        }
+        crate::enums::ScaryPotType::ScarypotNone => {}
+    }
+    if let Some(slot) = board.grid_items.get_at_mut(pot_id.index()) {
+        slot.dead = true;
+    }
+    if board.base.help_index == crate::enums::AdviceType::AdviceUseShovelOnPots {
+        effects.extend(crate::gameplay::display_advice(
+            board,
+            "[ADVICE_DESTROY_POTS_TO_FINISH_LEVEL]",
+            crate::enums::MessageStyle::MessageStyleHintFast,
+            crate::enums::AdviceType::AdviceDestoryPotsToFinisihLevel,
+        ));
+    }
+    if scary_potter_is_completed_on_board(board) {
+        if board.is_scary_potter_level() && !board.is_final_scary_potter_stage() {
+            puzzle_phase_complete(board, pot.grid_x, pot.grid_y);
+        } else {
+            spawn_level_award(board, pot.grid_x, pot.grid_y);
+        }
+    }
+    board.pending_sounds.push("SOUND_BONK");
+    board.pending_sounds.push("FOLEY_VASE_BREAKING");
+    let effect = match pot.grid_item_state {
+        GridItemState::GriditemStateScaryPotLeaf => {
+            crate::enums::ParticleEffect::ParticleVaseShatterLeaf
+        }
+        GridItemState::GriditemStateScaryPotZombie => {
+            crate::enums::ParticleEffect::ParticleVaseShatterZombie
+        }
+        _ => crate::enums::ParticleEffect::ParticleVaseShatter,
+    };
+    board.add_particle(
+        effect,
+        (x + 20) as f32,
+        y as f32,
+        Board::make_render_order(crate::enums::RenderLayer::RenderLayerGround, 0, 0),
+    );
+    effects
+}
+
+/// ref: ScaryPotterIsCompleted (3765-3778)
+pub fn scary_potter_is_completed_on_board(board: &Board) -> bool {
+    scary_potter_is_completed(
+        scary_potter_count_pots(board),
+        crate::level_end::are_enemy_zombies_on_screen(board),
+    )
+}
+
+/// ref: Challenge::PuzzlePhaseComplete (3839-3866)
+pub fn puzzle_phase_complete(board: &mut Board, grid_x: i32, grid_y: i32) {
+    if puzzle_is_award_stage(
+        board.game_mode,
+        board.challenge.survival_stage,
+        board.is_adventure_mode(),
+    ) {
+        let roll = puzzle_phase_complete_coin(false, false, &mut board.rand);
+        let coin_type = match roll {
+            PuzzleCoin::AwardPresent => crate::enums::CoinType::CoinAwardPresent,
+            PuzzleCoin::AwardChocolate => crate::enums::CoinType::CoinAwardChocolate,
+            PuzzleCoin::AwardMoneyBag => crate::enums::CoinType::CoinAwardMoneyBag,
+            PuzzleCoin::AwardBagDiamond => crate::enums::CoinType::CoinAwardBagDiamond,
+        };
+        let x = board.grid_to_pixel_x(grid_x) + 40;
+        let y = board.grid_to_pixel_y(grid_x, grid_y) + 40;
+        board.add_coin_at(
+            x,
+            y,
+            coin_type,
+            crate::enums::CoinMotion::CoinMotionCoin,
+        );
+    } else {
+        let events = crate::level_end::fade_out_level(board, board.finished_adventure);
+        board.pending_level_end_events.extend(events);
+    }
+}
+
+/// ref: Challenge::PuzzleNextStageClear (3942-3999)
+pub fn puzzle_next_stage_clear(board: &mut Board) -> Vec<crate::level_end::LevelEndEvent> {
+    let mut events = Vec::new();
+    board.pending_sounds.push("SOUND_HUGE_WAVE");
+    board.base.next_survival_stage_counter = 0;
+    board.base.progress_meter_width = 0;
+    let finished = board.finished_adventure;
+    for index in 0..board.zombies.max_used_count() {
+        let on_board = board
+            .zombies
+            .get_at(index)
+            .is_some_and(|z| !z.dead && z.is_on_board());
+        if on_board {
+            crate::level_end::die_no_loot(board, index as usize, finished);
+        }
+    }
+    for index in 0..board.plants.max_used_count() {
+        let Some(mut plant) = board.plants.get_at(index).cloned() else {
+            continue;
+        };
+        if plant.dead {
+            continue;
+        }
+        plant.die(board);
+        if let Some(slot) = board.plants.get_at_mut(index) {
+            *slot = plant;
+        }
+    }
+    board.refresh_seed_packet_from_cursor();
+    for index in 0..board.coins.max_used_count() {
+        let Some(coin) = board.coins.get_at(index) else {
+            continue;
+        };
+        if coin.dead {
+            continue;
+        }
+        if coin.coin_type == crate::enums::CoinType::CoinUsableSeedPacket {
+            if let Some(slot) = board.coins.get_at_mut(index) {
+                slot.dead = true;
+            }
+        } else if !coin.is_being_collected {
+            if let Some(slot) = board.coins.get_at_mut(index) {
+                slot.is_being_collected = true;
+                slot.collect_x = slot.pos_x;
+                slot.collect_y = slot.pos_y;
+            }
+        }
+    }
+    for index in 0..board.grid_items.max_used_count() {
+        let live = board
+            .grid_items
+            .get_at(index)
+            .is_some_and(|item| !item.dead);
+        if live {
+            if let Some(slot) = board.grid_items.get_at_mut(index) {
+                slot.dead = true;
+            }
+        }
+    }
+    board.challenge.survival_stage += 1;
+    board.base.help_index = crate::enums::AdviceType::AdviceNone;
+    board.base.level_award_spawned = false;
+    board.add_particle(
+        crate::enums::ParticleEffect::ParticleScreenFlash,
+        (crate::constants::BOARD_WIDTH / 2) as f32,
+        (crate::constants::BOARD_HEIGHT / 2) as f32,
+        Board::make_render_order(crate::enums::RenderLayer::RenderLayerTop, 0, 0),
+    );
+    events.push(crate::level_end::LevelEndEvent::ClearAdvice);
+    events
+}
+
+/// ref: Challenge::SpawnLevelAward (2002-2035)
+pub fn spawn_level_award(board: &mut Board, grid_x: i32, grid_y: i32) {
+    if crate::level_end::has_level_award_dropped(board) {
+        return;
+    }
+    let x = board.grid_to_pixel_x(grid_x) + 40;
+    let y = board.grid_to_pixel_y(grid_x, grid_y) + 40;
+    let coin_type = if board.is_first_time_adventure_mode(board.finished_adventure) {
+        crate::enums::CoinType::CoinFinalSeedPacket
+    } else if board.is_adventure_mode() {
+        crate::enums::CoinType::CoinAwardMoneyBag
+    } else {
+        crate::enums::CoinType::CoinTrophy
+    };
+    board.base.level_award_spawned = true;
+    board.pending_sounds.push("FOLEY_SPAWN_SUN");
+    board.add_coin_at(
+        x,
+        y,
+        coin_type,
+        crate::enums::CoinMotion::CoinMotionCoin,
+    );
+    board.add_particle(
+        crate::enums::ParticleEffect::ParticleScreenFlash,
+        (crate::constants::BOARD_WIDTH / 2) as f32,
+        (crate::constants::BOARD_HEIGHT / 2) as f32,
+        Board::make_render_order(crate::enums::RenderLayer::RenderLayerTop, 0, 0),
+    );
+    if board.game_mode != crate::enums::GameMode::GamemodeChallengeZombiquarium
+        && !board.is_izombie_level()
+    {
+        for index in 0..board.zombies.max_used_count() {
+            let hit = board
+                .zombies
+                .get_at(index)
+                .is_some_and(|z| !z.dead && !z.is_dead_or_dying());
+            if hit {
+                board.damage_zombie(index as usize, 1800, 0);
+            }
+        }
+    }
+}
+
+/// ref: Challenge::ScaryPotterJackExplode (3926-3940) -- the jack-in-the-box
+/// blast opens every pot in the 3x3 block around its centre.
+pub fn scary_potter_jack_explode(board: &mut Board, pos_x: i32, pos_y: i32) {
+    let grid_x = board.pixel_to_grid_x(pos_x);
+    let grid_y = board.pixel_to_grid_y(pos_x, pos_y);
+    let targets: Vec<crate::data_array::DataArrayId> = board
+        .grid_items
+        .iter()
+        .filter(|(_, item)| {
+            !item.dead
+                && item.grid_item_type == crate::enums::GridItemType::GriditemScaryPot
+                && (item.grid_x - grid_x).abs() <= 1
+                && (item.grid_y - grid_y).abs() <= 1
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let mut effects = Vec::new();
+    for id in targets {
+        let live = board
+            .grid_items
+            .get_at(id.index())
+            .is_some_and(|item| !item.dead);
+        if live {
+            effects.extend(scary_potter_open_pot(board, id));
+        }
+    }
+    board.pending_tutorial_effects.extend(effects);
+}
+
+/// ref: Board::IsScaryPotterDaveTalking (Board.cpp:7368-7371)
+pub fn is_scary_potter_dave_talking(board: &Board, dave_on_screen: bool) -> bool {
+    board.is_scary_potter_level()
+        && board.base.next_survival_stage_counter > 0
+        && dave_on_screen
 }
 
 #[cfg(test)]

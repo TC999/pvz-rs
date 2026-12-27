@@ -982,6 +982,10 @@ impl ZombieBoard for Board {
         if zombie.zombie_type == crate::enums::ZombieType::ZombieNewspaper {
             crate::gameplay::update_zombie_newspaper(self, zombie);
         }
+        // ref: 4485 -- UpdateActions' jack-in-the-box branch
+        if zombie.zombie_type == crate::enums::ZombieType::ZombieJackInTheBox {
+            crate::gameplay::update_zombie_jack_in_the_box(self, zombie_index, zombie);
+        }
         // ref: 4495-4498 -- UpdateActions' zamboni branch (the speed curve and
         // the ice trail it lays down)
         if zombie.zombie_type == crate::enums::ZombieType::ZombieZamboni {
@@ -1412,6 +1416,10 @@ impl CoinBoard for Board {
     fn crazy_dave_talking(&self) -> bool {
         // ref: mApp->mCrazyDaveState != CRAZY_DAVE_OFF
         false
+    }
+
+    fn is_scary_potter_level(&self) -> bool {
+        Board::is_scary_potter_level(self)
     }
 
     fn last_stand_onslaught(&self) -> bool {

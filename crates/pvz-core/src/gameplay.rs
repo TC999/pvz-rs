@@ -1175,12 +1175,21 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
         ZombieJackInTheBox => {
             zombie.body_health = 500;
             zombie.anim_ticks_per_frame = 6;
-            let _distance = 450 + board.rand.next_bounded(300) as i32;
+            let mut distance = 450 + board.rand.next_bounded(300) as i32;
             if board.rand.next_bounded(20) == 0 {
-                // ref: 502-505 -- the early-explosion roll still consumes a rand
+                // ref: 502-505 -- the early-explosion roll
+                distance /= 3;
             }
             zombie.zombie_attack_rect = Rect::new(20, 0, 50, 115);
             zombie.zombie_phase = ZombiePhase::PhaseJackInTheBoxRunning;
+            // ref: 506 -- the explosion distance is converted to ticks using
+            // the zombie's own walk speed (TRUNCATED, then doubled).
+            zombie.phase_counter = (distance as f32 / zombie.vel_x) as i32
+                * ZOMBIE_LIMP_SPEED_FACTOR;
+            // ref: 509-512 -- in a vase-breaker level it pops almost at once.
+            if board.is_scary_potter_level() {
+                zombie.phase_counter = 10;
+            }
         }
         ZombieBobsled => {
             zombie.pos_x = crate::constants::WIDE_BOARD_WIDTH as f32 + 80.0;
@@ -1574,8 +1583,16 @@ impl Board {
             return PlantingReason::PlantingNotOnCrater;
         }
         // ref: Board::CanPlantAt (Board.cpp:2763-2766) -- the zamboni's ice
-        // sheet blocks planting (GetScaryPotAt is not modelled here)
+        // sheet blocks planting.
         if self.is_ice_at(grid_x, grid_y) {
+            return PlantingReason::PlantingNotHere;
+        }
+        // ref: Board::CanPlantAt (Board.cpp:2763-2766) -- a scary pot blocks
+        // the square until it is smashed.
+        if self
+            .grid_item_at_type(crate::enums::GridItemType::GriditemScaryPot, grid_x, grid_y)
+            .is_some()
+        {
             return PlantingReason::PlantingNotHere;
         }
         if matches!(
@@ -2065,7 +2082,15 @@ impl Board {
     /// ref: Board::RefreshSeedPacketFromCursor (1995-2007) -- put the seed back.
     pub fn refresh_seed_packet_from_cursor(&mut self) {
         if let Some(cursor) = self.cursor_plant.take() {
-            if cursor.seed_bank_index >= 0 && cursor.seed_bank_index < self.seed_bank.num_packets {
+            if let Some(coin_index) = self.cursor_usable_coin.take() {
+                // ref: Board::RefreshSeedPacketFromCursor (1997-2000) ->
+                // Coin::DroppedUsableSeed (1371-1381)
+                if let Some(coin) = self.coins.get_at_mut(coin_index) {
+                    coin.dropped_usable_seed();
+                }
+            } else if cursor.seed_bank_index >= 0
+                && cursor.seed_bank_index < self.seed_bank.num_packets
+            {
                 let packet = &mut self.seed_packets[cursor.seed_bank_index as usize];
                 packet.active = true;
             }
@@ -2241,6 +2266,11 @@ pub enum ClickOutcome {
     /// the target cursor's click was consumed (fire or misclick guard)
     /// (ref: Board::MouseDownCobcannonFire 3564-3583)
     CobcannonFired,
+    /// a usable seed-packet coin was clicked and is now in the plant cursor
+    PickedUpUsableSeed,
+    /// a scary pot was clicked; the hammer is swinging and the pot opens when
+    /// the reanimation finishes (ref: Challenge::ScaryPotterMalletPot 3802-3813)
+    MalletPot,
 }
 
 // =====================================================================
@@ -2299,7 +2329,7 @@ pub enum TutorialEffect {
 /// which advice is showing so `ClearAdvice` can test it. The port keeps that
 /// bookkeeping in the core and reports the label/style as an effect, since the
 /// message widget itself lives in the shell.
-fn display_advice(
+pub(crate) fn display_advice(
     board: &mut Board,
     label: &'static str,
     style: MessageStyle,
@@ -2977,11 +3007,33 @@ pub fn cursor_kind(
             return CursorKind::Hand;
         }
     }
+    // ref: Board::UpdateCursor's scary-pot branch (3116-3133) -- a pot is
+    // clickable while the cursor is normal.
+    if crate::challenge::scary_potter_hit_test(board, x, y).is_some() {
+        return CursorKind::Hand;
+    }
     // ref: 2977-2982 -- the hammer hides the OS pointer everywhere else
     if board.cursor_tool == Some(CursorTool::Hammer) {
         return CursorKind::Hidden;
     }
     CursorKind::Arrow
+}
+
+/// ref: Board::UpdateCursor's scary-pot branch (Board.cpp:3116-3134) -- the
+/// hovered pot is highlighted and every other pot cleared.
+pub fn update_scary_pot_highlight(board: &mut Board, x: i32, y: i32) {
+    if !board.is_scary_potter_level() {
+        return;
+    }
+    let hit = crate::challenge::scary_potter_hit_test(board, x, y);
+    for index in 0..board.grid_items.max_used_count() {
+        let Some(item) = board.grid_items.get_at_mut(index) else {
+            continue;
+        };
+        if item.grid_item_type == crate::enums::GridItemType::GriditemScaryPot {
+            item.highlighted = hit.is_some_and(|id| id.index() == index);
+        }
+    }
 }
 
 /// ref: Board::ClearCursor (Board.cpp:4497-4559) -- drop whatever the cursor
@@ -2993,6 +3045,11 @@ pub fn cursor_kind(
 /// gets the same tutorial rewinds through this helper.
 pub fn clear_cursor(board: &mut Board, shovel: ShovelButtonRect) -> Vec<TutorialEffect> {
     board.cursor_plant = None;
+    if let Some(coin_index) = board.cursor_usable_coin.take() {
+        if let Some(coin) = board.coins.get_at_mut(coin_index) {
+            coin.dropped_usable_seed();
+        }
+    }
     board.cursor_tool = None;
     // ref: ClearCursor (Board.cpp:4524) -- mCobCannonPlantID = PLANTID_NULL
     board.cursor_cobcannon = None;
@@ -3093,6 +3150,33 @@ pub fn board_mouse_down_with_effects(
     }
     // ref: 4420-4440 -- a coin under the pointer starts its flight
     if let Some(index) = coin_at(board, x, y) {
+        // ref: Coin::Collect's COIN_USABLE_SEED_PACKET branch (1246-1257) --
+        // the packet becomes a plant cursor instead of flying to the bank.
+        let usable_seed = board.coins.get_at(index as u32).and_then(|coin| {
+            if coin.coin_type == CoinType::CoinUsableSeedPacket
+                && !coin.is_being_collected
+                && coin.fade_count == 0
+            {
+                Some(coin.usable_seed_type)
+            } else {
+                None
+            }
+        });
+        if let Some(seed) = usable_seed {
+            if let Some(coin) = board.coins.get_at_mut(index as u32) {
+                coin.is_being_collected = true;
+                coin.collect_x = coin.pos_x;
+                coin.collect_y = coin.pos_y;
+            }
+            board.cursor_plant = Some(CursorPlant {
+                seed_type: seed,
+                imitater_type: SeedType::SeedNone,
+                seed_bank_index: -1,
+            });
+            board.cursor_usable_coin = Some(index as u32);
+            board.pending_sounds.push("SOUND_SEEDLIFT");
+            return (ClickOutcome::PickedUpUsableSeed, Vec::new());
+        }
         let mut collected_coin = None;
         if let Some(coin) = board.coins.get_at_mut(index as u32) {
             if !coin.is_being_collected && coin.fade_count == 0 {
@@ -3178,6 +3262,14 @@ pub fn board_mouse_down_with_effects(
     // ref: 4451 -- the seed in hand gets planted
     if board.cursor_plant.is_some() {
         return mouse_down_with_plant_with_effects(board, x, y, shovel);
+    }
+
+    // ref: Challenge::MouseDown's scary-pot branch (1091-1095) -- only the
+    // normal cursor reaches here (the hit test rejects a held seed/tool).
+    if let Some(pot_id) = crate::challenge::scary_potter_hit_test(board, x, y) {
+        if crate::challenge::scary_potter_mallet_pot(board, pot_id) {
+            return (ClickOutcome::MalletPot, Vec::new());
+        }
     }
 
     // ref: 4460 -- a packet in the bank is picked up
@@ -3393,6 +3485,16 @@ fn coin_at(board: &Board, x: i32, y: i32) -> Option<usize> {
         if coin.dead || coin.is_being_collected || coin.fade_count != 0 {
             continue;
         }
+        // ref: Coin::MouseHitTest (1435-1441) -- a usable seed packet is not
+        // clickable while another cursor is in hand.
+        if coin.coin_type == CoinType::CoinUsableSeedPacket
+            && !board.is_whack_a_zombie_level()
+            && (board.cursor_plant.is_some()
+                || board.cursor_tool.is_some()
+                || board.cursor_cobcannon.is_some())
+        {
+            continue;
+        }
         // ref: the C++ compares against the coin's own art-sized rect; the port
         // uses `hit_rect`, which widens a level award around its centre
         let rect = coin.hit_rect();
@@ -3585,8 +3687,9 @@ pub fn mouse_down_with_plant_with_effects(
         return (ClickOutcome::NotHere, effects);
     }
 
-    // ref: 3774-3780 -- pay for the seed
-    if !board.has_conveyor_belt_seed_bank() {
+    // ref: 3774-3780 -> 3840-3846 -- only a seed lifted from the bank costs
+    // sun; a plant taken out of a usable seed-packet coin is free.
+    if !board.has_conveyor_belt_seed_bank() && board.cursor_usable_coin.is_none() {
         let cost = board.current_plant_cost(planting_seed, cursor.imitater_type);
         if !board.take_sun_money(cost) {
             return (ClickOutcome::NotEnoughSun, effects);
@@ -3604,7 +3707,15 @@ pub fn mouse_down_with_plant_with_effects(
         cursor.seed_type,
         cursor.imitater_type,
     );
-    packet_was_planted(board, cursor.seed_bank_index);
+    if let Some(coin_index) = board.cursor_usable_coin.take() {
+        // ref: Board::MouseDownWithPlant (3840-3846) -- the coin dies with
+        // the plant it paid for.
+        if let Some(coin) = board.coins.get_at_mut(coin_index) {
+            coin.die();
+        }
+    } else {
+        packet_was_planted(board, cursor.seed_bank_index);
+    }
     // ref: 3894-3942 -- the lesson follows the plant that just landed
     effects.extend(planting_tutorial_effects(board, planting_seed, shovel));
     // ref: 3944-3947 -- the wall-nut leaves the player's hand with the bowling
@@ -4318,6 +4429,135 @@ pub fn update_zombie_snorkel(board: &mut Board, zombie: &mut Zombie) {
             pick_random_speed(board, zombie);
         }
         _ => {}
+    }
+}
+
+/// ref: Zombie::UpdateZombieJackInTheBox (Zombie.cpp:2031-2078)
+pub fn update_zombie_jack_in_the_box(
+    board: &mut Board,
+    zombie_index: usize,
+    zombie: &mut Zombie,
+) {
+    match zombie.zombie_phase {
+        ZombiePhase::PhaseJackInTheBoxRunning => {
+            if zombie.phase_counter <= 0 && zombie.has_head {
+                zombie.phase_counter = 110;
+                zombie.zombie_phase = ZombiePhase::PhaseJackInTheBoxPopping;
+                board.pending_sounds.push("SOUND_BOING");
+            }
+        }
+        ZombiePhase::PhaseJackInTheBoxPopping => {
+            if zombie.phase_counter == 80 {
+                board.pending_sounds.push("FOLEY_JACK_SURPRISE");
+            }
+            if zombie.phase_counter <= 0 {
+                board.pending_sounds.push("FOLEY_EXPLOSION");
+                let pos_x = zombie.pos_x as i32 + zombie.width / 2;
+                let pos_y = zombie.pos_y as i32 + zombie.height / 2;
+                if zombie.mind_controlled {
+                    kill_zombies_in_radius(
+                        board,
+                        zombie.row,
+                        pos_x,
+                        pos_y,
+                        115,
+                        1,
+                        127,
+                        zombie_index,
+                    );
+                } else {
+                    kill_zombies_in_radius(
+                        board,
+                        zombie.row,
+                        pos_x,
+                        pos_y,
+                        115,
+                        1,
+                        255,
+                        zombie_index,
+                    );
+                    kill_plants_in_radius(board, pos_x, pos_y, 90);
+                }
+                board.add_particle(
+                    ParticleEffect::ParticleJackexplode,
+                    pos_x as f32,
+                    pos_y as f32,
+                    Board::make_render_order(
+                        crate::enums::RenderLayer::RenderLayerTop,
+                        0,
+                        0,
+                    ),
+                );
+                board.shake_board(4, -6);
+                // ref: DieNoLoot -- the board's update loop resolves the award
+                // after the clone is written back.
+                zombie.dead = true;
+                zombie.vel_x = 0.0;
+                zombie.is_eating = false;
+                if board.is_scary_potter_level() {
+                    crate::challenge::scary_potter_jack_explode(board, pos_x, pos_y);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// ref: Board::KillAllZombiesInRadius's zombie loop (Board.cpp:9292-9322) with
+/// the jack-in-the-box's burn damage.
+#[allow(clippy::too_many_arguments)]
+fn kill_zombies_in_radius(
+    board: &mut Board,
+    row: i32,
+    x: i32,
+    y: i32,
+    radius: i32,
+    row_range: i32,
+    flags: u32,
+    exclude_index: usize,
+) {
+    let bits = crate::zombie::DamageRangeBits(flags);
+    for index in 0..board.zombies.max_used_count() {
+        if index as usize == exclude_index {
+            continue;
+        }
+        let Some(zombie) = board.zombies.get_at(index) else {
+            continue;
+        };
+        if zombie.dead || !zombie.effected_by_damage(bits) {
+            continue;
+        }
+        let row_dist = if zombie.zombie_type == ZombieType::ZombieBoss {
+            0
+        } else {
+            zombie.row - row
+        };
+        if !(-row_range..=row_range).contains(&row_dist) {
+            continue;
+        }
+        if !Rect::circle_overlaps(x, y, radius, &zombie.rect()) {
+            continue;
+        }
+        board.apply_burn_to_zombie(index as usize);
+    }
+}
+
+/// ref: Board::KillAllPlantsInRadius (Board.cpp:8954-8966)
+fn kill_plants_in_radius(board: &mut Board, x: i32, y: i32, radius: i32) {
+    for index in 0..board.plants.max_used_count() {
+        let Some(mut plant) = board.plants.get_at(index).cloned() else {
+            continue;
+        };
+        if plant.dead {
+            continue;
+        }
+        if !Rect::circle_overlaps(x, y, radius, &plant.plant_rect()) {
+            continue;
+        }
+        plant.die(board);
+        if let Some(slot) = board.plants.get_at_mut(index) {
+            *slot = plant;
+        }
     }
 }
 

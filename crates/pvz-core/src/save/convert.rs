@@ -370,6 +370,7 @@ pub fn coin_from_tail(tail: &CoinTail, object: &GameObject) -> Coin {
         coin_type: enum_or(tail.coin_type, CoinType::CoinSun),
         coin_motion: enum_or(tail.coin_motion, CoinMotion::CoinMotionFromSky),
         collection_distance: tail.collection_distance,
+        usable_seed_type: enum_or(tail.usable_seed_type, SeedType::SeedNone),
         width: object.width,
         height: object.height,
         needs_bouncy_arrow: tail.needs_bouncy_arrow,
@@ -402,6 +403,7 @@ pub fn update_coin_tail_from(coin: &Coin, object: &GameObject, tail: &mut CoinTa
     tail.coin_type = coin.coin_type as i32;
     tail.coin_motion = coin.coin_motion as i32;
     tail.collection_distance = coin.collection_distance;
+    tail.usable_seed_type = coin.usable_seed_type as i32;
     tail.needs_bouncy_arrow = coin.needs_bouncy_arrow;
     tail.has_bouncy_arrow = coin.has_bouncy_arrow;
     tail.hit_ground = coin.hit_ground;
@@ -476,6 +478,8 @@ pub fn grid_item_from_tail(tail: &GridItemTail) -> GridItem {
     item.goal_y = tail.goal_y;
     item.zombie_type = ZombieType::try_from(tail.zombie_type).ok();
     item.seed_type = SeedType::try_from(tail.seed_type).ok();
+    item.scary_pot_type = crate::enums::ScaryPotType::try_from(tail.scary_pot_type)
+        .unwrap_or(crate::enums::ScaryPotType::ScarypotNone);
     item.highlighted = tail.highlighted;
     item.transparent_counter = tail.transparent_counter;
     item.sun_count = tail.sun_count;
@@ -507,6 +511,7 @@ pub fn update_grid_item_tail_from(item: &GridItem, tail: &mut GridItemTail) {
     if let Some(seed_type) = item.seed_type {
         tail.seed_type = seed_type as i32;
     }
+    tail.scary_pot_type = item.scary_pot_type as i32;
     tail.highlighted = item.highlighted;
     tail.transparent_counter = item.transparent_counter;
     tail.sun_count = item.sun_count;

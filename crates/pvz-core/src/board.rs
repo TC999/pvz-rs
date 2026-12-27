@@ -178,6 +178,9 @@ pub struct Board {
     /// the bank slot it came from (`mType`/`mSeedBankIndex`/`mImitaterType`).
     /// `None` means the cursor is empty (`CURSOR_TYPE_NORMAL`).
     pub cursor_plant: Option<CursorPlant>,
+    /// ref: mCursorObject->mCoinID -- the usable seed-packet coin the cursor
+    /// is carrying (CURSOR_TYPE_PLANT_FROM_USABLE_COIN). Runtime-only.
+    pub cursor_usable_coin: Option<u32>,
     /// ref: mCursorObject->mCursorType for the tools (`None` is
     /// CURSOR_TYPE_NORMAL). The shovel is picked up from its button and is
     /// what digs a plant up.
@@ -213,6 +216,11 @@ pub struct Board {
     /// `pending_level_end_events`: the core has no audio device, so the app
     /// drains this list after each tick and plays the ids.
     pub pending_sounds: Vec<&'static str>,
+    /// Advice writes the challenge layer produced while no return value was
+    /// available to the caller (a pot opened by a zombie explosion inside the
+    /// board update). Drained by the shell next to `pending_sounds`.
+    /// Runtime-only, never serialized.
+    pub pending_tutorial_effects: Vec<crate::gameplay::TutorialEffect>,
     /// The particle systems the logic asks the shell to spawn.
     ///
     /// // ref: the `mApp->AddPvzpParticle(...)` calls that sit inside gameplay
@@ -442,6 +450,7 @@ impl Board {
             shown_more_sun_tutorial: false,
             easy_planting_cheat: false,
             cursor_plant: None,
+            cursor_usable_coin: None,
             cursor_tool: None,
             cursor_cobcannon: None,
             // ref: CursorObject::CursorObject -- mHammerDownCounter = 0; the
@@ -452,6 +461,7 @@ impl Board {
             offset_y: 0,
             pending_level_end_events: Vec::new(),
             pending_sounds: Vec::new(),
+            pending_tutorial_effects: Vec::new(),
             pending_particles: Vec::new(),
             pending_particle_detaches: Vec::new(),
             pending_player_coins: 0,
@@ -1253,6 +1263,26 @@ impl Board {
         (GameMode::GamemodeScaryPotter1 as i32..=GameMode::GamemodeScaryPotterEndless as i32)
             .contains(&(self.game_mode as i32))
             || (self.is_adventure_mode() && self.level() == 35)
+    }
+
+    /// ref: Board::GetScaryPotAt (Board.cpp:416-419)
+    pub fn get_scary_pot_at(
+        &self,
+        grid_x: i32,
+        grid_y: i32,
+    ) -> Option<crate::data_array::DataArrayId> {
+        self.grid_item_at_type(GridItemType::GriditemScaryPot, grid_x, grid_y)
+    }
+
+    /// ref: Board::IsFinalScaryPotterStage (Board.cpp:5126-5137)
+    pub fn is_final_scary_potter_stage(&self) -> bool {
+        if !self.is_scary_potter_level() {
+            return false;
+        }
+        if self.is_adventure_mode() {
+            return self.challenge.survival_stage == 2;
+        }
+        !crate::challenge_defs::is_endless_scary_potter(self.game_mode)
     }
 
     /// ref: LawnApp::IsIZombieLevel (LawnApp.cpp:2053-2069)

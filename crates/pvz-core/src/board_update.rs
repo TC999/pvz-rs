@@ -525,6 +525,19 @@ impl Board {
             if let Some(slot) = self.zombies.get_at_mut(index) {
                 *slot = zombie;
             }
+            // ref: Zombie::UpdateZombieJackInTheBox (Zombie.cpp:2052-2076) --
+            // the explosion latches mDead and DieNoLoot; the award half runs
+            // here after the clone went back into its slot.
+            let jack_exploded = self.zombies.get_at(index).is_some_and(|z| {
+                z.zombie_type == crate::enums::ZombieType::ZombieJackInTheBox
+                    && z.dead
+                    && !z.dropped_loot
+                    && z.zombie_phase == crate::enums::ZombiePhase::PhaseJackInTheBoxPopping
+                    && z.phase_counter <= 0
+            });
+            if jack_exploded {
+                crate::level_end::die_no_loot(self, index as usize, self.finished_adventure);
+            }
             if burned_out {
                 self.die_with_loot(index as usize);
             }

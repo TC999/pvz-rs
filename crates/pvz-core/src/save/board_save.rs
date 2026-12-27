@@ -775,6 +775,15 @@ impl BoardSave {
                 seed_bank_index: tail.seed_bank_index,
             })
         });
+        board.cursor_usable_coin = self.cursor.as_ref().and_then(|(_, tail)| {
+            if tail.cursor_type == CursorType::CursorTypePlantFromUsableCoin as i32
+                && tail.coin_id > 0
+            {
+                Some(tail.coin_id - 1)
+            } else {
+                None
+            }
+        });
     }
 
     /// ref: the write half of LawnSaveGame (2793-2815): every chunk the port
@@ -813,8 +822,13 @@ impl BoardSave {
         save.cursor = board.cursor_plant.map(|cursor| {
             let mut tail = CursorObjectTail::default();
             tail.seed_bank_index = cursor.seed_bank_index;
+            tail.coin_id = board.cursor_usable_coin.map(|index| index + 1).unwrap_or(0);
             tail.cursor_type_holder = cursor.seed_type as i32;
-            tail.cursor_type = CursorType::CursorTypePlantFromBank as i32;
+            tail.cursor_type = if board.cursor_usable_coin.is_some() {
+                CursorType::CursorTypePlantFromUsableCoin as i32
+            } else {
+                CursorType::CursorTypePlantFromBank as i32
+            };
             tail.imitater_type = cursor.imitater_type as i32;
             (
                 GameObject {
@@ -1416,6 +1430,7 @@ fn coin_tail(c: &Coin) -> CoinTail {
     tail.coin_type = c.coin_type as i32;
     tail.coin_motion = c.coin_motion as i32;
     tail.collection_distance = c.collection_distance;
+    tail.usable_seed_type = c.usable_seed_type as i32;
     tail.needs_bouncy_arrow = c.needs_bouncy_arrow;
     tail.has_bouncy_arrow = c.has_bouncy_arrow;
     tail.hit_ground = c.hit_ground;
@@ -1441,6 +1456,8 @@ fn coin_from_tail(tail: &CoinTail, object: &GameObject) -> Coin {
     coin.coin_type = CoinType::try_from(tail.coin_type).unwrap_or(CoinType::CoinSilver);
     coin.coin_motion = CoinMotion::try_from(tail.coin_motion).unwrap_or(CoinMotion::CoinMotionCoin);
     coin.collection_distance = tail.collection_distance;
+    coin.usable_seed_type =
+        SeedType::try_from(tail.usable_seed_type).unwrap_or(SeedType::SeedNone);
     coin.needs_bouncy_arrow = tail.needs_bouncy_arrow;
     coin.has_bouncy_arrow = tail.has_bouncy_arrow;
     coin.hit_ground = tail.hit_ground;
@@ -1509,6 +1526,7 @@ fn grid_item_tail(g: &GridItem) -> GridItemTail {
     tail.goal_y = g.goal_y;
     tail.zombie_type = g.zombie_type.map(|t| t as i32).unwrap_or(0);
     tail.seed_type = g.seed_type.map(|t| t as i32).unwrap_or(0);
+    tail.scary_pot_type = g.scary_pot_type as i32;
     tail.highlighted = g.highlighted;
     tail.transparent_counter = g.transparent_counter;
     tail.sun_count = g.sun_count;
@@ -1547,6 +1565,8 @@ fn grid_item_from_tail(tail: &GridItemTail) -> GridItem {
     item.seed_type = SeedType::try_from(tail.seed_type)
         .ok()
         .filter(|t| *t != SeedType::SeedNone);
+    item.scary_pot_type = crate::enums::ScaryPotType::try_from(tail.scary_pot_type)
+        .unwrap_or(crate::enums::ScaryPotType::ScarypotNone);
     item.highlighted = tail.highlighted;
     item.transparent_counter = tail.transparent_counter;
     item.sun_count = tail.sun_count;

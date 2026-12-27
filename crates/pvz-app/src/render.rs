@@ -3144,6 +3144,12 @@ fn draw_board(
         pvz_core::enums::RenderLayer::RenderLayerCoinBank as i32,
         BoardScreenLayer::CoinBank,
     ));
+    if session.challenge_mallet.is_some() {
+        layers.push((
+            pvz_core::enums::RenderLayer::RenderLayerTop as i32,
+            BoardScreenLayer::ChallengeMallet,
+        ));
+    }
     layers.push((
         pvz_core::enums::RenderLayer::RenderLayerUiTop as i32,
         BoardScreenLayer::CrazyDave,
@@ -3177,6 +3183,11 @@ fn draw_board(
             // ref: Board::DrawGameObjects (6258) -- RENDER_ITEM_COIN_BANK sits
             // on RENDER_LAYER_COIN_BANK, above the seed bank, below Dave
             BoardScreenLayer::CoinBank => draw_coin_bank_ui(session, store, list, canvas),
+            BoardScreenLayer::ChallengeMallet => {
+                if let Some(entry) = session.challenge_mallet.as_ref() {
+                    draw_reanim_entries(std::slice::from_ref(entry), store, list, canvas);
+                }
+            }
             // ref: Board.cpp:7411-7423 -- mApp->DrawCrazyDave runs from
             // DrawUITop, i.e. RENDER_LAYER_UI_TOP
             BoardScreenLayer::CrazyDave => draw_crazy_dave_over(session, store, list, canvas),
@@ -3207,6 +3218,9 @@ enum BoardScreenLayer {
     CrazyDave,
     Fog,
     ScreenFade,
+    /// ref: Challenge::mReanimChallenge -- the vase-breaker hammer at
+    /// RENDER_LAYER_TOP
+    ChallengeMallet,
 }
 
 /// The live z of `RENDER_ITEM_BOTTOM_UI` -- the seed bank's layer.
@@ -4007,6 +4021,137 @@ fn draw_crater(
     );
 }
 
+/// ref: GridItem::DrawScaryPot (GridItem.cpp:314-400) -- the vase-breaker
+/// pot: shadow, optional see-through body + payload, the pot cel for the
+/// question/leaf/zombie hint, and the additive highlight when hovered.
+fn draw_scary_pot(
+    board: &pvz_core::board::Board,
+    item: &pvz_core::grid_item::GridItem,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    use pvz_core::enums::{GridItemState, PvzpCurves};
+    let image_col = match item.grid_item_state {
+        GridItemState::GriditemStateScaryPotLeaf => 1,
+        GridItemState::GriditemStateScaryPotZombie => 2,
+        _ => 0,
+    };
+    let x = board.grid_to_pixel_x(item.grid_x) as f32 - 5.0 + board.offset_x as f32;
+    let y = board.grid_to_pixel_y(item.grid_x, item.grid_y) as f32 - 15.0;
+    if let Some(shadow) = store.ensure_resolved("IMAGE_PLANTSHADOW2") {
+        pvz_render::push_image_cel_center_scaled(
+            list,
+            shadow,
+            &canvas,
+            x - 5.0,
+            y + 72.0,
+            0,
+            1.3,
+            1.3,
+            [1.0, 1.0, 1.0],
+            1.0,
+        );
+    }
+    let Some(pot) = store.ensure_resolved("IMAGE_SCARY_POT") else {
+        return;
+    };
+    let cols = list
+        .sprites
+        .get(pot as usize)
+        .map(|sprite| sprite.cols as i32)
+        .unwrap_or(1);
+    let alpha = if item.transparent_counter > 0 {
+        let a = pvz_core::curve::animate_curve(
+            0,
+            50,
+            item.transparent_counter,
+            255,
+            58,
+            PvzpCurves::CurveLinear,
+        );
+        a as f32 / 255.0
+    } else {
+        1.0
+    };
+    if item.transparent_counter > 0 {
+        // the open back half of the pot is drawn first, behind the contents
+        pvz_render::push_image_cel(
+            list,
+            pot,
+            &canvas,
+            x,
+            y,
+            image_col,
+            [1.0, 1.0, 1.0],
+            1.0,
+        );
+    }
+    pvz_render::push_image_cel(
+        list,
+        pot,
+        &canvas,
+        x,
+        y,
+        cols + image_col,
+        [1.0, 1.0, 1.0],
+        alpha,
+    );
+    if item.highlighted {
+        let highlight_alpha = if item.transparent_counter > 0 {
+            alpha
+        } else {
+            196.0 / 255.0
+        };
+        push_image_cel_additive(
+            list,
+            pot,
+            &canvas,
+            x,
+            y,
+            cols + image_col,
+            [1.0, 1.0, 1.0],
+            highlight_alpha,
+        );
+    }
+}
+
+fn push_image_cel_additive(
+    list: &mut RenderList,
+    sprite: u32,
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    cel: i32,
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    let (dest, src, texture) = {
+        let s = &list.sprites[sprite as usize];
+        let Some(uv) = s.cel_uv(cel) else {
+            return;
+        };
+        let (cw, ch) = s.cel_size();
+        (
+            [(x, y), (x + cw, y + ch)],
+            [
+                (uv.u0 * s.width as f32, uv.v0 * s.height as f32),
+                (uv.u1 * s.width as f32, uv.v1 * s.height as f32),
+            ],
+            (s.width, s.height),
+        )
+    };
+    let quad = pvz_render::quad_from_rects(dest, src, texture);
+    let quad = pvz_render::Quad {
+        corners: quad.corners.map(|(px, py)| {
+            let ndc = canvas.to_ndc(px, py);
+            (ndc[0], ndc[1])
+        }),
+        uv: quad.uv,
+    };
+    list.push_tinted(sprite, quad, alpha, tint, pvz_render::DrawMode::Additive);
+}
+
 /// ref: GridItem::DrawGraveStone (GridItem.cpp:157-199) -- draws a
 /// gravestone from the two tombstone image sheets: the stone cel clipped to
 /// its current rise height, then the dirt mound in front.
@@ -4071,6 +4216,19 @@ fn draw_coin_award(
     // ref: 844-848 -- every uncollected level award flashes
     let grayness = if coin.is_being_collected {
         255
+    } else if coin.coin_type == pvz_core::enums::CoinType::CoinUsableSeedPacket {
+        // ref: Coin.cpp:983-988 -- a usable packet near its disappear time
+        // blinks between 255 and 192
+        let time = if board.is_scary_potter_level() || board.is_slot_machine_level() {
+            1500
+        } else {
+            750
+        };
+        if coin.disappear_counter > time - 300 && coin.disappear_counter % 60 < 30 {
+            192
+        } else {
+            255
+        }
     } else {
         flashing_grayness(coin.coin_age as u32, 75)
     };
@@ -4130,9 +4288,19 @@ fn draw_coin_award(
         }
         CoinVisual::SeedPacket => {
             // ref: 878-885 -- the packet is drawn by DrawSeedPacket itself
-            let Some(seed) = level_award_seed(board) else {
-                return;
+            let seed = if coin.coin_type == pvz_core::enums::CoinType::CoinUsableSeedPacket
+                && coin.usable_seed_type != pvz_core::enums::SeedType::SeedNone
+            {
+                coin.usable_seed_type
+            } else {
+                let Some(seed) = level_award_seed(board) else {
+                    return;
+                };
+                seed
             };
+            if seed == pvz_core::enums::SeedType::SeedNone {
+                return;
+            }
             let mut portraits: Vec<(pvz_core::enums::SeedType, Vec<pvz_reanim::DrawCommand>)> =
                 Vec::new();
             if let Some(path) =
@@ -4186,7 +4354,7 @@ fn draw_coin_award(
                 pvz_core::enums::SeedType::SeedNone,
                 0.0,
                 grayness,
-                true,
+                coin.coin_type != pvz_core::enums::CoinType::CoinUsableSeedPacket,
                 1.0,
             );
         }
@@ -4692,6 +4860,13 @@ fn draw_board_entities(
             if let Some(grid_item) = board.grid_items.get_at(item.index) {
                 if grid_item.grid_item_type == pvz_core::enums::GridItemType::GriditemGravestone {
                     draw_grave_stone(board, grid_item, store, list, canvas);
+                    continue;
+                }
+                // ref: GridItem::DrawScaryPot (GridItem.cpp:314-400)
+                if grid_item.grid_item_type
+                    == pvz_core::enums::GridItemType::GriditemScaryPot
+                {
+                    draw_scary_pot(board, grid_item, store, list, canvas);
                     continue;
                 }
                 // ref: GridItem::DrawCrater (GridItem.cpp:240-312) -- the blaze
