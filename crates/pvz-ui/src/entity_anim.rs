@@ -569,6 +569,54 @@ pub fn plant_body_animation(plant: &Plant) -> BodyAnimation {
     BodyAnimation::new("anim_idle", Loop, 12.0)
 }
 
+/// Which animation a lawn mower's body plays right now.
+///
+/// // ref: LawnMower.cpp:63-79 -- the pool cleaner starts on `anim_land`; the
+/// wheeled mower starts on `anim_normal`. StartMower (390-399) sets the reanim
+/// rate to 35 fps for the pool cleaner and 70 for the others; the reanim is
+/// parked at rate 0 until then (LawnMowerInitialize leaves mAnimRate = 0).
+/// UpdatePool (110-111 / 118-124) swaps the layer to `anim_water` on
+/// submerge and back to `anim_land` on leaving the pool.
+/// MowZombie (155-167) plays `anim_suck` (submerged) or `anim_landsuck`
+/// (on land) as PLAY_ONCE_AND_HOLD; the pool branch falls back to `anim_water`
+/// when that one-shot completes (137-140).
+pub fn mower_body_animation(mower: &pvz_core::lawn_mower::LawnMower) -> BodyAnimation {
+    use pvz_core::enums::{LawnMowerState, LawnMowerType};
+    use pvz_core::lawn_mower::PoolCleanerAnim;
+    use BodyLoop::{Loop, PlayOnceAndHold};
+
+    // ref: 390-399 -- the pool cleaner rolls at 35 fps, the wheeled mower at 70
+    let (layer, loop_type, rate) = match mower.mower_type {
+        LawnMowerType::LawnmowerPool => {
+            let (layer, loop_type) = match mower.pool_anim {
+                PoolCleanerAnim::Land => ("anim_land", Loop),
+                PoolCleanerAnim::Water => ("anim_water", Loop),
+                PoolCleanerAnim::Suck => ("anim_suck", PlayOnceAndHold),
+                PoolCleanerAnim::LandSuck => ("anim_landsuck", PlayOnceAndHold),
+            };
+            (layer, loop_type, 35.0)
+        }
+        LawnMowerType::LawnmowerSuperMower => ("anim_tricked", Loop, 70.0),
+        // ref: LawnMowerInitialize 70-73 -- the wheeled mower is set to
+        // anim_normal; the roof cleaner has no named layer (it loops its whole
+        // definition, which the port's layer-based path cannot express yet).
+        LawnMowerType::LawnmowerLawn => ("anim_normal", Loop, 70.0),
+        LawnMowerType::LawnmowerRoof => ("anim_idle", Loop, 70.0),
+    };
+    // ref: LawnMowerInitialize 64 -- mAnimRate = 0 until StartMower (392/397).
+    // A squished mower keeps whatever rate it had; the port only knows the
+    // current state, so a squished one keeps rolling (it still moves in Update).
+    let rate = match mower.mower_state {
+        LawnMowerState::MowerTriggered | LawnMowerState::MowerSquished => rate,
+        _ => 0.0,
+    };
+    BodyAnimation {
+        layer,
+        loop_type,
+        rate: Some(rate),
+    }
+}
+
 /// ref: Plant.cpp:172-179 -- the bowling wall-nut's body reanimation plays its
 /// `_ground` roll track from the moment it lands (`SetFramesForLayer`, which
 /// the render layer mirrors through `play_reanim("_ground", ..)`). Unlike the
@@ -1939,5 +1987,68 @@ mod tests {
             "Zombie_dolphinrider_outerarm_upper",
             "IMAGE_REANIM_ZOMBIE_DOLPHINRIDER_OUTERARM_UPPER2"
         )));
+    }
+
+    #[test]
+    fn pool_cleaner_animation_follows_its_pool_state() {
+        use pvz_core::enums::{LawnMowerState, LawnMowerType};
+        use pvz_core::lawn_mower::{LawnMower, PoolCleanerAnim};
+
+        let mut mower = LawnMower {
+            mower_type: LawnMowerType::LawnmowerPool,
+            ..Default::default()
+        };
+        // ref: LawnMowerInitialize 64, 74-79 -- land loop, parked at rate 0
+        let anim = mower_body_animation(&mower);
+        assert_eq!(anim.layer, "anim_land");
+        assert_eq!(anim.loop_type, BodyLoop::Loop);
+        assert_eq!(anim.rate, Some(0.0));
+
+        // ref: StartMower 390-393 -- the pool cleaner rolls at 35 fps
+        mower.mower_state = LawnMowerState::MowerTriggered;
+        assert_eq!(mower_body_animation(&mower).rate, Some(35.0));
+
+        // ref: UpdatePool 110-111 -- submerged plays anim_water
+        mower.pool_anim = PoolCleanerAnim::Water;
+        let anim = mower_body_animation(&mower);
+        assert_eq!(anim.layer, "anim_water");
+        assert_eq!(anim.rate, Some(35.0));
+
+        // ref: MowZombie 155-167 -- the vacuum one-shots
+        mower.pool_anim = PoolCleanerAnim::Suck;
+        let anim = mower_body_animation(&mower);
+        assert_eq!(anim.layer, "anim_suck");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        mower.pool_anim = PoolCleanerAnim::LandSuck;
+        let anim = mower_body_animation(&mower);
+        assert_eq!(anim.layer, "anim_landsuck");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+
+        // ref: UpdatePool 118-124 -- leaving the pool restores anim_land
+        mower.pool_anim = PoolCleanerAnim::Land;
+        assert_eq!(mower_body_animation(&mower).layer, "anim_land");
+    }
+
+    #[test]
+    fn a_triggered_lawn_mower_rolls_anim_normal() {
+        use pvz_core::enums::{LawnMowerState, LawnMowerType};
+        use pvz_core::lawn_mower::LawnMower;
+
+        let mut mower = LawnMower {
+            mower_type: LawnMowerType::LawnmowerLawn,
+            mower_state: LawnMowerState::MowerTriggered,
+            ..Default::default()
+        };
+        // ref: LawnMower.cpp:70-73 -- the wheeled mower is set to anim_normal
+        let anim = mower_body_animation(&mower);
+        assert_eq!(anim.layer, "anim_normal");
+        assert_eq!(anim.rate, Some(70.0));
+        mower.mower_state = LawnMowerState::MowerReady;
+        assert_eq!(mower_body_animation(&mower).rate, Some(0.0));
+
+        // ref: 422-427 -- the super mower swaps to anim_tricked
+        mower.mower_type = LawnMowerType::LawnmowerSuperMower;
+        mower.mower_state = LawnMowerState::MowerTriggered;
+        assert_eq!(mower_body_animation(&mower).layer, "anim_tricked");
     }
 }

@@ -427,6 +427,11 @@ pub fn lawn_mower_from_tail(tail: &LawnMowerTail) -> LawnMower {
         altitude: tail.altitude,
         mower_height: enum_or(tail.mower_height, MowerHeight::MowerHeightLand),
         last_portal_x: tail.last_portal_x,
+        // The reanim (and its animation state) is not part of the save: a
+        // reloaded mower starts on the land pose, like the C++ rebuilding its
+        // reanimation in LawnMowerInitialize.
+        pool_anim: Default::default(),
+        pool_suck_counter: 0,
     }
 }
 

@@ -1495,14 +1495,57 @@ impl MowerBoard for Board {
         Board::plant_row(self, row)
     }
 
-    fn mower_entered_water(&mut self, row: i32) {
-        // ref: the mower dies in the pool -- the row is marked as mowed
-        self.base.wave_row_got_lawn_mowered[row as usize] = 1;
+    fn mower_died(&mut self, row: i32) {
+        // ref: LawnMower::Die (LawnMower.cpp:373-379) -- a purchased bonus
+        // mower replaces the dead one and rolls in from the left, unless the
+        // level award is already out.
+        if self.base.bonus_lawn_mowers_remaining > 0
+            && !crate::level_end::has_level_award_dropped(self)
+        {
+            let mut mower = self.new_lawn_mower(row);
+            mower.mower_state = crate::enums::LawnMowerState::MowerRollingIn;
+            self.base.bonus_lawn_mowers_remaining -= 1;
+            let _ = self.lawn_mowers.alloc(mower);
+        }
     }
 
     fn mower_triggered(&mut self, row: i32) {
-        // ref: mWaveRowGotLawnMowered
-        self.base.wave_row_got_lawn_mowered[row as usize] = 1;
+        // ref: StartMower (LawnMower.cpp:401-402) -- the row records the wave
+        // that triggered it (not a constant 1; the wave pacing subtracts this
+        // value from the current wave, Board.cpp:1497), and the board keeps a
+        // running count of triggered mowers.
+        self.base.wave_row_got_lawn_mowered[row as usize] = self.base.current_wave;
+        self.base.triggered_lawn_mowers += 1;
+    }
+
+    fn mower_started_foley(&mut self, mower_type: crate::enums::LawnMowerType) {
+        // ref: LawnMower.cpp:390-399
+        self.pending_sounds.push(
+            if mower_type == crate::enums::LawnMowerType::LawnmowerPool {
+                "FOLEY_POOL_CLEANER"
+            } else {
+                "FOLEY_LAWNMOWER"
+            },
+        );
+    }
+
+    fn mower_pool_splash(&mut self, x: f32, y: f32, render_order: i32, entering: bool) {
+        // ref: LawnMower::UpdatePool (LawnMower.cpp:96-102, 118-124) -- splash
+        // at (mPosX, mPosY + 25) scaled (1.2, 0.8), the pool-planting particle
+        // at (mPosX + 50, mPosY + 42), both one render order above the mower,
+        // and the water foley (ZOMBIESPLASH going in, PLANT_WATER coming out).
+        self.add_splash_reanim(x, y + 25.0, render_order + 1, 1.2, 0.8);
+        self.add_particle(
+            crate::enums::ParticleEffect::ParticlePlantingPool,
+            x + 50.0,
+            y + 42.0,
+            render_order + 1,
+        );
+        self.pending_sounds.push(if entering {
+            "FOLEY_ZOMBIESPLASH"
+        } else {
+            "FOLEY_PLANT_WATER"
+        });
     }
 
     fn collect_mowable_zombies(&mut self, row: i32, attack_rect: &Rect) -> Vec<ZombieRef> {
@@ -1542,6 +1585,9 @@ impl MowerBoard for Board {
         // branch drops the loot after the mowered animation; the pool
         // cleaner's DieWithLoot (LawnMower.cpp:169) drops it at once.
         if with_loot {
+            // ref: LawnMower::MowZombie (LawnMower.cpp:155-157) -- the pool
+            // cleaner plays FOLEY_SHOOP as it vacuums each zombie
+            self.pending_sounds.push("FOLEY_SHOOP");
             Board::on_zombie_died(self, zombie_index, 0);
             if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
                 slot.dead = true;

@@ -957,14 +957,38 @@ pub fn placement_for(
         RenderItemKind::Mower => {
             let mower = board.lawn_mowers.get_at(item.index)?;
             let reanim = rd::mower_reanim(mower.mower_type);
+            // ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:63-79) -- the
+            // body reanimation is created at (0, 18) and scaled 0.85 (0.8 for
+            // the pool cleaner). LawnMower::Draw (321-352) translates it by
+            // (mPosX + 6, mPosY - mAltitude) plus a per-type nudge: the pool
+            // cleaner sits 7 px up / 10 px left when triggered and 33 px up
+            // otherwise; the roof cleaner 4/10 triggered and 40 up otherwise.
+            let mut x = mower.pos_x + 6.0;
+            let mut y = mower.pos_y - mower.altitude + 18.0;
+            let mut scale = 0.85f32;
+            if mower.mower_type == pvz_core::enums::LawnMowerType::LawnmowerPool {
+                scale = 0.8;
+                if mower.mower_state == pvz_core::enums::LawnMowerState::MowerTriggered {
+                    x -= 10.0;
+                    y -= 7.0;
+                } else {
+                    y -= 33.0;
+                }
+            } else if mower.mower_type == pvz_core::enums::LawnMowerType::LawnmowerRoof {
+                if mower.mower_state == pvz_core::enums::LawnMowerState::MowerTriggered {
+                    x -= 10.0;
+                    y -= 4.0;
+                } else {
+                    y -= 40.0;
+                }
+            }
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                // ref: LawnMower.cpp:63 -- the body reanim sits 18 px down
-                x: mower.pos_x,
-                y: mower.pos_y + 18.0,
+                x,
+                y,
                 reanim_z_offset: 0,
-                scale_x: 1.0,
-                scale_y: 1.0,
+                scale_x: scale,
+                scale_y: scale,
                 extra_layers: &[],
             })
         }
@@ -1015,8 +1039,108 @@ pub fn placement_for(
     }
 }
 // =====================================================================
-// The ground shadows (Zombie::DrawShadow / Projectile::DrawShadow)
+// The ground shadows (Zombie::DrawShadow / Projectile::DrawShadow / LawnMower::Draw)
 // =====================================================================
+
+/// ref: LawnMower::Draw (LawnMower.cpp:275-319) -- the mower's ground shadow,
+/// drawn before the body. None while the pool cleaner is sinking / rising /
+/// in the pool or when the mower is squished (those branches skip the shadow).
+pub fn mower_shadow_placement(
+    board: &Board,
+    mower: &pvz_core::lawn_mower::LawnMower,
+) -> Option<ShadowPlacement> {
+    use pvz_core::enums::{LawnMowerState, LawnMowerType, MowerHeight};
+    if !mower.visible {
+        return None;
+    }
+    if mower.mower_height == MowerHeight::MowerHeightUpToLand
+        || mower.mower_height == MowerHeight::MowerHeightDownToPool
+        || mower.mower_height == MowerHeight::MowerHeightInPool
+        || mower.mower_state == LawnMowerState::MowerSquished
+    {
+        return None;
+    }
+    let image = if board.stage.is_night {
+        IMAGE_PLANTSHADOW2
+    } else {
+        IMAGE_PLANTSHADOW
+    };
+    // ref: 293-294 -- aShadowX = mPosX - 7, aShadowY = mPosY - mAltitude + 47
+    let mut x = mower.pos_x - 7.0;
+    let mut y = mower.pos_y - mower.altitude + 47.0;
+    let scale_x = 1.0f32;
+    let mut scale_y = 1.0f32;
+    match mower.mower_type {
+        LawnMowerType::LawnmowerPool => {
+            // ref: 295-299
+            x -= 17.0;
+            y -= 8.0;
+        }
+        LawnMowerType::LawnmowerRoof => {
+            // ref: 300-309
+            x -= 9.0;
+            y -= 36.0;
+            scale_y = 1.2;
+            if mower.mower_state == LawnMowerState::MowerTriggered {
+                y += 36.0;
+            }
+        }
+        _ => {}
+    }
+    Some(ShadowPlacement {
+        image,
+        x,
+        y,
+        cel: 0,
+        scale_x,
+        scale_y,
+        center: true,
+        alpha: 1.0,
+    })
+}
+
+/// ref: LawnMower::Draw (LawnMower.cpp:336-339) -- the pool cleaner is clipped
+/// while it descends into or rises out of the pool, hiding the part below the
+/// water line. The C++ clip rect lives in the translated graphics frame:
+/// `SetClipRect(-50, -50, 150, 132 + mAltitude)`. `None` leaves the draw
+/// unclipped.
+pub fn mower_clip_rect(
+    mower: &pvz_core::lawn_mower::LawnMower,
+    board_offset_x: i32,
+) -> Option<pvz_core::rect::Rect> {
+    use pvz_core::enums::{LawnMowerType, MowerHeight};
+    if mower.mower_type != LawnMowerType::LawnmowerPool {
+        return None;
+    }
+    if mower.mower_height != MowerHeight::MowerHeightUpToLand
+        && mower.mower_height != MowerHeight::MowerHeightDownToPool
+    {
+        return None;
+    }
+    // same transform as the pool branch of placement_for: the C++ graphics
+    // frame shifts by (mPosX + 6 + dx, mPosY - altitude + 18 + dy)
+    let mut tx = mower.pos_x + 6.0;
+    let mut ty = mower.pos_y - mower.altitude + 18.0;
+    if mower.mower_state == pvz_core::enums::LawnMowerState::MowerTriggered {
+        tx -= 10.0;
+        ty -= 7.0;
+    } else {
+        ty -= 33.0;
+    }
+    let x = (tx - 50.0) as i32 + board_offset_x;
+    let y = (ty - 50.0) as i32;
+    let w = 150;
+    let h = (132.0 + mower.altitude) as i32;
+    // keep the rect inside the board canvas, like the zombie clip does
+    let x1 = x.max(0);
+    let y1 = y.max(0);
+    let x2 = (x + w).min(pvz_core::constants::BOARD_WIDTH);
+    let y2 = (y + h).min(pvz_core::constants::BOARD_HEIGHT);
+    if x2 < x1 || y2 < y1 {
+        return Some(pvz_core::rect::Rect::new(0, 0, 0, 0));
+    }
+    Some(pvz_core::rect::Rect::new(x1, y1, x2 - x1, y2 - y1))
+}
 
 pub const IMAGE_PLANTSHADOW: &str = "IMAGE_PLANTSHADOW";
 pub const IMAGE_PLANTSHADOW2: &str = "IMAGE_PLANTSHADOW2";
@@ -1917,8 +2041,99 @@ mod tests {
             .unwrap();
         let place = placement_for(&board2, item, 0).expect("placement");
         assert_eq!(place.reanim, Some("reanim/RoofCleaner.reanim"));
-        // ref: LawnMower.cpp:63 -- the body reanim sits 18 px down
-        assert_eq!(place.y, 121.0);
+        // ref: LawnMower.cpp:63 (body reanim 18 px down, scale 0.85) and
+        // 341-351 (an untriggered roof cleaner sits 40 px up)
+        assert_eq!(place.x, -154.0);
+        assert_eq!(place.y, 81.0);
+        assert_eq!(place.scale_x, 0.85);
+        assert_eq!(place.scale_y, 0.85);
+    }
+
+    #[test]
+    fn the_pool_cleaner_draws_at_its_pool_offsets_and_scale() {
+        // ref: LawnMower.cpp:63-79 (scale 0.8, body reanim at 18) and
+        // 321-339 (the graphics transform adds mPosX + 6 / mPosY - mAltitude
+        // and the pool cleaner's triggered -10/-7 or resting -33)
+        use pvz_core::enums::{LawnMowerState, MowerHeight};
+        let board = lawn_board();
+        let mut mower = pvz_core::lawn_mower::LawnMower::default();
+        mower.mower_type = LawnMowerType::LawnmowerPool;
+        mower.pos_x = 100.0;
+        mower.pos_y = 200.0;
+        mower.mower_state = LawnMowerState::MowerTriggered;
+        mower.mower_height = MowerHeight::MowerHeightDownToPool;
+        mower.altitude = -10.0;
+        let mut board2 = board;
+        let _ = board2.add_lawn_mower(mower.clone()).expect("slot");
+        let items = collect_render_items(&board2, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Mower)
+            .unwrap();
+        let place = placement_for(&board2, item, 0).expect("placement");
+        assert_eq!(place.reanim, Some("reanim/PoolCleaner.reanim"));
+        assert_eq!(place.x, 100.0 + 6.0 - 10.0);
+        assert_eq!(place.y, 200.0 - (-10.0) + 18.0 - 7.0);
+        assert_eq!(place.scale_x, 0.8);
+        assert_eq!(place.scale_y, 0.8);
+
+        // ref: LawnMower.cpp:336-339 -- clipped while sinking / rising; the
+        // translated frame is (96, 221), so Rect(46, 171, 150, 132 - 10)
+        assert_eq!(
+            mower_clip_rect(board2.lawn_mowers.get_at(0).unwrap(), 0),
+            Some(pvz_core::rect::Rect::new(46, 171, 150, 122))
+        );
+
+        // resting (not triggered): 33 px up instead of 7
+        mower.mower_state = LawnMowerState::MowerReady;
+        mower.mower_height = MowerHeight::MowerHeightLand;
+        mower.altitude = 0.0;
+        let mut board3 = lawn_board();
+        let _ = board3.add_lawn_mower(mower).expect("slot");
+        let items = collect_render_items(&board3, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Mower)
+            .unwrap();
+        let place = placement_for(&board3, item, 0).expect("placement");
+        assert_eq!(place.x, 106.0);
+        assert_eq!(place.y, 200.0 + 18.0 - 33.0);
+    }
+
+    #[test]
+    fn the_pool_cleaner_shadow_is_hidden_underwater() {
+        // ref: LawnMower.cpp:280-299 -- the pool cleaner shadow is 17 px left
+        // and 8 px up of the ordinary one; no shadow while in the pool
+        use pvz_core::enums::{LawnMowerState, MowerHeight};
+        let board = lawn_board();
+        let mut mower = pvz_core::lawn_mower::LawnMower::default();
+        mower.mower_type = LawnMowerType::LawnmowerPool;
+        mower.pos_x = 100.0;
+        mower.pos_y = 200.0;
+        mower.visible = true;
+        mower.mower_state = LawnMowerState::MowerReady;
+        mower.mower_height = MowerHeight::MowerHeightLand;
+        let shadow = mower_shadow_placement(&board, &mower).expect("shadow");
+        assert_eq!(shadow.image, IMAGE_PLANTSHADOW);
+        assert_eq!(shadow.x, 100.0 - 7.0 - 17.0);
+        assert_eq!(shadow.y, 200.0 + 47.0 - 8.0);
+        assert!(shadow.center);
+
+        for hidden in [
+            MowerHeight::MowerHeightInPool,
+            MowerHeight::MowerHeightDownToPool,
+            MowerHeight::MowerHeightUpToLand,
+        ] {
+            mower.mower_height = hidden;
+            assert!(
+                mower_shadow_placement(&board, &mower).is_none(),
+                "no shadow at {hidden:?}"
+            );
+        }
+        // a squished mower loses its shadow too
+        mower.mower_height = MowerHeight::MowerHeightLand;
+        mower.mower_state = LawnMowerState::MowerSquished;
+        assert!(mower_shadow_placement(&board, &mower).is_none());
     }
 
     // ------------------------------------------------------------------

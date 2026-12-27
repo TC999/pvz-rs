@@ -4507,6 +4507,52 @@ fn preload_damage_art(store: &mut AssetStore) {
     }
 }
 
+/// Paint one static ground shadow cel with the board pan applied.
+///
+/// // ref: Zombie::DrawShadow / Projectile::DrawShadow / LawnMower::Draw
+/// (LawnMower.cpp:275-319) -- the shadow is a centered, optionally scaled
+/// image cel; the app adds the board's scroll offset.
+fn draw_ground_shadow(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    offset_x: i32,
+    shadow: &pvz_ui::entity_draw::ShadowPlacement,
+) {
+    let Some(sprite) = store.sprite_of(shadow.image) else {
+        return;
+    };
+    let x = shadow.x + offset_x as f32;
+    let tint = [1.0, 1.0, 1.0];
+    if shadow.center {
+        pvz_render::push_image_cel_center_scaled(
+            list,
+            sprite,
+            &canvas,
+            x,
+            shadow.y,
+            shadow.cel,
+            shadow.scale_x,
+            shadow.scale_y,
+            tint,
+            shadow.alpha,
+        );
+    } else {
+        pvz_render::push_image_cel_scaled(
+            list,
+            sprite,
+            &canvas,
+            x,
+            shadow.y,
+            shadow.cel,
+            shadow.scale_x,
+            shadow.scale_y,
+            tint,
+            shadow.alpha,
+        );
+    }
+}
+
 fn draw_board_entities(
     session: &AppSession,
     store: &mut AssetStore,
@@ -4689,39 +4735,24 @@ fn draw_board_entities(
                     .and_then(|p| pvz_ui::entity_draw::projectile_shadow_placement(board, p))
             };
             if let Some(shadow) = shadow {
-                if let Some(sprite) = store.sprite_of(shadow.image) {
-                    let x = shadow.x + board.offset_x as f32;
-                    let tint = [1.0, 1.0, 1.0];
-                    if shadow.center {
-                        pvz_render::push_image_cel_center_scaled(
-                            list,
-                            sprite,
-                            &canvas,
-                            x,
-                            shadow.y,
-                            shadow.cel,
-                            shadow.scale_x,
-                            shadow.scale_y,
-                            tint,
-                            shadow.alpha,
-                        );
-                    } else {
-                        pvz_render::push_image_cel_scaled(
-                            list,
-                            sprite,
-                            &canvas,
-                            x,
-                            shadow.y,
-                            shadow.cel,
-                            shadow.scale_x,
-                            shadow.scale_y,
-                            tint,
-                            shadow.alpha,
-                        );
-                    }
-                }
+                draw_ground_shadow(store, list, canvas, board.offset_x, &shadow);
             }
             continue;
+        }
+        // ref: LawnMower::Draw (LawnMower.cpp:275-319) -- the mower's shadow is
+        // part of its own render item and is painted before the body.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Mower {
+            let Some(mower) = board.lawn_mowers.get_at(item.index) else {
+                continue;
+            };
+            // ref: 275-278 -- an invisible mower draws nothing at all (the
+            // intro parks it off-screen until its row's roll-in)
+            if !mower.visible {
+                continue;
+            }
+            if let Some(shadow) = pvz_ui::entity_draw::mower_shadow_placement(board, mower) {
+                draw_ground_shadow(store, list, canvas, board.offset_x, &shadow);
+            }
         }
         // ref: Board::DrawGameObjects (6441-6446) -- RENDER_ITEM_REANIMATION:
         // a board-level one-shot reanimation (the charred corpse) draws itself
@@ -4883,6 +4914,7 @@ fn draw_board_entities(
         let body_tag = match item.kind {
             pvz_ui::entity_draw::RenderItemKind::Plant => format!("plant:{}", item.index),
             pvz_ui::entity_draw::RenderItemKind::Zombie => format!("zombie:{}", item.index),
+            pvz_ui::entity_draw::RenderItemKind::Mower => format!("mower:{}", item.index),
             _ => format!("body:{}", item.index),
         };
         // The placement every entity's reanimation draws at. A head layer is
@@ -4975,6 +5007,19 @@ fn draw_board_entities(
                 // butter/kernel render-group swap follows its state
                 if let Some(plant) = board.plants.get_at(item.index) {
                     apply_plant_layers(reanim, plant, &plant_art);
+                }
+            } else if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Mower) {
+                // ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:74-79) --
+                // the pool cleaner calls SetTruncateDisappearingFrames(nullptr,
+                // false) so its tracks fade out instead of snapping to blank
+                if let Some(mower) = board.lawn_mowers.get_at(item.index) {
+                    if mower.mower_type
+                        == pvz_core::enums::LawnMowerType::LawnmowerPool
+                    {
+                        for track in reanim.track_instances.iter_mut() {
+                            track.truncate_disappearing_frames = false;
+                        }
+                    }
                 }
             }
             // ref: the C++ sets the position through the overlay matrix
@@ -5078,6 +5123,17 @@ fn draw_board_entities(
                             .get_at(item.index)
                             .map(pvz_ui::entity_anim::plant_body_animation)
                     })
+                    .unwrap_or_else(idle_body_animation);
+                (anim, 0.0)
+            }
+            // ref: LawnMower.cpp:63-79 / 390-399 / 110-124 / 155-167 -- the
+            // pool cleaner's layer follows its pool height and vacuum state,
+            // the wheeled mower rolls anim_normal once triggered.
+            pvz_ui::entity_draw::RenderItemKind::Mower => {
+                let anim = board
+                    .lawn_mowers
+                    .get_at(item.index)
+                    .map(pvz_ui::entity_anim::mower_body_animation)
                     .unwrap_or_else(idle_body_animation);
                 (anim, 0.0)
             }
@@ -5273,16 +5329,21 @@ fn draw_board_entities(
         // ref: Zombie::DrawReanim (Zombie.cpp:5662-5666) -- the body of a
         // zombie rising out of a grave is clipped to the ground line until
         // it has climbed into view. `None` leaves the normal unclipped path.
-        let zombie_clip = if item.kind == pvz_ui::entity_draw::RenderItemKind::Zombie {
-            board
+        let entity_clip = match item.kind {
+            pvz_ui::entity_draw::RenderItemKind::Zombie => board
                 .zombies
                 .get_at(item.index)
-                .and_then(|z| pvz_ui::entity_draw::zombie_clip_rect(z, board.offset_x))
-        } else {
-            None
+                .and_then(|z| pvz_ui::entity_draw::zombie_clip_rect(z, board.offset_x)),
+            // ref: LawnMower.cpp:336-339 -- the pool cleaner is clipped while
+            // it sinks into or rises out of the water
+            pvz_ui::entity_draw::RenderItemKind::Mower => board
+                .lawn_mowers
+                .get_at(item.index)
+                .and_then(|m| pvz_ui::entity_draw::mower_clip_rect(m, board.offset_x)),
+            _ => None,
         };
         let previous_clip = list.clip;
-        if let Some(clip) = zombie_clip {
+        if let Some(clip) = entity_clip {
             list.clip = Some(clip);
         }
         let sprite_of = |id: &str| store.sprite_of(id);
@@ -5306,7 +5367,7 @@ fn draw_board_entities(
         // stem's current transform, not sit at the entity's placement. Drawing
         // the head at the same transform as the body is why the pea shooter's
         // stem swung while its head hung motionless in the air.
-        if zombie_clip.is_some() {
+        if entity_clip.is_some() {
             list.clip = previous_clip;
         }
 

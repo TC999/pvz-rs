@@ -1091,8 +1091,21 @@ impl AppSession {
             tree_food_owned: false,
         };
         let durations = compute_durations(&facts);
-        // ref: Board::BoardInitialize -- the mowers spawn with the board
-        board.init_lawn_mowers(false, false);
+        // ref: Board::BoardInitialize -- the mowers spawn with the board.
+        // Ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:52-55) and
+        // Board::InitLawnMowers (1595) -- the store purchases decide whether
+        // the roof and pool rows get their cleaners.
+        let (roof_cleaner, pool_cleaner) = self
+            .player
+            .as_ref()
+            .map(|p| {
+                (
+                    p.purchases[pvz_core::enums::StoreItem::StoreItemRoofCleaner as usize] > 0,
+                    p.purchases[pvz_core::enums::StoreItem::StoreItemPoolCleaner as usize] > 0,
+                )
+            })
+            .unwrap_or((false, false));
+        board.init_lawn_mowers(roof_cleaner, pool_cleaner);
         // ref: CutScene::StartLevelIntro (685-706, 876) -- the bank starts one
         // bank height above the screen, and a scrolled-left level starts the
         // board at BOARD_OFFSET. Without these the first intro tick would have

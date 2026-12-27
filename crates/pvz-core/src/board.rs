@@ -154,6 +154,13 @@ pub struct Board {
     /// ref: `mPlayerInfo->mPurchases[STORE_ITEM_PACKET_UPGRADE]` -- the loot
     /// roll needs it to pick a diamond over a gold coin (Board.cpp:9123).
     pub packet_upgrades: i32,
+    /// ref: `mPlayerInfo->mPurchases[STORE_ITEM_POOL_CLEANER]` -- the pool
+    /// rows' mower type (LawnMower.cpp:52-55) and the bonus mower replacement
+    /// in Die() (373-379). Runtime-only, never serialized.
+    pub purchased_pool_cleaner: bool,
+    /// ref: `mPlayerInfo->mPurchases[STORE_ITEM_ROOF_CLEANER]` -- the roof
+    /// level gate in InitLawnMowers (1595). Runtime-only, never serialized.
+    pub purchased_roof_cleaner: bool,
     /// ref: gShownMoreSunTutorial (Board.cpp:70) -- the "plant more sunflowers"
     /// lesson fires once per profile. The C++ keeps it in a file-scope flag and
     /// clears it in `BoardInitForPlayer` when the selector opens (240-243); the
@@ -430,6 +437,8 @@ impl Board {
             first_time_adventure: true,
             finished_adventure: false,
             packet_upgrades: 0,
+            purchased_pool_cleaner: false,
+            purchased_roof_cleaner: false,
             shown_more_sun_tutorial: false,
             easy_planting_cheat: false,
             cursor_plant: None,
@@ -913,6 +922,11 @@ impl Board {
     /// here; the store's roof/pool cleaner purchases switch the mower type in
     /// `LawnMower::LawnMowerInitialize`.
     pub fn init_lawn_mowers(&mut self, purchase_roof_cleaner: bool, purchase_pool_cleaner: bool) {
+        // The C++ reads these straight from the profile purchases inside
+        // LawnMowerInitialize / Die (LawnMower.cpp:52, 373-376). The board
+        // keeps them so the bonus-mower replacement can pick the same type.
+        self.purchased_pool_cleaner = purchase_pool_cleaner;
+        self.purchased_roof_cleaner = purchase_roof_cleaner;
         use GameMode::*;
         if matches!(
             self.game_mode,
@@ -943,26 +957,38 @@ impl Board {
             }
 
             // ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:30-61)
-            let pos_x = -160.0f32;
-            let pos_y = self.pos_y_based_on_row(pos_x + 40.0, row) + 23.0;
-            let mower_type = if self.stage.has_roof() {
-                crate::enums::LawnMowerType::LawnmowerRoof
-            } else if self.plant_row(row) == PlantRowType::PlantrowPool && purchase_pool_cleaner {
-                crate::enums::LawnMowerType::LawnmowerPool
-            } else {
-                crate::enums::LawnMowerType::LawnmowerLawn
-            };
-            let mower = LawnMower {
-                pos_x,
-                pos_y,
-                render_order: Self::mower_render_order(row),
-                row,
-                visible: false,
-                mower_type,
-                last_portal_x: -1,
-                ..Default::default()
-            };
+            let mut mower = self.new_lawn_mower(row);
+            // ref: InitLawnMowers 1604-1606 -- parked off-screen until the
+            // intro rolls it in
+            mower.visible = false;
             let _ = self.lawn_mowers.alloc(mower);
+        }
+    }
+
+    /// ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:30-61) -- build one
+    /// mower for a row: the type is the roof cleaner on roof stages, the pool
+    /// cleaner on pool rows when it was bought, the wheeled mower otherwise.
+    pub fn new_lawn_mower(&self, row: i32) -> LawnMower {
+        let pos_x = -160.0f32;
+        let pos_y = self.pos_y_based_on_row(pos_x + 40.0, row) + 23.0;
+        let mower_type = if self.stage.has_roof() {
+            crate::enums::LawnMowerType::LawnmowerRoof
+        } else if self.plant_row(row) == PlantRowType::PlantrowPool
+            && self.purchased_pool_cleaner
+        {
+            crate::enums::LawnMowerType::LawnmowerPool
+        } else {
+            crate::enums::LawnMowerType::LawnmowerLawn
+        };
+        LawnMower {
+            pos_x,
+            pos_y,
+            render_order: Self::mower_render_order(row),
+            row,
+            visible: true,
+            mower_type,
+            last_portal_x: -1,
+            ..Default::default()
         }
     }
 

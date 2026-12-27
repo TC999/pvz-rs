@@ -263,7 +263,7 @@ impl MowerBoard for SimMowerBoard {
     fn plant_row(&self, _row: i32) -> crate::enums::PlantRowType {
         crate::enums::PlantRowType::PlantrowNormal
     }
-    fn mower_entered_water(&mut self, _row: i32) {}
+    fn mower_died(&mut self, _row: i32) {}
     fn mower_triggered(&mut self, _row: i32) {}
     fn collect_mowable_zombies(
         &mut self,

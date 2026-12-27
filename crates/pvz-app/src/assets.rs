@@ -1068,6 +1068,22 @@ impl AssetStore {
             }
         }
 
+        // A dead mower's per-entity instance is gone for good: prune it so a
+        // bonus mower that reuses the slot starts on its layer's first frame
+        // instead of inheriting the previous mower's pool/vacuum progress.
+        for index in 0..board.lawn_mowers.max_used_count() {
+            let Some(mower) = board.lawn_mowers.get_at(index) else {
+                continue;
+            };
+            if !mower.dead {
+                continue;
+            }
+            if let Some(path) = rd::reanim_file(rd::mower_reanim(mower.mower_type)) {
+                let key = format!("{}#mower:{}", path, index);
+                self.reanim_instances.remove(&key);
+            }
+        }
+
         // ref: Plant::UpdateTanglekelp (Plant.cpp:1221) -- the grab reanim is
         // attached to the zombie and dies with it. Drop the per-zombie
         // instance as soon as no live tangle kelp holds that zombie, so a
