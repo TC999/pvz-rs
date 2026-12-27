@@ -919,6 +919,12 @@ impl ZombieBoard for Board {
         Board::pos_y_based_on_row(self, pos_x, row)
     }
 
+    /// ref: Zombie::UpdateZombiePosition (Zombie.cpp:4260-4268) -- the blover
+    /// blow-away exits through DieWithLoot after x=850.
+    fn die_with_loot(&mut self, zombie_index: usize) {
+        Board::die_with_loot(self, zombie_index);
+    }
+
     fn is_high_ground_at_pixel(&self, pixel_x: i32, pixel_y: i32, row: i32) -> bool {
         // ref: Zombie::IsOnHighGround (Zombie.cpp:6962-6965)
         Board::is_high_ground_at_pixel(self, pixel_x, pixel_y, row)

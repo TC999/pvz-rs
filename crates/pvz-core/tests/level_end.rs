@@ -409,3 +409,38 @@ fn a_collected_award_coin_starts_the_fade() {
         "the win music is queued once"
     );
 }
+
+#[test]
+fn a_blown_away_balloon_leaving_the_board_drops_the_award() {
+    // ref: Zombie::UpdateZombiePosition (Zombie.cpp:4260-4268) -- a balloon
+    // blown off the right edge by the blover runs DieWithLoot, whose
+    // TrySpawnLevelAward is the only way the level ends. The position update
+    // reports that moment as Some(false); when the caller ignored it the
+    // balloon stayed off-screen forever and 4-4 never dropped its taco.
+    let mut board = finished_board(34);
+    let mut balloon = zombie(840.0, 2);
+    balloon.zombie_type = ZombieType::ZombieBalloon;
+    balloon.zombie_phase = ZombiePhase::PhaseBalloonFlying;
+    balloon.blowing_away = true;
+    let index = board.zombies.alloc(balloon).unwrap().index() as usize;
+
+    for _ in 0..10 {
+        let mut z = board.zombies.get_at(index as u32).unwrap().clone();
+        z.update(&mut board, index);
+        if let Some(slot) = board.zombies.get_at_mut(index as u32) {
+            *slot = z;
+        }
+        if board.base.level_award_spawned {
+            break;
+        }
+    }
+
+    assert!(
+        board.base.level_award_spawned,
+        "the blown-away last zombie still hands out the award"
+    );
+    assert_eq!(board.coins.size(), 1);
+    let coin = board.coins.iter().next().unwrap().1;
+    assert_eq!(coin.coin_type, CoinType::CoinTaco);
+    assert!(board.zombies.get_at(index as u32).unwrap().dead);
+}

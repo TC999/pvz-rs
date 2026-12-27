@@ -624,13 +624,20 @@ impl Zombie {
             board.update_zombie_actions(zombie_index, self);
             // ref: 4645-4649 -- UpdateZombiePosition (with its GetPosY side
             // effects), then CheckForHighGround.
-            self.update_zombie_position_on_board(&mut *board);
+            // ref: 4260-4268 -- a blover-blown zombie that drifts past
+            // x=850 dies with loot (which also runs TrySpawnLevelAward). The
+            // position update reports that as Some(false); ignoring the
+            // return left the zombie stuck off-screen and the level unended.
+            if self.update_zombie_position_on_board(&mut *board) == Some(false) {
+                self.dead = true;
+                board.die_with_loot(zombie_index);
+                return;
+            }
             // ref: 4647 -- CheckForPool runs between the position update and
             // CheckForHighGround
             board.check_for_pool(self);
             self.check_for_high_ground(&*board);
         }
-
     }
 
     /// ref: Zombie::UpdateZombiePool (3262-3294) -- the pool height
@@ -744,6 +751,11 @@ pub trait ZombieBoard {
     /// ref: Zombie::CheckForZombieStep (Zombie.cpp:4243-4249) -- the zamboni /
     /// catapult drive-over check. The board owns the plants it runs over.
     fn check_for_zombie_step(&mut self, _zombie: &mut Zombie) {}
+    /// ref: Zombie::UpdateZombiePosition (Zombie.cpp:4260-4268) -- a zombie
+    /// blown off the right edge runs DieWithLoot (DieNoLoot + DropLoot), which
+    /// also resolves the level award. The core `Board` overrides this; a stub
+    /// board keeps the default no-op.
+    fn die_with_loot(&mut self, _zombie_index: usize) {}
 }
 
 #[cfg(test)]
