@@ -274,6 +274,14 @@ pub struct Board {
     pub splash_reanims: Vec<SplashReanim>,
     /// Next id handed to a `SplashReanim` (runtime-only).
     pub next_splash_id: u32,
+    /// One-shot effect reanimations the zombie logic asked for through
+    /// `mApp->AddReanimation` / `mApp->AddAttachedReanim` (the digger's rising
+    /// dirt and the "!" surprise mark). Like [`Self::splash_reanims`], the shell
+    /// owns the live instance and retires the entry once it ends. Runtime-only,
+    /// never serialized.
+    pub effect_reanims: Vec<EffectReanim>,
+    /// Next id handed to an `EffectReanim` (runtime-only).
+    pub next_effect_reanim_id: u32,
     /// ref: mApp->mZenGarden -- the zen-garden runtime the care logic reads
     /// (garden type, placed plants, tools, Stinky). Runtime-only, never saved.
     pub zen: crate::zen_runtime::ZenRuntime,
@@ -305,6 +313,30 @@ pub struct SplashReanim {
     pub render_order: i32,
     pub scale_x: f32,
     pub scale_y: f32,
+}
+
+/// One live one-shot effect reanimation on the board.
+///
+/// // ref: `mApp->AddReanimation(x, y, render_order, type)` -- the C++ passes
+/// `REANIM_DIGGER_DIRT` in `Zombie::UpdateZombieDigger` (Zombie.cpp:2729,
+/// 2772) and `REANIM_ZOMBIE_SURPRISE` through `AddAttachedReanim` (2760). The
+/// reanimation plays its whole definition once (`REANIM_PLAY_ONCE`, the
+/// `Reanimation` constructor default) at the definition's fps; the C++ then
+/// forces the dirt to 24 fps, which is what `anim_rate_factor` carries.
+/// `render_order` is the `mRenderOrder` the shell sorts it with; an attached
+/// reanimation is frozen in world space here because the digger stands still
+/// for the whole pause that spawns the surprise mark.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectReanim {
+    /// Stable id the shell keys its `Reanimation` instance with.
+    pub id: u32,
+    pub reanim_type: crate::reanim_defs::ReanimationType,
+    pub x: f32,
+    pub y: f32,
+    pub render_order: i32,
+    /// Playback rate as a factor of the definition's fps (24 / 12 = 2.0 for
+    /// the digger dirt).
+    pub anim_rate_factor: f32,
 }
 
 /// One `AddPvzpParticle` the logic performed.
@@ -470,6 +502,8 @@ impl Board {
             next_charred_id: 0,
             splash_reanims: Vec::new(),
             next_splash_id: 0,
+            effect_reanims: Vec::new(),
+            next_effect_reanim_id: 0,
             zen: crate::zen_runtime::ZenRuntime::default(),
         }
     }

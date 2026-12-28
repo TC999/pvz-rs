@@ -1018,6 +1018,45 @@ impl AssetStore {
         }
     }
 
+    /// Drop the generic effect reanimation entries whose one-shot animation
+    /// finished, together with their live instances.
+    ///
+    /// // ref: `Zombie::UpdateZombieDigger` (Zombie.cpp:2729, 2760, 2772) --
+    /// `AddReanimation` creates a `REANIM_PLAY_ONCE` reanimation that marks
+    /// itself `mDead` once it plays out; `Board::DrawGameObjects` (6191-6204)
+    /// skips dead reanimations and the effect system frees them. The board owns
+    /// the descriptors, the shell owns the live instances (keyed `effect:{id}`).
+    pub fn retire_effect_reanims(&mut self, board: &mut pvz_core::board::Board) {
+        let mut done: Vec<u32> = Vec::new();
+        let mut live: Vec<String> = Vec::new();
+        for entry in &board.effect_reanims {
+            let Some(path) = pvz_core::reanim_defs::reanim_file(entry.reanim_type) else {
+                continue;
+            };
+            let key = format!("{}#effect:{}", path, entry.id);
+            match self.reanim_instances.get(&key) {
+                Some(inst) if inst.dead => done.push(entry.id),
+                Some(_) => live.push(key),
+                // not drawn yet: keep the entry and let the draw create it
+                None => live.push(key),
+            }
+        }
+        let stale: Vec<String> = self
+            .reanim_instances
+            .keys()
+            .filter(|key| key.contains("#effect:") && !live.contains(key))
+            .cloned()
+            .collect();
+        for key in stale {
+            self.reanim_instances.remove(&key);
+        }
+        if !done.is_empty() {
+            board
+                .effect_reanims
+                .retain(|entry| !done.contains(&entry.id));
+        }
+    }
+
     /// Decode a batch of ids up front (the loader bar's tick advances over this
     /// list in the C++). Missing ids are skipped.
     pub fn preload(&mut self, ids: &[&str]) -> usize {

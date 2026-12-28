@@ -4942,6 +4942,12 @@ fn draw_board_entities(
             draw_splash_reanim(board, item.index, store, list, canvas);
             continue;
         }
+        // ref: Board::DrawGameObjects (6191-6204) -- generic AddReanimation
+        // one-shots (digger dirt / surprise mark) draw the same way.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::EffectReanim {
+            draw_effect_reanim(board, item.index, store, list, canvas);
+            continue;
+        }
         // ref: Board::DrawGameObjects (6065-6073) -> DrawIce (5821-5848) -- the
         // zamboni's ice sheet: the ground strip is tiled from the ice front to
         // the right edge and capped at the front, both fading with the melt
@@ -5162,6 +5168,13 @@ fn draw_board_entities(
                 // accessory groups are re-applied every frame because the layer
                 // switches (walk/eat/death) rebuild the render groups
                 if let Some(zombie) = board.zombies.get_at(item.index) {
+                    // ref: ZombieInitialize (Zombie.cpp:358-359) -- the digger
+                    // body calls SetTruncateDisappearingFrames(nullptr, false)
+                    if zombie.zombie_type == pvz_core::enums::ZombieType::ZombieDigger {
+                        for track in reanim.track_instances.iter_mut() {
+                            track.truncate_disappearing_frames = false;
+                        }
+                    }
                     // ref: Zombie::LoadPlainZombieReanim 1023 -- pool-row
                     // zombies wear the ducky tube unless they are cut-scene props
                     let on_pool_row = zombie.from_wave
@@ -6458,6 +6471,56 @@ fn draw_splash_reanim(
     );
 }
 
+/// Draw one frame of a board-level effect reanimation queued by the logic
+/// (`Board::effect_reanims`).
+///
+/// // ref: `Zombie::UpdateZombieDigger` (Zombie.cpp:2729-2730, 2772-2773)
+/// `AddReanimation(x, y, order, REANIM_DIGGER_DIRT)` with `mAnimRate = 24`,
+/// and `AddAttachedReanim(23, 93, REANIM_ZOMBIE_SURPRISE)` (2760). The C++
+/// starts a bare reanimation that plays its whole definition once and is
+/// drawn at its `mRenderOrder` by Board::DrawGameObjects (6191-6204).
+fn draw_effect_reanim(
+    board: &pvz_core::board::Board,
+    index: u32,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let Some(entry) = board.effect_reanims.get(index as usize) else {
+        return;
+    };
+    let Some(path) = pvz_core::reanim_defs::reanim_file(entry.reanim_type) else {
+        return;
+    };
+    let tag = format!("effect:{}", entry.id);
+    let Some(reanim) = store.spawn_effect_reanim(
+        path,
+        &tag,
+        entry.anim_rate_factor,
+        None,
+        &[],
+    ) else {
+        return;
+    };
+    if reanim.dead {
+        return;
+    }
+    // ref: SetPosition -- the C++ bakes (x, y) into the overlay matrix
+    reanim.overlay_matrix = pvz_reanim::Matrix3::translation(
+        entry.x + board.offset_x as f32,
+        entry.y,
+    );
+    let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
+    let sprite_of = |id: &str| store.sprite_of(id);
+    pvz_render::build_reanim_list(
+        list,
+        &commands,
+        &sprite_of,
+        &canvas,
+        pvz_render::DrawMode::Normal,
+    );
+}
+
 /// Load every reanimation the board's entities draw with.
 ///
 /// Called before the sprite table is copied into the render list: a reanimation
@@ -6529,6 +6592,13 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
         if let Some(path) = pvz_core::reanim_defs::reanim_file(
             pvz_core::reanim_defs::ReanimationType::ReanimSplash,
         ) {
+            let _ = store.reanim_whole(path);
+        }
+    }
+    // ref: Board::DrawGameObjects (6191-6204) -- effect reanimations name the
+    // same art groups; resolve them before the sprite table is copied.
+    for entry in &board.effect_reanims {
+        if let Some(path) = pvz_core::reanim_defs::reanim_file(entry.reanim_type) {
             let _ = store.reanim_whole(path);
         }
     }

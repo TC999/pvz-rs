@@ -767,6 +767,9 @@ impl App {
             self.assets.retire_charred_reanims(board);
             // ref: Board.cpp:6191-6204 -- finished splash reanimations too.
             self.assets.retire_splash_reanims(board);
+            // ref: Board.cpp:6191-6204 -- and the generic AddReanimation
+            // one-shots (the digger's rising dirt, the surprise mark).
+            self.assets.retire_effect_reanims(board);
             for sound in chew_sounds {
                 self.audio.play(sound);
             }

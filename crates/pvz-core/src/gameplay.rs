@@ -582,6 +582,32 @@ pub fn add_zombie_in_row(
             }
             ZombieType::ZombieBalloon => board.pending_sounds.push("FOLEY_BALLOONINFLATE"),
             ZombieType::ZombieZamboni => board.pending_sounds.push("FOLEY_ZAMBONI"),
+            ZombieType::ZombieDigger => {
+                // ref: ZombieInitialize (Zombie.cpp:368) -- the on-board digger
+                // spawns with the tunnel particle attached at (60, 100) of its
+                // integer anchor. The C++ AddAttachedParticle passes render
+                // order 0; the shell draws attached systems through the normal
+                // particle pass, so reuse the parent-on-top order the zamboni
+                // smoke uses.
+                let position = board.zombies.get_at(id.index()).map(|z| {
+                    let m_x = z.pos_x as i32;
+                    let m_y = (z.pos_y + crate::zombie::row_y_anchor(z.zombie_type)) as i32;
+                    (
+                        m_x as f32 + 60.0,
+                        m_y as f32 + 100.0,
+                        z.render_order + 1,
+                    )
+                });
+                if let Some((x, y, order)) = position {
+                    board.add_attached_particle(
+                        Board::zombie_attachment_id(id.index() as usize),
+                        ParticleEffect::ParticleDiggerTunnel,
+                        x,
+                        y,
+                        order,
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -1108,10 +1134,19 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
         ZombieDigger => {
             zombie.helm_type = HelmType::HelmtypeDigger;
             zombie.helm_health = 100;
+            zombie.variant = false;
             zombie.has_object = true;
             zombie.zombie_rect = Rect::new(50, 0, 28, 115);
-            zombie.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
-            pick_random_speed(board, zombie);
+            if zombie.is_on_board() {
+                zombie.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
+                // ref: ZombieInitialize (Zombie.cpp:369) -- aRenderOffset = 7
+                zombie.render_order = Board::zombie_render_order(zombie.row, 7);
+                pick_random_speed(board, zombie);
+            } else {
+                // ref: ZombieInitialize (Zombie.cpp:361-363) -- a cut-scene /
+                // almanac prop digger never tunnels
+                zombie.zombie_phase = ZombiePhase::PhaseDiggerCutscene;
+            }
         }
         ZombiePolevaulter => {
             zombie.body_health = 500;
@@ -4599,6 +4634,151 @@ pub fn update_zombie_newspaper(board: &mut Board, zombie: &mut Zombie) {
     // (0.89-0.91) and the view picks `anim_walk_nopaper` from the phase. The
     // mad head override rides on the phase too (UpdateZombieNewspaper 1702).
     pick_random_speed(board, zombie);
+}
+
+/// ref: `UpdateZombieDigger` (Zombie.cpp:2712-2808) -- the digging zombie's
+/// surface / stun / no-axe state machine.
+///
+/// The C++ starts each body animation through `PlayZombieReanim`; the port
+/// derives the layer from the phase (and `phase_counter` for the rising
+/// sub-steps) in `pvz-ui/entity_anim`. The C++ keys the STUNNED exit off the
+/// body reanim's loop count (`mLoopCount > 1`); the core has no reanimation, so
+/// entering STUNNED arms `phase_counter` with
+/// [`DIGGER_STUNNED_TICKS`](crate::zombie_move::DIGGER_STUNNED_TICKS). The
+/// C++ `StopZombieSound` (the looping FOLEY_DIGGER) is not modelled: the port
+/// has no per-zombie playing-song state.
+pub fn update_zombie_digger(board: &mut Board, zombie_index: usize, zombie: &mut Zombie) {
+    use crate::enums::PvzpCurves;
+    use ZombiePhase::*;
+    match zombie.zombie_phase {
+        PhaseDiggerTunneling => {
+            if zombie.pos_x < 10.0 {
+                // ref: 2716-2730 -- it broke the surface
+                zombie.altitude = -120.0;
+                zombie.zombie_phase = PhaseDiggerRising;
+                zombie.phase_counter = 130;
+                board.pending_sounds.push("FOLEY_DIRT_RISE");
+                board.pending_sounds.push("FOLEY_WAKEUP");
+                board.detach_particle_type(
+                    Board::zombie_attachment_id(zombie_index),
+                    ParticleEffect::ParticleDiggerTunnel,
+                );
+                digger_rise_effects(board, zombie);
+            }
+        }
+        PhaseDiggerRising => {
+            // ref: 2735-2742 -- the rise curve; integer PvzpAnimateCurve
+            if zombie.phase_counter > 40 {
+                zombie.altitude = crate::curve::animate_curve(
+                    130,
+                    40,
+                    zombie.phase_counter,
+                    -120,
+                    20,
+                    PvzpCurves::CurveEaseOut,
+                ) as f32;
+            } else {
+                zombie.altitude = crate::curve::animate_curve(
+                    30,
+                    0,
+                    zombie.phase_counter,
+                    20,
+                    0,
+                    PvzpCurves::CurveEaseIn,
+                ) as f32;
+            }
+            if zombie.phase_counter == 0 {
+                // ref: 2749-2754 -- the body is up; dizzy
+                zombie.altitude = 0.0;
+                zombie.zombie_phase = PhaseDiggerStunned;
+                zombie.phase_counter = crate::zombie_move::DIGGER_STUNNED_TICKS;
+            }
+        }
+        PhaseDiggerTunnelingPauseWithoutAxe => {
+            if zombie.phase_counter == 150 {
+                // ref: 2758-2761 -- AddAttachedReanim(23, 93,
+                // REANIM_ZOMBIE_SURPRISE)
+                let m_x = zombie.pos_x as i32;
+                let m_y =
+                    (zombie.pos_y + crate::zombie::row_y_anchor(zombie.zombie_type)) as i32;
+                board.add_effect_reanim(
+                    crate::reanim_defs::ReanimationType::ReanimZombieSurprise,
+                    m_x as f32 + 23.0,
+                    m_y as f32 + 93.0,
+                    zombie.render_order,
+                    1.0,
+                );
+            }
+            if zombie.phase_counter == 0 {
+                // ref: 2763-2774 -- rise without the axe
+                zombie.altitude = -120.0;
+                zombie.zombie_phase = PhaseDiggerRiseWithoutAxe;
+                zombie.phase_counter = 130;
+                board.pending_sounds.push("FOLEY_DIRT_RISE");
+                digger_rise_effects(board, zombie);
+            }
+        }
+        PhaseDiggerRiseWithoutAxe => {
+            // ref: 2778-2785 -- the same curve
+            if zombie.phase_counter > 40 {
+                zombie.altitude = crate::curve::animate_curve(
+                    130,
+                    40,
+                    zombie.phase_counter,
+                    -120,
+                    20,
+                    PvzpCurves::CurveEaseOut,
+                ) as f32;
+            } else {
+                zombie.altitude = crate::curve::animate_curve(
+                    30,
+                    0,
+                    zombie.phase_counter,
+                    20,
+                    0,
+                    PvzpCurves::CurveEaseIn,
+                ) as f32;
+            }
+            if zombie.phase_counter == 0 {
+                // ref: 2792-2797 -- up and walking without the pickaxe
+                zombie.altitude = 0.0;
+                zombie.zombie_phase = PhaseDiggerWalkingWithoutAxe;
+                // StartWalkAnim(20) -> PickRandomSpeed
+                pick_random_speed(board, zombie);
+            }
+        }
+        PhaseDiggerStunned => {
+            if zombie.phase_counter == 0 {
+                // ref: 2799-2806 -- anim_dizzy two loops done
+                zombie.zombie_phase = PhaseDiggerWalking;
+                // StartWalkAnim(20) -> PickRandomSpeed (the 0.12 digger walk)
+                pick_random_speed(board, zombie);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The particle + dirt reanimation `UpdateZombieDigger` spawns when the digger
+/// breaks the surface (Zombie.cpp:2728-2730 and 2771-2773).
+fn digger_rise_effects(board: &mut Board, zombie: &Zombie) {
+    // C++ mPosX/mPosY are the zombie's own float anchor; the port's pos_y is
+    // the row line, so recover mPosY through the same row offset the draw uses.
+    let m_pos_y = zombie.pos_y + crate::zombie::row_y_anchor(zombie.zombie_type);
+    board.add_particle(
+        ParticleEffect::ParticleDiggerRise,
+        zombie.pos_x + 60.0,
+        m_pos_y + 118.0,
+        zombie.render_order + 1,
+    );
+    board.add_effect_reanim(
+        crate::reanim_defs::ReanimationType::ReanimDiggerDirt,
+        zombie.pos_x + 13.0,
+        m_pos_y + 97.0,
+        zombie.render_order + 1,
+        // the definition's fps is 12 and the C++ overrides mAnimRate = 24
+        2.0,
+    );
 }
 
 /// ref: `UpdateZombieFlyer` (Zombie.cpp:1661-1686) -- the balloon zombie's

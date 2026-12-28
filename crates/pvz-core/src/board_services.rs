@@ -785,7 +785,18 @@ impl PlantBoard for Board {
             zombie.zombie_phase = ZombiePhase::PhaseZombieNormal;
             (M::MagnetItemJackInTheBox, true)
         } else if zombie.zombie_type == ZombieType::ZombieDigger {
+            // ref: DiggerLoseAxe (Zombie.cpp:2697-2705) -- only a tunnelling
+            // digger freezes and drops its tunnel particle; a walking digger
+            // just loses the object.
+            let was_tunneling = zombie.zombie_phase == ZombiePhase::PhaseDiggerTunneling;
             zombie.digger_lose_axe();
+            if was_tunneling {
+                Board::detach_particle_type(
+                    self,
+                    Board::zombie_attachment_id(zombie_index),
+                    crate::enums::ParticleEffect::ParticleDiggerTunnel,
+                );
+            }
             (M::MagnetItemPickAxe, false)
         } else {
             return None;
@@ -981,6 +992,10 @@ impl ZombieBoard for Board {
         // ref: 4475-4478 -- UpdateActions' newspaper branch
         if zombie.zombie_type == crate::enums::ZombieType::ZombieNewspaper {
             crate::gameplay::update_zombie_newspaper(self, zombie);
+        }
+        // ref: 4479-4482 -- UpdateActions' digger branch
+        if zombie.zombie_type == crate::enums::ZombieType::ZombieDigger {
+            crate::gameplay::update_zombie_digger(self, zombie_index, zombie);
         }
         // ref: 4485 -- UpdateActions' jack-in-the-box branch
         if zombie.zombie_type == crate::enums::ZombieType::ZombieJackInTheBox {
@@ -2058,6 +2073,33 @@ impl Board {
             render_order,
             scale_x,
             scale_y,
+        });
+    }
+
+    /// Queue a one-shot effect reanimation the logic added with
+    /// `mApp->AddReanimation` (or `AddAttachedReanim`). Mirrors the C++ bare
+    /// reanimation: the whole definition plays once (`REANIM_PLAY_ONCE`, the
+    /// `Reanimation` constructor default) at the definition's fps scaled by
+    /// `anim_rate_factor`. The classic caller is the digger's rising dirt
+    /// (`Zombie.cpp:2729-2730`, 24 fps over its 12 fps definition) and the
+    /// attached surprise mark (`AddAttachedReanim`, 2760).
+    pub fn add_effect_reanim(
+        &mut self,
+        reanim_type: crate::reanim_defs::ReanimationType,
+        x: f32,
+        y: f32,
+        render_order: i32,
+        anim_rate_factor: f32,
+    ) {
+        let id = self.next_effect_reanim_id;
+        self.next_effect_reanim_id = self.next_effect_reanim_id.wrapping_add(1);
+        self.effect_reanims.push(crate::board::EffectReanim {
+            id,
+            reanim_type,
+            x,
+            y,
+            render_order,
+            anim_rate_factor,
         });
     }
 

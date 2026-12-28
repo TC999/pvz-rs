@@ -30,6 +30,15 @@ pub const NEWSPAPER_GASP_TICKS: i32 = 163;
 /// the C++ loop completes on the 117th update (28 / 24 * 100 = 116.7).
 pub const BALLOON_POP_TICKS: i32 = 117;
 
+/// How long the digger stays in PHASE_DIGGER_STUNNED.
+///
+/// // ref: UpdateZombieDigger (Zombie.cpp:2799-2806) waits for the body
+/// reanim's `mLoopCount > 1` after `PlayZombieReanim("anim_dizzy", LOOP, 10,
+/// 12.0f)`. The `anim_dizzy` layer in `Zombie_digger.reanim` spans 21
+/// non-blank frames (indices 179..=199) at 12 fps, so one loop is
+/// 21 / 12 * 100 = 175 ticks and two completed loops are 350.
+pub const DIGGER_STUNNED_TICKS: i32 = 350;
+
 impl Zombie {
     /// ref: Zombie::IsOnBoard (Zombie.cpp:4284-4293) -- the intro's street
     /// props and the UI zombies are not on the board, so `UpdatePlaying`

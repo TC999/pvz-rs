@@ -119,6 +119,92 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
         || zombie.buttered_counter > 0
         || zombie.zombie_phase == ZombiePhase::PhaseZombieBurned;
 
+    // ref: ZombieInitialize (350-375) + UpdateZombieDigger (2712-2808) +
+    // DiggerLoseAxe (2695-2710) -- every digger phase holds its own layer.
+    // The C++ starts `anim_dig` at initialization (LOOP_FULL_LAST_FRAME 12 fps,
+    // drawn here as a plain Loop), `anim_drill` at 20 fps while rising and
+    // switches to `anim_landing` at phase_counter 30. Without this branch the
+    // tunnelling digger fell through to `anim_walk` and showed its legs above
+    // ground. The branch comes before the generic eating branch on purpose:
+    // StartEating (6722-6723) returns early for a tunnelling digger, so an
+    // underground digger eating an armed potato mine keeps `anim_dig`.
+    if zombie.zombie_type == ZombieType::ZombieDigger {
+        use ZombiePhase::*;
+        let fixed = |base: f32| if frozen { Some(0.0) } else { Some(base) };
+        match zombie.zombie_phase {
+            PhaseDiggerTunneling => {
+                // ref: 370 -- PlayZombieReanim("anim_dig", LOOP_FULL_LAST_FRAME,
+                // 0, 12.0f)
+                return BodyAnimation {
+                    layer: "anim_dig",
+                    loop_type: BodyLoop::Loop,
+                    rate: fixed(12.0),
+                };
+            }
+            PhaseDiggerRising => {
+                // ref: 2721 -> anim_drill (LOOP 20 fps); 2746 -> anim_landing
+                // once-and-hold at 12 fps from counter 30 down
+                if zombie.phase_counter > 30 {
+                    return BodyAnimation {
+                        layer: "anim_drill",
+                        loop_type: BodyLoop::Loop,
+                        rate: fixed(20.0),
+                    };
+                }
+                return BodyAnimation {
+                    layer: "anim_landing",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: fixed(12.0),
+                };
+            }
+            PhaseDiggerTunnelingPauseWithoutAxe => {
+                // ref: 2701-2702 SetAnimRate(0); UpdateAnimSpeed keeps
+                // mOriginalAnimRate (0) for a ZombieNotWalking phase, freezing
+                // the current anim_dig layer
+                return BodyAnimation {
+                    layer: "anim_dig",
+                    loop_type: BodyLoop::Loop,
+                    rate: Some(0.0),
+                };
+            }
+            PhaseDiggerRiseWithoutAxe => {
+                // ref: 2768 PlayZombieReanim("anim_landing", PLAY_ONCE_AND_HOLD,
+                // 0, 0.0f) holds the first frame (rate 0 keeps the previous 0);
+                // 2789 restarts the layer at 12 fps on counter 30
+                let rate = if frozen || zombie.phase_counter > 30 {
+                    0.0
+                } else {
+                    12.0
+                };
+                return BodyAnimation {
+                    layer: "anim_landing",
+                    loop_type: BodyLoop::PlayOnceAndHold,
+                    rate: Some(rate),
+                };
+            }
+            PhaseDiggerStunned => {
+                // ref: 2753 -- anim_dizzy (LOOP 12 fps)
+                return BodyAnimation {
+                    layer: "anim_dizzy",
+                    loop_type: BodyLoop::Loop,
+                    rate: fixed(12.0),
+                };
+            }
+            PhaseDiggerCutscene => {
+                // ref: LoadReanim (1041-1054) -- an off-board prop digger idles;
+                // the C++ rolls 12..18 fps, the view uses the lower bound
+                return BodyAnimation {
+                    layer: "anim_idle",
+                    loop_type: BodyLoop::Loop,
+                    rate: fixed(12.0),
+                };
+            }
+            // Walking / WalkingWithoutAxe keep the ordinary walk / eat layers,
+            // and the axe-less death layer is picked by the charred corpse.
+            _ => {}
+        }
+    }
+
     // ref: UpdateZombieJackInTheBox (Zombie.cpp:2031-2078) -- once the
     // countdown starts the zombie stops walking and plays `anim_pop`
     // (one-shot, 28 fps) while the box opens before the explosion. Without
@@ -938,6 +1024,13 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
         }
     }
 
+    // ref: DiggerLoseAxe (Zombie.cpp:2707-2709) -- ReanimShowTrack hides the
+    // lost pickaxe and its dirt on the body reanimation.
+    if zombie.zombie_type == ZombieType::ZombieDigger && !zombie.has_object {
+        out.hidden
+            .extend(["Zombie_digger_pickaxe", "Zombie_digger_dirt"]);
+    }
+
     // ref: SetupReanimForLostHead (3502-3507) -- a headless zombie draws no
     // head, hair or tongue
     if !zombie.has_head {
@@ -974,6 +1067,11 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
                     &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
                     "Zombie_outerarm_upper",
                     "IMAGE_REANIM_ZOMBIE_BALLOON_OUTERARM_UPPER2",
+                ),
+                Z::ZombieDigger => (
+                    &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_digger_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_DIGGER_OUTERARM_UPPER2",
                 ),
                 Z::ZombieDancer => (
                     &["Zombie_disco_outerarm_lower", "Zombie_disco_outerhand_point"],
@@ -2083,5 +2181,103 @@ mod tests {
         mower.mower_type = LawnMowerType::LawnmowerSuperMower;
         mower.mower_state = LawnMowerState::MowerTriggered;
         assert_eq!(mower_body_animation(&mower).layer, "anim_tricked");
+    }
+
+    #[test]
+    fn the_digger_phases_play_their_own_layers() {
+        // ref: ZombieInitialize (350-375) + UpdateZombieDigger (2712-2808)
+        let mut z = zombie(ZombieType::ZombieDigger);
+        z.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
+        let dig = zombie_body_animation(&z);
+        assert_eq!(dig.layer, "anim_dig");
+        assert_eq!(dig.loop_type, BodyLoop::Loop);
+        assert_eq!(dig.rate, Some(12.0));
+
+        // ref: 2721 -- anim_drill at 20 fps while rising above counter 30
+        z.zombie_phase = ZombiePhase::PhaseDiggerRising;
+        z.phase_counter = 31;
+        let drill = zombie_body_animation(&z);
+        assert_eq!(drill.layer, "anim_drill");
+        assert_eq!(drill.loop_type, BodyLoop::Loop);
+        assert_eq!(drill.rate, Some(20.0));
+
+        // ref: 2744-2747 -- the landing one-shot from counter 30
+        z.phase_counter = 30;
+        let landing = zombie_body_animation(&z);
+        assert_eq!(landing.layer, "anim_landing");
+        assert_eq!(landing.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(landing.rate, Some(12.0));
+
+        // ref: 2753 -- anim_dizzy
+        z.zombie_phase = ZombiePhase::PhaseDiggerStunned;
+        let dizzy = zombie_body_animation(&z);
+        assert_eq!(dizzy.layer, "anim_dizzy");
+        assert_eq!(dizzy.loop_type, BodyLoop::Loop);
+        assert_eq!(dizzy.rate, Some(12.0));
+
+        // ref: 2701-2702 -- DiggerLoseAxe freezes anim_dig at rate 0
+        z.zombie_phase = ZombiePhase::PhaseDiggerTunnelingPauseWithoutAxe;
+        let paused = zombie_body_animation(&z);
+        assert_eq!(paused.layer, "anim_dig");
+        assert_eq!(paused.rate, Some(0.0));
+
+        // ref: 2768 / 2789 -- the no-axe rise holds anim_landing at 0 until
+        // counter 30, then plays it at 12 fps
+        z.zombie_phase = ZombiePhase::PhaseDiggerRiseWithoutAxe;
+        z.phase_counter = 31;
+        assert_eq!(zombie_body_animation(&z).rate, Some(0.0));
+        z.phase_counter = 30;
+        assert_eq!(zombie_body_animation(&z).rate, Some(12.0));
+
+        // ref: StartWalkAnim (6786-6789) -- both walk phases use anim_walk
+        z.zombie_phase = ZombiePhase::PhaseDiggerWalking;
+        let walk = zombie_body_animation(&z);
+        assert_eq!(walk.layer, "anim_walk");
+        assert_eq!(walk.rate, None);
+        z.zombie_phase = ZombiePhase::PhaseDiggerWalkingWithoutAxe;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_walk");
+
+        // ref: LoadReanim (1041-1054) -- an off-board prop idles
+        z.zombie_phase = ZombiePhase::PhaseDiggerCutscene;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_idle");
+    }
+
+    #[test]
+    fn a_tunnelling_digger_eating_keeps_its_dig_layer() {
+        // ref: StartEating (6722-6723) returns early for the tunnelling digger;
+        // eating an armed potato mine must not switch to anim_eat.
+        let mut z = zombie(ZombieType::ZombieDigger);
+        z.zombie_phase = ZombiePhase::PhaseDiggerTunneling;
+        z.is_eating = true;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_dig");
+        assert_eq!(anim.rate, Some(12.0));
+    }
+
+    #[test]
+    fn losing_the_axe_hides_the_pickaxe_and_dirt_tracks() {
+        // ref: DiggerLoseAxe (Zombie.cpp:2707-2709)
+        let mut z = zombie(ZombieType::ZombieDigger);
+        z.has_object = true;
+        let with_axe = zombie_damage_visuals(&z);
+        assert!(!with_axe.hidden.contains(&"Zombie_digger_pickaxe"));
+        assert!(!with_axe.hidden.contains(&"Zombie_digger_dirt"));
+        z.has_object = false;
+        let without_axe = zombie_damage_visuals(&z);
+        assert!(without_axe.hidden.contains(&"Zombie_digger_pickaxe"));
+        assert!(without_axe.hidden.contains(&"Zombie_digger_dirt"));
+    }
+
+    #[test]
+    fn a_digger_lost_arm_uses_the_digger_stump_art() {
+        // ref: SetupReanimForLostArm (Zombie.cpp:3759-3761)
+        let mut z = zombie(ZombieType::ZombieDigger);
+        z.has_arm = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals.hidden.contains(&"Zombie_outerarm_lower"));
+        assert!(visuals.overrides.contains(&(
+            "Zombie_digger_outerarm_upper",
+            "IMAGE_REANIM_ZOMBIE_DIGGER_OUTERARM_UPPER2"
+        )));
     }
 }

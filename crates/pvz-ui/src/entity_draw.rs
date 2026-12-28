@@ -55,6 +55,10 @@ pub enum RenderItemKind {
     /// A one-shot board-level splash reanimation (the squash drowning, the
     /// tangle kelp's final splash). The index is into board.splash_reanims.
     SplashReanim,
+    /// A one-shot board-level effect reanimation the zombie logic added
+    /// (the digger's rising dirt, the attached surprise mark). The index is
+    /// into board.effect_reanims.
+    EffectReanim,
 }
 
 /// One entry of the sorted draw list.
@@ -207,6 +211,16 @@ pub fn collect_render_items(board: &Board, facts: &RenderFacts) -> Vec<RenderIte
         items.push(RenderItem::new(
             reanim.render_order,
             RenderItemKind::SplashReanim,
+            index as u32,
+        ));
+    }
+    // ref: Board::DrawGameObjects (6191-6204) -- the same ranking for the
+    // generic AddReanimation one-shots (the digger's rising dirt, the attached
+    // surprise mark).
+    for (index, reanim) in board.effect_reanims.iter().enumerate() {
+        items.push(RenderItem::new(
+            reanim.render_order,
+            RenderItemKind::EffectReanim,
             index as u32,
         ));
     }

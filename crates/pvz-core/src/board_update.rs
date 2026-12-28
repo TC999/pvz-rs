@@ -139,6 +139,9 @@ pub fn zombie_drop_particles(
                     crate::enums::ZombieType::ZombieDolphinRider => {
                         Some("IMAGE_ZOMBIEDOLPHINRIDERHEAD")
                     }
+                    crate::enums::ZombieType::ZombieDigger => {
+                        Some("IMAGE_ZOMBIEDIGGERHEAD")
+                    }
                     _ => None,
                 };
                 out.push((
@@ -156,7 +159,12 @@ pub fn zombie_drop_particles(
                     crate::zombie::MoweredFlavour::Mowered => E::ParticleMoweredZombieArm,
                     crate::zombie::MoweredFlavour::Ordinary => E::ParticleZombieArm,
                 };
-                out.push((effect, head_x, head_y, order, drop_scale, None));
+                // ref: 3861-3863 -- the digger's dropped arm carries its own art
+                let image = match zombie.zombie_type {
+                    crate::enums::ZombieType::ZombieDigger => Some("IMAGE_ZOMBIEDIGGERARM"),
+                    _ => None,
+                };
+                out.push((effect, head_x, head_y, order, drop_scale, image));
             }
             Ev::HelmDropped(helm) => {
                 let effect = match helm {
