@@ -385,7 +385,8 @@ fn a_magnet_shroom_pulls_a_pail_off_a_zombie_and_recharges() {
 fn a_blover_blows_fliers_away_and_turns_the_fog() {
     // ref: DoSpecial 4299-4307 + BlowAwayFliers (4258-4276)
     let mut board = lawn();
-    let _ = add_plant(&mut board, 1, 1, SeedType::SeedBlover, SeedType::SeedNone);
+    let pid = add_plant(&mut board, 1, 1, SeedType::SeedBlover, SeedType::SeedNone)
+        .expect("blover slot");
     let balloon = Zombie {
         zombie_type: ZombieType::ZombieBalloon,
         zombie_phase: ZombiePhase::PhaseBalloonFlying,
@@ -401,6 +402,28 @@ fn a_blover_blows_fliers_away_and_turns_the_fog() {
     // the blower fires leaves the counter at 3999.
     assert_eq!(board.base.fog_blown_countdown, 3999);
     assert!(board.pending_sounds.contains(&"SOUND_BLOVER"));
+
+    // ref: UpdateAbilities (Plant.cpp:2518-2526) -- DOINGSPECIAL counts the
+    // disappear counter (200, Plant.cpp:135) down and Die() removes the
+    // blover once it drops below zero. Before the port only ticked that
+    // counter for a squished plant, so the blower stayed on the lawn forever.
+    let plant = board.plants.get_at(pid as u32).unwrap();
+    assert_eq!(plant.state, PlantState::DoingSpecial);
+    assert_eq!(plant.disappear_countdown, 200);
+    for _ in 0..200 {
+        board.update(true);
+    }
+    assert_eq!(
+        board.plants.get_at(pid as u32).unwrap().disappear_countdown,
+        0,
+        "the countdown reaches zero after 200 more ticks"
+    );
+    assert!(!board.plants.get_at(pid as u32).unwrap().dead);
+    board.update(true);
+    assert!(
+        board.plants.get_at(pid as u32).unwrap().dead,
+        "the blover dies when the counter drops below zero"
+    );
 }
 
 #[test]

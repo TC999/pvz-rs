@@ -2436,7 +2436,18 @@ impl Plant {
         // and the zen garden; NOTREADY is *not* an early-out. A buried potato
         // mine does all of its work while it is not ready (the rise, the
         // arming countdown), so the port must not skip a not-ready plant here.
-        // ref: 2544 -- UpdateShooting() (the aim countdown) runs first
+        // ref: 2518-2526 -- a plant doing its special (and a squished one)
+        // counts its disappear counter down and dies when it drops below
+        // zero. This is what removes the blover after its gust and the
+        // ice/doom shroom after their fuse fired; ticking this only for a
+        // squished plant left the blower on the lawn forever.
+        if self.state == PlantState::DoingSpecial || self.squished {
+            self.disappear_countdown -= 1;
+            if self.disappear_countdown < 0 {
+                self.die(board);
+                return;
+            }
+        }
         // ref: 2528-2539 -- the coffee bean's wake counter ticks before every
         // ability; FOLEY_WAKEUP plays at 60 and SetSleeping(false) at zero.
         if self.wake_up_counter > 0 {
@@ -2449,20 +2460,8 @@ impl Plant {
             }
         }
         // ref: 2541-2542 -- a sleeping plant does not shoot, count states or
-        // run its ability
-        // ref: 2518-2526 -- a squished plant counts its disappear counter
-        // down and dies when it drops below zero; it never acts again.
-        if self.squished {
-            self.disappear_countdown -= 1;
-            if self.disappear_countdown < 0 {
-                self.die(board);
-            }
-            if self.eaten_flash_countdown > 0 {
-                self.eaten_flash_countdown -= 1;
-            }
-            return;
-        }
-        if self.is_asleep {
+        // run its ability; a squished plant never acts again either.
+        if self.is_asleep || self.squished {
             // the view's Animate still counts the bite flash down
             if self.eaten_flash_countdown > 0 {
                 self.eaten_flash_countdown -= 1;
