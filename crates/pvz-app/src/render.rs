@@ -2374,10 +2374,22 @@ fn almanac_zombie_commands(
     } else {
         "anim_idle"
     };
+    // ref: ZombieInitialize (Zombie.cpp:606-607) -- the live almanac showcase
+    // is a real Zombie, so its pogo plays anim_pogo at 40 fps, one shot, and
+    // UpdateZombiePogo rewinds it at phase counter 7. The cached thumbnail
+    // stays a still frame (the C++ cache draws one frame of the same track).
+    let live_pogo = zombie_type == ZombieType::ZombiePogo && !freeze;
+    let (loop_type, rate) = if live_pogo {
+        (pvz_reanim::ReanimLoopType::PlayOnceAndHold, 40.0)
+    } else {
+        (pvz_reanim::ReanimLoopType::Loop, 12.0)
+    };
+    if live_pogo {
+        store.ensure_almanac_pogo_showcase();
+    }
     let tag = format!("{tag_prefix}:{}", zombie_type as i32);
     let mut commands = {
-        let reanim =
-            store.reanim_instance(path, &tag, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)?;
+        let reanim = store.reanim_instance(path, &tag, layer, loop_type, rate)?;
         apply_zombie_layers(reanim, &zombie, &[], false);
         if freeze {
             // the C++ cache is one still frame; the live showcase keeps animating
@@ -2412,13 +2424,7 @@ fn almanac_zombie_commands(
             pvz_core::reanim_defs::reanim_file(pvz_core::reanim_defs::ReanimationType::ReanimFlag)
         {
             let attach = {
-                let body = store.reanim_instance(
-                    path,
-                    &tag,
-                    layer,
-                    pvz_reanim::ReanimLoopType::Loop,
-                    12.0,
-                )?;
+                let body = store.reanim_instance(path, &tag, layer, loop_type, rate)?;
                 let index = body.find_track_index("Zombie_flaghand")?;
                 body.attachment_overlay_matrix(index)
             };
@@ -2442,6 +2448,16 @@ fn almanac_zombie_commands(
                 flag_commands.extend(commands);
                 commands = flag_commands;
             }
+        }
+    }
+    if live_pogo {
+        // ref: Zombie::GetDrawPos (Zombie.cpp:6010-6157) -- mBodyY = -mAltitude.
+        // The almanac's live pogo hops on its UpdateZombiePogo curve; the
+        // showcase is drawn from the reanim instance, so shift its commands
+        // by the same altitude the logic zombie would carry.
+        let altitude = store.almanac_pogo_altitude();
+        for command in &mut commands {
+            command.matrix.m12 -= altitude;
         }
     }
     if commands.is_empty() {

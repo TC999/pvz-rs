@@ -35,6 +35,23 @@ pub struct Texture {
     pub height: u32,
 }
 
+/// The almanac showcase's off-board pogo clock.
+///
+/// // ref: AlmanacDialog::Update (Zombie.cpp:4363-4366) -- the C++ almanac
+/// keeps a real `Zombie` and calls `Zombie::Update` every tick. Off the board
+/// its `UpdateZombiePogo` still runs: the phase counter ticks down
+/// (4340-4343), the altitude curve is evaluated (1448) and the `anim_pogo`
+/// take is rewound at phase counter 7 (1451-1456). The port draws the
+/// showcase from a reanimation instance instead of a logic zombie, so this
+/// carries the same clock for the selected pogo showcase.
+#[derive(Debug, Clone, Copy)]
+pub struct AlmanacPogo {
+    /// ref: Zombie::mPhaseCounter -- 80 at the start of each bounce
+    pub phase_counter: i32,
+    /// ref: Zombie::mAltitude -- the current height above the showcase ground
+    pub altitude: f32,
+}
+
 /// The images, fonts and textures the app draws with.
 pub struct AssetStore {
     pak: Option<PakInterface>,
@@ -69,6 +86,9 @@ pub struct AssetStore {
     /// several live reanimations from one definition
     /// // ref: GameSelector::GameSelector 305-336
     reanim_instances: HashMap<String, pvz_reanim::Reanimation>,
+    /// the selected almanac showcase's pogo bounce clock (None unless a pogo
+    /// is the showcase)
+    almanac_pogo: Option<AlmanacPogo>,
     /// the `[KEY]` -> text table every screen draws through
     /// // ref: LawnApp.cpp:1640 `PvzpStringListLoad("Properties/LawnStrings.txt")`
     strings: pvz_asset::StringTable,
@@ -95,6 +115,7 @@ impl AssetStore {
             reanims: HashMap::new(),
             reanim_defs: HashMap::new(),
             reanim_instances: HashMap::new(),
+            almanac_pogo: None,
             strings: pvz_asset::StringTable::new(),
             sound_paths: HashMap::new(),
         }
@@ -724,6 +745,68 @@ impl AssetStore {
         for inst in self.reanim_instances.values_mut() {
             inst.update();
         }
+        self.tick_almanac_pogo();
+    }
+
+    /// Start the almanac showcase's pogo bounce clock.
+    ///
+    /// Called while the selected showcase zombie is a pogo; the C++ creates a
+    /// fresh `Zombie` on SetupZombie, so the clock restarts from the first
+    /// bounce (`phase_counter = 80`, `altitude = 9`).
+    pub fn ensure_almanac_pogo_showcase(&mut self) {
+        if self.almanac_pogo.is_none() {
+            self.almanac_pogo = Some(AlmanacPogo {
+                phase_counter: pvz_core::gameplay::POGO_BOUNCE_TIME,
+                altitude: 9.0,
+            });
+        }
+    }
+
+    /// The current almanac showcase pogo altitude (0 when not showing one).
+    pub fn almanac_pogo_altitude(&self) -> f32 {
+        self.almanac_pogo.map(|pogo| pogo.altitude).unwrap_or(0.0)
+    }
+
+    /// ref: Zombie::Update (Zombie.cpp:4340-4343, 4363-4366) +
+    /// UpdateZombiePogo (1430-1520) -- advance the off-board showcase pogo.
+    ///
+    /// A UI-wave zombie is never on the board, so the C++ skips UpdatePlaying
+    /// but still runs the pogo branch: the phase counter drops, the bounce
+    /// altitude follows the 40 px bounce curve, the bounce take is rewound at
+    /// phase counter 7 and, with no plant to vault (FindPlantTarget is guarded
+    /// by IsOnBoard), the counter restarts at 80 when it reaches zero.
+    fn tick_almanac_pogo(&mut self) {
+        let Some(state) = self.almanac_pogo.as_mut() else {
+            return;
+        };
+        // ref: 4340-4343 -- the phase counter ticks while not immobilized
+        if state.phase_counter > 0 {
+            state.phase_counter -= 1;
+        }
+        // ref: 1436-1448 -- PHASE_POGO_BOUNCING's aHeight is 40 -> 9..49
+        state.altitude = pvz_core::curve::animate_curve_f32(
+            pvz_core::gameplay::POGO_BOUNCE_TIME,
+            0,
+            state.phase_counter,
+            9.0,
+            49.0,
+            pvz_core::enums::PvzpCurves::CurveBounceSlowMiddle,
+        );
+        // ref: 1451-1456 -- the C++ rewinds the bounce take at counter 7
+        let rewind = state.phase_counter == 7;
+        // ref: 1499-1506 -- no target off-board: bounce in place, counter = 80
+        if state.phase_counter == 0 {
+            state.phase_counter = pvz_core::gameplay::POGO_BOUNCE_TIME;
+        }
+        if rewind {
+            if let Some((_, reanim)) = self
+                .reanim_instances
+                .iter_mut()
+                .find(|(key, _)| key.ends_with("#almanac_zombie:18"))
+            {
+                reanim.anim_time = 0.0;
+            }
+        }
     }
 
     /// Drop the almanac's named showcase reanimation instances so the next
@@ -743,6 +826,9 @@ impl AssetStore {
         for key in keys {
             self.reanim_instances.remove(&key);
         }
+        // SetPage/SetupZombie rebuild the showcase Zombie (and restart its
+        // pogo bounce clock) in the C++
+        self.almanac_pogo = None;
     }
 
     /// The keys of every instance of one definition path.
