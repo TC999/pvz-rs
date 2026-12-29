@@ -774,6 +774,11 @@ impl PlantBoard for Board {
                 return None;
             }
             zombie.pogo_break(1 << 4);
+            // ref: PogoBreak (1397-1423) -> StartWalkAnim(0) ->
+            // PickRandomSpeed (6753) -- the broken stick puts the zombie
+            // back on its ordinary walking speed (a mid-bounce pogo had the
+            // horizontal jump speed in mVelX).
+            crate::gameplay::pick_random_speed(self, &mut zombie);
             let item = if zombie.has_arm {
                 M::MagnetItemPogo1
             } else {
@@ -1006,6 +1011,12 @@ impl ZombieBoard for Board {
         if zombie.zombie_type == crate::enums::ZombieType::ZombieZamboni {
             zombie.update_zamboni(self);
         }
+    }
+
+    fn update_zombie_pogo_action(&mut self, zombie: &mut crate::zombie::Zombie) {
+        // ref: Zombie::Update (Zombie.cpp:4359-4366) -- UpdateZombiePogo runs
+        // after UpdatePlaying (and outside it), before Animate.
+        crate::gameplay::update_zombie_pogo(self, zombie);
     }
 
     fn stage_has_roof(&self) -> bool {
@@ -1753,6 +1764,23 @@ impl MowerBoard for Board {
         {
             self.pending_sounds.push("FOLEY_LIMBS_POP");
         }
+        // ref: MowDown (8632-8636) -- the pogo head comes off through
+        // DropHead(0U), which snaps the stick (PogoBreak -> the stick
+        // particle) and leaves the pogo head particle; the body then drops
+        // to the ground (mAltitude = 0, applied with the death state below).
+        if snapshot.zombie_type == crate::enums::ZombieType::ZombiePogo && snapshot.has_head {
+            let events = vec![
+                crate::zombie::ZombieDamageEvent::PogoBroke,
+                crate::zombie::ZombieDamageEvent::DroppedHead(
+                    crate::zombie::HeadDropKind::Pogo,
+                ),
+            ];
+            for (effect, x, y, render_order, scale, image) in
+                crate::board_update::zombie_drop_particles(&snapshot, &events)
+            {
+                self.add_particle_scaled_image(effect, x, y, render_order, scale, image);
+            }
+        }
         if let Some(slot) = self.zombies.get_at_mut(zombie_index as u32) {
             if slot.dead || slot.zombie_phase == crate::enums::ZombiePhase::PhaseZombieMowered {
                 return;
@@ -2302,6 +2330,14 @@ impl Board {
                 slot.dead = true;
             } else if slot.zombie_phase != crate::enums::ZombiePhase::PhaseZombieMowered {
                 slot.zombie_phase = crate::enums::ZombiePhase::PhaseZombieDying;
+            }
+            // ref: PlayDeathAnim (Zombie.cpp:8944-8947) -- a pogo body drops to
+            // the ground when it starts dying. DieNoLoot's early return
+            // (8935-8941) keeps the altitude for DOESNT_LEAVE_BODY kills.
+            if slot.zombie_type == crate::enums::ZombieType::ZombiePogo
+                && !(hides_body && !falls_over)
+            {
+                slot.altitude = 0.0;
             }
             slot.vel_x = 0.0;
             slot.is_eating = false;

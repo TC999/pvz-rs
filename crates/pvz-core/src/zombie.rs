@@ -94,6 +94,12 @@ pub enum ZombieDamageEvent {
     LimbsPop,
     /// ref: `DropFlag` (Zombie.cpp:3377-3383) -- the flag zombie's flag
     DroppedFlag,
+    /// ref: DropHead (Zombie.cpp:3561-3565) -- a pogo zombie whose head comes
+    /// off also snaps its pogo stick via PogoBreak. The C++ spawns
+    /// PARTICLE_ZOMBIE_POGO at the stick's current track position, 30 px
+    /// below it; the core has no reanimation, so the board derives the
+    /// anchor (board_update.rs).
+    PogoBroke,
     /// boss threshold explosion // ref: BOSS_FLASH_HEALTH_FRACTION
     BossThresholdExplosion,
     /// ref: ApplyChill (Zombie.cpp:7524-7527) -- the first chill on a
@@ -858,6 +864,16 @@ impl Zombie {
             && self.body_health < self.body_max_health / 3
         {
             self.has_head = false;
+            // ref: DropHead (3561-3565) -- the pogo stick snaps when the head
+            // comes off (unless the damage is told not to leave a body, in
+            // which case DropHead returned before PogoBreak). The C++ sets
+            // the pogo-head particle flavour in the same branch.
+            if self.zombie_type == ZombieType::ZombiePogo
+                && !flags.has(CppDamageFlag::DamageDoesntLeaveBody)
+            {
+                self.pogo_break(flags.0);
+                events.push(ZombieDamageEvent::PogoBroke);
+            }
             // ref: DropHead (Zombie.cpp:3544-3581) -- the head becomes a particle,
             // and the flavour depends on the phase and the zombie's type
             events.push(ZombieDamageEvent::DroppedHead(self.head_drop_kind()));

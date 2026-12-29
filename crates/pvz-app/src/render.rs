@@ -5198,6 +5198,19 @@ fn draw_board_entities(
                 // accessory groups are re-applied every frame because the layer
                 // switches (walk/eat/death) rebuild the render groups
                 if let Some(zombie) = board.zombies.get_at(item.index) {
+                    // ref: UpdateZombiePogo (Zombie.cpp:1451-1456) -- the
+                    // C++ rewinds the bounce take to frame 0 at phase counter
+                    // 7 (and sets PLAY_ONCE_AND_HOLD). The view runs after the
+                    // logic tick, so rewind the bounce reanim here while the
+                    // counter still reads 7 (a frozen zombie pauses the
+                    // counter and must not rewind every frame).
+                    if zombie.zombie_type == pvz_core::enums::ZombieType::ZombiePogo
+                        && zombie.is_bouncing_pogo()
+                        && zombie.phase_counter == 7
+                        && !zombie.is_immobilized()
+                    {
+                        reanim.anim_time = 0.0;
+                    }
                     // ref: ZombieInitialize (Zombie.cpp:358-359) -- the digger
                     // body calls SetTruncateDisappearingFrames(nullptr, false)
                     if zombie.zombie_type == pvz_core::enums::ZombieType::ZombieDigger {

@@ -211,6 +211,19 @@ pub fn zombie_drop_particles(
                 drop_scale,
                 None,
             )),
+            // ref: PogoBreak (Zombie.cpp:1407-1410) -- the broken stick is a
+            // PARTICLE_ZOMBIE_POGO system spawned at the Zombie_pogo_stick
+            // track position, 30 px below it. The track sits around (8, 65)
+            // in the body reanim's coordinates; the port's pos_y is the board
+            // row line, so the pogo's -46 row anchor is folded back in.
+            Ev::PogoBroke => out.push((
+                E::ParticleZombiePogo,
+                zombie.pos_x + 8.0,
+                zombie.pos_y + crate::zombie::row_y_anchor(zombie.zombie_type) + 95.0,
+                order,
+                drop_scale,
+                None,
+            )),
             Ev::ShieldHitSound
             | Ev::FlyerLanded
             | Ev::FlyerLanding

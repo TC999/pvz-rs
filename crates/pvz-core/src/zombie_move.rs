@@ -208,7 +208,15 @@ impl Zombie {
         // only the ordinary walkers whose ground speed is read off the
         // reanimation are frame-gated in this port.
         let zamboni = self.zombie_type == ZombieType::ZombieZamboni;
-        if !action_phase && !zamboni && !(matches!(self.frame, 0..=2 | 6..=8)) {
+        // ref: 4113-4121 -- a bouncing pogo takes the IsBouncingPogo() speed
+        // branch before the `_ground` track, so it moves on every tick; the
+        // walk-frame gate below only models the ground-track walkers.
+        let bouncing_pogo = self.is_bouncing_pogo();
+        if !action_phase
+            && !zamboni
+            && !bouncing_pogo
+            && !(matches!(self.frame, 0..=2 | 6..=8))
+        {
             return self.pos_x;
         }
 
@@ -529,9 +537,10 @@ impl Zombie {
     /// down the chill / butter / ice-trap timers and, when the zombie is not
     /// immobilized, runs the actions and the position update.
     ///
-    /// The per-type action branches (UpdateZombieBungee, UpdateZombiePogo,
-    /// UpdateZombiePool, UpdateZombieHighGround, ...) have no port yet;
-    /// they are listed in the comments below so the gap is visible.
+    /// UpdateZombiePool / UpdateZombieHighGround / UpdateZombieFalling live
+    /// behind `update_zombie_actions`; the pogo's UpdateZombiePogo runs after
+    /// UpdatePlaying, as in the C++ (4359-4366), through
+    /// `update_zombie_pogo_action`.
     pub fn update(&mut self, board: &mut dyn ZombieBoard, zombie_index: usize) {
         match self.zombie_phase {
             // ref: 4325-4328 -- the burning zombie runs the burn animation
@@ -561,6 +570,13 @@ impl Zombie {
                 // off-board, so they play their reanim but never walk
                 if self.is_on_board() {
                     self.update_playing(board, zombie_index);
+                }
+                // ref: 4359-4366 -- UpdateZombieBungee / UpdateZombiePogo run
+                // outside UpdatePlaying, after it and before Animate, for
+                // every live zombie (the pogo path checks IsOnBoard itself for
+                // the plant target and the sample).
+                if self.zombie_type == ZombieType::ZombiePogo {
+                    board.update_zombie_pogo_action(self);
                 }
             }
         }
@@ -765,6 +781,11 @@ pub trait ZombieBoard {
     /// also resolves the level award. The core `Board` overrides this; a stub
     /// board keeps the default no-op.
     fn die_with_loot(&mut self, _zombie_index: usize) {}
+    /// ref: Zombie::UpdateZombiePogo (Zombie.cpp:1430-1520) -- the pogo's
+    /// bounce, called from `Zombie::Update` after UpdatePlaying (4359-4366).
+    /// The core `Board` runs the gameplay implementation; a stub board
+    /// without plants or sounds keeps the default no-op.
+    fn update_zombie_pogo_action(&mut self, _zombie: &mut Zombie) {}
 }
 
 #[cfg(test)]

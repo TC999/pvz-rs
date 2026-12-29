@@ -325,6 +325,20 @@ pub fn zombie_body_animation(zombie: &Zombie) -> BodyAnimation {
         }
     }
     // ref: StartEating (6715-6745) + UpdateAnimSpeed (6663-6675)
+    // ref: ZombieInitialize (599-608) + UpdateZombiePogo (1430-1456) -- the
+    // pogo bounces on its anim_pogo layer at 40 fps. The C++ plays it as
+    // PLAY_ONCE_AND_HOLD and restarts it at phase counter 7; the renderer
+    // derives that restart from the counter. Once the stick snaps PogoBreak
+    // puts the zombie back on PHASE_ZOMBIE_NORMAL, so the walk/eat layers
+    // below apply again.
+    if zombie.zombie_type == ZombieType::ZombiePogo && zombie.is_bouncing_pogo() {
+        return BodyAnimation {
+            layer: "anim_pogo",
+            loop_type: BodyLoop::PlayOnceAndHold,
+            rate: if frozen { Some(0.0) } else { Some(40.0) },
+        };
+    }
+
     if zombie.is_eating {
         let layer = if zombie.zombie_phase == ZombiePhase::PhaseNewspaperMad {
             // ref: 6729-6732 -- the paper is gone, the eat animation changes
@@ -865,7 +879,7 @@ pub struct ZombieDamageVisuals {
 /// resolve them before the frame is built. An override whose image is missing
 /// would draw nothing at all (the track's own art is replaced, not added), so
 /// the app only writes an override it actually resolved.
-pub const ZOMBIE_DAMAGE_IMAGES: [&str; 28] = [
+pub const ZOMBIE_DAMAGE_IMAGES: [&str; 32] = [
     // the traffic cone, the pail, the hard hat, the football helmet
     "IMAGE_REANIM_ZOMBIE_CONE2",
     "IMAGE_REANIM_ZOMBIE_CONE3",
@@ -894,6 +908,12 @@ pub const ZOMBIE_DAMAGE_IMAGES: [&str; 28] = [
     // have their own upper-arm stub tracks
     "IMAGE_REANIM_ZOMBIE_SNORKLE_OUTERARM_UPPER2",
     "IMAGE_REANIM_ZOMBIE_DOLPHINRIDER_OUTERARM_UPPER2",
+    // ref: SetupReanimForLostArm (3779-3784) -- the pogo's own arm stub and
+    // the damaged stick + gripping hands
+    "IMAGE_REANIM_ZOMBIE_POGO_OUTERARM_UPPER2",
+    "IMAGE_REANIM_ZOMBIE_POGO_STICKHANDS2",
+    "IMAGE_REANIM_ZOMBIE_POGO_STICKDAMAGE2",
+    "IMAGE_REANIM_ZOMBIE_POGO_STICK2DAMAGE2",
     // ref: UpdateZombieNewspaper (1702) -- the paper-less zombie's mad head
     "IMAGE_REANIM_ZOMBIE_PAPER_MADHEAD",
     // ref: TakeBodyDamage (7845-7868) -- the zamboni's dented body art
@@ -1098,6 +1118,11 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
                     "Zombie_dolphinrider_outerarm_upper",
                     "IMAGE_REANIM_ZOMBIE_DOLPHINRIDER_OUTERARM_UPPER2",
                 ),
+                Z::ZombiePogo => (
+                    &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
+                    "Zombie_outerarm_upper",
+                    "IMAGE_REANIM_ZOMBIE_POGO_OUTERARM_UPPER2",
+                ),
                 _ => (
                     &["Zombie_outerarm_lower", "Zombie_outerarm_hand"],
                     "Zombie_outerarm_upper",
@@ -1106,6 +1131,24 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
             };
         out.hidden.extend(lower);
         out.overrides.push((upper, image));
+        // ref: SetupReanimForLostArm (3782-3784) -- the pogo's gripping hands
+        // and both stick cels switch to their damaged art as well
+        if zombie.zombie_type == ZombieType::ZombiePogo {
+            out.overrides.extend([
+                (
+                    "Zombie_pogo_stickhands",
+                    "IMAGE_REANIM_ZOMBIE_POGO_STICKHANDS2",
+                ),
+                (
+                    "Zombie_pogo_stick",
+                    "IMAGE_REANIM_ZOMBIE_POGO_STICKDAMAGE2",
+                ),
+                (
+                    "Zombie_pogo_stick2",
+                    "IMAGE_REANIM_ZOMBIE_POGO_STICK2DAMAGE2",
+                ),
+            ]);
+        }
     }
 
     out
@@ -1329,6 +1372,47 @@ mod tests {
         assert_eq!(anim.loop_type, BodyLoop::Loop);
         // the rate comes from the ground track, which needs the reanimation
         assert_eq!(anim.rate, None);
+    }
+
+    #[test]
+    fn a_bouncing_pogo_plays_the_pogo_layer() {
+        // ref: ZombieInitialize (599-608) + UpdateZombiePogo (1451-1456)
+        let mut z = zombie(ZombieType::ZombiePogo);
+        z.zombie_phase = ZombiePhase::PhasePogoBouncing;
+        let anim = zombie_body_animation(&z);
+        assert_eq!(anim.layer, "anim_pogo");
+        assert_eq!(anim.loop_type, BodyLoop::PlayOnceAndHold);
+        assert_eq!(anim.rate, Some(40.0));
+
+        // every bounce phase through the forward bounce plays the same take
+        z.zombie_phase = ZombiePhase::PhasePogoForwardBounce7;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_pogo");
+
+        // once the stick snaps, PogoBreak sets PHASE_ZOMBIE_NORMAL and the
+        // ordinary walk layer applies again
+        z.zombie_phase = ZombiePhase::PhaseZombieNormal;
+        assert_eq!(zombie_body_animation(&z).layer, "anim_walk");
+    }
+
+    #[test]
+    fn an_armless_pogo_swaps_its_stick_and_arm_art() {
+        // ref: SetupReanimForLostArm (Zombie.cpp:3779-3784)
+        let mut z = zombie(ZombieType::ZombiePogo);
+        z.has_arm = false;
+        let visuals = zombie_damage_visuals(&z);
+        assert!(visuals
+            .overrides
+            .contains(&("Zombie_outerarm_upper", "IMAGE_REANIM_ZOMBIE_POGO_OUTERARM_UPPER2")));
+        assert!(visuals.overrides.contains(&(
+            "Zombie_pogo_stickhands",
+            "IMAGE_REANIM_ZOMBIE_POGO_STICKHANDS2"
+        )));
+        assert!(visuals
+            .overrides
+            .contains(&("Zombie_pogo_stick", "IMAGE_REANIM_ZOMBIE_POGO_STICKDAMAGE2")));
+        assert!(visuals
+            .overrides
+            .contains(&("Zombie_pogo_stick2", "IMAGE_REANIM_ZOMBIE_POGO_STICK2DAMAGE2")));
     }
 
     #[test]

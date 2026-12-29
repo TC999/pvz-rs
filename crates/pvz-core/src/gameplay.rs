@@ -1241,6 +1241,11 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
         }
         ZombiePogo => {
             zombie.zombie_phase = ZombiePhase::PhasePogoBouncing;
+            // ref: 599-603 -- the first bounce is staggered by a random
+            // 1..=POGO_BOUNCE_TIME ticks; mVariant is cleared for the type
+            zombie.phase_counter =
+                board.rand.next_bounded(POGO_BOUNCE_TIME as u32) as i32 + 1;
+            zombie.variant = false;
             zombie.has_object = true;
             zombie.body_health = 500;
             zombie.zombie_attack_rect = Rect::new(10, 0, 30, 115);
@@ -3964,6 +3969,7 @@ impl Zombie {
             return false;
         }
         if self.is_flying()
+            || self.is_bouncing_pogo()
             || !self.has_head
             || board.zombie_is_tangle_kelp_target(zombie_index)
         {
@@ -4096,6 +4102,145 @@ fn stop_eating_and_walk(board: &mut Board, zombie_index: usize) {
     pick_random_speed(board, &mut zombie);
     if let Some(slot) = board.zombies.get_at_mut(zombie_index as u32) {
         *slot = zombie;
+    }
+}
+
+/// ref: `UpdateZombiePogo` (Zombie.cpp:1430-1520) -- the pogo stick's
+/// per-tick bounce.
+///
+/// The C++ calls this from `Zombie::Update` (4359-4366), after
+/// UpdatePlaying, so `phase_counter` has already been decremented by the
+/// time the curve below is evaluated. The bounce height, the pogo sample at
+/// phase counter 5, the high-ground lift, the tall-nut bonk and the
+/// high/forward bounce choice are all here. The C++ also resets the body
+/// reanimation at `phase_counter == 7`; the view derives that from the
+/// counter (render.rs).
+pub fn update_zombie_pogo(board: &mut Board, zombie: &mut Zombie) {
+    use ZombieHeight::*;
+    use ZombiePhase::*;
+
+    if zombie.is_dead_or_dying()
+        || zombie.is_immobilized()
+        || !zombie.is_bouncing_pogo()
+        || zombie.zombie_height == HeightInToChimney
+    {
+        return;
+    }
+
+    // ref: 1436-1447 -- the bounce peak of each pogo phase
+    let phase = zombie.zombie_phase;
+    let mut height = 40.0f32;
+    if phase as i32 >= PhasePogoHighBounce1 as i32
+        && phase as i32 <= PhasePogoHighBounce6 as i32
+    {
+        height = 50.0 + 20.0 * (phase as i32 - PhasePogoHighBounce1 as i32) as f32;
+    } else if phase == PhasePogoForwardBounce2 {
+        height = 90.0;
+    } else if phase == PhasePogoForwardBounce7 {
+        height = 170.0;
+    }
+    // ref: 1448 -- PvzpAnimateCurveFloat(POGO_BOUNCE_TIME, 0, mPhaseCounter,
+    // 9.0f, aHeight + 9.0f, CURVE_BOUNCE_SLOW_MIDDLE)
+    zombie.altitude = crate::curve::animate_curve_f32(
+        POGO_BOUNCE_TIME,
+        0,
+        zombie.phase_counter,
+        9.0,
+        height + 9.0,
+        crate::enums::PvzpCurves::CurveBounceSlowMiddle,
+    );
+    // ref: 1449 -- std::clamp(static_cast<int>(3 - mAltitude / 3), 0, 3)
+    zombie.frame = ((3.0 - zombie.altitude / 3.0) as i32).clamp(0, 3);
+
+    // ref: 1457-1460 -- the spring sample at phase counter 5 (on-board only)
+    if zombie.is_on_board() && zombie.phase_counter == 5 {
+        board.pending_sounds.push("FOLEY_POGO_ZOMBIE");
+    }
+
+    // ref: 1462-1475 -- the high ground is folded into the bounce altitude.
+    // The per-height transitions are handled here for the pogo; the pogo
+    // skips UpdateZombieHighGround (Zombie.cpp:3298).
+    if zombie.zombie_height == HeightUpToHighGround {
+        zombie.altitude += crate::constants::HIGH_GROUND_HEIGHT as f32;
+        zombie.zombie_height = HeightZombieNormal;
+    } else if zombie.zombie_height == HeightDownOffHighGround {
+        zombie.on_high_ground = false;
+        zombie.zombie_height = HeightZombieNormal;
+    } else if zombie.on_high_ground {
+        zombie.altitude += crate::constants::HIGH_GROUND_HEIGHT as f32;
+    }
+
+    // ref: 1477-1489 -- a forward bounce meeting a tall-nut snaps the pogo
+    if phase == PhasePogoForwardBounce2 && zombie.phase_counter == 70 {
+        if let Some(plant_index) = find_plant_target(board, zombie, PlantAttack::Vault) {
+            if let Some((plant_x, plant_y)) = board
+                .plants
+                .get_at(plant_index as u32)
+                .filter(|plant| plant.seed_type == SeedType::SeedTallnut)
+                .map(|plant| (plant.x, plant.y))
+            {
+                board.pending_sounds.push("FOLEY_BONK");
+                board.add_particle(
+                    ParticleEffect::ParticleTallNutBlock,
+                    plant_x as f32 + 60.0,
+                    plant_y as f32 - 20.0,
+                    zombie.render_order + 1,
+                );
+                zombie.shield_type = ShieldType::ShieldtypeNone;
+                // ref: PogoBreak (1407-1410) -- the snapped stick also leaves
+                // a PARTICLE_ZOMBIE_POGO at the Zombie_pogo_stick track,
+                // 30 px below it, scaled by the zombie (OverrideParticleScale)
+                board.add_particle_scaled(
+                    ParticleEffect::ParticleZombiePogo,
+                    zombie.pos_x + 8.0,
+                    zombie.pos_y + crate::zombie::row_y_anchor(zombie.zombie_type) + 95.0,
+                    zombie.render_order + 1,
+                    zombie.scale_zombie,
+                );
+                zombie.pogo_break(0);
+                // ref: PogoBreak (1397-1423) -> StartWalkAnim(0) ->
+                // PickRandomSpeed (6753)
+                pick_random_speed(board, zombie);
+                return;
+            }
+        }
+    }
+
+    if zombie.phase_counter != 0 {
+        return;
+    }
+
+    // ref: 1494-1498 -- the plant target is only searched on the board
+    let plant = if zombie.is_on_board() {
+        find_plant_target(board, zombie, PlantAttack::Vault)
+    } else {
+        None
+    };
+    let Some(plant_index) = plant else {
+        // ref: 1499-1506 -- nothing to vault: bounce in place and walk again
+        zombie.zombie_phase = PhasePogoBouncing;
+        pick_random_speed(board, zombie);
+        zombie.phase_counter = POGO_BOUNCE_TIME;
+        return;
+    };
+
+    if zombie.zombie_phase == PhasePogoHighBounce1 {
+        // ref: 1508-1513 -- off the high bounce into the forward one; the
+        // horizontal speed spreads the jump over POGO_BOUNCE_TIME ticks
+        let plant_x = board
+            .plants
+            .get_at(plant_index as u32)
+            .map(|plant| plant.x)
+            .unwrap_or(0);
+        zombie.zombie_phase = PhasePogoForwardBounce2;
+        zombie.vel_x =
+            (zombie.pos_x as i32 - plant_x + 60) as f32 / POGO_BOUNCE_TIME as f32;
+        zombie.phase_counter = POGO_BOUNCE_TIME;
+    } else {
+        // ref: 1514-1519 -- rise into the high bounce
+        zombie.zombie_phase = PhasePogoHighBounce1;
+        zombie.vel_x = 0.0;
+        zombie.phase_counter = POGO_BOUNCE_TIME;
     }
 }
 
