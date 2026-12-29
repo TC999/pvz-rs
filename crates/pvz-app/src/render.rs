@@ -32,6 +32,10 @@ pub const BOARD_OFFSET: i32 = 220;
 /// used: the port always runs the GPU path.)
 const IMAGE_FOG: &str = "IMAGE_FOG";
 
+/// ref: CutScene.cpp:1308 -- REANIM_READYSETPLANT is added at
+/// RENDER_LAYER_SCREEN_FADE (900000), above the night-fog veil.
+const READY_SET_PLANT_PATH: &str = "reanim/StartReadySetPlant.reanim";
+
 /// The reanimation that draws the selector backdrop.
 /// // ref: GameSelector.cpp:80 mSelectorReanim
 pub const SELECTOR_REANIM: &str = "reanim/SelectorScreen.reanim";
@@ -3117,7 +3121,7 @@ fn draw_board(
     // Dave's bubble: in the bowling level's 2410 "we're going bowling" pitch
     // the level is already playing, so the bank's z drops to 100001 and the
     // original draws Dave on top. The port drew the bank over his line.
-    let bank_z = session
+    let mut bank_z = session
         .board
         .as_ref()
         .map(|board| bottom_ui_z(session, board))
@@ -3128,6 +3132,18 @@ fn draw_board(
                 0,
             )
         });
+    // The fog must never paint over the seed bank's cost labels / sun counter.
+    // The C++ sort leaves RENDER_ITEM_BOTTOM_UI (100001 while playing) under
+    // RENDER_LAYER_FOG (500000); with a wide seed tray the fog's top row then
+    // covered the rightmost packets' numbers. On a fog stage keep the bottom UI
+    // just above the fog (and still under the coin bank / UI top / screen fade).
+    if session
+        .board
+        .as_ref()
+        .is_some_and(|board| board.stage_has_fog())
+    {
+        bank_z = bank_z.max(pvz_core::enums::RenderLayer::RenderLayerFog as i32 + 1);
+    }
     let particle_snapshots = session.particles.snapshots();
     let mut particle_orders: Vec<i32> = particle_snapshots
         .iter()
@@ -3158,6 +3174,13 @@ fn draw_board(
     layers.push((
         pvz_core::enums::RenderLayer::RenderLayerFog as i32,
         BoardScreenLayer::Fog,
+    ));
+    // ref: CutScene.cpp:1308 -- the Ready-Set-Plant banner is added at
+    // RENDER_LAYER_SCREEN_FADE (900000), so the fog must not paint over its
+    // letters.
+    layers.push((
+        pvz_core::enums::RenderLayer::RenderLayerScreenFade as i32,
+        BoardScreenLayer::ReadySetPlant,
     ));
     // ref: Board.cpp:6261 -- RENDER_ITEM_SCREEN_FADE tops the sorted list
     layers.push((
@@ -3197,6 +3220,10 @@ fn draw_board(
                     draw_fog(board, store, list, canvas);
                 }
             }
+            // ref: CutScene.cpp:1306-1314 -- the Ready-Set-Plant banner
+            BoardScreenLayer::ReadySetPlant => {
+                draw_ready_set_plant_banner(session, store, list, canvas);
+            }
             // ref: Board::DrawFadeOut (7094-7109) via RENDER_ITEM_SCREEN_FADE
             BoardScreenLayer::ScreenFade => {
                 if let Some(board) = session.board.as_ref() {
@@ -3217,6 +3244,9 @@ enum BoardScreenLayer {
     CoinBank,
     CrazyDave,
     Fog,
+    /// ref: CutScene.cpp:1308 -- the Ready-Set-Plant banner at
+    /// RENDER_LAYER_SCREEN_FADE
+    ReadySetPlant,
     ScreenFade,
     /// ref: Challenge::mReanimChallenge -- the vase-breaker hammer at
     /// RENDER_LAYER_TOP
@@ -6266,15 +6296,40 @@ fn draw_reanim_entries(
     }
 }
 
-/// The intro's screen-space reanimations (the sod roll and the Ready-Set-Plant
-/// banner). // ref: CutScene.cpp:1202-1224 / 1306-1314
+/// The intro's screen-space reanimations below the fog (the sod roll, added at
+/// RENDER_LAYER_TOP = 400000). // ref: CutScene.cpp:1202-1224
+///
+/// The Ready-Set-Plant banner is added at RENDER_LAYER_SCREEN_FADE
+/// (CutScene.cpp:1308, 900000, above the fog), so it is deferred to the
+/// z-sorted screen-layer pass (`draw_ready_set_plant_banner`).
 fn draw_cutscene_reanims(
     session: &AppSession,
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
 ) {
-    draw_reanim_entries(&session.cutscene_reanims, store, list, canvas);
+    for entry in &session.cutscene_reanims {
+        if entry.path == READY_SET_PLANT_PATH {
+            continue;
+        }
+        draw_reanim_entries(std::slice::from_ref(entry), store, list, canvas);
+    }
+}
+
+/// ref: CutScene.cpp:1306-1314 -- the Ready-Set-Plant banner, drawn on the
+/// screen-fade layer above the night-fog veil.
+fn draw_ready_set_plant_banner(
+    session: &AppSession,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    for entry in &session.cutscene_reanims {
+        if entry.path != READY_SET_PLANT_PATH {
+            continue;
+        }
+        draw_reanim_entries(std::slice::from_ref(entry), store, list, canvas);
+    }
 }
 
 /// The title screen's loading-bar sprouts and zombie head.

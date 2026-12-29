@@ -171,7 +171,7 @@ fn the_rightmost_fog_column_paints_a_second_quad_for_the_board_edge() {
 }
 
 #[test]
-fn the_fog_paints_over_the_seed_bank_and_under_the_screen_fade() {
+fn the_fog_paints_under_the_seed_bank_ui_and_under_the_screen_fade() {
     let Some(pak) = pak() else {
         return;
     };
@@ -193,8 +193,9 @@ fn the_fog_paints_over_the_seed_bank_and_under_the_screen_fade() {
     let fog = fog_batch_indices(&list);
     assert!(!fog.is_empty(), "the fog veil is drawn");
     let fog_index = fog[0];
-    // the seed bank rides RENDER_LAYER_UI_BOTTOM + 1 (100001) while playing,
-    // so it is below the fog (500000); the fade is on 900000, above it.
+    // On a fog stage the bottom UI is lifted just above the fog (500001) so the
+    // seed packets' cost labels / sun counter are never painted over; the coin
+    // bank (600000) and the fade (900000) stay above it.
     let seed_bank_index = list
         .batches
         .iter()
@@ -209,12 +210,67 @@ fn the_fog_paints_over_the_seed_bank_and_under_the_screen_fade() {
         .position(|batch| batch.sprite.is_none())
         .expect("the faded screen veil is drawn");
     assert!(
-        seed_bank_index < fog_index,
-        "the seed bank (z 100001) must sit under the fog (z 500000)"
+        fog_index < seed_bank_index,
+        "the seed bank's text must sit above the fog (fog {fog_index}, bank {seed_bank_index})"
     );
     assert!(
-        fog_index < fade_index,
-        "the fog (z 500000) must sit under the screen fade (z 900000)"
+        seed_bank_index < fade_index,
+        "the seed bank stays under the screen fade (bank {seed_bank_index}, fade {fade_index})"
+    );
+}
+
+#[test]
+fn the_ready_set_plant_banner_paints_above_the_fog() {
+    // ref: CutScene.cpp:1306-1314 -- REANIM_READYSETPLANT is added at
+    // RENDER_LAYER_SCREEN_FADE (900000), above RENDER_LAYER_FOG (500000). The
+    // banner is text: the fog must not paint over it.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = start_fog_level(&pak);
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        board.base.main_counter = 0;
+        board.base.fog_offset = 0.0;
+        board.base.grid_cel_fog = [[0; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+        board.base.grid_cel_fog[6][0] = 255;
+        board.base.grid_cel_look = [[0; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X];
+    }
+    // The same entry the intro pushes when the Ready-Set-Plant time arrives,
+    // posed on its "PLANT" frame.
+    session.cutscene_reanims.push(pvz_app::scene::CutsceneReanim {
+        path: "reanim/StartReadySetPlant.reanim",
+        x: 400.0,
+        y: 324.0,
+        age: 0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        anim_time: 0.6,
+        anim_rate: 0.0,
+        loop_once_and_hold: false,
+        play_once: false,
+        layer: None,
+        track_color: None,
+        shake_track: None,
+        shake_override: 0.0,
+    });
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    let fog_index = *fog_batch_indices(&list).first().expect("the fog veil is drawn");
+    let banner_index = list
+        .batches
+        .iter()
+        .position(|batch| {
+            list.batch_sprite(batch)
+                .is_some_and(|sprite| sprite.id == "IMAGE_REANIM_STARTPLANT")
+        })
+        .expect("the Ready-Set-Plant text is drawn");
+    assert!(
+        banner_index > fog_index,
+        "the Ready-Set-Plant banner must be painted above the fog \
+         (banner batch {banner_index}, fog batch {fog_index})"
     );
 }
 

@@ -208,6 +208,50 @@ fn snapshot_zombie(pos_x: f32, row: i32, pos_y: f32) -> pvz_core::zombie::Zombie
     }
 }
 
+/// The fog lawn (adventure 4-1) settled after the intro: the fog veil filled
+/// in, the seed bank and its packet cost labels on screen.
+fn enter_fog_board(session: &mut AppSession) {
+    session.scene = Scene::Playing;
+    session.level = 31;
+    session.pre_new_game();
+    session.scene = Scene::Playing;
+    let Some(board) = session.board.as_mut() else {
+        return;
+    };
+    board.offset_x = 0;
+    board.base.fog_offset = 0.0;
+    board.base.fog_blown_countdown = 0;
+    board.seed_bank.x = pvz_core::constants::SEED_BANK_OFFSET_X_END;
+    board.seed_bank.y = 0;
+    board.seed_bank.cut_scene_darken = 0;
+    board.base.show_shovel = true;
+    // fill the packet strip so its cost labels are on screen
+    let seeds = [
+        pvz_core::enums::SeedType::SeedPeashooter,
+        pvz_core::enums::SeedType::SeedSunflower,
+        pvz_core::enums::SeedType::SeedWallnut,
+        pvz_core::enums::SeedType::SeedPlantern,
+        pvz_core::enums::SeedType::SeedBlover,
+        pvz_core::enums::SeedType::SeedPuffshroom,
+    ];
+    board.seed_bank.num_packets = seeds.len() as i32;
+    for (index, seed) in seeds.iter().enumerate() {
+        let packet = &mut board.seed_packets[index];
+        packet.set_packet_type(*seed, pvz_core::enums::SeedType::SeedNone, false, false);
+        packet.x = pvz_core::seed_bank::SeedBank::packet_position_x(
+            index as i32,
+            seeds.len() as i32,
+            false,
+            false,
+        );
+        packet.y = 8;
+    }
+    // fill the grid like a level that has been running a few seconds
+    for _ in 0..90 {
+        board.update_fog();
+    }
+}
+
 /// Put the session into the requested scene.
 fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
     match which {
@@ -325,31 +369,32 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
             }
         }
         // the fog lawn (adventure 4-1): the fog veil has filled in, phase 0
-        "board_fog" => {
-            session.scene = Scene::Playing;
-            session.level = 31;
-            session.pre_new_game();
-            session.scene = Scene::Playing;
-            if let Some(board) = session.board.as_mut() {
-                board.offset_x = 0;
-                board.base.fog_offset = 0.0;
-                board.base.fog_blown_countdown = 0;
-                // fill the grid like a level that has been running a few seconds
-                for _ in 0..90 {
-                    board.update_fog();
-                }
-            }
+        "board_fog" => enter_fog_board(session),
+        // the same fog lawn while the Ready-Set-Plant banner is up: the text
+        // must be painted above the fog (ref: CutScene.cpp:1308)
+        "board_fog_ready" => {
+            enter_fog_board(session);
+            session.cutscene_reanims.push(pvz_app::scene::CutsceneReanim {
+                path: "reanim/StartReadySetPlant.reanim",
+                x: 400.0,
+                y: 324.0,
+                age: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                anim_time: 0.6,
+                anim_rate: 0.0,
+                loop_once_and_hold: false,
+                play_once: false,
+                layer: None,
+                track_color: None,
+                shake_track: None,
+                shake_override: 0.0,
+            });
         }
         // the same fog lawn with a plantern punching its four-cell hole
         "board_fog_plantern" => {
-            session.scene = Scene::Playing;
-            session.level = 31;
-            session.pre_new_game();
-            session.scene = Scene::Playing;
+            enter_fog_board(session);
             if let Some(board) = session.board.as_mut() {
-                board.offset_x = 0;
-                board.base.fog_offset = 0.0;
-                board.base.fog_blown_countdown = 0;
                 let _ = pvz_core::gameplay::add_plant(
                     board,
                     7,
