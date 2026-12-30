@@ -206,6 +206,16 @@ pub struct Board {
     /// so they live here as the runtime scroll offset.
     pub offset_x: i32,
     pub offset_y: i32,
+    /// ref: mBoardUpdateCounter (Board.h:180) -- ticks since level start;
+    /// unlike `mMainCounter` it also advances outside SCENE_PLAYING
+    /// (CutScene.cpp:1392 reads it to defer the first cut scene tick).
+    /// Runtime-only, never serialized.
+    pub board_update_counter: u32,
+    /// ref: CutScene::mUpsellHideBoard -- the runtime state behind
+    /// `ShouldRunUpsellBoard` (CutScene.cpp:2312-2315). Only the upsell mode
+    /// starts with the board hidden (CutScene.cpp:825-830); the opening film
+    /// keeps it running and its fps/wave clock advancing. Runtime-only.
+    pub upsell_hide_board: bool,
     /// ref: mBoard->FadeOutLevel's win-music events -- the collected award
     /// coin calls fade_out_level, which returns the events once. They are
     /// buffered here (a runtime-only field, never serialized) so the app layer
@@ -491,6 +501,8 @@ impl Board {
             cursor_hammer_anim_time: 1.0,
             offset_x: 0,
             offset_y: 0,
+            board_update_counter: 0,
+            upsell_hide_board: false,
             pending_level_end_events: Vec::new(),
             pending_sounds: Vec::new(),
             pending_tutorial_effects: Vec::new(),
@@ -1442,6 +1454,16 @@ impl Board {
             || self.game_mode == GameMode::GamemodeChallengePortalCombat
             || self.game_mode == GameMode::GamemodeChallengeColumn
             || self.game_mode == GameMode::GamemodeChallengeInvisighoul
+    }
+
+    /// ref: CutScene::ShouldRunUpsellBoard (CutScene.cpp:2312-2315) -- the
+    /// opening film and the upsell mode keep the board running outside
+    /// SCENE_PLAYING until mUpsellHideBoard is raised.
+    pub fn should_run_upsell_board(&self) -> bool {
+        matches!(
+            self.game_mode,
+            GameMode::GamemodeUpsell | GameMode::GamemodeIntro
+        ) && !self.upsell_hide_board
     }
 
     /// `IsFirstTimeAdventureMode` — the caller supplies "has finished

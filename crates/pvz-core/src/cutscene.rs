@@ -541,8 +541,6 @@ pub struct Cutscene {
     pub pending_dave_dialog_start: i32,
     /// ref: mBoard->mPaused
     pub paused: bool,
-    /// ref: mBoard->mBoardUpdateCounter (1392)
-    pub board_update_counter: i32,
 }
 
 impl Cutscene {
@@ -560,7 +558,6 @@ impl Cutscene {
             crazy_dave_message_index: -1,
             pending_dave_dialog_start,
             paused: false,
-            board_update_counter: 0,
         }
     }
 
@@ -721,8 +718,12 @@ impl Cutscene {
         if self.paused {
             return;
         }
-        // ref: 1392 -- defer one board tick deterministically
-        if self.board_update_counter <= 1 {
+        // ref: 1392 -- defer the first board tick deterministically. The C++
+        // reads mBoard->mBoardUpdateCounter *after* this tick's increment and
+        // skips while it is <= 1; the port ticks the cut scene before the
+        // board's own update, so the value read here is one lower and the
+        // equivalent gate is "== 0".
+        if board.board_update_counter == 0 {
             return;
         }
         // ref: 1395-1406 -- the preload/placement gates fire once

@@ -323,7 +323,7 @@ fn tree_of_wisdom_asks_for_food_when_unowned() {
 #[test]
 fn chooser_slides_on_then_off_around_daves_time() {
     // ref: AnimateBoard 1142-1163
-    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let mut b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
     let d = compute_durations(&facts(&b, 26));
     let mut scene = Cutscene::new(d);
     scene.cutscene_time = TIME_SEED_CHOOSER_SLIDE_ON_END; // 4250, no Dave
@@ -362,7 +362,7 @@ fn chooser_slides_on_then_off_around_daves_time() {
 #[test]
 fn end_seed_chooser_jumps_the_clock_past_the_slide_off() {
     // ref: EndSeedChooser 1359-1365
-    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let mut b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
     let d = compute_durations(&facts(&b, 26));
     let mut scene = Cutscene::new(d);
     scene.start_seed_chooser();
@@ -382,13 +382,13 @@ fn end_seed_chooser_jumps_the_clock_past_the_slide_off() {
 #[test]
 fn update_opens_the_chooser_at_the_slide_on_end_and_stops_for_it() {
     // ref: Update 1408-1434
-    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let mut b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
     let d = compute_durations(&facts(&b, 26));
     let mut scene = Cutscene::new(d);
     scene.preloaded = true;
     scene.placed_zombies = true;
     scene.placed_lawn_items = true;
-    scene.board_update_counter = 2;
+    b.board_update_counter = 2;
 
     let mut events = Vec::new();
     // tick to the chooser-open instant
@@ -407,12 +407,12 @@ fn update_opens_the_chooser_at_the_slide_on_end_and_stops_for_it() {
 #[test]
 fn update_finishes_the_intro_and_fires_start_playing() {
     // ref: 1437-1450
-    let b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    let mut b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
     let d = compute_durations(&facts(&b, 26));
     let mut scene = Cutscene::new(d);
     scene.preloaded = true;
     scene.placed_zombies = true;
-    scene.board_update_counter = 2;
+    b.board_update_counter = 2;
 
     let mut events = Vec::new();
     // the intro end: 6000 + 550 + 1830 = 8380
@@ -877,7 +877,7 @@ fn chooser_opens_with_dave_offset() {
     assert_eq!(d.crazy_dave_dialog_start, 1501);
     assert_eq!(d.crazy_dave_time, 2500);
     let mut scene = Cutscene::new(d);
-    scene.board_update_counter = 10;
+    b.board_update_counter = 10;
     let mut events = Vec::new();
     for _ in 0..2000 {
         scene.update(&b, false, false, false, &mut events);

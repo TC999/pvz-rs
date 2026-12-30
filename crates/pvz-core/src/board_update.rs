@@ -265,8 +265,18 @@ impl Board {
         // projectile array was full and every shooter silently stopped firing.
         self.process_delete_queue();
 
-        // ref: 5700 -- the board's own tick counter
-        self.base.main_counter = self.base.main_counter.wrapping_add(1);
+        // ref: Board::Update (Board.cpp:5700) -- mBoardUpdateCounter: ticks
+        // since level start; unlike mMainCounter it also advances outside
+        // SCENE_PLAYING (CutScene.cpp:1392 reads it to defer its first tick).
+        self.board_update_counter = self.board_update_counter.wrapping_add(1);
+
+        // ref: Board::UpdateGame (5651-5654) -- mMainCounter advances only in
+        // SCENE_PLAYING, or while the opening film / upsell keeps the board
+        // running (ShouldRunUpsellBoard, CutScene.cpp:2312-2315). A normal
+        // level intro leaves the wave clock frozen.
+        if scene_playing || self.should_run_upsell_board() {
+            self.base.main_counter = self.base.main_counter.wrapping_add(1);
+        }
 
         // ref: Board::Update 5703-5706 -- the zen garden's own update runs
         // every tick before the pause check (it also gates on the store box).

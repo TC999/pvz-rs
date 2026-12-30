@@ -1096,6 +1096,9 @@ impl AppSession {
             tree_food_owned: false,
         };
         let durations = compute_durations(&facts);
+        // ref: CutScene::StartLevelIntro (825-830) -- only the upsell mode
+        // starts with the board hidden; the opening film keeps it running.
+        board.upsell_hide_board = durations.upsell_hide_board;
         // ref: Board::BoardInitialize -- the mowers spawn with the board.
         // Ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:52-55) and
         // Board::InitLawnMowers (1595) -- the store purchases decide whether
@@ -2578,7 +2581,6 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             let Some(board) = session.board.as_ref() else {
                 return;
             };
-            cutscene.board_update_counter += 1;
             // ref: CutScene.cpp:1103-1128 -- Dave walks in at
             // TimeEarlyDaveEnterStart, starts his numbered pitch at
             // TimeEarlyDaveEnterEnd, and a non-scrolling cut scene jumps its
@@ -2782,15 +2784,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 }
             }
             // ref: Board::Update (5693-5805) -- the entity arrays tick under the
-            // intro as well: the preview zombies on the street walk, the
-            // tutorial plants breathe, a projectile already in flight lands.
-            // The C++ folds this into the same Board::Update as the cut scene,
-            // with UpdateGame's wave clock gated on SCENE_PLAYING (5651-5654);
-            // the port's own update folds the clock in, hence the save/restore.
+            // intro as well: the preview zombies on the street animate but do
+            // not walk (Zombie.cpp:4354), the tutorial plants breathe, a
+            // projectile already in flight lands. UpdateGame's wave clock stays
+            // frozen outside SCENE_PLAYING (5651-5654); Board::update now
+            // gates main_counter itself, so no save/restore is needed here.
             if let Some(board) = session.board.as_mut() {
-                let counter = board.base.main_counter;
                 board.update(false);
-                board.base.main_counter = counter;
                 for sound in board.pending_sounds.drain(..) {
                     events.push(SceneEvent::Sound(sound));
                 }
@@ -3496,8 +3496,8 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
         return;
     };
     // ref: 1392 -- the C++ defers the first board tick; the port's intro board
-    // is pre-updated when it is built, so the film can run from tick one
-    cutscene.board_update_counter += 1;
+    // is pre-updated when it is built, so the film can run from tick one. The
+    // board's own board_update_counter advances in Board::update below.
     let mut time = cutscene.cutscene_time;
     if cutscene.pre_updating_board {
         return;
@@ -3537,8 +3537,7 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
         if let Some(board) = session.board.as_mut() {
             // ref: 5651 -- ShouldRunUpsellBoard() is true for GAMEMODE_INTRO
             // (2312-2315), so the C++ runs the whole UpdateGame on the film's
-            // board, counter included; the port's own update already advances
-            // the counter.
+            // board, main_counter included; Board::update checks that gate.
             board.update(false);
             // ref: LoadIntroBoard (1793) -- mMuteSoundsForCutscene swallows the
             // garden's foley while the film runs; the port drops it instead of

@@ -1101,6 +1101,8 @@ pub struct InitLevelFacts {
 /// the seed bank and the wave plan is here.
 pub fn init_level(board: &mut Board, facts: &InitLevelFacts) {
     board.base.main_counter = 0;
+    // ref: Board::InitLevel (Board.cpp:1325-1326) -- both counters restart
+    board.board_update_counter = 0;
     board.base.enable_gravestones = false;
     board.base.sod_position = 0;
 

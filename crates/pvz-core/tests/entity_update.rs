@@ -124,6 +124,45 @@ fn the_board_counts_its_own_ticks() {
 }
 
 #[test]
+fn the_board_counts_its_updates_even_outside_play() {
+    // ref: Board.cpp:5700 -- mBoardUpdateCounter advances every Board::Update,
+    // unlike mMainCounter which UpdateGame only advances in SCENE_PLAYING
+    // (5651-5654). The normal level intro passes scene_playing = false.
+    let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
+    board.update(false);
+    board.update(false);
+    assert_eq!(board.board_update_counter, 2);
+    assert_eq!(
+        board.base.main_counter, 0,
+        "the wave clock stays frozen during the intro"
+    );
+}
+
+#[test]
+fn the_opening_film_keeps_its_wave_clock_running() {
+    // ref: CutScene::ShouldRunUpsellBoard (2312-2315) is true for
+    // GAMEMODE_INTRO, so UpdateGame (5651) does not return early and
+    // mMainCounter still advances
+    let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeIntro);
+    board.update(false);
+    assert_eq!(board.base.main_counter, 1);
+    assert_eq!(board.board_update_counter, 1);
+}
+
+#[test]
+fn the_upsell_board_clock_stops_while_the_board_is_hidden() {
+    // ref: CutScene.cpp:825-830 + 2312-2315 -- the upsell mode starts with
+    // mUpsellHideBoard raised, so ShouldRunUpsellBoard is false
+    let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeUpsell);
+    board.upsell_hide_board = true;
+    board.update(false);
+    assert_eq!(board.base.main_counter, 0);
+    board.upsell_hide_board = false;
+    board.update(false);
+    assert_eq!(board.base.main_counter, 1);
+}
+
+#[test]
 fn a_ready_plant_shoots_at_a_zombie_in_its_row() {
     let mut board = Board::new(BackgroundType::Background1Day, GameMode::GamemodeAdventure);
     let _ = board.zombies.alloc(zombie(700.0, 0));
