@@ -3092,8 +3092,9 @@ fn draw_board(
     }
 
     // ref: Board::Draw -- DrawGameObjects paints the entities over the
-    // backdrop, under the HUD
-    draw_board_entities(session, store, list, canvas);
+    // backdrop, under the HUD. Coins deferred from the fog stage are returned
+    // so the z-sorted screen-layer pass can paint them above the fog.
+    let lifted_coins = draw_board_entities(session, store, list, canvas);
     // ref: Board::DrawUIBottom 7165-7174 -- the greenhouse / aquarium glass
     // light overlay is drawn additively over the entities
     if matches!(
@@ -3191,6 +3192,14 @@ fn draw_board(
         pvz_core::enums::RenderLayer::RenderLayerFog as i32,
         BoardScreenLayer::Fog,
     ));
+    // Coins (suns, silver/gold, diamonds), falling / usable seed packets and
+    // every level-award prop carry a render order above RENDER_LAYER_FOG
+    // (CoinBank 600001, FOG+2 500002, ABOVE_UI 800000). On a fog stage they
+    // were deferred from the entity pass; replay each at its own z so the fog
+    // never hides a collectible the player has to see or click.
+    for coin in &lifted_coins {
+        layers.push((coin.z, BoardScreenLayer::Coin(*coin)));
+    }
     // ref: CutScene.cpp:1308 -- the Ready-Set-Plant banner is added at
     // RENDER_LAYER_SCREEN_FADE (900000), so the fog must not paint over its
     // letters.
@@ -3236,6 +3245,12 @@ fn draw_board(
                     draw_fog(board, store, list, canvas);
                 }
             }
+            // A collectible replayed above the fog at its own Coin render order
+            BoardScreenLayer::Coin(item) => {
+                if let Some(board) = session.board.as_ref() {
+                    draw_entity_items(board, &[item], store, list, canvas, false);
+                }
+            }
             // ref: CutScene.cpp:1306-1314 -- the Ready-Set-Plant banner
             BoardScreenLayer::ReadySetPlant => {
                 draw_ready_set_plant_banner(session, store, list, canvas);
@@ -3260,6 +3275,9 @@ enum BoardScreenLayer {
     CoinBank,
     CrazyDave,
     Fog,
+    /// One Coin item deferred from the entity pass on a fog stage, painted at
+    /// its own render order (always above RENDER_LAYER_FOG).
+    Coin(pvz_ui::entity_draw::RenderItem),
     /// ref: CutScene.cpp:1308 -- the Ready-Set-Plant banner at
     /// RENDER_LAYER_SCREEN_FADE
     ReadySetPlant,
@@ -4767,14 +4785,24 @@ fn draw_ground_shadow(
     }
 }
 
+/// Draw the board's sorted render items.
+///
+/// ref: Board::DrawGameObjects (6074-6285) -- the C++ sorts one global render
+/// list. The port draws the entities in a first pass and the screen
+/// pseudo-layers in a second, so on a fog stage every Coin item is deferred:
+/// suns / money / diamonds ride the coin-bank layer (600001), falling and
+/// usable seed packets ride FOG+2 (500002), and the level-award props ride
+/// ABOVE_UI (800000) -- all above RENDER_LAYER_FOG (500000), so painting them
+/// in the entity pass would let the fog veil hide something the player has to
+/// see or click. `draw_board` replays the returned items at their own z.
 fn draw_board_entities(
     session: &AppSession,
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
-) {
+) -> Vec<pvz_ui::entity_draw::RenderItem> {
     let Some(board) = session.board.as_ref() else {
-        return;
+        return Vec::new();
     };
     let facts = pvz_ui::entity_draw::RenderFacts {
         // ref: `mGameScene == SCENE_PLAYING || SCENE_ZOMBIES_WON`
@@ -4792,9 +4820,31 @@ fn draw_board_entities(
     };
     let items = pvz_ui::entity_draw::collect_render_items(board, &facts);
     if items.is_empty() {
-        return;
+        return Vec::new();
     }
+    if board.stage_has_fog() {
+        let (coins, entities): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|item| item.kind == pvz_ui::entity_draw::RenderItemKind::Coin);
+        draw_entity_items(board, &entities, store, list, canvas, true);
+        coins
+    } else {
+        draw_entity_items(board, &items, store, list, canvas, true);
+        Vec::new()
+    }
+}
 
+/// One pass of the entity list. `board_level_extras` guards the board-level
+/// additions (the zen garden tools) so the deferred coin pass does not replay
+/// them a second time.
+fn draw_entity_items(
+    board: &pvz_core::board::Board,
+    items: &[pvz_ui::entity_draw::RenderItem],
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    board_level_extras: bool,
+) {
     // The damage art the pak actually carries; only an id that decoded gets
     // written as an override, because an override onto a missing sprite draws
     // nothing at all (the part would vanish instead of denting).
@@ -4807,7 +4857,7 @@ fn draw_board_entities(
     let zombie_art = decoded(&pvz_ui::entity_anim::ZOMBIE_DAMAGE_IMAGES, store);
     let plant_art = decoded(&pvz_ui::entity_anim::PLANT_DAMAGE_IMAGES, store);
 
-    for item in &items {
+    for item in items {
         // The fog veil (RENDER_LAYER_FOG) and the end-of-level fade
         // (RENDER_LAYER_SCREEN_FADE) compare their z against the UI pseudo
         // layers. draw_board paints them in its z-sorted screen-layer pass so
@@ -5649,7 +5699,7 @@ fn draw_board_entities(
         }
     }
     // ref: Board::DrawGameObjects 6216 -- the zen tools and Stinky
-    if board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeZenGarden {
+    if board_level_extras && board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeZenGarden {
         draw_zen_grid_items(board, store, list, canvas);
     }
 }

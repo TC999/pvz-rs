@@ -9,6 +9,7 @@ use pvz_app::assets::AssetStore;
 use pvz_app::render;
 use pvz_app::scene::{AppSession, Scene};
 use pvz_core::board::{MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
+use pvz_core::enums::{CoinMotion, CoinType};
 use pvz_render::Canvas;
 
 fn pak() -> Option<PathBuf> {
@@ -504,4 +505,110 @@ fn a_zombie_eating_the_plantern_takes_its_lantern_shine_away() {
         !has_shine(&session),
         "the lantern shine died with the plantern"
     );
+}
+
+#[test]
+fn coins_diamonds_and_awards_paint_above_the_fog() {
+    // ref: Coin.cpp:127-260 -- suns / money / diamonds ride the coin-bank or
+    // dropped order (600001 / 800000), the level-award props ride ABOVE_UI
+    // (800000): every coin renders above RENDER_LAYER_FOG (500000), so the fog
+    // must never cover them.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = start_fog_level(&pak);
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        board.base.main_counter = 0;
+        board.base.fog_offset = 0.0;
+        board.base.grid_cel_fog = [[0; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+        board.base.grid_cel_fog[6][2] = 255;
+        board.base.grid_cel_look = [[0; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X];
+        board.add_coin_at(620, 300, CoinType::CoinGold, CoinMotion::CoinMotionCoin);
+        board.add_coin_at(660, 340, CoinType::CoinDiamond, CoinMotion::CoinMotionCoin);
+        board.add_coin_at(700, 380, CoinType::CoinTaco, CoinMotion::CoinMotionCoin);
+        board.add_coin_at(700, 430, CoinType::CoinTrophy, CoinMotion::CoinMotionCoin);
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    let fog_index = *fog_batch_indices(&list).first().expect("the fog veil is drawn");
+    let index_of = |id: &str| -> usize {
+        list.batches
+            .iter()
+            .position(|batch| {
+                list.batch_sprite(batch)
+                    .is_some_and(|sprite| sprite.id == id)
+            })
+            .unwrap_or_else(|| panic!("{id} is not drawn"))
+    };
+    for id in [
+        "IMAGE_REANIM_COIN_GOLD_DOLLAR",
+        "IMAGE_REANIM_DIAMOND",
+        "IMAGE_TACO",
+        "IMAGE_TROPHY_HI_RES",
+    ] {
+        let coin_index = index_of(id);
+        assert!(
+            coin_index > fog_index,
+            "{id} must paint above the fog (coin batch {coin_index}, fog batch {fog_index})"
+        );
+    }
+}
+
+#[test]
+fn the_falling_and_usable_seed_packets_paint_above_the_fog() {
+    // ref: Board::coin_render_order (Board.cpp / Coin.cpp:127-260) -- the usable
+    // seed packet sits at RENDER_LAYER_FOG + 2 (500002) and the final seed
+    // packet at RENDER_LAYER_ABOVE_UI (800000): both above the fog.
+    let Some(pak) = pak() else {
+        return;
+    };
+    let (mut store, mut session) = start_fog_level(&pak);
+    {
+        let board = session.board.as_mut().expect("the board is up");
+        board.offset_x = 0;
+        board.base.main_counter = 0;
+        board.base.fog_offset = 0.0;
+        board.base.grid_cel_fog = [[0; MAX_GRID_SIZE_Y + 1]; MAX_GRID_SIZE_X];
+        board.base.grid_cel_fog[6][2] = 255;
+        board.base.grid_cel_look = [[0; MAX_GRID_SIZE_Y]; MAX_GRID_SIZE_X];
+        board.add_coin_at(
+            620,
+            260,
+            CoinType::CoinUsableSeedPacket,
+            CoinMotion::CoinMotionCoin,
+        );
+        board.add_coin_at(
+            700,
+            360,
+            CoinType::CoinFinalSeedPacket,
+            CoinMotion::CoinMotionCoin,
+        );
+    }
+    let _ = render::build_frame(&mut session, &mut store, canvas());
+    let list = render::build_frame(&mut session, &mut store, canvas());
+
+    let fog_index = *fog_batch_indices(&list).first().expect("the fog veil is drawn");
+    let seed_packet_indices: Vec<usize> = list
+        .batches
+        .iter()
+        .enumerate()
+        .filter(|(_, batch)| {
+            list.batch_sprite(batch)
+                .is_some_and(|sprite| sprite.id == "IMAGE_SEEDS")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        !seed_packet_indices.is_empty(),
+        "the two seed packets draw their cards"
+    );
+    for index in seed_packet_indices {
+        assert!(
+            index > fog_index,
+            "a seed packet card must paint above the fog (batch {index}, fog batch {fog_index})"
+        );
+    }
 }

@@ -391,6 +391,20 @@ fn apply_scene(session: &mut AppSession, store: &mut AssetStore, which: &str) {
                 shake_override: 0.0,
             });
         }
+        // coins, a diamond and level-award props sitting inside the fog must
+        // stay visible above it (ref: Coin.cpp:127-260 -- every coin render
+        // order is above RENDER_LAYER_FOG)
+        "board_fog_coins" => {
+            enter_fog_board(session);
+            if let Some(board) = session.board.as_mut() {
+                use pvz_core::enums::{CoinMotion, CoinType};
+                board.add_coin_at(600, 220, CoinType::CoinGold, CoinMotion::CoinMotionCoin);
+                board.add_coin_at(680, 180, CoinType::CoinDiamond, CoinMotion::CoinMotionCoin);
+                board.add_coin_at(720, 300, CoinType::CoinTaco, CoinMotion::CoinMotionCoin);
+                board.add_coin_at(630, 450, CoinType::CoinTrophy, CoinMotion::CoinMotionCoin);
+                board.add_coin_at(730, 420, CoinType::CoinFinalSeedPacket, CoinMotion::CoinMotionCoin);
+            }
+        }
         // the same fog lawn with a plantern punching its four-cell hole
         "board_fog_plantern" => {
             enter_fog_board(session);
