@@ -1135,6 +1135,10 @@ impl AppSession {
         if bowling && !first_time {
             board.challenge.show_bowling_line = true;
         }
+        // ref: CutScene::StartLevelIntro (928-951) -- the intro picks its own
+        // tune (the cinematic plays PoolWateryGraves, Dave levels the title
+        // theme, the rest ChooseYourSeeds; final boss / upsell stop all music).
+        let intro_music = pvz_core::cutscene::intro_music(&board, durations.crazy_dave_time);
         self.board = Some(board);
         self.cutscene = Some(Cutscene::new(durations));
         // ref: CutScene::StartLevelIntro (890-926) -- the fresh level
@@ -1168,6 +1172,24 @@ impl AppSession {
         }
         self.scene = Scene::LevelIntro;
         self.scene_age = 0;
+        // ref: CutScene::StartLevelIntro (928-951) -- apply the intro music.
+        match intro_music {
+            pvz_core::cutscene::IntroMusic::StopAll => {
+                self.pending_music = Some("STOP_MUSIC");
+            }
+            pvz_core::cutscene::IntroMusic::ZenGarden => {
+                self.pending_tune = Some(MusicTune::ZenGarden);
+            }
+            pvz_core::cutscene::IntroMusic::PoolWateryGraves => {
+                self.pending_tune = Some(MusicTune::PoolWateryGraves);
+            }
+            pvz_core::cutscene::IntroMusic::CrazyDaveTheme => {
+                self.pending_tune = Some(MusicTune::TitleCrazyDaveMainTheme);
+            }
+            pvz_core::cutscene::IntroMusic::ChooseYourSeeds => {
+                self.pending_tune = Some(MusicTune::ChooseYourSeeds);
+            }
+        }
         // ref: LawnApp::NewGame (430) / EndLevel (577) -- the result is cleared
         // once the fresh board has recorded it in `mPrevBoardResult`.
         self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
@@ -2501,7 +2523,14 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // almanac overlays return, 1237/1243). The event is idempotent on
             // the audio side, so sending it each tick is cheap and covers every
             // way back into the selector.
-            events.push(SceneEvent::EnsureTune(MusicTune::TitleCrazyDaveMainTheme));
+            //
+            // But once a mode door was pressed ClickedAdventure has already
+            // called StopAllMusic (GameSelector.cpp:1145) and the 450-tick
+            // countdown runs without music; re-arming the title theme here
+            // would restart it right after the click.
+            if !session.starting_game {
+                events.push(SceneEvent::EnsureTune(MusicTune::TitleCrazyDaveMainTheme));
+            }
             // ref: GameSelector.cpp:758-766 -- a mode door was pressed and the
             // selector runs its starting-game countdown before building the
             // board: the zombie hand rises, the adventure button flickers, and

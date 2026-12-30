@@ -489,6 +489,71 @@ fn the_evil_laugh_plays_at_tick_125() {
     assert_eq!(count, 1, "played exactly once");
 }
 
+/// ref: GameSelector.cpp:1145 -- ClickedAdventure stops all music immediately
+/// and the 450-tick countdown runs without music. The selector used to send
+/// EnsureTune(Title) every tick, which restarted the title theme right after
+/// the click's STOP_MUSIC; it must stay stopped while the countdown runs.
+#[test]
+fn the_starting_countdown_does_not_rearm_the_title_theme() {
+    let mut s = session();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+    assert!(
+        events.contains(&SceneEvent::MusicChange("STOP_MUSIC")),
+        "the adventure click stops the title music immediately: {events:?}"
+    );
+    events.clear();
+    for _ in 0..450 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    assert!(s.starting_game, "the countdown is still running");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            SceneEvent::EnsureTune(pvz_audio::MusicTune::TitleCrazyDaveMainTheme)
+        )),
+        "the title theme must not be re-armed during the countdown: {events:?}"
+    );
+}
+
+/// ref: CutScene::StartLevelIntro (928-951) -- the board/cutscene creation
+/// picks the intro music: the cinematic plays PoolWateryGraves, Dave levels
+/// the title theme, the rest ChooseYourSeeds.
+#[test]
+fn the_intro_picks_its_music_like_cpp() {
+    // first run -> GAMEMODE_INTRO cinematic
+    let mut s = session();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+    s.starting_game_counter = 451;
+    tick(&mut s, 1.0, &mut events);
+    assert_eq!(s.game_mode, pvz_core::enums::GameMode::GamemodeIntro);
+    assert_eq!(s.pending_tune, Some(pvz_audio::MusicTune::PoolWateryGraves));
+
+    // a normal adventure board: follow intro_music's own rule
+    let mut s = session();
+    let mut player = pvz_core::save::player::PlayerInfo::new();
+    player.level = 2;
+    s.player = Some(player);
+    s.game_mode = pvz_core::enums::GameMode::GamemodeAdventure;
+    s.level = 2;
+    s.pre_new_game();
+    let dave = s
+        .cutscene
+        .as_ref()
+        .expect("cutscene")
+        .durations
+        .crazy_dave_time;
+    let expected = if dave > 0 {
+        pvz_audio::MusicTune::TitleCrazyDaveMainTheme
+    } else {
+        pvz_audio::MusicTune::ChooseYourSeeds
+    };
+    assert_eq!(s.pending_tune, Some(expected), "dave_time={dave}");
+}
+
 /// A first-time level-1 adventure with no save file opens the intro cinematic,
 /// and the cinematic hands over to the level-1 adventure when it ends.
 ///

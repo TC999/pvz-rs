@@ -238,3 +238,11 @@ flag 映射要点：
   - **音量设置**：`Settings::effective_music_volume()/effective_sfx_volume()`（mute_count>0 → 0），tracker 层音量乘用户音乐音量。
 - 测试：`every_level_tune_starts_with_playable_notes`（12 个 tune 的 start order 都有音符；Night 鼓的 76/77 有内容）；`setup_volume_for_tune_matches_the_channel_groups`；`night_burst_requests_a_76_or_77_drum_jump`；`stop_all_resets_burst_and_fade_state`；`day_theme_routes_the_drum_and_hihat_channel_groups`；`fade_out_stops_the_tune_when_the_counter_reaches_zero`；`night_drum_session_jumps_to_the_burst_order`；`count_zombies_on_screen_filters_like_the_cpp`。
 - 遗留：`UpdateMusicBurst` 在 C++ 中 `GAMEMODE_INTRO` 时直接返回、`mBoard == nullptr` 时不调用；`AudioSystem` 目前总是调用，但非 burst scheme 的曲目提前返回、行为等价。Credits 的 OGG 音乐（ZombiesOnYourLawn）仍无场景触发（port 尚无 credits screen）。
+
+---
+
+## 15. 按下冒险按钮后的音乐停止与开场音乐选择
+
+- **停止时间**：`GameSelector::ClickedAdventure` 会立刻 `StopAllMusic()`（GameSelector.cpp:1145）并播放 `SOUND_LOSEMUSIC`；port 的 `start_selector_countdown` 已发出 `STOP_MUSIC`，但 Selector 每个 tick 都发 `EnsureTune(Title)`，下一 tick 立刻又把标题主题拉起来 —— 表现为按下冒险按钮后标题音乐不停止。修复：`starting_game` 倒计时期间 Selector 不再发 `EnsureTune(Title)`；倒计时 450 tick 内保持静音（只播放 lose jingle / evil laugh）。
+- **开场音乐选择**：`CutScene::StartLevelIntro`（CutScene.cpp:928-951）的 `intro_music` 之前只在 pvz-core 里实现并测试、app 从未调用。现在 `pre_new_game_with` 建好 board/cutscene 后按 `intro_music` 设置 `pending_tune` / `pending_music`：Tree of Wisdom → ZenGarden；Upsell / Final Boss → STOP_MUSIC；GAMEMODE_INTRO 电影 → PoolWateryGraves；Dave 在场（crazy_dave_time > 0）→ TitleCrazyDaveMainTheme；其余 → ChooseYourSeeds。倒计时结束、进入 LevelIntro 时立刻按此切换。
+- 测试：`the_starting_countdown_does_not_rearm_the_title_theme`（按住冒险后 450 tick 内不得再发 EnsureTune(Title)）、`the_intro_picks_its_music_like_cpp`（首跑电影 → PoolWateryGraves；普通冒险按 crazy_dave_time 选 Title/ChooseYourSeeds）。
