@@ -462,7 +462,9 @@ impl App {
             match event {
                 SceneEvent::Sound(name) => self.audio.play(name),
                 SceneEvent::MusicChange(name) => self.audio.music(name),
-                SceneEvent::Tune(tune) => self.audio.play_tune(*tune),
+                // C++ only reaches PlayMusic through MakeSureMusicIsPlaying,
+                // which keeps an already-running tune and its position.
+                SceneEvent::Tune(tune) => self.audio.make_sure_music_playing(*tune),
                 // ref: MakeSureMusicIsPlaying -- idempotent, so repeated sends
                 // (the selector holds the title theme each tick) never re-decode.
                 SceneEvent::EnsureTune(tune) => self.audio.make_sure_music_playing(*tune),
@@ -473,10 +475,8 @@ impl App {
                 }
                 // ref: CutScene.cpp:1306-1314 -- SOUND_READYSETPLANT
                 SceneEvent::ReadySetPlant => self.audio.play("SOUND_READYSETPLANT"),
-                // ref: CutScene.cpp:1315-1321 -- no-banner levels fade the music
-                SceneEvent::MusicFadeOutEarly => {
-                    self.audio.music("STOP_MUSIC");
-                }
+                // ref: CutScene.cpp:1312/1319, 2242 -- FadeOut(150/200/250)
+                SceneEvent::MusicFadeOut(ticks) => self.audio.fade_out_music(*ticks),
                 // ref: CutScene::AnimateBoard (1117-1122) -- Dave starts a
                 // numbered line; the session cannot read the string table, so
                 // the shell hands it in here
@@ -493,7 +493,7 @@ impl App {
             self.audio.music(music);
         }
         if let Some(tune) = self.scene.pending_tune.take() {
-            self.audio.play_tune(tune);
+            self.audio.make_sure_music_playing(tune);
         }
         for sound in std::mem::take(&mut self.scene.pending_sounds) {
             self.audio.play(sound);
@@ -652,12 +652,20 @@ impl App {
 
     /// Advance the audio scheduler and keep its volumes on the live settings.
     fn audio_tick(&mut self) {
-        let music = self.scene.settings.music_volume as f32;
-        let sfx = self.scene.settings.sfx_volume as f32;
+        // ref: SetMusicVolume / SetSfxVolume (SexyAppBase.cpp:4066-4085) apply
+        // `(mMuteCount > 0) ? 0 : volume`, not the raw slider values.
+        let music = self.scene.settings.effective_music_volume() as f32;
+        let sfx = self.scene.settings.effective_sfx_volume() as f32;
         self.audio.set_volumes(music, sfx);
-        // TODO(Music): feed the live zombie count for burst decisions once the
-        // scene exposes it; 0 keeps the state machine idle.
-        self.audio.set_zombies_on_screen(0);
+        // ref: Music::UpdateMusicBurst (Music.cpp:418) reads
+        // mBoard->CountZombiesOnScreen(); 0 while no board is active.
+        let zombies = self
+            .scene
+            .board
+            .as_ref()
+            .map(|b| b.count_zombies_on_screen())
+            .unwrap_or(0);
+        self.audio.set_zombies_on_screen(zombies);
         self.audio.tick();
     }
 

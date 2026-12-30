@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pvz_audio::{Mo3Event, Mo3Player};
+use pvz_audio::{tune_plan, Mo3Event, Mo3Player, MusicFile, MusicTune};
 use pvz_mo3::{parse_module, Module};
 
 const XOR: u8 = 0xF7;
@@ -355,3 +355,61 @@ fn start_order_picks_the_tune_segment() {
     assert_eq!(Mo3Player::new_at(&module, 0x30).current_order(), 0x30);
     assert_eq!(Mo3Player::new_at(&module, 0x5C).current_order(), 0x5C);
 }
+
+/// Every level tune's `tune_plan` start order is a segment with playable notes
+/// in the real mainmusic.mo3 (ref: Music::PlayMusic, Music.cpp:265-377).
+#[test]
+fn every_level_tune_starts_with_playable_notes() {
+    let Some(pak) = pak_music() else {
+        eprintln!("skip: main.pak not found");
+        return;
+    };
+    let module = parse_module(&pak.main).expect("parse mainmusic.mo3");
+    let tunes = [
+        MusicTune::DayGrasswalk,
+        MusicTune::NightMoongrains,
+        MusicTune::PoolWateryGraves,
+        MusicTune::FogRigorMormist,
+        MusicTune::RoofGrazeTheRoof,
+        MusicTune::ChooseYourSeeds,
+        MusicTune::TitleCrazyDaveMainTheme,
+        MusicTune::ZenGarden,
+        MusicTune::PuzzleCerebrawl,
+        MusicTune::MinigameLoonboon,
+        MusicTune::Conveyer,
+        MusicTune::FinalBossBrainiacManiac,
+    ];
+    for tune in tunes {
+        let plan = tune_plan(tune, -1, -1);
+        assert_eq!(plan.main_file, MusicFile::MainMusic, "{tune:?}");
+        let mut p = Mo3Player::new_at(&module, plan.main_start_order as usize);
+        let mut plays = 0usize;
+        for _ in 0..4000 {
+            for e in p.tick() {
+                if matches!(e, Mo3Event::Play { .. }) {
+                    plays += 1;
+                }
+            }
+        }
+        assert!(
+            plays > 0,
+            "{tune:?} has no notes at order {:#x}",
+            plan.main_start_order
+        );
+    }
+    // The night drum stream starts at 0x5C with nothing to play; the burst
+    // jumps it to order 76 or 77 (Music.cpp:523), which carry the drum content.
+    for order in [76usize, 77] {
+        let mut drums = Mo3Player::new_at(&module, order);
+        let mut plays = 0usize;
+        for _ in 0..4000 {
+            for e in drums.tick() {
+                if matches!(e, Mo3Event::Play { .. }) {
+                    plays += 1;
+                }
+            }
+        }
+        assert!(plays > 0, "night drum content at order {order} is silent");
+    }
+}
+

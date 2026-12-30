@@ -18,8 +18,8 @@ pub use foley::{
 pub use foley_table::{lawn_foley_params, NUM_FOLEY};
 pub use mo3::{Mo3Event, Mo3Player, SampleBackend};
 pub use music::{
-    burst_scheme, tune_plan, BurstScheme, BurstState, DrumsState, MusicFile, MusicStateMachine,
-    MusicTune, TunePlan,
+    burst_scheme, setup_volume_for_tune, tune_plan, BurstScheme, BurstState, DrumsState, MusicFile,
+    MusicStateMachine, MusicTune, TunePlan,
 };
 
 /// In-memory sound backend for tests: records play/stop/pause calls.

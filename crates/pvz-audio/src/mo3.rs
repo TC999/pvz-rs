@@ -129,6 +129,20 @@ impl<'a> Mo3Player<'a> {
         self.order_index
     }
 
+    /// Jump to an order (ref: BASS `Mix_ModMusicStreamJumpToOrder`): the next
+    /// tick processes row 0 of that order. The night drum stream uses this when
+    /// its burst starts (Music.cpp:523 jumps it to order 76 or 77).
+    pub fn jump_to_order(&mut self, order: usize) {
+        if self.module.orders.is_empty() {
+            return;
+        }
+        self.order_index = order.min(self.module.orders.len() - 1);
+        self.row = 0;
+        self.tick = 0;
+        self.pending_jump = None;
+        self.pending_break = None;
+    }
+
     /// Current tempo (BPM); the app times ticks from it.
     pub fn tempo(&self) -> u8 {
         self.tempo
@@ -762,6 +776,20 @@ mod tests {
         p.tick();
         assert_eq!(p.current_order(), 0, "wrapped to restart_pos");
         assert_eq!(p.current_row(), 1, "break row is kept across the wrap");
+    }
+
+    #[test]
+    fn jump_to_order_repositions_and_plays_the_new_row() {
+        let mut module = module_with(vec![vec![note_on()]], 1);
+        module.orders = vec![0, 0, 0];
+        let mut p = Mo3Player::new(&module);
+        p.jump_to_order(2);
+        assert_eq!(p.current_order(), 2);
+        assert_eq!(p.current_row(), 0);
+        assert!(matches!(p.tick()[0], Mo3Event::Play { .. }));
+        // out-of-range jumps clamp to the last order
+        p.jump_to_order(999);
+        assert_eq!(p.current_order(), 2);
     }
 
     #[test]

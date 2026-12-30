@@ -1273,6 +1273,22 @@ impl Board {
         self.base.zombie_allowed.to_vec()
     }
 
+    /// ref: Board::CountZombiesOnScreen (Board.cpp:272-285) -- the live, headed,
+    /// un-mind-controlled zombies that are on the board; Music's burst
+    /// threshold (>= 10 / < 4) reads this count.
+    pub fn count_zombies_on_screen(&self) -> i32 {
+        self.zombies
+            .iter()
+            .filter(|(_, z)| {
+                !z.dead
+                    && z.has_head
+                    && !z.is_dead_or_dying()
+                    && !z.mind_controlled
+                    && z.is_on_board()
+            })
+            .count() as i32
+    }
+
     // =====================================================================
     // LawnApp-level level/mode predicates the chooser consults. The C++
     // puts them on LawnApp and reads mBoard->mLevel; here the board owns
@@ -1667,6 +1683,47 @@ mod tests {
         assert!(roof_board().stage.has_roof);
         // 5_ROOF is NOT in StageIsNight (only 6_BOSS is)
         assert!(!roof_board().stage.is_night);
+    }
+
+    #[test]
+    fn count_zombies_on_screen_filters_like_the_cpp() {
+        // ref: Board::CountZombiesOnScreen (Board.cpp:272-285)
+        let mut b = lawn_board();
+        let idx = crate::gameplay::add_zombie_in_row(
+            &mut b,
+            crate::enums::ZombieType::ZombieNormal,
+            2,
+            1,
+        )
+        .expect("zombie spawns");
+        assert_eq!(b.count_zombies_on_screen(), 1);
+        {
+            let z = b.zombies.get_at_mut(idx as u32).unwrap();
+            z.has_head = false;
+        }
+        assert_eq!(b.count_zombies_on_screen(), 0, "headless");
+        {
+            let z = b.zombies.get_at_mut(idx as u32).unwrap();
+            z.has_head = true;
+            z.mind_controlled = true;
+        }
+        assert_eq!(b.count_zombies_on_screen(), 0, "mind controlled");
+        {
+            let z = b.zombies.get_at_mut(idx as u32).unwrap();
+            z.mind_controlled = false;
+            z.dead = true;
+        }
+        assert_eq!(b.count_zombies_on_screen(), 0, "dead");
+        {
+            let z = b.zombies.get_at_mut(idx as u32).unwrap();
+            z.dead = false;
+            z.from_wave = crate::level_end::ZOMBIE_WAVE_UI;
+        }
+        assert_eq!(
+            b.count_zombies_on_screen(),
+            0,
+            "UI zombie is not on the board"
+        );
     }
 
     #[test]

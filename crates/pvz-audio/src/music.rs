@@ -203,6 +203,9 @@ pub struct MusicStateMachine {
     pub fade_out_duration: i32,
     /// ref: mQueuedDrumTrackPackedOrder — low 16 bits = music order
     pub queued_drum_order: u32,
+    /// Order the drum stream must jump to when the night burst starts
+    /// (ref: `aDrumsJumpOrder = (aOrderMain % 2 == 0) ? 76 : 77`).
+    drums_jump_order: Option<usize>,
 }
 
 impl Default for MusicStateMachine {
@@ -216,7 +219,9 @@ impl Default for MusicStateMachine {
             burst_override: -1,
             fade_out_counter: 0,
             fade_out_duration: 0,
-            queued_drum_order: 0,
+            // ref: Music::Music (Music.cpp:48) -- mQueuedDrumTrackPackedOrder = -1
+            queued_drum_order: u32::MAX,
+            drums_jump_order: None,
         }
     }
 }
@@ -339,6 +344,11 @@ impl MusicStateMachine {
                 if order_main_low != order_queued {
                     drums_volume = 1.0;
                     self.drums_state = DrumsState::On;
+                    // ref: Music.cpp:523 -- the night drum stream jumps to
+                    // one of the two drum pattern orders on its first beat.
+                    if scheme == BurstScheme::Drums {
+                        self.drums_jump_order = Some(if order_main_low % 2 == 0 { 76 } else { 77 });
+                    }
                 }
             }
             DrumsState::On => {
@@ -392,6 +402,62 @@ impl MusicStateMachine {
     pub fn needs_switch(&self, tune: MusicTune) -> bool {
         self.cur_tune != tune
     }
+
+    /// Take the pending night drum-stream jump order (see `drums_jump_order`).
+    pub fn take_drums_jump(&mut self) -> Option<usize> {
+        self.drums_jump_order.take()
+    }
+
+    /// ref: Music::StopAllMusic (Music.cpp:207-228) -- reset the scheduling
+    /// state (the shell also drops the tracker sessions).
+    pub fn stop_all(&mut self) {
+        self.cur_tune = MusicTune::None;
+        self.queued_drum_order = u32::MAX; // C++ mQueuedDrumTrackPackedOrder = -1
+        self.burst_state = BurstState::Off;
+        self.drums_state = DrumsState::Off;
+        self.fade_out_counter = 0;
+        self.fade_out_duration = 0;
+        self.drums_jump_order = None;
+    }
+}
+
+/// Per-channel volume for the main music stream (`Music::SetupVolumeForTune`).
+///
+/// ref: Music.cpp:118-173. `aMainEnd` channels play at 1.0; the drum channel
+/// group plays at `drums_volume`, the hihat group at `hihats_volume` (max of
+/// both when a channel is in both groups); channels outside every group are
+/// silent. Tunes with no scheme keep all 30 channels at 1.0.
+pub fn setup_volume_for_tune(
+    tune: MusicTune,
+    drums_volume: f32,
+    hihats_volume: f32,
+) -> [f32; 30] {
+    const TRACK_COUNT: usize = 30;
+    let (main_end, drums, hihats): (usize, Option<(usize, usize)>, &[(usize, usize)]) = match tune {
+        MusicTune::DayGrasswalk => (23, Some((24, 26)), &[(27, 27)]),
+        MusicTune::PoolWateryGraves => (17, Some((18, 28)), &[(18, 24), (29, 29)]),
+        MusicTune::FogRigorMormist => (15, Some((16, 22)), &[(23, 23)]),
+        MusicTune::RoofGrazeTheRoof => (17, Some((18, 20)), &[(21, 21)]),
+        _ => (29, None, &[]),
+    };
+    let mut volumes = [0.0f32; TRACK_COUNT];
+    for (track, volume) in volumes.iter_mut().enumerate() {
+        if track <= main_end {
+            *volume = 1.0;
+            continue;
+        }
+        let is_drums = drums.is_some_and(|(start, end)| track >= start && track <= end);
+        let is_hihats = hihats
+            .iter()
+            .any(|&(start, end)| track >= start && track <= end);
+        *volume = match (is_drums, is_hihats) {
+            (true, true) => drums_volume.max(hihats_volume),
+            (true, false) => drums_volume,
+            (false, true) => hihats_volume,
+            (false, false) => 0.0,
+        };
+    }
+    volumes
 }
 
 /// ref: PvzpAnimateCurveFloat with CURVE_LINEAR: a full linear lerp across
@@ -595,5 +661,85 @@ mod tests {
         assert!((drums - 0.0).abs() < 1e-6);
         assert!((fade - 0.0).abs() < 1e-6);
         assert!((main - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn setup_volume_for_tune_matches_the_channel_groups() {
+        // Day: main 0..23, drums 24..26, hihats 27, unassigned 28/29 silent.
+        let day = setup_volume_for_tune(MusicTune::DayGrasswalk, 0.25, 0.75);
+        assert!(day[..=23].iter().all(|v| (*v - 1.0).abs() < 1e-6));
+        assert!((day[24] - 0.25).abs() < 1e-6);
+        assert!((day[26] - 0.25).abs() < 1e-6);
+        assert!((day[27] - 0.75).abs() < 1e-6);
+        assert_eq!(day[28], 0.0);
+        assert_eq!(day[29], 0.0);
+
+        // Pool: main 0..17, drums 18..28, hihats 18..24 + 29 (overlap takes max).
+        let pool = setup_volume_for_tune(MusicTune::PoolWateryGraves, 0.25, 0.75);
+        assert!(pool[..=17].iter().all(|v| (*v - 1.0).abs() < 1e-6));
+        for v in &pool[18..=24] {
+            assert!((*v - 0.75).abs() < 1e-6, "overlap takes max");
+        }
+        for v in &pool[25..=28] {
+            assert!((*v - 0.25).abs() < 1e-6);
+        }
+        assert!((pool[29] - 0.75).abs() < 1e-6);
+
+        // Fog: main 0..15, drums 16..22, hihats 23.
+        let fog = setup_volume_for_tune(MusicTune::FogRigorMormist, 0.25, 0.75);
+        assert!(fog[..=15].iter().all(|v| (*v - 1.0).abs() < 1e-6));
+        assert!(fog[16..=22].iter().all(|v| (*v - 0.25).abs() < 1e-6));
+        assert!((fog[23] - 0.75).abs() < 1e-6);
+        assert!(fog[24..].iter().all(|v| *v == 0.0));
+
+        // Roof: main 0..17, drums 18..20, hihats 21.
+        let roof = setup_volume_for_tune(MusicTune::RoofGrazeTheRoof, 0.25, 0.75);
+        assert!(roof[..=17].iter().all(|v| (*v - 1.0).abs() < 1e-6));
+        assert!(roof[18..=20].iter().all(|v| (*v - 0.25).abs() < 1e-6));
+        assert!((roof[21] - 0.75).abs() < 1e-6);
+        assert!(roof[22..].iter().all(|v| *v == 0.0));
+
+        // Title and other default tunes: every channel at 1.0.
+        let title = setup_volume_for_tune(MusicTune::TitleCrazyDaveMainTheme, 0.25, 0.75);
+        assert!(title.iter().all(|v| (*v - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn night_burst_requests_a_76_or_77_drum_jump() {
+        // ref: Music.cpp:523 -- (aOrderMain % 2 == 0) ? 76 : 77
+        for (order, expected) in [(12u32, 76usize), (13, 77)] {
+            let mut m = MusicStateMachine {
+                cur_tune: MusicTune::NightMoongrains,
+                ..Default::default()
+            };
+            let start = order - 1;
+            m.update_burst(10, start); // Off -> Starting
+            m.update_burst(10, start); // Starting -> Drums OnQueued at `start`
+            m.update_burst(10, start); // keeps the queued order
+            m.update_burst(10, order); // order differs -> On + jump request
+            assert_eq!(m.drums_state, DrumsState::On, "drum stream starts");
+            assert_eq!(m.take_drums_jump(), Some(expected));
+            assert_eq!(m.take_drums_jump(), None, "the jump is consumed once");
+        }
+    }
+
+    #[test]
+    fn stop_all_resets_burst_and_fade_state() {
+        let mut m = MusicStateMachine {
+            cur_tune: MusicTune::NightMoongrains,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            m.update_burst(10, 2);
+        }
+        m.fade_out(50);
+        m.stop_all();
+        assert_eq!(m.cur_tune, MusicTune::None);
+        assert_eq!(m.burst_state, BurstState::Off);
+        assert_eq!(m.drums_state, DrumsState::Off);
+        assert_eq!(m.fade_out_counter, 0);
+        assert_eq!(m.fade_out_duration, 0);
+        assert_eq!(m.queued_drum_order, u32::MAX);
+        assert_eq!(m.take_drums_jump(), None);
     }
 }

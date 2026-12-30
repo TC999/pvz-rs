@@ -2672,9 +2672,16 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     shake_override: 0.0,
                 });
                 events.push(SceneEvent::ReadySetPlant);
+                // ref: CutScene.cpp:1310-1313 -- the banner levels fade the
+                // music out over 150 ticks unless this is the final boss.
+                if !board.is_final_boss_level() {
+                    events.push(SceneEvent::MusicFadeOut(150));
+                }
             }
-            if staging.music_fade_early {
-                events.push(SceneEvent::MusicFadeOutEarly);
+            // ref: CutScene.cpp:1315-1321 -- the banner-less levels fade the
+            // music out early (200 ticks), again except the final boss.
+            if staging.music_fade_early && !board.is_final_boss_level() {
+                events.push(SceneEvent::MusicFadeOut(200));
             }
             if staging.place_lawn_items {
                 events.push(SceneEvent::PlaceLawnItems);
@@ -3482,7 +3489,7 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
             // ref: 2253-2258 -- SOUND_SIREN with the mute flag lifted
             IntroEvent::PlaySiren => events.push(SceneEvent::Sound("SOUND_SIREN")),
             // ref: 2240-2243 -- `mMusic->FadeOut(250)`
-            IntroEvent::FadeOutMusic => events.push(SceneEvent::MusicFadeOutEarly),
+            IntroEvent::FadeOutMusic => events.push(SceneEvent::MusicFadeOut(250)),
             // ref: 2244-2252 -- PARTICLE_SCREEN_FLASH at TimeIntro_LogoEnd
             IntroEvent::LogoEndFlash => {
                 session.spawn_screen_flash();
@@ -4039,8 +4046,11 @@ pub enum SceneEvent {
     SodRollEnded,
     /// ref: CutScene.cpp:1306-1314 -- SOUND_READYSETPLANT + the banner
     ReadySetPlant,
-    /// ref: CutScene.cpp:1315-1321 -- no banner levels fade the music early
-    MusicFadeOutEarly,
+    /// ref: Music::FadeOut (Music.cpp:394-401) -- fade the main stream out
+    /// over this many logic updates, then StopAllMusic. The durations come from
+    /// CutScene.cpp: FadeOut(150) at the banner, FadeOut(200) for the no-banner
+    /// levels and FadeOut(250) at the intro's TimeIntro_FadeOut.
+    MusicFadeOut(i32),
     /// ref: CutScene.cpp:1244-1247 -- PlaceLawnItems at the pan-left start
     PlaceLawnItems,
     /// ref: AnimateBoard (1117-1122) -- `mApp->CrazyDaveTalkIndex(index)`. The

@@ -222,5 +222,19 @@ flag 映射要点：
   - **play_tune 自动加载 mainmusic_hihats.mo3 是错的**：Music.cpp 从未加载该文件；hihats 是 mainmusic.mo3 内的通道（SetupVolumeForTune 按通道索引控制）。旧代码固定以 order 0 满音量启动 hihats 文件：Title 时把 day 段高音铃鼓叠到 Title 上；且 hihats 文件的空/不同采样按全局 sample id 注册，覆盖了主音乐 samples 1..56。已删除该独立层（保留 `MAIN_MUSIC` 旧 cue 的 start_tracker）。
   - **切换曲目/停止时不停止旧 MO3 voices**：原先只丢弃 `Mo3Session`，backend 里的 `mo3_handles` 仍持有 streaming 句柄继续发声。`play_tune` 现在按 MakeSureMusicIsPlaying 语义先 StopAllMusic（停 voice + 清层），`stop_music`/`STOP_MUSIC` 也停 voice。
   - **Title 无声的根因（音量）**：`AudioSystem::tick` 曾把 `update_burst` 返回的 `(drums, fade_track, main)` 中的 fade track 当作主音轨音量相乘。C++ 里 fade track 是 `SetupVolumeForTune` 的 **hihats 通道组**音量（Music.cpp:551），Title 没有 burst scheme 且 fade track 恒为 0 —— 主层音量变成 `1.0 * 0.0 = 0`（-60 dB），所有非 burst 曲目（Title/Zen/SeedChooser…）实际全静音。修复：主层只用 main 音轨音量、drums 层只用 drums 音量，并乘以用户音乐音量（C++ `Mix_VolumeMusic` 同样作用于 MOD 流）。新增回归用例 `non_burst_tunes_keep_the_main_layer_audible` 和端到端 `title_theme_starts_live_voices_with_a_non_zero_volume`（2 个 10ms tick 后必须已有 kira voice 且 layer_volume=0.85）。
-- 遗留：per-channel 音量路由（SetupVolumeForTune 的 main/drums/hihats 通道组音量）仍未实现，主会话所有通道恒为满音量；burst 状态机的 drums 音量实际只作用于独立 drum 流，通道组层面的静音尚未生效。
-- 结果：pvz-app 73 单测 + audio 4 + title_flow 9 全绿；pvz-mo3 22 + 1、pvz-audio 27 + 4 全绿。
+- 结果：pvz-app 73 单测 + audio 4 + title_flow 9 全绿；pvz-mo3 22 + 1、pvz-audio 27 + 4 全绿。（通道组音量路由在下一节补齐）
+
+---
+
+## 14. 其余关卡背景音乐（day/night/pool/fog/roof/小游戏/解谜/最终 boss/zen/选种子）
+
+- 按 C++ Music.cpp 补齐：
+  - **通道组音量（SetupVolumeForTune）**：`pvz_audio::setup_volume_for_tune` 返回 30 通道音量表；Day 0..23=1.0 / 鼓 24..26 / 铃鼓 27；Pool 0..17 / 鼓 18..28 / 铃鼓 18..24+29（重叠取 max）；Fog 0..15 / 鼓 16..22 / 铃鼓 23；Roof 0..17 / 鼓 18..20 / 铃鼓 21；其余 tune 全 1.0；未分配通道恒 0。主会话按表逐通道设音量，变化时对运行中的 voice 立即 `mo3_set_volume`。
+  - **burst 喂数**：`Board::count_zombies_on_screen`（Board.cpp:272-285，排除 dead / 无头 / 濒死 / 被精神控制 / 不在场上的僵尸）由 `main.rs` 每逻辑 tick 喂给 AudioSystem（原为硬编码 0，burst 永不触发）。
+  - **Night（Drums scheme）的鼓跳转**：burst 使 drums_state 进入 On 时按 Music.cpp:523 请求 order 76/77（主 order 偶→76，奇→77），`Mo3Player::jump_to_order` / `Mo3Session::jump_to_order` 执行（原先 drums 会话停在 0x5C 永远无声）。
+  - **淡出**：`SceneEvent::MusicFadeOut(ticks)` 携带 C++ 时长（ReadySetPlant 150 / 无横幅提前 200 / 开场 250；最终 boss 不淡出），`AudioSystem` 每 tick 执行 `update_fade`，主音轨音量随曲线衰减，counter 到 0 时 StopAllMusic（原先直接 STOP_MUSIC）。
+  - **StopAllMusic 复位**：`MusicStateMachine::stop_all` 清 burst/drums/fade/queued order 状态；切换 tune 也走这个复位（原先 burst 状态跨曲残留）。
+  - **tune 切换幂等**：`SceneEvent::Tune` / `pending_tune` / ZEN_GARDEN / CHOOSE_YOUR_SEEDS 全部改走 MakeSureMusicIsPlaying（同曲不重启）。
+  - **音量设置**：`Settings::effective_music_volume()/effective_sfx_volume()`（mute_count>0 → 0），tracker 层音量乘用户音乐音量。
+- 测试：`every_level_tune_starts_with_playable_notes`（12 个 tune 的 start order 都有音符；Night 鼓的 76/77 有内容）；`setup_volume_for_tune_matches_the_channel_groups`；`night_burst_requests_a_76_or_77_drum_jump`；`stop_all_resets_burst_and_fade_state`；`day_theme_routes_the_drum_and_hihat_channel_groups`；`fade_out_stops_the_tune_when_the_counter_reaches_zero`；`night_drum_session_jumps_to_the_burst_order`；`count_zombies_on_screen_filters_like_the_cpp`。
+- 遗留：`UpdateMusicBurst` 在 C++ 中 `GAMEMODE_INTRO` 时直接返回、`mBoard == nullptr` 时不调用；`AudioSystem` 目前总是调用，但非 burst scheme 的曲目提前返回、行为等价。Credits 的 OGG 音乐（ZombiesOnYourLawn）仍无场景触发（port 尚无 credits screen）。

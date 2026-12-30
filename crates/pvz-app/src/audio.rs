@@ -45,7 +45,10 @@ use kira::{
 pub use pvz_audio::foley::FoleyType;
 use pvz_audio::foley::{FoleyParams, FoleyRng, FoleySystem, SoundBackend};
 use pvz_audio::lawn_foley_params;
-use pvz_audio::{tune_plan, Mo3Event, Mo3Player, MusicFile, MusicStateMachine, MusicTune};
+use pvz_audio::{
+    burst_scheme, setup_volume_for_tune, tune_plan, BurstScheme, Mo3Event, Mo3Player, MusicFile,
+    MusicStateMachine, MusicTune,
+};
 use pvz_mo3::parse_module;
 
 /// The game logic tick length (100 Hz); `AudioSystem::tick` runs once per logic
@@ -450,46 +453,105 @@ impl AudioSystem {
         if let Some(d) = self.drums.as_mut() {
             d.advance(&mut self.foley.backend, LOGIC_TICK_SECONDS);
         }
-        // MusicStateMachine routes the burst/drums volumes to the layers.
-        //
-        // The second value is the fade *track* volume, which Music.cpp passes
-        // to SetupVolumeForTune as the **hihats channel group** volume -- it is
-        // not a multiplier on the main stream. Multiplying the main layer by
-        // it (as the port used to) silenced every non-burst tune, because the
-        // fade track idles at 0.0 there.
+
+        // ref: Music::MusicUpdate (Music.cpp:562-575): the fade runs first and
+        // StopAllMusic fires when its counter reaches zero.
+        let fade_level = if self.music_machine.fade_out_counter > 0 {
+            match self.music_machine.update_fade() {
+                Some(level) => Some(level),
+                None => {
+                    self.stop_music();
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        // MusicStateMachine routes the burst/drums volumes. For the layer
+        // schemes the second value is the **hihats channel group** volume (see
+        // setup_volume_for_tune), not a main-stream multiplier: the old
+        // `main_vol * fade_vol` silenced every non-burst tune.
         let main_order = self
             .main_music
             .as_ref()
             .map(|m| m.current_order())
             .unwrap_or(0);
-        let (main_vol, drums_vol) = self.tracker_layer_volumes(main_order as u32);
-        if let Some(m) = self.main_music.as_mut() {
-            m.set_volume(main_vol);
-        }
-        if let Some(d) = self.drums.as_mut() {
-            d.set_volume(drums_vol);
-        }
+        let mix = self.tracker_mix(main_order as u32, fade_level);
+        self.apply_tracker_mix(&mix);
         let Self { foley, params, .. } = self;
         foley.release_finished_instances(params);
         foley.backend.prune_finished();
     }
 
-    /// Layer volumes for the tracker sessions this tick, scaled by the music
-    /// volume setting the way C++ `mMusicInterface->SetVolume` scales every
-    /// music stream (`Mix_VolumeMusic`). Returns `(main, drums)`.
-    ///
-    /// The state machine's hihats/fade-track value is a channel-group volume
-    /// inside mainmusic.mo3; this port cannot split the channels of one decoded
-    /// module across kira voices, so it stays unrouted for now.
-    fn tracker_layer_volumes(&mut self, order_main: u32) -> (f32, f32) {
-        let (drums_vol, _hihats_vol, main_vol) = self
+    /// Compute the tracker layer volumes and transition requests for this tick
+    /// (already scaled by the music volume setting, like C++ `Mix_VolumeMusic`).
+    fn tracker_mix(&mut self, order_main: u32, fade_level: Option<f32>) -> TrackerMix {
+        let tune = self.music_machine.cur_tune;
+        let scheme = burst_scheme(tune);
+        let (drums_vol, hihats_vol, main_vol) = self
             .music_machine
             .update_burst(self.zombies_on_screen, order_main);
         let music = self.foley.backend.music_volume.clamp(0.0, 1.0);
-        (
-            (main_vol * music).clamp(0.0, 1.0),
-            (drums_vol * music).clamp(0.0, 1.0),
-        )
+        // C++ MusicUpdate applies the fade to the main stream; UpdateMusicBurst
+        // then overwrites that stream volume for the drum scheme
+        // (Music.cpp:555 `SetSongVolume(main, aMainTrackVolume)`).
+        let main_stream = match scheme {
+            BurstScheme::Drums => main_vol,
+            _ => fade_level.unwrap_or(main_vol),
+        };
+        TrackerMix {
+            tune,
+            scheme,
+            main_stream: (main_stream * music).clamp(0.0, 1.0),
+            drums_stream: (drums_vol * music).clamp(0.0, 1.0),
+            drums_group: drums_vol,
+            hihats_group: hihats_vol,
+            drums_jump: self.music_machine.take_drums_jump(),
+        }
+    }
+
+    fn apply_tracker_mix(&mut self, mix: &TrackerMix) {
+        let Self {
+            foley,
+            main_music,
+            drums,
+            ..
+        } = self;
+        match mix.scheme {
+            BurstScheme::Layer => {
+                if let Some(m) = main_music.as_mut() {
+                    let channels =
+                        setup_volume_for_tune(mix.tune, mix.drums_group, mix.hihats_group);
+                    m.set_channel_volumes(&mut foley.backend, &channels);
+                    m.set_volume(&mut foley.backend, mix.main_stream);
+                }
+            }
+            BurstScheme::Drums => {
+                if let Some(m) = main_music.as_mut() {
+                    m.set_channel_volumes(&mut foley.backend, &[1.0; 30]);
+                    m.set_volume(&mut foley.backend, mix.main_stream);
+                }
+                if let Some(d) = drums.as_mut() {
+                    if let Some(order) = mix.drums_jump {
+                        d.jump_to_order(order);
+                    }
+                    d.set_volume(&mut foley.backend, mix.drums_stream);
+                }
+            }
+            BurstScheme::None => {
+                if let Some(m) = main_music.as_mut() {
+                    m.set_channel_volumes(&mut foley.backend, &[1.0; 30]);
+                    m.set_volume(&mut foley.backend, mix.main_stream);
+                }
+            }
+        }
+    }
+
+    /// ref: Music::FadeOut (Music.cpp:394-401): fade the main stream out over
+    /// `ticks` logic updates; StopAllMusic fires when the counter reaches zero.
+    pub fn fade_out_music(&mut self, ticks: i32) {
+        self.music_machine.fade_out(ticks);
     }
 
     /// Feed the number of zombies on screen (burst decisions); the scene sets it.
@@ -527,8 +589,10 @@ impl AudioSystem {
     /// ref: the scene's music cues (WIN/LOSE/STOP).
     pub fn music(&mut self, name: &str) {
         match name {
-            "ZEN_GARDEN" => self.play_tune(MusicTune::ZenGarden),
-            "CHOOSE_YOUR_SEEDS" => self.play_tune(MusicTune::ChooseYourSeeds),
+            // ref: CutScene.cpp:930/950 -- MakeSureMusicIsPlaying, idempotent:
+            // the song keeps its position when the tune is already playing.
+            "ZEN_GARDEN" => self.make_sure_music_playing(MusicTune::ZenGarden),
+            "CHOOSE_YOUR_SEEDS" => self.make_sure_music_playing(MusicTune::ChooseYourSeeds),
             "MAIN_MUSIC" => self.start_tracker("MAIN_MUSIC"),
             "STOP_MUSIC" => self.stop_music(),
             "WIN_MUSIC" => {
@@ -560,9 +624,9 @@ impl AudioSystem {
     pub fn stop_music(&mut self) {
         self.stop_tracker_sessions();
         self.foley.backend.stop_music();
-        // ref: StopAllMusic (Music.cpp:217) -- clears the current tune so a
-        // later make_sure_music_playing sees it as not playing.
-        self.music_machine.cur_tune = MusicTune::None;
+        // ref: StopAllMusic (Music.cpp:207-228) -- clears the tune and the
+        // burst/fade scheduling state so a later tune starts clean.
+        self.music_machine.stop_all();
     }
 
     /// Stop every tracker voice and drop the sessions (the MO3 half of
@@ -601,6 +665,9 @@ impl AudioSystem {
     /// StopAllMusic before PlayMusic; Music::PlayMusic (Music.cpp:265-377).
     pub fn play_tune(&mut self, tune: MusicTune) {
         self.stop_tracker_sessions();
+        // ref: MakeSureMusicIsPlaying -- StopAllMusic precedes PlayMusic, which
+        // resets the burst/drums/fade counters for the new tune.
+        self.music_machine.stop_all();
         let plan = tune_plan(tune, -1, -1);
         self.music_machine.cur_tune = tune;
         if let Some(session) =
@@ -648,6 +715,22 @@ impl AudioSystem {
     }
 }
 
+/// Volumes and transition requests for the tracker layers in one tick.
+struct TrackerMix {
+    tune: MusicTune,
+    scheme: BurstScheme,
+    /// main session stream volume (music setting included)
+    main_stream: f32,
+    /// separate night drum-session stream volume (music setting included)
+    drums_stream: f32,
+    /// drums channel-group volume for the main session (layer scheme)
+    drums_group: f32,
+    /// hihats channel-group volume for the main session (layer scheme)
+    hihats_group: f32,
+    /// pending night drum-stream jump order
+    drums_jump: Option<usize>,
+}
+
 /// The sound-bank key for a MusicFile. Drums share mainmusic.mo3 (different
 /// order segment); credits music is an OGG. // ref: gMusicFileData (Music.cpp)
 fn music_file_bank_key(f: MusicFile) -> &'static str {
@@ -666,8 +749,13 @@ struct Mo3Session {
     player: Mo3Player<'static>,
     handles: Vec<Option<u32>>,
     _module: &'static pvz_mo3::Module,
-    /// per-layer volume applied to every note/volume event (MusicStateMachine)
+    /// stream volume of this session (MusicStateMachine / user music setting)
     layer_volume: f32,
+    /// per-channel volume (SetupVolumeForTune channel groups)
+    channel_volume: Vec<f32>,
+    /// per-channel volume of the last note/envelope event, before layer/channel
+    /// scaling; lets a volume change be re-applied to a running voice
+    ch_event_volume: Vec<f32>,
     /// seconds banked toward the next tracker tick (see `advance`)
     accum: f64,
 }
@@ -686,11 +774,46 @@ impl Mo3Session {
             handles: vec![None; n],
             _module: module,
             layer_volume: 1.0,
+            channel_volume: vec![1.0; n],
+            ch_event_volume: vec![1.0; n],
             accum: 0.0,
         }
     }
-    fn set_volume(&mut self, v: f32) {
-        self.layer_volume = v;
+    fn effective_volume(&self, channel: usize, event_volume: f32) -> f32 {
+        (event_volume * self.layer_volume * self.channel_volume[channel]).clamp(0.0, 1.0)
+    }
+    fn apply_voice_volume(&self, backend: &mut KiraBackend, channel: usize) {
+        if let Some(Some(handle)) = self.handles.get(channel) {
+            let volume = self.effective_volume(channel, self.ch_event_volume[channel]);
+            backend.mo3_set_volume(*handle, volume);
+        }
+    }
+    /// Set the stream volume; running voices follow immediately (C++ channel
+    /// and stream volumes apply to notes already sounding).
+    fn set_volume(&mut self, backend: &mut KiraBackend, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        if (self.layer_volume - v).abs() > 1e-9 {
+            self.layer_volume = v;
+            for channel in 0..self.handles.len() {
+                self.apply_voice_volume(backend, channel);
+            }
+        }
+    }
+    /// Set the per-channel volumes (the tune's `SetupVolumeForTune` channel
+    /// groups). Channels past the supplied slice keep 1.0.
+    fn set_channel_volumes(&mut self, backend: &mut KiraBackend, volumes: &[f32]) {
+        for channel in 0..self.channel_volume.len() {
+            let v = volumes.get(channel).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+            if (self.channel_volume[channel] - v).abs() > 1e-6 {
+                self.channel_volume[channel] = v;
+                self.apply_voice_volume(backend, channel);
+            }
+        }
+    }
+    /// Jump the player to an order (the night drum stream's burst jump).
+    fn jump_to_order(&mut self, order: usize) {
+        self.player.jump_to_order(order);
+        self.accum = 0.0;
     }
     fn current_order(&self) -> usize {
         self.player.current_order()
@@ -735,14 +858,10 @@ impl Mo3Session {
                     if let Some(h) = self.handles[channel] {
                         backend.mo3_stop(h);
                     }
-                    self.handles[channel] = backend.mo3_play(
-                        sample,
-                        playback_rate,
-                        volume * self.layer_volume,
-                        pan,
-                        loop_start,
-                        loop_end,
-                    );
+                    self.ch_event_volume[channel] = volume;
+                    let volume = self.effective_volume(channel, volume);
+                    self.handles[channel] =
+                        backend.mo3_play(sample, playback_rate, volume, pan, loop_start, loop_end);
                 }
                 Mo3Event::Rate {
                     channel,
@@ -753,8 +872,10 @@ impl Mo3Session {
                     }
                 }
                 Mo3Event::Volume { channel, volume } => {
+                    self.ch_event_volume[channel] = volume;
+                    let volume = self.effective_volume(channel, volume);
                     if let Some(h) = self.handles[channel] {
-                        backend.mo3_set_volume(h, volume * self.layer_volume);
+                        backend.mo3_set_volume(h, volume);
                     }
                 }
                 Mo3Event::Stop { channel } => {
@@ -914,12 +1035,13 @@ mod tests {
         // The main layer must stay audible: the title has no burst scheme, so
         // its layer volume is the music setting alone.
         audio.set_volumes(0.85, 1.0);
-        let (main_vol, drums_vol) = audio.tracker_layer_volumes(0x98);
+        let mix = audio.tracker_mix(0x98, None);
         assert!(
-            (main_vol - 0.85).abs() < 1e-6,
-            "main layer volume {main_vol}"
+            (mix.main_stream - 0.85).abs() < 1e-6,
+            "main layer volume {}",
+            mix.main_stream
         );
-        assert_eq!(drums_vol, 0.0);
+        assert_eq!(mix.drums_stream, 0.0);
 
         let main = audio.main_music.as_ref().expect("mainmusic session");
         assert_eq!(
@@ -1053,12 +1175,16 @@ mod tests {
         let mut audio = AudioSystem::new(HashMap::new());
         audio.play_tune(MusicTune::TitleCrazyDaveMainTheme);
         audio.set_volumes(0.5, 1.0);
-        let (main, drums) = audio.tracker_layer_volumes(0);
-        assert!((main - 0.5).abs() < 1e-6, "main layer volume {main}");
-        assert_eq!(drums, 0.0, "the title has no drum layer");
+        let mix = audio.tracker_mix(0, None);
+        assert!(
+            (mix.main_stream - 0.5).abs() < 1e-6,
+            "main layer volume {}",
+            mix.main_stream
+        );
+        assert_eq!(mix.drums_stream, 0.0, "the title has no drum layer");
         audio.set_volumes(0.0, 1.0);
         assert_eq!(
-            audio.tracker_layer_volumes(0).0,
+            audio.tracker_mix(0, None).main_stream,
             0.0,
             "music volume 0 mutes"
         );
@@ -1093,5 +1219,85 @@ mod tests {
             );
         }
         audio.stop_music();
+    }
+
+    /// Day (layer scheme): main channels 0..23 stay at 1.0 while the drum and
+    /// hihat groups start silent; channels 28/29 are always muted.
+    #[test]
+    fn day_theme_routes_the_drum_and_hihat_channel_groups() {
+        let Some(mut audio) = real_audio() else {
+            eprintln!("skip: main.pak not found");
+            return;
+        };
+        audio.play_tune(MusicTune::DayGrasswalk);
+        audio.set_volumes(0.0, 1.0); // keep the test silent
+                                     // 2.5 / 183 BPM is 13.7 ms: the second 10 ms tick fires the first tick.
+        audio.tick();
+        audio.tick();
+        let main = audio.main_music.as_ref().expect("day session");
+        assert_eq!(main.current_order(), 0);
+        for (ch, volume) in main.channel_volume.iter().enumerate().take(24) {
+            assert!(
+                (*volume - 1.0).abs() < 1e-6,
+                "day main channel {ch} volume {volume}"
+            );
+        }
+        for (ch, volume) in main.channel_volume.iter().enumerate().skip(24) {
+            assert_eq!(*volume, 0.0, "day channel {ch} must start silent");
+        }
+        assert_eq!(main.layer_volume, 0.0, "music volume 0 mutes the stream");
+    }
+
+    /// The fade event (`MusicFadeOut` 150/200/250) only lowers the main stream
+    /// volume; StopAllMusic fires when the counter reaches zero.
+    #[test]
+    fn fade_out_stops_the_tune_when_the_counter_reaches_zero() {
+        let mut audio = AudioSystem::new(HashMap::new());
+        audio.make_sure_music_playing(MusicTune::TitleCrazyDaveMainTheme);
+        audio.fade_out_music(2);
+        audio.tick();
+        assert_eq!(
+            audio.music_machine.cur_tune,
+            MusicTune::TitleCrazyDaveMainTheme,
+            "still fading after one tick"
+        );
+        audio.tick();
+        assert_eq!(
+            audio.music_machine.cur_tune,
+            MusicTune::None,
+            "the fade counter reaching zero stops the music"
+        );
+    }
+
+    /// The night drum stream must jump to the burst order (76/77) when the
+    /// burst request is applied; the initial 0x5C order has no drum content.
+    #[test]
+    fn night_drum_session_jumps_to_the_burst_order() {
+        use pvz_mo3::{ModType, Module, Pattern, RowEvent};
+        let module: &'static Module = Box::leak(Box::new(Module {
+            mod_type: ModType::Xm,
+            num_channels: 1,
+            default_speed: 1,
+            default_tempo: 125,
+            orders: vec![0; 100],
+            patterns: vec![Pattern {
+                num_rows: 1,
+                events: vec![vec![RowEvent::default()]],
+            }],
+            ..Module::default()
+        }));
+        let mut audio = AudioSystem::new(HashMap::new());
+        audio.drums = Some(Mo3Session::from_module(module, 0x5C));
+        let mix = TrackerMix {
+            tune: MusicTune::NightMoongrains,
+            scheme: BurstScheme::Drums,
+            main_stream: 1.0,
+            drums_stream: 1.0,
+            drums_group: 1.0,
+            hihats_group: 0.0,
+            drums_jump: Some(76),
+        };
+        audio.apply_tracker_mix(&mix);
+        assert_eq!(audio.drums.as_ref().unwrap().current_order(), 76);
     }
 }
