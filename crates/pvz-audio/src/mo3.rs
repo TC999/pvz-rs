@@ -81,6 +81,10 @@ pub struct Mo3Player<'a> {
     // volume envelope state (snapshot of the active voice's envelope nodes)
     ch_env: Vec<Option<Vec<EnvelopeNode>>>,
     ch_env_tick: Vec<u32>,
+    /// Order requested by PositionJump (Bxx) on the current row.
+    pending_jump: Option<usize>,
+    /// Row requested by PatternBreak (Dxx) on the current row.
+    pending_break: Option<usize>,
 }
 
 impl<'a> Mo3Player<'a> {
@@ -111,6 +115,8 @@ impl<'a> Mo3Player<'a> {
             ch_vib_phase: vec![0.0; n],
             ch_env: vec![None; n],
             ch_env_tick: vec![0; n],
+            pending_jump: None,
+            pending_break: None,
         }
     }
 
@@ -126,6 +132,11 @@ impl<'a> Mo3Player<'a> {
     /// Current tempo (BPM); the app times ticks from it.
     pub fn tempo(&self) -> u8 {
         self.tempo
+    }
+
+    /// Duration of one tick in seconds at the current tempo (2.5 / BPM).
+    pub fn tick_seconds(&self) -> f64 {
+        2.5 / self.tempo.max(1) as f64
     }
 
     /// Advance one tick; row events fire on the first tick of a row.
@@ -152,6 +163,28 @@ impl<'a> Mo3Player<'a> {
     }
 
     fn advance(&mut self) {
+        if self.pending_jump.is_some() || self.pending_break.is_some() {
+            let jump = self.pending_jump.take();
+            let brk = self.pending_break.take();
+            let len = self.module.orders.len();
+            if len > 0 {
+                let target = match jump {
+                    Some(p) if p < len => p,
+                    Some(_) => self.module.restart_pos as usize,
+                    None => {
+                        let next = self.order_index + 1;
+                        if next < len {
+                            next
+                        } else {
+                            self.module.restart_pos as usize
+                        }
+                    }
+                };
+                self.order_index = target.min(len - 1);
+                self.row = brk.unwrap_or(0);
+            }
+            return;
+        }
         let pat = self
             .current_pattern()
             .and_then(|p| self.module.patterns.get(p));
@@ -188,13 +221,25 @@ impl<'a> Mo3Player<'a> {
             }
 
             let mut porta_requested = false;
+            let mut row_volume = false;
             if let Some(cmd) = ev.cmd {
                 let p = ev.param.unwrap_or(0);
                 match cmd {
                     EffectCmd::Speed => self.speed = (p.max(1)) as u32,
                     EffectCmd::Tempo => self.tempo = p.max(0x20),
-                    EffectCmd::Volume => self.ch_vol[chn] = (p as f32 / 64.0).clamp(0.0, 1.0),
+                    EffectCmd::Volume => {
+                        self.ch_vol[chn] = (p as f32 / 64.0).clamp(0.0, 1.0);
+                        row_volume = true;
+                    }
                     EffectCmd::TonePortamento => porta_requested = true,
+                    // ref: Snd_fx.cpp:4131-4156 (PositionJump / PatternBreak)
+                    EffectCmd::PositionJump => {
+                        self.pending_jump = Some(p as usize);
+                        if matches!(self.module.mod_type, ModType::Xm | ModType::Mod) {
+                            self.pending_break = None;
+                        }
+                    }
+                    EffectCmd::PatternBreak => self.pending_break = Some(p as usize),
                     // Vibrato: high nibble depth, low nibble rate.
                     EffectCmd::Vibrato => {
                         self.ch_vib_depth[chn] = (p >> 4) as f32 / 10.0;
@@ -209,6 +254,7 @@ impl<'a> Mo3Player<'a> {
                     if vc == 0 {
                         // VOLCMD_VOLUME
                         self.ch_vol[chn] = (v as f32 / 64.0).clamp(0.0, 1.0);
+                        row_volume = true;
                     }
                 }
             }
@@ -238,7 +284,7 @@ impl<'a> Mo3Player<'a> {
             let Some(sample) = self.module.samples.get(smp_idx) else {
                 continue;
             };
-            if sample.data.is_none() {
+            if sample.data.as_ref().is_none_or(|d| d.is_empty()) {
                 continue;
             }
 
@@ -247,6 +293,12 @@ impl<'a> Mo3Player<'a> {
                 self.ch_note[chn] = note;
                 self.ch_porta[chn] = Some(note);
                 continue;
+            }
+
+            // A new note without a row volume command takes the sample's
+            // default volume (OpenMPT ProcessNote: chn.nVolume = pSmp->nVolume).
+            if !row_volume {
+                self.ch_vol[chn] = (sample.default_volume as f32 / 256.0).clamp(0.0, 1.0);
             }
 
             let (loop_start, loop_end) = loop_frames(sample);
@@ -362,16 +414,21 @@ fn envelope_value(nodes: &[EnvelopeNode], t: u32) -> f32 {
 /// Map a note to a 1-based sample index via the instrument's note map.
 fn map_note_to_sample(ins: &Instrument, note: u8, mpt: ModType) -> Option<usize> {
     let idx = match mpt {
-        ModType::Xm => note.checked_sub(12)? as usize,
+        // XM sample maps sit at Keyboard[i + 12], and Keyboard is indexed by
+        // note - NOTE_MIN; so map index = note - (12 + NOTE_MIN).
+        ModType::Xm => note.checked_sub(13)? as usize,
         _ => note.checked_sub(1)? as usize,
     };
-    let smp = ins.sample_map.get(idx)?.sample as usize;
-    (smp > 0).then_some(smp)
+    // SampleMapEntry::sample is the raw MO3 sample number (0-based); the
+    // module's sample slots are 1-based (slot 0 is unused). ref: OpenMPT
+    // MO3Instrument::ConvertToMPT does the same `sampleMap[i][1] + 1`.
+    Some(ins.sample_map.get(idx)?.sample as usize + 1)
 }
 
-/// Playback rate relative to the sample's C5Speed reference.
+/// Playback rate relative to the sample's C-5 speed.
+/// NOTE_MIDDLEC is 61 in OpenMPT (NOTE_MIN = 1, C-5 = 1 + 5 * 12).
 fn playback_rate(note: u8) -> f32 {
-    2.0f32.powf((note as f32 - 60.0) / 12.0)
+    2.0f32.powf((note as f32 - 61.0) / 12.0)
 }
 
 /// Normalized pan (-1..1, 0 = center) from the sample's 0..256 panning.
@@ -386,10 +443,16 @@ fn pan_value(sample: &Sample) -> f32 {
 fn loop_frames(sample: &Sample) -> (u32, u32) {
     const SMP_LOOP: u16 = 0x0010;
     if sample.flags & SMP_LOOP != 0 {
-        (sample.loop_start, sample.loop_end)
-    } else {
-        (0, 0)
+        // Real mainmusic.mo3 declares loop points on empty samples; clamp the
+        // region to the waveform and drop it when nothing is left (OpenMPT
+        // ignores loop points past the sample end).
+        let start = sample.loop_start.min(sample.length);
+        let end = sample.loop_end.min(sample.length);
+        if end > start {
+            return (start, end);
+        }
     }
+    (0, 0)
 }
 
 #[cfg(test)]
@@ -400,19 +463,24 @@ mod tests {
     fn module_with(events: Vec<Vec<RowEvent>>, num_rows: u16) -> Module {
         let sample = Sample {
             default_volume: 256,
-            freq_finetune: 4186,
+            c5_speed: 4186,
+            length: 4096,
             data: Some(vec![0i16; 4096]),
             ..Default::default()
         };
         let mut ins = Instrument::default();
         let mut map = vec![SampleMapEntry { note: 0, sample: 0 }; 96];
-        map[36] = SampleMapEntry {
+        map[35] = SampleMapEntry {
             note: 48,
-            sample: 1,
+            sample: 0,
+        };
+        map[47] = SampleMapEntry {
+            note: 60,
+            sample: 0,
         };
         map[48] = SampleMapEntry {
-            note: 60,
-            sample: 1,
+            note: 61,
+            sample: 0,
         };
         ins.sample_map = map;
         Module {
@@ -450,7 +518,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(sample, 1);
-                let exp = 2.0f32.powf((48.0 - 60.0) / 12.0);
+                let exp = 2.0f32.powf((48.0 - 61.0) / 12.0);
                 assert!((playback_rate - exp).abs() < 1e-5);
                 assert!((volume - 1.0).abs() < 1e-5);
             }
@@ -533,7 +601,7 @@ mod tests {
         for _ in 0..6 {
             for e in p.tick() {
                 if let Mo3Event::Rate { playback_rate, .. } = e {
-                    assert!(playback_rate > 0.5 && playback_rate <= 1.0);
+                    assert!(playback_rate > 0.4 && playback_rate <= 1.0);
                     rates += 1;
                 }
             }
@@ -553,7 +621,7 @@ mod tests {
         };
         let module = module_with(vec![vec![ev]], 1);
         let mut p = Mo3Player::new(&module);
-        let base = 2.0f32.powf((48.0 - 60.0) / 12.0);
+        let base = 2.0f32.powf((48.0 - 61.0) / 12.0);
         let mut wobbled = false;
         for _ in 0..24 {
             for e in p.tick() {
@@ -596,5 +664,153 @@ mod tests {
         }
         assert!(vol_events >= 1, "envelope emitted Volume events");
         assert!(last < 1.0, "envelope lowered the volume");
+    }
+
+    #[test]
+    fn middle_c_plays_at_unity_rate() {
+        // NOTE_MIDDLEC = 61: C-5 plays the sample at its C5 speed.
+        let ev = RowEvent {
+            note: Some(61),
+            instr: Some(1),
+            ..Default::default()
+        };
+        let module = module_with(vec![vec![ev]], 1);
+        let mut p = Mo3Player::new(&module);
+        match p.tick()[0] {
+            Mo3Event::Play { playback_rate, .. } => {
+                assert!((playback_rate - 1.0).abs() < 1e-5, "got {playback_rate}");
+            }
+            _ => panic!("expected Play"),
+        }
+    }
+
+    #[test]
+    fn tick_seconds_follows_tempo() {
+        let mut module = module_with(vec![vec![note_on()]], 1);
+        module.default_tempo = 125;
+        assert!((Mo3Player::new(&module).tick_seconds() - 0.02).abs() < 1e-9);
+        let ev = RowEvent {
+            note: Some(48),
+            instr: Some(1),
+            cmd: Some(EffectCmd::Tempo),
+            param: Some(150),
+            ..Default::default()
+        };
+        let mut module = module_with(vec![vec![ev]], 1);
+        module.default_speed = 1;
+        let mut p = Mo3Player::new(&module);
+        p.tick();
+        assert_eq!(p.tempo(), 150);
+        assert!((p.tick_seconds() - 2.5 / 150.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pattern_break_jumps_to_row() {
+        let break_row = RowEvent {
+            cmd: Some(EffectCmd::PatternBreak),
+            param: Some(2),
+            ..Default::default()
+        };
+        let mut module = module_with(
+            vec![vec![
+                break_row,
+                RowEvent::default(),
+                note_on(),
+                RowEvent::default(),
+            ]],
+            4,
+        );
+        module.default_speed = 1;
+        let mut p = Mo3Player::new(&module);
+        assert!(p.tick().is_empty());
+        assert_eq!(p.current_row(), 2);
+        assert!(matches!(p.tick()[0], Mo3Event::Play { .. }));
+    }
+
+    #[test]
+    fn position_jump_moves_to_order() {
+        let jump = RowEvent {
+            cmd: Some(EffectCmd::PositionJump),
+            param: Some(1),
+            ..Default::default()
+        };
+        let mut module = module_with(vec![vec![jump]], 1);
+        module.orders = vec![0, 1];
+        module.patterns.push(Pattern {
+            num_rows: 1,
+            events: vec![vec![note_on()]],
+        });
+        module.default_speed = 1;
+        let mut p = Mo3Player::new(&module);
+        p.tick();
+        assert_eq!(p.current_order(), 1);
+        assert_eq!(p.current_row(), 0);
+        assert!(matches!(p.tick()[0], Mo3Event::Play { .. }));
+    }
+
+    #[test]
+    fn pattern_break_at_the_last_order_wraps_to_restart() {
+        let brk = RowEvent {
+            cmd: Some(EffectCmd::PatternBreak),
+            param: Some(1),
+            ..Default::default()
+        };
+        let mut module = module_with(vec![vec![brk, RowEvent::default(), RowEvent::default()]], 3);
+        module.orders = vec![0];
+        module.default_speed = 1;
+        let mut p = Mo3Player::new(&module);
+        p.tick();
+        assert_eq!(p.current_order(), 0, "wrapped to restart_pos");
+        assert_eq!(p.current_row(), 1, "break row is kept across the wrap");
+    }
+
+    #[test]
+    fn sample_default_volume_and_row_override() {
+        let mut module = module_with(vec![vec![note_on()]], 1);
+        module.samples[1].default_volume = 64;
+        let mut p = Mo3Player::new(&module);
+        match p.tick()[0] {
+            Mo3Event::Play { volume, .. } => assert!((volume - 0.25).abs() < 1e-4),
+            _ => panic!("expected Play"),
+        }
+        let ev = RowEvent {
+            note: Some(48),
+            instr: Some(1),
+            volcmd: Some(0),
+            vol: Some(32),
+            ..Default::default()
+        };
+        let mut module = module_with(vec![vec![ev]], 1);
+        module.samples[1].default_volume = 64;
+        let mut p = Mo3Player::new(&module);
+        match p.tick()[0] {
+            Mo3Event::Play { volume, .. } => assert!((volume - 0.5).abs() < 1e-4),
+            _ => panic!("expected Play"),
+        }
+    }
+
+    #[test]
+    fn empty_samples_do_not_trigger() {
+        let mut module = module_with(vec![vec![note_on()]], 1);
+        module.samples[1].data = Some(Vec::new());
+        let mut p = Mo3Player::new(&module);
+        assert!(p.tick().iter().all(|e| !matches!(e, Mo3Event::Play { .. })));
+    }
+
+    #[test]
+    fn loop_region_is_clamped_to_sample_length() {
+        let mut module = module_with(vec![vec![note_on()]], 1);
+        module.samples[1].flags |= 0x0010;
+        module.samples[1].loop_start = 900;
+        module.samples[1].loop_end = 5000;
+        let mut p = Mo3Player::new(&module);
+        match p.tick()[0] {
+            Mo3Event::Play {
+                loop_start,
+                loop_end,
+                ..
+            } => assert_eq!((loop_start, loop_end), (900, 4096)),
+            _ => panic!("expected Play"),
+        }
     }
 }

@@ -186,3 +186,41 @@ flag 映射要点：
   - Tone portamento（滑音）：从当前音高向新音符平滑改变 playback_rate，通过新增的 `Mo3Event::Rate` 每 tick 下发。
 - app 侧：`KiraBackend::mo3_set_rate` 对运行中的 voice 调用 `set_playback_rate`；`Mo3Session.tick` 处理 `Rate` 事件。
 - 测试：mo3 模块 6 个用例（触发、行推进、keyoff、speed、volume、portamento）全绿；pvz-audio / pvz-mo3 clippy 干净；pvz-app audio 集成测试通过。
+
+---
+
+## 12. 播放逻辑测试与修复
+
+- 新增 `crates/pvz-audio/tests/real_mo3_playback.rs`（main.pak 存在时运行，缺失跳过；PVZ_MAIN_PAK 可覆盖路径）：
+  - 用真实 mainmusic.mo3 / mainmusic_hihats.mo3 驱动 `Mo3Player` 直到 order 回绕，逐事件校验：采样存在且 PCM 非空、rate/volume/pan 在合理范围、loop 不越过采样长度、Play/Stop/Rate/Volume 统计。
+  - `pianoc5.wav` 的 C5 速率约 44.1kHz（原始字段 finetune=228、transpose=28），验证 finetune/transpose 折叠；`new_at(0x30/0x5C)` 验证 tune 段起点。
+  - 实测（首循环）：mainmusic plays=3270、stops=1338、samples_played=40；hihats plays=792、samples_played=2。
+- 修复（均以 openmpt/Load_mo3.cpp 为准）：
+  - 采样 C5 速率：XM/MOD/MTM 的 `freqFinetune` 是 finetune 字节而非 Hz，按 `MO3Sample::ConvertToMPT` + `ModSample::TransposeToFrequency` 折叠 transpose/finetune；`Sample` 字段改名 `freq_finetune` → `c5_speed`（否则 kira 会把 128/228 当成采样率）。
+  - 音高基准：NOTE_MIDDLEC=61（原为 60，整体高一个半音）。
+  - 采样映射：MO3 sampleMap 是 0-based，`Module::samples` 是 1-based；XM 查表用 note−13（原 note−12 偏一位）；`SampleMapEntry` 扩为 u16。
+  - 新音符无 volume 列/Volume 效果时用 `sample.default_volume`（OpenMPT ProcessNote）。
+  - 空采样（length 0/PCM 空）不触发 Play；loop 区域 clamp 到 length。
+  - duplicate sample（compressedSize<0）按 `ModSample::CopyWaveform` 复制 16bit/stereo 标志与 length。
+  - pattern break 的 BCD 参数（非 IT）、0x12 组合 tempo/speed 拆分（Load_mo3.cpp:1199-1208）。
+  - `Mo3Player` 支持 PositionJump/PatternBreak，越界与歌曲末尾按 restart_pos 回绕。
+  - app 驱动：tracker tick 时长 2.5/BPM 秒（`Mo3Player::tick_seconds`），`Mo3Session` 按 10ms 逻辑 tick 累计时间触发；此前每个 100Hz 逻辑 tick 推进一步，在 125BPM 下快 2 倍。
+- 仍未实现（后续）：VolumeSlide（Axy，mainmusic 8579 次）、Arpeggio、Offset(9xx)、ModCmdEx、Panning8、PortamentoUp/Down、注释列滑音（MO3 0x14/0x15）、envelope sustain/loop/fade、note-off 的 release（当前硬停）、pingpong loop、全局/声道音量与声道 pan。
+- 语义疑点：mainmusic_hihats.mo3 是 v0 XM（56 乐器/56 采样），但模式引用到乐器号 78（超出 numInstruments）；按 OpenMPT 语义跳过，BASS（PvZ 原版）行为待实机确认。
+- 结果：pvz-mo3 22 单测 + real_pvz 1；pvz-audio 27 单测 + real_mo3_playback 4；pvz-app lib 68（含 tempo 定时用例）；pvz-mo3/pvz-audio clippy -D warnings 干净。
+
+---
+
+## 13. Title 界面背景音乐测试与修复
+
+- 新增 `pvz-app/src/audio.rs` 单元测试（main.pak 存在时运行，缺失跳过）：
+  - `title_screen_bgm_plays_the_title_theme`：首个 title tick 发出 `Tune(TitleCrazyDaveMainTheme)` → `play_tune` → 主会话从 order 0x98 开始；无 drums 流；全部非空采样已注册（采样率 = C5 speed）；600 ticks 的音符只在通道 0..17（title 段 pattern 106..109 无打击乐通道），仍在 order 0x98 且行推进。
+  - `selector_keeps_the_title_theme_running`：Title→Selector 的 `EnsureTune(Title)` 不重启会话（会话指针、当前行不变）。
+  - `switching_tunes_stops_the_previous_layers`：Night（main 0x30 + drums 0x5C）切到 Title 后 drums 被清空；`STOP_MUSIC` 清空所有 tracker 会话。
+- 修复：
+  - **play_tune 从未注册采样**：`Mo3Player` 发出 Play 事件但 `KiraBackend::mo3_samples` 里没有 PCM，`mo3_play` 直接返回 None —— Title BGM 实际完全无声。现在主/鼓会话装载后调用 `register_samples`。
+  - **play_tune 自动加载 mainmusic_hihats.mo3 是错的**：Music.cpp 从未加载该文件；hihats 是 mainmusic.mo3 内的通道（SetupVolumeForTune 按通道索引控制）。旧代码固定以 order 0 满音量启动 hihats 文件：Title 时把 day 段高音铃鼓叠到 Title 上；且 hihats 文件的空/不同采样按全局 sample id 注册，覆盖了主音乐 samples 1..56。已删除该独立层（保留 `MAIN_MUSIC` 旧 cue 的 start_tracker）。
+  - **切换曲目/停止时不停止旧 MO3 voices**：原先只丢弃 `Mo3Session`，backend 里的 `mo3_handles` 仍持有 streaming 句柄继续发声。`play_tune` 现在按 MakeSureMusicIsPlaying 语义先 StopAllMusic（停 voice + 清层），`stop_music`/`STOP_MUSIC` 也停 voice。
+  - **Title 无声的根因（音量）**：`AudioSystem::tick` 曾把 `update_burst` 返回的 `(drums, fade_track, main)` 中的 fade track 当作主音轨音量相乘。C++ 里 fade track 是 `SetupVolumeForTune` 的 **hihats 通道组**音量（Music.cpp:551），Title 没有 burst scheme 且 fade track 恒为 0 —— 主层音量变成 `1.0 * 0.0 = 0`（-60 dB），所有非 burst 曲目（Title/Zen/SeedChooser…）实际全静音。修复：主层只用 main 音轨音量、drums 层只用 drums 音量，并乘以用户音乐音量（C++ `Mix_VolumeMusic` 同样作用于 MOD 流）。新增回归用例 `non_burst_tunes_keep_the_main_layer_audible` 和端到端 `title_theme_starts_live_voices_with_a_non_zero_volume`（2 个 10ms tick 后必须已有 kira voice 且 layer_volume=0.85）。
+- 遗留：per-channel 音量路由（SetupVolumeForTune 的 main/drums/hihats 通道组音量）仍未实现，主会话所有通道恒为满音量；burst 状态机的 drums 音量实际只作用于独立 drum 流，通道组层面的静音尚未生效。
+- 结果：pvz-app 73 单测 + audio 4 + title_flow 9 全绿；pvz-mo3 22 + 1、pvz-audio 27 + 4 全绿。

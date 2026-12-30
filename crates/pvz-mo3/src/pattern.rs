@@ -186,6 +186,27 @@ pub(crate) fn parse_pattern_events(
                     ev.volcmd = Some(0);
                     ev.vol = Some(cmd1);
                 }
+                0x10 => {
+                    // Pattern break: parameter is BCD for every type but IT.
+                    // ref: Load_mo3.cpp:1199-1204
+                    let param = if mod_type == ModType::It {
+                        cmd1
+                    } else {
+                        ((cmd1 >> 4) * 10) + (cmd1 & 0x0F)
+                    };
+                    ev.cmd = Some(EffectCmd::PatternBreak);
+                    ev.param = Some(param);
+                }
+                0x12 => {
+                    // Combined tempo / speed: below 0x20 it is a speed change.
+                    // ref: Load_mo3.cpp:1205-1208
+                    ev.cmd = Some(if cmd1 < 0x20 {
+                        EffectCmd::Speed
+                    } else {
+                        EffectCmd::Tempo
+                    });
+                    ev.param = Some(cmd1);
+                }
                 other if (other as usize) < EFF_TRANS.len() => {
                     ev.cmd = Some(EFF_TRANS[other as usize]);
                     ev.param = Some(cmd1);
@@ -201,4 +222,30 @@ pub(crate) fn parse_pattern_events(
         }
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xm_pattern_break_parameter_is_bcd() {
+        // one row (rep = 1), one command: effect 0x10 (pattern break), param 0x10.
+        let track = [0x11u8, 0x10, 0x10, 0x00];
+        let xm = parse_pattern_events(&track, 1, 1, ModType::Xm);
+        assert_eq!(xm[0].cmd, Some(EffectCmd::PatternBreak));
+        assert_eq!(xm[0].param, Some(10), "0x10 BCD is row 10 in XM");
+        let it = parse_pattern_events(&track, 1, 1, ModType::It);
+        assert_eq!(it[0].param, Some(16), "IT parameters stay hex");
+    }
+
+    #[test]
+    fn combined_tempo_speed_splits_on_the_0x20_boundary() {
+        let speed = parse_pattern_events(&[0x11, 0x12, 0x10, 0x00], 1, 1, ModType::Xm);
+        assert_eq!(speed[0].cmd, Some(EffectCmd::Speed));
+        assert_eq!(speed[0].param, Some(0x10));
+        let tempo = parse_pattern_events(&[0x11, 0x12, 0x80, 0x00], 1, 1, ModType::Xm);
+        assert_eq!(tempo[0].cmd, Some(EffectCmd::Tempo));
+        assert_eq!(tempo[0].param, Some(0x80));
+    }
 }

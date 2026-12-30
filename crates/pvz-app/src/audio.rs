@@ -17,11 +17,12 @@
 //! * every one-shot `SOUND_*` the scene emits (wave siren, gulp, buzzer, ...),
 //! * every `FOLEY_*` the scene emits through the foley scheduler,
 //! * the win/lose/stop music cues the level-end sequence raises,
-//! * the layered tracker music: the `MAINMUSIC.MO3` / `MAINMUSIC_HIHATS.MO3`
-//!   loops, driven by the headless `Mo3Player` and mixed out through kira
-//!   voices (`Mo3Session`). Tunes start through `play_tune` /
-//!   `make_sure_music_playing` (the Music::PlayMusic / MakeSureMusicIsPlaying
-//!   equivalents).
+//! * the tracker music: `MAINMUSIC.MO3` (the tune streams, plus the drum stream
+//!   at another start order for the night tunes), driven by the headless
+//!   `Mo3Player` and mixed out through kira voices (`Mo3Session`). Tunes start
+//!   through `play_tune` / `make_sure_music_playing` (the Music::PlayMusic /
+//!   MakeSureMusicIsPlaying equivalents). Hi-hats are channels inside
+//!   mainmusic.mo3; `mainmusic_hihats.mo3` is not a layer Music.cpp ever plays.
 //!
 //! A missing device or an undecodable file is a silent no-op rather than an
 //! error, which keeps the headless tests and `--help` honest.
@@ -46,6 +47,10 @@ use pvz_audio::foley::{FoleyParams, FoleyRng, FoleySystem, SoundBackend};
 use pvz_audio::lawn_foley_params;
 use pvz_audio::{tune_plan, Mo3Event, Mo3Player, MusicFile, MusicStateMachine, MusicTune};
 use pvz_mo3::parse_module;
+
+/// The game logic tick length (100 Hz); `AudioSystem::tick` runs once per logic
+/// tick, and tracker ticks are derived from the accumulated game time.
+const LOGIC_TICK_SECONDS: f64 = 0.010;
 
 /// Convert a linear 0..1 volume to kira decibels, silencing below the floor.
 fn linear_to_db(volume: f32) -> f32 {
@@ -390,11 +395,10 @@ pub struct AudioSystem {
     update_count: u64,
     /// true when a real device is open
     live: bool,
-    /// layered tracker music sessions: main melody + drums (same file, offset
-    /// order) + hihats
+    /// tracker music sessions: the tune's main stream and, for the night tunes,
+    /// the drum stream (same mainmusic.mo3 at a different start order)
     main_music: Option<Mo3Session>,
     drums: Option<Mo3Session>,
-    hihats: Option<Mo3Session>,
     /// the PvZ burst/drums music state machine (volume routing)
     music_machine: MusicStateMachine,
     /// zombies on screen, fed by the scene for burst decisions
@@ -416,7 +420,6 @@ impl AudioSystem {
             live,
             main_music: None,
             drums: None,
-            hihats: None,
             music_machine: MusicStateMachine::default(),
             zombies_on_screen: 0,
         }
@@ -442,32 +445,51 @@ impl AudioSystem {
         self.foley.update_count = self.update_count;
         // drive each tracker layer (note events -> kira voices)
         if let Some(m) = self.main_music.as_mut() {
-            m.tick(&mut self.foley.backend);
+            m.advance(&mut self.foley.backend, LOGIC_TICK_SECONDS);
         }
         if let Some(d) = self.drums.as_mut() {
-            d.tick(&mut self.foley.backend);
+            d.advance(&mut self.foley.backend, LOGIC_TICK_SECONDS);
         }
-        if let Some(h) = self.hihats.as_mut() {
-            h.tick(&mut self.foley.backend);
-        }
-        // MusicStateMachine routes the burst/drums volumes to the main layer.
+        // MusicStateMachine routes the burst/drums volumes to the layers.
+        //
+        // The second value is the fade *track* volume, which Music.cpp passes
+        // to SetupVolumeForTune as the **hihats channel group** volume -- it is
+        // not a multiplier on the main stream. Multiplying the main layer by
+        // it (as the port used to) silenced every non-burst tune, because the
+        // fade track idles at 0.0 there.
         let main_order = self
             .main_music
             .as_ref()
             .map(|m| m.current_order())
             .unwrap_or(0);
-        let (drums_vol, fade_vol, main_vol) = self
-            .music_machine
-            .update_burst(self.zombies_on_screen, main_order as u32);
+        let (main_vol, drums_vol) = self.tracker_layer_volumes(main_order as u32);
         if let Some(m) = self.main_music.as_mut() {
-            m.set_volume((main_vol * fade_vol).clamp(0.0, 1.0));
+            m.set_volume(main_vol);
         }
         if let Some(d) = self.drums.as_mut() {
-            d.set_volume(drums_vol.clamp(0.0, 1.0));
+            d.set_volume(drums_vol);
         }
         let Self { foley, params, .. } = self;
         foley.release_finished_instances(params);
         foley.backend.prune_finished();
+    }
+
+    /// Layer volumes for the tracker sessions this tick, scaled by the music
+    /// volume setting the way C++ `mMusicInterface->SetVolume` scales every
+    /// music stream (`Mix_VolumeMusic`). Returns `(main, drums)`.
+    ///
+    /// The state machine's hihats/fade-track value is a channel-group volume
+    /// inside mainmusic.mo3; this port cannot split the channels of one decoded
+    /// module across kira voices, so it stays unrouted for now.
+    fn tracker_layer_volumes(&mut self, order_main: u32) -> (f32, f32) {
+        let (drums_vol, _hihats_vol, main_vol) = self
+            .music_machine
+            .update_burst(self.zombies_on_screen, order_main);
+        let music = self.foley.backend.music_volume.clamp(0.0, 1.0);
+        (
+            (main_vol * music).clamp(0.0, 1.0),
+            (drums_vol * music).clamp(0.0, 1.0),
+        )
     }
 
     /// Feed the number of zombies on screen (burst decisions); the scene sets it.
@@ -507,17 +529,8 @@ impl AudioSystem {
         match name {
             "ZEN_GARDEN" => self.play_tune(MusicTune::ZenGarden),
             "CHOOSE_YOUR_SEEDS" => self.play_tune(MusicTune::ChooseYourSeeds),
-            "MAIN_MUSIC" => self.start_tracker("MAIN_MUSIC", MusicLayer::Main),
-            "MAINMUSIC_HIHATS" => self.start_tracker("MAINMUSIC_HIHATS", MusicLayer::Hihats),
-            "STOP_MUSIC" => {
-                self.main_music = None;
-                self.drums = None;
-                self.hihats = None;
-                self.foley.backend.stop_music();
-                // ref: StopAllMusic (Music.cpp:217) -- clears the current tune so
-                // a later make_sure_music_playing sees it as not playing.
-                self.music_machine.cur_tune = MusicTune::None;
-            }
+            "MAIN_MUSIC" => self.start_tracker("MAIN_MUSIC"),
+            "STOP_MUSIC" => self.stop_music(),
             "WIN_MUSIC" => {
                 // ref: Board.cpp:1839 -- PlayFoley(FOLEY_WINMUSIC), whose foley
                 // flags are 8 (ONE_AT_A_TIME) -- a *one-shot* victory jingle, not
@@ -545,15 +558,28 @@ impl AudioSystem {
     /// Stop the looping music stream.
     /// // ref: StopAllMusic (Music.cpp:207-228)
     pub fn stop_music(&mut self) {
-        self.main_music = None;
-        self.drums = None;
-        self.hihats = None;
+        self.stop_tracker_sessions();
         self.foley.backend.stop_music();
+        // ref: StopAllMusic (Music.cpp:217) -- clears the current tune so a
+        // later make_sure_music_playing sees it as not playing.
         self.music_machine.cur_tune = MusicTune::None;
     }
 
-    /// Start the MO3 tracker music (MAIN_MUSIC) from the sound bank.
-    fn start_tracker(&mut self, key: &str, layer: MusicLayer) {
+    /// Stop every tracker voice and drop the sessions (the MO3 half of
+    /// StopAllMusic). Dropping a session alone would leave its kira streaming
+    /// voices running in the backend, so the handles have to be stopped first.
+    fn stop_tracker_sessions(&mut self) {
+        let sessions = [self.main_music.take(), self.drums.take()];
+        for session in sessions.into_iter().flatten() {
+            for handle in session.handles.into_iter().flatten() {
+                self.foley.backend.mo3_stop(handle);
+            }
+        }
+    }
+
+    /// Start the raw MAIN_MUSIC cue (legacy MusicChange path): mainmusic.mo3
+    /// from its first order, replacing the current main stream.
+    fn start_tracker(&mut self, key: &str) {
         let Some(bytes) = self.foley.backend.bank.get(key).cloned() else {
             tracing::warn!("{key} not in the sound bank; music stays silent");
             return;
@@ -563,31 +589,43 @@ impl AudioSystem {
             return;
         };
         session.register_samples(&mut self.foley.backend);
-        match layer {
-            MusicLayer::Main => self.main_music = Some(session),
-            MusicLayer::Hihats => self.hihats = Some(session),
+        if let Some(old) = self.main_music.replace(session) {
+            for handle in old.handles.into_iter().flatten() {
+                self.foley.backend.mo3_stop(handle);
+            }
         }
     }
 
     /// Start the MO3 music for a tune (files + start orders from tune_plan).
-    /// // ref: Music::PlayMusic (Music.cpp:265-377)
+    /// // ref: Music::MakeSureMusicIsPlaying (Music.cpp:586-587) calls
+    /// StopAllMusic before PlayMusic; Music::PlayMusic (Music.cpp:265-377).
     pub fn play_tune(&mut self, tune: MusicTune) {
+        self.stop_tracker_sessions();
         let plan = tune_plan(tune, -1, -1);
         self.music_machine.cur_tune = tune;
-        if let Some(s) =
+        if let Some(session) =
             self.load_tracker(music_file_bank_key(plan.main_file), plan.main_start_order)
         {
-            self.main_music = Some(s);
+            // Register the decoded PCM with the backend. Without this the
+            // player emits Play events but mo3_play cannot find the sample and
+            // silently drops every voice (the title theme was silent).
+            session.register_samples(&mut self.foley.backend);
+            self.main_music = Some(session);
         }
         if let Some(df) = plan.drums_file {
-            if let Some(s) = self.load_tracker(music_file_bank_key(df), plan.drums_start_order) {
-                self.drums = Some(s);
+            if let Some(session) =
+                self.load_tracker(music_file_bank_key(df), plan.drums_start_order)
+            {
+                session.register_samples(&mut self.foley.backend);
+                self.drums = Some(session);
             }
         }
-        // hihats: the independent percussion layer of mainmusic_hihats.mo3.
-        if let Some(s) = self.load_tracker("MAINMUSIC_HIHATS", 0) {
-            self.hihats = Some(s);
-        }
+        // No hihats session: Music.cpp never loads mainmusic_hihats.mo3. The
+        // hihat tracks are channels inside mainmusic.mo3 (SetupVolumeForTune
+        // addresses them by channel index), so the main session already
+        // sequences them. Starting a second hihats file doubled them and, at
+        // the title (main order 0x98 vs hihats order 0), bled the day theme's
+        // tambourine over the title theme.
     }
 
     /// Make sure the requested tune is the one playing, restarting only when
@@ -622,12 +660,6 @@ fn music_file_bank_key(f: MusicFile) -> &'static str {
     }
 }
 
-/// Which tracker music layer a cue targets.
-enum MusicLayer {
-    Main,
-    Hihats,
-}
-
 /// An active MO3 tracker music session (owns the decoded module and the
 /// headless player; kira voices are issued on tick through KiraBackend).
 struct Mo3Session {
@@ -636,6 +668,8 @@ struct Mo3Session {
     _module: &'static pvz_mo3::Module,
     /// per-layer volume applied to every note/volume event (MusicStateMachine)
     layer_volume: f32,
+    /// seconds banked toward the next tracker tick (see `advance`)
+    accum: f64,
 }
 impl Mo3Session {
     fn load(bytes: &[u8]) -> Option<Self> {
@@ -643,13 +677,17 @@ impl Mo3Session {
     }
     fn load_at(bytes: &[u8], start_order: usize) -> Option<Self> {
         let module: &'static pvz_mo3::Module = Box::leak(Box::new(parse_module(bytes).ok()?));
+        Some(Self::from_module(module, start_order))
+    }
+    fn from_module(module: &'static pvz_mo3::Module, start_order: usize) -> Self {
         let n = module.num_channels as usize;
-        Some(Mo3Session {
+        Mo3Session {
             player: Mo3Player::new_at(module, start_order),
             handles: vec![None; n],
             _module: module,
             layer_volume: 1.0,
-        })
+            accum: 0.0,
+        }
     }
     fn set_volume(&mut self, v: f32) {
         self.layer_volume = v;
@@ -663,8 +701,23 @@ impl Mo3Session {
                 continue;
             }
             if let Some(pcm) = &s.data {
-                backend.mo3_register(i as u32, s.freq_finetune, s.num_channels(), pcm);
+                backend.mo3_register(i as u32, s.c5_speed, s.num_channels(), pcm);
             }
+        }
+    }
+    /// Advance by `dt_seconds` of game time, firing tracker ticks when they
+    /// fall due. One tracker tick lasts 2.5 / BPM seconds; the game logic runs
+    /// at 100 Hz, so ticking the player once per logic tick would play the
+    /// music at the wrong rate (2.5 / 125 = 20 ms per tick at 125 BPM, not 10).
+    fn advance(&mut self, backend: &mut KiraBackend, dt_seconds: f64) {
+        self.accum += dt_seconds;
+        loop {
+            let tick_seconds = self.player.tick_seconds();
+            if self.accum + 1e-12 < tick_seconds {
+                break;
+            }
+            self.accum -= tick_seconds;
+            self.tick(backend);
         }
     }
     fn tick(&mut self, backend: &mut KiraBackend) {
@@ -758,5 +811,287 @@ mod tests {
             audio.music_machine.cur_tune,
             MusicTune::TitleCrazyDaveMainTheme
         );
+    }
+
+    /// One tracker tick is 2.5 / BPM seconds (20 ms at 125 BPM), not one
+    /// 100 Hz logic tick: two 10 ms steps must advance the player once, not
+    /// twice. (Ticking on every logic tick played the music at the wrong rate.)
+    #[test]
+    fn tracker_ticks_are_tempo_timed() {
+        use pvz_mo3::{ModType, Module, Pattern, RowEvent};
+        let module: &'static Module = Box::leak(Box::new(Module {
+            mod_type: ModType::Xm,
+            num_channels: 1,
+            default_speed: 1,
+            default_tempo: 125,
+            orders: vec![0, 0],
+            patterns: vec![Pattern {
+                num_rows: 1,
+                events: vec![vec![RowEvent::default()]],
+            }],
+            ..Module::default()
+        }));
+        let mut session = Mo3Session::from_module(module, 0);
+        let mut backend = KiraBackend::new(HashMap::new());
+        session.advance(&mut backend, 0.010);
+        assert_eq!(
+            session.current_order(),
+            0,
+            "10 ms is half a tick at 125 BPM"
+        );
+        session.advance(&mut backend, 0.010);
+        assert_eq!(
+            session.current_order(),
+            1,
+            "the second 10 ms fires the tick"
+        );
+    }
+
+    fn main_pak() -> Option<std::path::PathBuf> {
+        if let Ok(p) = std::env::var("PVZ_MAIN_PAK") {
+            let p = std::path::PathBuf::from(p);
+            return p.exists().then_some(p);
+        }
+        ["main.pak", "../../main.pak", "../../../main.pak"]
+            .iter()
+            .map(std::path::Path::new)
+            .find(|p| p.is_file())
+            .map(std::path::Path::to_path_buf)
+    }
+
+    fn real_audio() -> Option<AudioSystem> {
+        let pak = main_pak()?;
+        let store = crate::assets::AssetStore::open(Some(&pak));
+        Some(AudioSystem::new(store.sound_bank()))
+    }
+
+    /// Route the scene's music events the way `main.rs::apply_scene_events` does.
+    fn apply_music_events(audio: &mut AudioSystem, events: &[crate::scene::SceneEvent]) {
+        for e in events {
+            match e {
+                crate::scene::SceneEvent::Tune(t) => audio.play_tune(*t),
+                crate::scene::SceneEvent::EnsureTune(t) => audio.make_sure_music_playing(*t),
+                crate::scene::SceneEvent::MusicChange("STOP_MUSIC") => audio.music("STOP_MUSIC"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The Title screen's background music. The first title tick emits
+    /// `Tune(TitleCrazyDaveMainTheme)`; the shell starts it with `play_tune`,
+    /// which per Music.cpp:324-329 plays mainmusic.mo3 from order 0x98. The
+    /// title loop (patterns 106..109) has notes on channels 0..17 only, so no
+    /// drum stream or hihats layer may join it; and the decoded samples must be
+    /// registered with the backend or every Play event is dropped silently.
+    #[test]
+    fn title_screen_bgm_plays_the_title_theme() {
+        let Some(mut audio) = real_audio() else {
+            eprintln!("skip: main.pak not found");
+            return;
+        };
+        let mut scene = crate::scene::AppSession::new(None, false, false);
+        let mut events = Vec::new();
+        crate::scene::tick(&mut scene, 1.0, &mut events);
+        let tunes: Vec<MusicTune> = events
+            .iter()
+            .filter_map(|e| match e {
+                crate::scene::SceneEvent::Tune(t) => Some(*t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tunes,
+            vec![MusicTune::TitleCrazyDaveMainTheme],
+            "the first title tick starts the title theme"
+        );
+        apply_music_events(&mut audio, &events);
+
+        assert_eq!(
+            audio.music_machine.cur_tune,
+            MusicTune::TitleCrazyDaveMainTheme
+        );
+        assert!(audio.drums.is_none(), "the title has no drum stream");
+        // The main layer must stay audible: the title has no burst scheme, so
+        // its layer volume is the music setting alone.
+        audio.set_volumes(0.85, 1.0);
+        let (main_vol, drums_vol) = audio.tracker_layer_volumes(0x98);
+        assert!(
+            (main_vol - 0.85).abs() < 1e-6,
+            "main layer volume {main_vol}"
+        );
+        assert_eq!(drums_vol, 0.0);
+
+        let main = audio.main_music.as_ref().expect("mainmusic session");
+        assert_eq!(
+            main.current_order(),
+            0x98,
+            "title theme starts at order 0x98"
+        );
+
+        // The decoded PCM actually reached the kira backend: every non-empty
+        // sample is registered with its C5 speed.
+        let module = main._module;
+        let mut registered = 0usize;
+        for (i, s) in module.samples.iter().enumerate().skip(1) {
+            if s.data.as_ref().is_some_and(|d| !d.is_empty()) {
+                let (rate, _ch, pcm) = audio
+                    .foley
+                    .backend
+                    .mo3_samples
+                    .get(&(i as u32))
+                    .unwrap_or_else(|| panic!("sample {i} was not registered"));
+                assert_eq!(*rate, s.c5_speed);
+                assert!(!pcm.is_empty());
+                registered += 1;
+            }
+        }
+        assert!(registered > 100, "only {registered} samples registered");
+
+        // Sequence the theme for 600 ticks: notes must come out on the
+        // musical channels only, without leaving the first title order
+        // (pattern 106 has 256 rows).
+        let main = audio.main_music.as_mut().unwrap();
+        let mut plays = 0usize;
+        let mut max_channel = 0usize;
+        for _ in 0..600 {
+            for e in main.player.tick() {
+                if let Mo3Event::Play { channel, .. } = e {
+                    plays += 1;
+                    max_channel = max_channel.max(channel);
+                }
+            }
+        }
+        assert!(plays > 0, "the title theme produced no notes");
+        assert!(
+            max_channel <= 17,
+            "the title theme triggered percussion channel {max_channel}"
+        );
+        assert_eq!(main.current_order(), 0x98);
+        assert!(main.player.current_row() > 0, "the rows advance");
+    }
+
+    /// The selector holds the title theme: every selector tick emits
+    /// EnsureTune(Title) (GameSelector.cpp:283) and the audio side must leave
+    /// the running session untouched (no restart, no re-decode).
+    #[test]
+    fn selector_keeps_the_title_theme_running() {
+        let Some(mut audio) = real_audio() else {
+            eprintln!("skip: main.pak not found");
+            return;
+        };
+        let mut scene = crate::scene::AppSession::new(None, false, false);
+        let mut events = Vec::new();
+        crate::scene::tick(&mut scene, 1.0, &mut events);
+        apply_music_events(&mut audio, &events);
+
+        let row_before = {
+            let main = audio.main_music.as_mut().unwrap();
+            for _ in 0..300 {
+                for _ in main.player.tick() {}
+            }
+            main.player.current_row()
+        };
+        let session_ptr = audio.main_music.as_ref().unwrap() as *const Mo3Session;
+
+        let mut events = Vec::new();
+        crate::scene::apply_exit(&mut scene, crate::scene::SceneExit::TitleDone, &mut events);
+        assert_eq!(scene.scene, crate::scene::Scene::Selector);
+        for _ in 0..3 {
+            crate::scene::tick(&mut scene, 1.0, &mut events);
+        }
+        let ensured = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    crate::scene::SceneEvent::EnsureTune(MusicTune::TitleCrazyDaveMainTheme)
+                )
+            })
+            .count();
+        assert!(ensured >= 3, "selector holds the title theme: {ensured}");
+        apply_music_events(&mut audio, &events);
+
+        let main = audio.main_music.as_ref().expect("still playing");
+        assert_eq!(
+            audio.music_machine.cur_tune,
+            MusicTune::TitleCrazyDaveMainTheme
+        );
+        assert!(
+            std::ptr::eq(main, session_ptr),
+            "EnsureTune restarted the session"
+        );
+        assert_eq!(main.player.current_row(), row_before);
+    }
+
+    /// Changing tunes stops the previous layers: the night tune's drum stream
+    /// must not survive into the title theme, and STOP_MUSIC drops everything.
+    #[test]
+    fn switching_tunes_stops_the_previous_layers() {
+        let Some(mut audio) = real_audio() else {
+            eprintln!("skip: main.pak not found");
+            return;
+        };
+        audio.play_tune(MusicTune::NightMoongrains);
+        assert_eq!(audio.main_music.as_ref().unwrap().current_order(), 0x30);
+        assert!(audio.drums.is_some(), "night adds the drum stream");
+        audio.play_tune(MusicTune::TitleCrazyDaveMainTheme);
+        assert_eq!(audio.main_music.as_ref().unwrap().current_order(), 0x98);
+        assert!(audio.drums.is_none(), "the night drum stream is stopped");
+        audio.music("STOP_MUSIC");
+        assert!(audio.main_music.is_none());
+        assert!(audio.drums.is_none());
+        assert_eq!(audio.music_machine.cur_tune, MusicTune::None);
+    }
+
+    /// The state machine's second value is the hihats channel-group volume,
+    /// not a multiplier on the main stream. Multiplying the main layer by it
+    /// (as the port used to) silenced every non-burst tune, because the fade
+    /// track idles at 0.0 there -- and the title tune has no burst scheme at
+    /// all, so the whole title background music came out at 0.0 gain.
+    #[test]
+    fn non_burst_tunes_keep_the_main_layer_audible() {
+        let mut audio = AudioSystem::new(HashMap::new());
+        audio.play_tune(MusicTune::TitleCrazyDaveMainTheme);
+        audio.set_volumes(0.5, 1.0);
+        let (main, drums) = audio.tracker_layer_volumes(0);
+        assert!((main - 0.5).abs() < 1e-6, "main layer volume {main}");
+        assert_eq!(drums, 0.0, "the title has no drum layer");
+        audio.set_volumes(0.0, 1.0);
+        assert_eq!(
+            audio.tracker_layer_volumes(0).0,
+            0.0,
+            "music volume 0 mutes"
+        );
+    }
+
+    /// End-to-end: after one logic tick the title theme must actually have
+    /// live kira voices at a non-zero layer volume. This is the regression
+    /// guard for the main-layer volume being multiplied by the idle fade
+    /// track (0.0), which made the title screen silent.
+    #[test]
+    fn title_theme_starts_live_voices_with_a_non_zero_volume() {
+        let Some(mut audio) = real_audio() else {
+            eprintln!("skip: main.pak not found");
+            return;
+        };
+        audio.play_tune(MusicTune::TitleCrazyDaveMainTheme);
+        audio.set_volumes(0.85, 1.0);
+        // 2.5 / 183 BPM is 13.7 ms, so the first tracker tick is due on the
+        // second 10 ms logic step.
+        audio.tick();
+        audio.tick();
+        let main = audio.main_music.as_ref().expect("title session");
+        assert!(
+            (main.layer_volume - 0.85).abs() < 1e-6,
+            "title layer volume {}",
+            main.layer_volume
+        );
+        if audio.is_live() {
+            assert!(
+                !audio.foley.backend.mo3_handles.is_empty(),
+                "no kira voice started for the title theme"
+            );
+        }
+        audio.stop_music();
     }
 }

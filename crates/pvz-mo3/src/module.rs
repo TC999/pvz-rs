@@ -107,8 +107,10 @@ pub struct Envelope {
 /// A note-map / sample pair per key (120 keys for IT/S3M/XM sample modes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SampleMapEntry {
-    pub note: u8,
-    pub sample: u8, // 0-based
+    /// OpenMPT note number that selects this entry (NOTE_MIN = 1).
+    pub note: u16,
+    /// Raw MO3 sample number, 0-based; `Module::samples` is 1-based.
+    pub sample: u16,
 }
 
 /// Instrument: note->sample mapping + envelopes + MIDI/pan/filter settings.
@@ -143,7 +145,11 @@ pub struct Instrument {
 pub struct Sample {
     pub name: String,
     pub filename: String,
-    pub freq_finetune: u32,
+    /// Effective middle-C sample rate in Hz, after folding in the format's
+    /// finetune/transpose (see `convert_sample`).
+    pub c5_speed: u32,
+    /// Raw transpose byte from the MO3 sample header; already folded into
+    /// `c5_speed` for XM/MOD/MTM samples, kept for diagnostics.
     pub transpose: i8,
     pub default_volume: u16,
     pub panning: Option<u16>,
@@ -382,6 +388,7 @@ pub fn parse_module(bytes: &[u8]) -> Result<Module, Mo3Error> {
     // Sample headers.
     let mut samples = Vec::with_capacity(header.num_samples as usize + 1);
     samples.push(Sample::default()); // slot 0 unused (1-based)
+    let frequency_is_hertz = version >= 5 || !linear_slides;
     let mut shared_ogg: Vec<i16> = Vec::with_capacity(header.num_samples as usize + 1);
     shared_ogg.push(0);
     for _ in 1..=header.num_samples {
@@ -398,7 +405,13 @@ pub fn parse_module(bytes: &[u8]) -> Result<Module, Mo3Error> {
             0
         };
         shared_ogg.push(sh);
-        samples.push(convert_sample(&smp, name, filename));
+        samples.push(convert_sample(
+            &smp,
+            name,
+            filename,
+            mod_type,
+            frequency_is_hertz,
+        ));
     }
 
     // Post-header chunks (v>=5 metadata).
@@ -510,15 +523,16 @@ fn convert_instrument(
     if mpt == ModType::Xm {
         for (i, sm) in ins.sample_map.iter().enumerate().take(96) {
             sample_map.push(SampleMapEntry {
-                note: (i + 12) as u8,
-                sample: sm[1] as u8,
+                // Keyboard[i + 12] corresponds to note (i + 12) + NOTE_MIN.
+                note: (i + 13) as u16,
+                sample: sm[1],
             });
         }
     } else {
         for sm in &ins.sample_map {
             sample_map.push(SampleMapEntry {
-                note: sm[0] as u8,
-                sample: sm[1] as u8,
+                note: sm[0].wrapping_add(1),
+                sample: sm[1],
             });
         }
     }
@@ -603,9 +617,44 @@ fn convert_envelope(env: &Mo3Envelope) -> Envelope {
     }
 }
 
+/// Effective middle-C sample rate in Hz.
+///
+/// MO3 stores a Hertz rate for IT/S3M (when v5+ or no linear slides) and a
+/// finetune byte (+ transpose) for XM/MOD/MTM; the latter has to be folded
+/// into a rate the same way OpenMPT does before playback can treat every
+/// sample uniformly.
+/// ref: Load_mo3.cpp:304-320, ModSample::TransposeToFrequency (ModSample.cpp:557)
+fn effective_c5_speed(smp: &Mo3Sample, mpt: ModType, frequency_is_hertz: bool) -> u32 {
+    match mpt {
+        ModType::It | ModType::S3m => {
+            if frequency_is_hertz {
+                smp.freq_finetune
+            } else {
+                (8363.0 * 2f64.powf((smp.freq_finetune as i32 + 1408) as f64 / 1536.0)).round()
+                    as u32
+            }
+        }
+        _ => {
+            // nFineTune = (int8)freqFinetune - 128 for every type but MTM.
+            let fine =
+                (smp.freq_finetune as u8).wrapping_sub(if mpt == ModType::Mtm { 0 } else { 128 })
+                    as i8 as i32;
+            let semis_x128 = smp.transpose as i32 * 128 + fine;
+            (8363.0 * 2f64.powf(semis_x128 as f64 / 1536.0)).round() as u32
+        }
+    }
+}
+
 /// Convert an MO3 sample header into the module representation.
 /// ref: MO3Sample::ConvertToMPT (Load_mo3.cpp:304-348)
-fn convert_sample(smp: &Mo3Sample, name: String, filename: String) -> Sample {
+fn convert_sample(
+    smp: &Mo3Sample,
+    name: String,
+    filename: String,
+    mpt: ModType,
+    frequency_is_hertz: bool,
+) -> Sample {
+    let c5_speed = effective_c5_speed(smp, mpt, frequency_is_hertz);
     let panning = if smp.panning <= 256 {
         Some(smp.panning)
     } else {
@@ -615,7 +664,7 @@ fn convert_sample(smp: &Mo3Sample, name: String, filename: String) -> Sample {
     Sample {
         name,
         filename,
-        freq_finetune: smp.freq_finetune,
+        c5_speed,
         transpose: smp.transpose,
         default_volume: (smp.default_volume.min(64) as u16) * 4,
         panning,
@@ -670,9 +719,21 @@ fn decode_sample_data(
         let csize = module.samples[smp].compressed_size;
         if csize < 0 && (smp as i32 + csize) > 0 {
             // Duplicate another sample.
+            // ref: Load_mo3.cpp:1625-1630 -> ModSample::CopyWaveform: the
+            // waveform and its 16-bit/stereo format come from the source, and
+            // the destination length grows to the source length when its own
+            // header declared none.
             let src = (smp as i32 + csize) as usize;
             if src < module.samples.len() {
-                module.samples[smp].data = module.samples[src].data.clone();
+                let (src_data, src_len, src_flags) = {
+                    let s = &module.samples[src];
+                    (s.data.clone(), s.length, s.flags)
+                };
+                let fmt = Mo3SampleFlags::SMP16_BIT | Mo3SampleFlags::SMP_STEREO;
+                let dst = &mut module.samples[smp];
+                dst.data = src_data;
+                dst.length = dst.length.max(src_len);
+                dst.flags = (dst.flags & !fmt) | (src_flags & fmt);
             }
             continue;
         }
@@ -873,5 +934,51 @@ mod tests {
         file[3] = 6;
         let err = parse_module(&file).unwrap_err();
         assert_eq!(err, Mo3Error::BadContainer);
+    }
+
+    fn raw_sample(freq_finetune: u32, transpose: i8) -> Mo3Sample {
+        Mo3Sample {
+            freq_finetune,
+            transpose,
+            default_volume: 64,
+            panning: 0xFFFF,
+            length: 0,
+            loop_start: 0,
+            loop_end: 0,
+            flags: 0,
+            vib_type: 0,
+            vib_sweep: 0,
+            vib_depth: 0,
+            vib_rate: 0,
+            global_vol: 0,
+            sustain_start: 0,
+            sustain_end: 0,
+            compressed_size: 0,
+            encoder_delay: 0,
+        }
+    }
+
+    #[test]
+    fn xm_sample_c5_speed_folds_finetune_and_transpose() {
+        // ref: Load_mo3.cpp:316-319: freqFinetune is a finetune byte and
+        // transpose a relative tone; ModSample::TransposeToFrequency turns
+        // both into the rate played at C-5.
+        let s = raw_sample(228, 52);
+        let rate = effective_c5_speed(&s, ModType::Xm, false);
+        assert!((rate as i64 - 176_370).abs() < 100, "got {rate}");
+        // finetune 128 (0) and no transpose plays at the default 8363 Hz.
+        assert_eq!(
+            effective_c5_speed(&raw_sample(128, 0), ModType::Xm, false),
+            8363
+        );
+    }
+
+    #[test]
+    fn it_sample_rates_are_hertz_only_when_the_file_says_so() {
+        let s = raw_sample(22050, 0);
+        assert_eq!(effective_c5_speed(&s, ModType::It, true), 22050);
+        // legacy linear-slide files store a finetune-like value (Load_mo3.cpp:313)
+        let legacy = effective_c5_speed(&raw_sample(0, 0), ModType::It, false);
+        assert!((legacy as i64 - 15_787).abs() < 5, "got {legacy}");
     }
 }

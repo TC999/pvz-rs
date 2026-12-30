@@ -156,7 +156,7 @@ fn main() {
             continue;
         }
         if let Some(pcm) = &s.data {
-            backend.register_sample(i as u32, s.freq_finetune, s.num_channels(), pcm);
+            backend.register_sample(i as u32, s.c5_speed, s.num_channels(), pcm);
         }
     }
     let registered = module.samples[1..]
