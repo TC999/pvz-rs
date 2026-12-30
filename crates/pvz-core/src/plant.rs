@@ -1279,6 +1279,7 @@ impl Plant {
         // plant's damage mask, so the zombie it hits is asked with it.
         projectile.set_damage_range_bits(crate::board_services::plant_damage_range_flags(
             self.seed_type,
+            weapon,
         ));
 
         // ref: 4740-4766 -- the motion type per plant
@@ -3118,6 +3119,7 @@ impl Plant {
             projectile.vel_y = vel_y;
             projectile.set_damage_range_bits(crate::board_services::plant_damage_range_flags(
                 self.seed_type,
+                PlantWeapon::Primary,
             ));
             board.add_projectile(projectile);
         }

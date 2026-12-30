@@ -110,6 +110,45 @@ fn a_scaredy_shroom_hides_and_comes_back() {
 }
 
 #[test]
+fn a_low_cactus_spike_has_the_ground_mask_and_damages_a_ground_zombie() {
+    // ref: Plant::Fire (Plant.cpp:4690) passes the firing weapon to
+    // GetDamageRangeFlags (Plant.cpp:604-609): the cactus' secondary weapon
+    // (the low stance) carries mask 1 (DAMAGES_GROUND), the primary (high
+    // stance) mask 2 (DAMAGES_FLYING). The low cactus shoots at ground zombies,
+    // so its spike must actually damage one.
+    let mut board = lawn();
+    let pid = add_ready(&mut board, SeedType::SeedCactus, 1, 2);
+    board.plants.get_at_mut(pid as u32).unwrap().state = PlantState::CactusLow;
+    let zid = board.zombies.alloc(zombie(700.0, 1)).expect("zombie slot");
+    let mut spike_mask = None;
+    for _ in 0..250 {
+        board.update(true);
+        if let Some((_, p)) = board
+            .projectiles
+            .iter()
+            .find(|(_, p)| p.projectile_type == ProjectileType::ProjectileSpike)
+        {
+            spike_mask = Some(p.damage_range_flags);
+            break;
+        }
+    }
+    assert_eq!(
+        spike_mask,
+        Some(1),
+        "the low cactus fires a ground-masked spike"
+    );
+    let health_before = board.zombies.get_at(zid.index()).unwrap().body_health;
+    for _ in 0..200 {
+        board.update(true);
+    }
+    let health_after = board.zombies.get_at(zid.index()).unwrap().body_health;
+    assert!(
+        health_after < health_before,
+        "the ground spike damages the ground zombie (before {health_before}, after {health_after})"
+    );
+}
+
+#[test]
 fn a_cactus_raises_for_a_flying_target_and_lowers_when_it_goes() {
     // ref: UpdateCactus (1707-1749) asks FindTargetZombie(row, PRIMARY):
     // GetDamageRangeFlags 608-609 gives the cactus primary the flying mask

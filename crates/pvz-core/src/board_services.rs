@@ -161,7 +161,10 @@ impl PlantBoard for Board {
     fn zombie_effects_damage(&self, zombie_index: usize, seed_type: SeedType) -> bool {
         // ref: Plant::GetDamageRangeFlags (Plant.cpp:604-638) -- the plant's
         // damage mask, then Zombie::EffectedByDamage (Zombie.cpp:8081-8174).
-        let flags = plant_damage_range_flags(seed_type);
+        // ref: Plant::GetDamageRangeFlags default argument is WEAPON_PRIMARY;
+        // the cactus' per-weapon split is handled by
+        // `zombie_effects_damage_weapon` below.
+        let flags = plant_damage_range_flags(seed_type, PlantWeapon::Primary);
         let Some(zombie) = self.zombies.get_at(zombie_index as u32) else {
             return false;
         };
@@ -422,7 +425,8 @@ impl PlantBoard for Board {
         // ref: Board::KillAllZombiesInRadius (9292-9340) -- walk the array in
         // slot order, keep every zombie the plant's own damage mask reaches,
         // and catch the ones inside the row band and the blast circle.
-        let flags = plant_damage_range_flags(seed_type);
+        // ref: KillAllZombiesInRadius (9299) asks the plant's default mask
+        let flags = plant_damage_range_flags(seed_type, PlantWeapon::Primary);
         let mut killed = 0;
         for index in 0..self.zombies.max_used_count() {
             let Some(zombie) = self.zombies.get_at(index) else {
@@ -679,7 +683,8 @@ impl PlantBoard for Board {
     fn burn_row(&mut self, row: i32, seed_type: SeedType) {
         // ref: Plant::BurnRow (4226-4256) -- the boss burns wherever it stands,
         // everyone else only in its own row.
-        let flags = plant_damage_range_flags(seed_type);
+        // ref: BurnRow (4228) asks the plant's default mask
+        let flags = plant_damage_range_flags(seed_type, PlantWeapon::Primary);
         for index in 0..self.zombies.max_used_count() {
             let Some(zombie) = self.zombies.get_at(index) else {
                 continue;
@@ -2439,7 +2444,10 @@ impl Board {
 /// The C++ returns a raw bit mask; the port returns the equivalent
 /// [`DamageRangeBits`]. The default arm is 1, the `DAMAGES_GROUND` bit, which
 /// is what a plain pea shoots with.
-pub fn plant_damage_range_flags(seed_type: SeedType) -> crate::zombie::DamageRangeBits {
+pub fn plant_damage_range_flags(
+    seed_type: SeedType,
+    weapon: PlantWeapon,
+) -> crate::zombie::DamageRangeBits {
     use crate::enums::DamageRangeFlags as F;
     use crate::zombie::DamageRangeBits;
 
@@ -2447,7 +2455,13 @@ pub fn plant_damage_range_flags(seed_type: SeedType) -> crate::zombie::DamageRan
     match seed_type {
         // ref: 609 -- the cactus shoots at the flying and the ground targets
         // with its two weapons
-        SeedType::SeedCactus => bits = bits.with(F::DamagesFlying),
+        SeedType::SeedCactus => {
+            bits = if weapon == PlantWeapon::Secondary {
+                bits.with(F::DamagesGround)
+            } else {
+                bits.with(F::DamagesFlying)
+            }
+        }
         // ref: 610-614 -- the area plants answer 127, i.e. every damage range
         // bit except DAMAGES_ONLY_MINDCONTROLLED. That last bit is not "hit
         // everything": it means the *opposite* (Zombie::EffectedByDamage
