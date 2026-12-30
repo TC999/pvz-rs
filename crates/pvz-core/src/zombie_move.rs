@@ -565,6 +565,14 @@ impl Zombie {
                 self.update_zombie_walking();
             }
             _ => {
+                // ref: 4340-4343 -- the phase counter ticks down in Update
+                // itself, before the IsOnBoard() gate, so off-board zombies
+                // (the cutscene / seed-chooser street previews) also advance
+                // their phases. In particular a street-preview pogo needs its
+                // counter to run or its altitude stays frozen in mid-air.
+                if self.phase_counter > 0 && !self.is_immobilized() {
+                    self.phase_counter -= 1;
+                }
                 // ref: 4354-4357 -- only an on-board zombie runs UpdatePlaying;
                 // the cut scene's street props (ZOMBIE_WAVE_CUTSCENE/UI) are
                 // off-board, so they play their reanim but never walk
@@ -603,12 +611,6 @@ impl Zombie {
     /// ref: Zombie::UpdatePlaying (Zombie.cpp:4576-4700) -- the live zombie's
     /// per-tick work.
     pub fn update_playing(&mut self, board: &mut dyn ZombieBoard, zombie_index: usize) {
-        // ref: 4340-4343 -- the phase counter ticks down while the zombie is
-        // not frozen. It is what times the pole vaulter's jump (the C++ reads
-        // the jump animation's clock instead; see `phase_counter`).
-        if self.phase_counter > 0 && !self.is_immobilized() {
-            self.phase_counter -= 1;
-        }
         // ref: UpdatePlaying (4580-4608) -- the groan timer is the first thing
         // the live branch does (the board owns the RNG and the sound queue)
         board.tick_zombie_groan(self);

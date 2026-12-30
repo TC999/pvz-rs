@@ -331,6 +331,33 @@ fn the_board_update_runs_the_pogo_bounce_after_update_playing() {
 }
 
 #[test]
+fn an_off_board_street_preview_pogo_keeps_bouncing() {
+    // ref: Zombie::Update (Zombie.cpp:4340-4343) -- the phase counter ticks
+    // down in Update before the IsOnBoard() gate, so the cutscene / seed
+    // chooser street preview (from_wave = ZOMBIE_WAVE_CUTSCENE) bounces too.
+    let mut b = board();
+    let mut zombie = pogo();
+    zombie.from_wave = pvz_core::level_end::ZOMBIE_WAVE_CUTSCENE;
+    zombie.zombie_phase = ZombiePhase::PhasePogoBouncing;
+    zombie.phase_counter = 40;
+    zombie.altitude = 0.0;
+    let _ = b.zombies.alloc(zombie);
+    let before = b.zombies.get_at(0).unwrap().altitude;
+    b.update(false);
+    let zombie = b.zombies.get_at(0).expect("the zombie is there");
+    assert_eq!(
+        zombie.phase_counter, 39,
+        "off-board zombies still decrement their phase counter"
+    );
+    assert!(
+        zombie.altitude > before,
+        "the preview pogo leaves the ground (altitude {} -> {})",
+        before,
+        zombie.altitude
+    );
+}
+
+#[test]
 fn the_death_animation_drops_a_mid_bounce_pogo_to_the_ground() {
     // ref: PlayDeathAnim (8944-8947) -- mAltitude = 0 for a dying pogo
     let mut b = board();
