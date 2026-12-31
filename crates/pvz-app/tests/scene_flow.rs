@@ -685,6 +685,90 @@ fn the_intro_film_holds_the_garden_still() {
         "the garden must not move during the film"
     );
 }
+
+/// The film mutes the board but still plays its own two cues.
+///
+/// ref: LoadIntroBoard (CutScene.cpp:1793) raises mMuteSoundsForCutscene and
+/// UpdateIntro lifts it only around SOUND_HUGE_WAVE (2249-2251) and
+/// SOUND_SIREN (2255-2257); the flag dies with the cut scene (125).
+#[test]
+fn the_intro_film_mutes_the_garden_but_plays_its_own_cues() {
+    let mut s = session();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+    for _ in 0..451 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    assert_eq!(s.game_mode, pvz_core::enums::GameMode::GamemodeIntro);
+
+    // first film tick: LoadBoard raises the mute flag, clears the pre-update flag
+    tick(&mut s, 1.0, &mut events);
+    {
+        let cutscene = s.cutscene.as_ref().unwrap();
+        assert!(
+            cutscene.mute_sounds_for_cutscene,
+            "LoadIntroBoard mutes the board"
+        );
+        assert!(
+            !cutscene.pre_updating_board,
+            "mPreUpdatingBoard is cleared after the 100 pre-updates"
+        );
+    }
+
+    // a board sound queued during the film is swallowed
+    s.board
+        .as_mut()
+        .unwrap()
+        .pending_sounds
+        .push("SOUND_BUZZER");
+    events.clear();
+    tick(&mut s, 1.0, &mut events);
+    assert!(
+        !events.contains(&SceneEvent::Sound("SOUND_BUZZER")),
+        "the mute flag drops the board foley"
+    );
+
+    // run to the film cues: both play even though the board stays muted
+    events.clear();
+    let mut guard = 0;
+    let mut heard_siren = false;
+    let mut heard_wave = false;
+    while guard < 1200 {
+        tick(&mut s, 1.0, &mut events);
+        guard += 1;
+        heard_siren |= events.contains(&SceneEvent::Sound("SOUND_SIREN"));
+        heard_wave |= events.contains(&SceneEvent::Sound("SOUND_HUGE_WAVE"));
+        events.clear();
+        if heard_siren && heard_wave {
+            break;
+        }
+    }
+    assert!(heard_siren, "SOUND_SIREN plays with the mute lifted");
+    assert!(
+        heard_wave,
+        "SOUND_HUGE_WAVE plays with the mute lifted"
+    );
+
+    // the film hands over to the adventure and a fresh cut scene (mute off)
+    while s.game_mode == pvz_core::enums::GameMode::GamemodeIntro && guard < 2000 {
+        tick(&mut s, 1.0, &mut events);
+        guard += 1;
+        events.clear();
+    }
+    assert_eq!(
+        s.game_mode,
+        pvz_core::enums::GameMode::GamemodeAdventure,
+        "the film ends"
+    );
+    assert!(
+        !s.cutscene
+            .as_ref()
+            .unwrap()
+            .mute_sounds_for_cutscene,
+        "the mute flag dies with the old cut scene"
+    );
+}
 // =====================================================================
 // The award-screen story interludes (AwardScreen::StartButtonPressed)
 // =====================================================================

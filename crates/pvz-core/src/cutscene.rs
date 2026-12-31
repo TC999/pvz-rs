@@ -533,6 +533,12 @@ pub struct Cutscene {
     pub placed_lawn_items: bool,
     /// ref: mPreUpdatingBoard (1374)
     pub pre_updating_board: bool,
+    /// ref: LawnApp::mMuteSoundsForCutscene -- the app-level flag the cut
+    /// scene raises in LoadIntroBoard (1793) and clears in its destructor
+    /// (125). The port keeps it on the cut scene, so replacing or dropping
+    /// the cut scene clears it like the destructor does; the shell consults
+    /// it before playing the board's PlaySample / PlayFoley requests.
+    pub mute_sounds_for_cutscene: bool,
     /// ref: mCrazyDaveMessageIndex mirror -- the shell keeps the real one
     pub crazy_dave_message_index: i32,
     /// ref: mCrazyDaveDialogStart -- the numbered line Dave is due to start.
@@ -555,6 +561,7 @@ impl Cutscene {
             placed_zombies: false,
             placed_lawn_items: false,
             pre_updating_board: false,
+            mute_sounds_for_cutscene: false,
             crazy_dave_message_index: -1,
             pending_dave_dialog_start,
             paused: false,

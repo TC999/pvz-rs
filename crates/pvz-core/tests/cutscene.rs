@@ -380,6 +380,30 @@ fn end_seed_chooser_jumps_the_clock_past_the_slide_off() {
 }
 
 #[test]
+fn the_pre_updating_flag_freezes_the_cut_scene() {
+    // ref: CutScene.cpp:1374-1375 -- while LoadIntroBoard pre-updates the board
+    // the nested CutScene::Update must return immediately (mPreUpdatingBoard);
+    // 1793 raises mMuteSoundsForCutscene, which a fresh cut scene does not set
+    let mut b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);
+    b.board_update_counter = 2;
+    let d = compute_durations(&facts(&b, 1));
+    let mut scene = Cutscene::new(d);
+    scene.preloaded = true;
+    scene.placed_zombies = true;
+    scene.placed_lawn_items = true;
+    assert!(!scene.mute_sounds_for_cutscene, "fresh cut scene is not muted");
+    scene.pre_updating_board = true;
+    let mut events = Vec::new();
+    let before = scene.cutscene_time;
+    scene.update(&b, false, false, false, &mut events);
+    assert_eq!(scene.cutscene_time, before, "frozen while pre-updating");
+    assert!(events.is_empty());
+    scene.pre_updating_board = false;
+    scene.update(&b, false, false, false, &mut events);
+    assert_eq!(scene.cutscene_time, before + 10);
+}
+
+#[test]
 fn update_opens_the_chooser_at_the_slide_on_end_and_stops_for_it() {
     // ref: Update 1408-1434
     let mut b = board(GameMode::GamemodeAdventure, BackgroundType::Background1Day);

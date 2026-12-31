@@ -1344,13 +1344,20 @@ impl AppSession {
         let mut advice: Vec<&'static str> = Vec::new();
         let mut tutorial_done = false;
         let mut visit_store = false;
+        // ref: LawnApp::PlayFoley (LawnApp.cpp:1952-1958) -- the board's queued
+        // sound requests are dropped while mMuteSoundsForCutscene is up
+        let muted = board_sounds_muted(self.cutscene.as_ref());
         if let Some(board) = self.board.as_mut() {
             board.zen.clock = zen_wall_clock();
             board.zen.store_open = false;
             board.zen.dave_message_index = self.crazy_dave.message_index;
             board.update(true);
-            for sound in board.pending_sounds.drain(..) {
-                events.push(SceneEvent::Sound(sound));
+            if muted {
+                board.pending_sounds.clear();
+            } else {
+                for sound in board.pending_sounds.drain(..) {
+                    events.push(SceneEvent::Sound(sound));
+                }
             }
             advice = std::mem::take(&mut board.zen.pending_advice);
             tutorial_done = board.base.tutorial_state
@@ -2809,10 +2816,17 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // projectile already in flight lands. UpdateGame's wave clock stays
             // frozen outside SCENE_PLAYING (5651-5654); Board::update now
             // gates main_counter itself, so no save/restore is needed here.
+            // ref: LawnApp::PlayFoley (1952-1965) / PlaySample (3203-3209) --
+            // the cut scene's mute flag drops the board's queued sounds
+            let muted = board_sounds_muted(session.cutscene.as_ref());
             if let Some(board) = session.board.as_mut() {
                 board.update(false);
-                for sound in board.pending_sounds.drain(..) {
-                    events.push(SceneEvent::Sound(sound));
+                if muted {
+                    board.pending_sounds.clear();
+                } else {
+                    for sound in board.pending_sounds.drain(..) {
+                        events.push(SceneEvent::Sound(sound));
+                    }
                 }
             }
             session.drain_board_player_coins();
@@ -2855,6 +2869,9 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             let dave_on_screen =
                 session.crazy_dave.state != pvz_core::enums::CrazyDaveState::CrazyDaveOff;
             let mut tutorial_effects = Vec::new();
+            // ref: LawnApp::PlayFoley (1952-1958) -- the board's queued sounds
+            // are dropped while the cut scene's mute flag is up
+            let muted = board_sounds_muted(session.cutscene.as_ref());
             if let Some(board) = session.board.as_mut() {
                 board.update(true);
                 // advice written by a pot opened inside a zombie's explosion
@@ -2868,8 +2885,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 // ref: mApp->PlayFoley / PlaySample -- the entity logic (the
                 // cherry bomb's blast, ...) queues its one-shots on the board;
                 // the shell turns them into scene sound events here.
-                for sound in board.pending_sounds.drain(..) {
-                    events.push(SceneEvent::Sound(sound));
+                if muted {
+                    board.pending_sounds.clear();
+                } else {
+                    for sound in board.pending_sounds.drain(..) {
+                        events.push(SceneEvent::Sound(sound));
+                    }
                 }
 
                 // ref: Coin.cpp:1224 -- a collected award coin queued the
@@ -3099,8 +3120,12 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                             }
                         }
                     }
-                    for sound in board.pending_sounds.drain(..) {
-                        events.push(SceneEvent::Sound(sound));
+                    if muted {
+                        board.pending_sounds.clear();
+                    } else {
+                        for sound in board.pending_sounds.drain(..) {
+                            events.push(SceneEvent::Sound(sound));
+                        }
                     }
                 }
                 let _ = packet_upgrades;
@@ -3503,6 +3528,13 @@ pub fn tick_board_tooltip(session: &mut AppSession, store: &crate::assets::Asset
     tooltip.visible = true;
 }
 
+/// ref: LawnApp::PlaySample / PlayFoley (LawnApp.cpp:1952-1966, 3203-3209) --
+/// the shell drops the board's `PlaySample` / `PlayFoley` requests while the
+/// active cut scene holds `mMuteSoundsForCutscene` (LoadIntroBoard, 1793).
+fn board_sounds_muted(cutscene: Option<&Cutscene>) -> bool {
+    cutscene.is_some_and(|cutscene| cutscene.mute_sounds_for_cutscene)
+}
+
 /// One tick of `CutScene::UpdateIntro` (CutScene.cpp:2232-2263).
 ///
 /// The film is four cues over 1389 ticks: the board fills, the siren and the
@@ -3538,10 +3570,25 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
             // 100 ticks with mPreUpdatingBoard set (1840-1845).
             IntroEvent::LoadBoard => {
                 clear_upsell_board(session);
+                // ref: 1793 -- mMuteSoundsForCutscene = true for the rest of the
+                // film; the cut scene's destructor (125) clears it when this
+                // cut scene goes away, which the port gets for free by keeping
+                // the flag on the Cutscene
+                if let Some(cutscene) = session.cutscene.as_mut() {
+                    cutscene.mute_sounds_for_cutscene = true;
+                }
                 if let Some(board) = session.board.as_mut() {
                     load_intro_board(board);
+                    // ref: 1840-1845 -- mPreUpdatingBoard wraps the 100 updates
+                    // so a nested CutScene::Update is skipped (1374)
+                    if let Some(cutscene) = session.cutscene.as_mut() {
+                        cutscene.pre_updating_board = true;
+                    }
                     for _ in 0..100 {
                         board.update(false);
+                    }
+                    if let Some(cutscene) = session.cutscene.as_mut() {
+                        cutscene.pre_updating_board = false;
                     }
                 }
                 session.drain_board_player_coins();
@@ -3564,15 +3611,21 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
     // the horde (from_wave 0, on board) stays still outside SCENE_PLAYING
     // (Zombie.cpp:4318). This is the outer update after CutScene::Update.
     if !rebuild {
+        // ref: LawnApp::PlaySample (3205) -- the film's mMuteSoundsForCutscene
+        // drops the garden's queued foley instead of replaying it later
+        let muted = board_sounds_muted(session.cutscene.as_ref());
         if let Some(board) = session.board.as_mut() {
             // ref: 5651 -- ShouldRunUpsellBoard() is true for GAMEMODE_INTRO
             // (2312-2315), so the C++ runs the whole UpdateGame on the film's
             // board, main_counter included; Board::update checks that gate.
             board.update(false);
-            // ref: LoadIntroBoard (1793) -- mMuteSoundsForCutscene swallows the
-            // garden's foley while the film runs; the port drops it instead of
-            // replaying it all when the level starts.
-            board.pending_sounds.clear();
+            if muted {
+                board.pending_sounds.clear();
+            } else {
+                for sound in board.pending_sounds.drain(..) {
+                    events.push(SceneEvent::Sound(sound));
+                }
+            }
         }
         session.drain_board_player_coins();
     }
