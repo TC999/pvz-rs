@@ -3937,6 +3937,19 @@ pub fn apply_zombie_layers(
         RENDER_GROUP_HIDDEN, RENDER_GROUP_NORMAL, RENDER_GROUP_OVER_SHIELD, RENDER_GROUP_SHIELD,
     };
 
+    // The port reuses one reanimation instance per zombie slot (`zombie:{index}`)
+    // and keeps it alive across zombies and levels, while the C++ builds a fresh
+    // Reanimation for every zombie so every track starts in the normal group with
+    // no image override. Everything the previous occupant wrote on the shared
+    // instance -- a hidden head from SetupReanimForLostHead (3502-3507), a hidden
+    // hair or accessory, a damaged-art override -- has to be cleared before this
+    // frame's layer pass. Without it a slot that once held a headless zombie draws
+    // the next zombie with no head at all.
+    for instance in &mut reanim.track_instances {
+        instance.render_group = RENDER_GROUP_NORMAL;
+        instance.image_override = None;
+    }
+
     // ref: 929-936 -- the blanket hide
     for prefix in [
         "anim_cone",
@@ -4095,6 +4108,13 @@ pub fn apply_zombie_layers(
             None
         };
         reanim.set_image_override(track, art);
+    }
+    // ref: ZombieInitialize (881-884) -- `if (mVariant)
+    // ReanimShowPrefix("anim_tongue", RENDER_GROUP_NORMAL)`. The blanket hide
+    // above keeps the tongue off every other zombie; a headless body has no
+    // tongue to show (SetupReanimForLostHead 3506 hides it as well).
+    if zombie.variant && zombie.has_head {
+        reanim.assign_render_group_to_prefix("anim_tongue", RENDER_GROUP_NORMAL);
     }
 }
 

@@ -1311,6 +1311,38 @@ fn apply_zombie_type_setup(board: &mut Board, zombie: &mut Zombie) {
         }
         _ => {}
     }
+
+    // ref: ZombieInitialize (Zombie.cpp:337-849) -- these types force
+    // `mVariant = false` in their setup branch: no tongue layer and no
+    // brains voice. Without this the random 1/5 variant roll gave them the
+    // tongue the render layer now shows for a variant zombie.
+    if matches!(
+        zombie.zombie_type,
+        ZombieBungee
+            | ZombieFootball
+            | ZombieDigger
+            | ZombiePolevaulter
+            | ZombieDolphinRider
+            | ZombieGargantuar
+            | ZombieRedeyeGargantuar
+            | ZombieZamboni
+            | ZombieCatapult
+            | ZombieSnorkel
+            | ZombieBobsled
+            | ZombiePogo
+            | ZombieNewspaper
+            | ZombieBalloon
+            | ZombieDancer
+            | ZombieBackupDancer
+            | ZombiePeaHead
+            | ZombieWallnutHead
+            | ZombieTallnutHead
+            | ZombieJalapenoHead
+            | ZombieGatlingHead
+            | ZombieSquashHead
+    ) {
+        zombie.variant = false;
+    }
 }
 
 // =====================================================================
