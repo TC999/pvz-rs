@@ -5326,6 +5326,15 @@ fn draw_entity_items(
             }
             continue;
         }
+        // ref: Plant::Draw (Plant.cpp:4004) -> Plant::DrawShadow -- the plant's
+        // ground shadow rides its own render item and is painted before the body.
+        if item.kind == pvz_ui::entity_draw::RenderItemKind::Plant {
+            if let Some(plant) = board.plants.get_at(item.index) {
+                if let Some(shadow) = pvz_ui::entity_draw::plant_shadow_placement(board, plant) {
+                    draw_ground_shadow(store, list, canvas, board.offset_x, &shadow);
+                }
+            }
+        }
         // ref: LawnMower::Draw (LawnMower.cpp:275-319) -- the mower's shadow is
         // part of its own render item and is painted before the body.
         if item.kind == pvz_ui::entity_draw::RenderItemKind::Mower {

@@ -1544,6 +1544,62 @@ impl Board {
         None
     }
 
+    /// ref: Board::OffsetYForPlanting (Board.cpp:8722-8736) -- the vertical
+    /// nudge the planting cursor's grid lookup applies for flying plants,
+    /// the grave buster, spiky plants and the zen greenhouse.
+    pub fn offset_y_for_planting(&self, y: &mut i32, seed_type: SeedType) {
+        if crate::plant_table::is_flying(seed_type) || seed_type == SeedType::SeedGravebuster {
+            *y += 15;
+        }
+        if matches!(seed_type, SeedType::SeedSpikeweed | SeedType::SeedSpikerock) {
+            *y -= 15;
+        }
+        if self.game_mode == GameMode::GamemodeChallengeZenGarden
+            && self.base.background == crate::enums::BackgroundType::BackgroundGreenhouse
+        {
+            *y -= 25;
+        }
+    }
+
+    /// ref: Board::PlantingPixelToGridX (8738-8742)
+    pub fn planting_pixel_to_grid_x(&self, x: i32, y: i32, seed_type: SeedType) -> i32 {
+        let mut y = y;
+        self.offset_y_for_planting(&mut y, seed_type);
+        self.pixel_to_grid_x(x)
+    }
+
+    /// ref: Board::PlantingPixelToGridY (8744-8780) -- the coffee bean snaps to
+    /// a sleeping plant in the row below / above when the pointer is near it.
+    pub fn planting_pixel_to_grid_y(&self, x: i32, y: i32, seed_type: SeedType) -> i32 {
+        let mut y = y;
+        self.offset_y_for_planting(&mut y, seed_type);
+        let grid_y = self.pixel_to_grid_y(x, y);
+        if seed_type == SeedType::SeedInstantCoffee {
+            let grid_x = self.pixel_to_grid_x(x);
+            let sleeping = |row: i32| {
+                self.get_top_plant_at(
+                    grid_x,
+                    row,
+                    crate::enums::PlantPriority::TopplantOnlyNormalPosition,
+                )
+                .and_then(|index| self.plants.get_at(index as u32))
+                .is_some_and(|plant| plant.is_asleep)
+            };
+            if sleeping(grid_y) {
+                return grid_y;
+            }
+            let down = self.pixel_to_grid_y(x, y + 30);
+            if down != grid_y && sleeping(down) {
+                return down;
+            }
+            let up = self.pixel_to_grid_y(x, y - 50);
+            if up != grid_y && sleeping(up) {
+                return up;
+            }
+        }
+        grid_y
+    }
+
     /// ref: Board::CanPlantAt (2688-2900) -- the adventure subset.
     ///
     /// The challenge layer's veto (mChallenge->CanPlantAt) and the
@@ -3191,6 +3247,179 @@ pub fn cancel_cursor_with_effects(
 /// callers that do not drive tutorial effects.
 pub fn cancel_cursor(board: &mut Board) -> ClickOutcome {
     cancel_cursor_with_effects(board, ShovelButtonRect::default()).0
+}
+/// ref: Board::IsPlantInGoldWateringCanRange (Board.cpp:3039-3060) -- the
+/// plant is the top of its square and its centre sits inside the 160x160
+/// box around the pointer.
+fn is_plant_in_gold_water_can_range(board: &Board, mouse_x: i32, mouse_y: i32, index: u32) -> bool {
+    use crate::enums::PlantPriority;
+    let Some(plant) = board.plants.get_at(index) else {
+        return false;
+    };
+    if board.get_top_plant_at(plant.plant_col, plant.row, PlantPriority::TopplantZenToolOrder)
+        != Some(index as usize)
+    {
+        return false;
+    }
+    let cx = plant.x + 40;
+    let cy = plant.y + 40;
+    cx >= mouse_x - 70 && cx < mouse_x + 90 && cy >= mouse_y - 80 && cy < mouse_y + 80
+}
+
+/// ref: Board::GetSeedTypeInCursor (Board.cpp:4251-4269) -- the seed the
+/// cursor holds: the held zen potted plant's seed, else the plant in hand
+/// (the imitater resolves to the copied type).
+fn cursor_seed_type(board: &Board) -> SeedType {
+    if board.game_mode == GameMode::GamemodeChallengeZenGarden
+        && board.zen.cursor_tool == crate::zen_garden::ZenTool::WheelBarrow
+    {
+        if let Some(index) = crate::zen_garden::get_potted_plant_in_wheelbarrow(board) {
+            if let Some(plant) = board.zen.plants.get(index) {
+                return plant.seed_type;
+            }
+        }
+    }
+    if let Some(cursor) = board.cursor_plant {
+        return if cursor.seed_type == SeedType::SeedImitater {
+            cursor.imitater_type
+        } else {
+            cursor.seed_type
+        };
+    }
+    SeedType::SeedNone
+}
+
+/// ref: Board::UpdateMousePosition (Board.cpp:3099-3193) + HighlightPlantsForMouse
+/// (3062-3097) -- the per-tick plant highlight pass. `x`/`y` are board-local
+/// mouse coordinates (mLastMouseX - mX).
+pub fn update_plant_highlight(board: &mut Board, x: i32, y: i32) {
+    use crate::enums::PlantPriority;
+    use crate::zen_garden::ZenTool;
+    // ref: 3109-3114 -- clear every live plant first
+    for index in 0..board.plants.max_used_count() {
+        if let Some(plant) = board.plants.get_at_mut(index) {
+            if !plant.dead {
+                plant.highlighted = false;
+            }
+        }
+    }
+    let in_zen = board.game_mode == GameMode::GamemodeChallengeZenGarden;
+    let zen_tool = board.zen.cursor_tool;
+    // ref: 3145-3157 -- the tool cursors that highlight their target
+    let wheelbarrow_empty = in_zen
+        && zen_tool == ZenTool::WheelBarrow
+        && crate::zen_garden::get_potted_plant_in_wheelbarrow(board).is_none();
+    let tool_cursor = board.cursor_tool == Some(CursorTool::Shovel)
+        || (in_zen
+            && match zen_tool {
+                ZenTool::WateringCan
+                | ZenTool::GoldWateringCan
+                | ZenTool::Fertilizer
+                | ZenTool::BugSpray
+                | ZenTool::Phonograph
+                | ZenTool::Chocolate
+                | ZenTool::Glove
+                | ZenTool::MoneySign => true,
+                ZenTool::WheelBarrow => wheelbarrow_empty,
+                ZenTool::Normal => false,
+            });
+    if tool_cursor {
+        // ref: 3064-3080 -- the gold watering can lights up every plant in
+        // its area; the pot under each highlighted plant lights up too
+        let gold_can = in_zen
+            && matches!(zen_tool, ZenTool::WateringCan | ZenTool::GoldWateringCan)
+            && board
+                .zen
+                .purchases
+                .get(crate::enums::StoreItem::StoreItemGoldWateringcan as usize)
+                .copied()
+                .unwrap_or(0)
+                != 0;
+        if gold_can {
+            let hits: Vec<u32> = (0..board.plants.max_used_count())
+                .filter(|index| is_plant_in_gold_water_can_range(board, x, y, *index))
+                .collect();
+            for index in hits {
+                let cell = board.plants.get_at(index).map(|p| (p.plant_col, p.row));
+                if let Some(plant) = board.plants.get_at_mut(index) {
+                    plant.highlighted = true;
+                }
+                if let Some((col, row)) = cell {
+                    // ref: 3073-3077 -- the flower pot under it highlights too
+                    if let Some(pot) =
+                        board.get_top_plant_at(col, row, PlantPriority::TopplantOnlyUnderPlant)
+                    {
+                        if let Some(plant) = board.plants.get_at_mut(pot as u32) {
+                            plant.highlighted = true;
+                        }
+                    }
+                }
+            }
+        } else if let Some(hit) = tool_hit_test(board, x, y) {
+            // ref: 3083-3095 -- the tool's target; in the zen garden its pot
+            // under the plant highlights too
+            let cell = board
+                .plants
+                .get_at(hit as u32)
+                .map(|p| (p.plant_col, p.row));
+            if let Some(plant) = board.plants.get_at_mut(hit as u32) {
+                plant.highlighted = true;
+            }
+            if in_zen {
+                if let Some((col, row)) = cell {
+                    if let Some(pot) =
+                        board.get_top_plant_at(col, row, PlantPriority::TopplantOnlyUnderPlant)
+                    {
+                        if let Some(plant) = board.plants.get_at_mut(pot as u32) {
+                            plant.highlighted = true;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    // ref: 3160-3192 -- the seed-cursor hints
+    let seed = cursor_seed_type(board);
+    let highlight_top = |board: &mut Board, grid_x: i32, grid_y: i32, priority: PlantPriority, wanted: Option<SeedType>, asleep: bool| {
+        if board.can_plant_at(grid_x, grid_y, seed) != PlantingReason::PlantingOk {
+            return;
+        }
+        if let Some(index) = board.get_top_plant_at(grid_x, grid_y, priority) {
+            let matches = board
+                .plants
+                .get_at(index as u32)
+                .is_some_and(|plant| {
+                    wanted.map_or(true, |seed_type| plant.seed_type == seed_type)
+                        && (!asleep || plant.is_asleep)
+                });
+            if matches {
+                if let Some(plant) = board.plants.get_at_mut(index as u32) {
+                    plant.highlighted = true;
+                }
+            }
+        }
+    };
+    if seed == SeedType::SeedInstantCoffee {
+        let grid_x = board.planting_pixel_to_grid_x(x, y, seed);
+        let grid_y = board.planting_pixel_to_grid_y(x, y, seed);
+        highlight_top(board, grid_x, grid_y, PlantPriority::TopplantOnlyNormalPosition, None, true);
+    } else if matches!(seed, SeedType::SeedWallnut | SeedType::SeedTallnut) {
+        let grid_x = board.planting_pixel_to_grid_x(x, y, seed);
+        let grid_y = board.planting_pixel_to_grid_y(x, y, seed);
+        highlight_top(board, grid_x, grid_y, PlantPriority::TopplantOnlyPumpkin, Some(seed), false);
+    } else if seed == SeedType::SeedPumpkinshell {
+        let grid_x = board.planting_pixel_to_grid_x(x, y, seed);
+        let grid_y = board.planting_pixel_to_grid_y(x, y, seed);
+        highlight_top(
+            board,
+            grid_x,
+            grid_y,
+            PlantPriority::TopplantOnlyNormalPosition,
+            Some(seed),
+            false,
+        );
+    }
 }
 /// ref: Board::MouseDown (4363-4460) -- a coin pick-up, a packet pick-up or a
 /// planting, with the tutorial writes the packet click and the planting make.

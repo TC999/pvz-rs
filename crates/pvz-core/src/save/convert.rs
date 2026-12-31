@@ -252,6 +252,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         zen_pot_top_dark: false,
         pot_anim_frozen: false,
         pot_anim_rate: 0.0,
+        // ref: SaveGame.cpp:903 SyncBool(thePlant.mHighlighted)
+        highlighted: tail.highlighted,
     }
 }
 
@@ -290,6 +292,7 @@ pub fn update_plant_tail_from(plant: &Plant, object: &GameObject, tail: &mut Pla
         .map(|index| (index as u32).wrapping_add(1))
         .unwrap_or(0);
     tail.potted_plant_index = plant.potted_plant_index;
+    tail.highlighted = plant.highlighted;
     let _ = object;
     // mPlantRect / mPlantAttackRect are cached copies of GetPlantRect and
     // GetPlantAttackRect, not the GameObject bounds — leave them untouched.

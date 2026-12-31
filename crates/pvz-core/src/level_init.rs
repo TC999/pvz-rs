@@ -1487,11 +1487,30 @@ pub fn update_smooth_array_pick(
 }
 
 /// ref: Board::PickRowForNewZombie (2546-2595).
-///
-/// The rake arm needs the grid items' rake state; the port has no rake yet,
-/// so the smooth-array path is what runs.
 pub fn pick_row_for_new_zombie(board: &mut Board, zombie_type: ZombieType) -> i32 {
-    let continuous = false;
+    use crate::enums::{GridItemState, GridItemType};
+    // ref: 2548-2555 -- a rake that is attracting a zombie pulls the next
+    // zombie into its row and switches to waiting for the actual victim
+    let rake_row = board.grid_items.iter().find_map(|(_, item)| {
+        (!item.dead
+            && item.grid_item_type == GridItemType::GriditemRake
+            && item.grid_item_state == GridItemState::GriditemStateRakeAttracting)
+            .then_some(item.grid_y)
+    });
+    if let Some(rake_row) = rake_row {
+        if row_can_have_zombie_type(board, rake_row, zombie_type) {
+            for (_, item) in board.grid_items.iter_mut() {
+                if !item.dead && item.grid_item_type == GridItemType::GriditemRake {
+                    item.grid_item_state = GridItemState::GriditemStateRakeWaiting;
+                }
+            }
+            let mut entries = board.base.row_picking_array;
+            update_smooth_array_pick(&mut entries, rake_row as usize);
+            board.base.row_picking_array = entries;
+            return rake_row;
+        }
+    }
+    let continuous = board.is_continuous_challenge();
     let current_wave = board.base.current_wave;
     let num_waves = board.base.num_waves;
     for row in 0..MAX_GRID_SIZE_Y as i32 {

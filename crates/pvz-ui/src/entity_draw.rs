@@ -1305,6 +1305,158 @@ pub fn placement_for(
 // The ground shadows (Zombie::DrawShadow / Projectile::DrawShadow / LawnMower::Draw)
 // =====================================================================
 
+/// ref: Plant::DrawShadow (Plant.cpp:3809-3935) -- the plant's ground shadow.
+/// The C++ paints it from `Plant::Draw` (4004) with the plant's height
+/// offset as the anchor; a squished plant draws the seed sprite and casts
+/// none. Returns `None` for the plants the C++ list excludes.
+pub fn plant_shadow_placement(
+    board: &Board,
+    plant: &pvz_core::plant::Plant,
+) -> Option<ShadowPlacement> {
+    use pvz_core::enums::{GameMode, GardenType, PlantPriority, SeedType::*};
+    use pvz_core::plant::PlantState;
+    // ref: 3811-3815 -- these never cast a shadow
+    if matches!(
+        plant.seed_type,
+        SeedLilypad
+            | SeedStarfruit
+            | SeedTanglekelp
+            | SeedSeashroom
+            | SeedCobcannon
+            | SeedSpikeweed
+            | SeedSpikerock
+            | SeedGravebuster
+            | SeedCattail
+    ) {
+        return None;
+    }
+    // ref: 3817-3818 -- the main zen garden has no plant shadows
+    if board.game_mode == GameMode::GamemodeChallengeZenGarden
+        && board.zen.garden_type == GardenType::GardenMain
+    {
+        return None;
+    }
+    // ref: Plant::Draw 3949-3963 -- the squished branch paints the seed sprite
+    // and never reaches DrawShadow
+    if plant.squished {
+        return None;
+    }
+    let mut shadow_type = 0;
+    let mut offset_x = -3.0f32;
+    let mut offset_y = 51.0f32;
+    let mut scale = 1.0f32;
+    if board.stage.is_night {
+        shadow_type = 1;
+    }
+    match plant.seed_type {
+        SeedSquash => {
+            offset_y += board.grid_to_pixel_y(plant.plant_col, plant.row) as f32 - plant.y as f32;
+            offset_y += 5.0;
+        }
+        SeedPuffshroom => {
+            scale = 0.5;
+            offset_y = 42.0;
+        }
+        SeedSunshroom => {
+            offset_y = 42.0;
+            if plant.state == PlantState::SunshroomSmall {
+                scale = 0.5;
+            } else if plant.state == PlantState::SunshroomGrowing {
+                // ref: 3851-3852 -- mAnimTime of anim_grow; the logic layer
+                // keeps no reanim time, so the end pose (1.0) is used
+                scale = 1.0;
+            }
+        }
+        SeedUmbrella => {
+            scale = 0.5;
+            offset_x = -7.0;
+            offset_y = 52.0;
+        }
+        SeedFumeshroom | SeedGloomshroom => {
+            scale = 1.3;
+            offset_y = 47.0;
+        }
+        SeedCabbagepult | SeedMelonpult | SeedWintermelon => offset_y = 47.0,
+        SeedKernelpult => {
+            offset_x = 0.0;
+            offset_y = 47.0;
+        }
+        SeedScaredyshroom => {
+            offset_x = -9.0;
+            offset_y = 55.0;
+        }
+        SeedChomper => {
+            offset_x = -21.0;
+            offset_y = 57.0;
+        }
+        SeedFlowerpot => {
+            offset_x = -4.0;
+            offset_y = 46.0;
+        }
+        SeedTallnut => {
+            offset_y = 54.0;
+            scale = 1.3;
+        }
+        SeedPumpkinshell => {
+            offset_y = 46.0;
+            scale = 1.4;
+        }
+        SeedCactus => {
+            offset_x = -8.0;
+            offset_y = 50.0;
+        }
+        SeedPlantern => offset_y = 57.0,
+        SeedInstantCoffee => offset_y = 71.0,
+        SeedGiantWallnut => {
+            offset_x = -33.0;
+            offset_y = 56.0;
+            scale = 1.7;
+        }
+        _ => {}
+    }
+    // ref: 3920-3925 -- a flying plant floats 10 px higher and casts none when
+    // a normal plant or a pumpkin already stands on the square
+    if pvz_core::plant_table::is_flying(plant.seed_type) {
+        offset_y += 10.0;
+        if board
+            .get_top_plant_at(plant.plant_col, plant.row, PlantPriority::TopplantOnlyNormalPosition)
+            .is_some()
+            || board
+                .get_top_plant_at(plant.plant_col, plant.row, PlantPriority::TopplantOnlyPumpkin)
+                .is_some()
+        {
+            return None;
+        }
+    }
+    // ref: Plant::Draw 3940 -- the shadow anchors on the plant's height offset
+    let in_flower_pot = {
+        use pvz_core::plant::PlantBoard;
+        PlantBoard::flower_pot_at(board, plant.plant_col, plant.row)
+    };
+    let height = plant_draw_height_offset(
+        board,
+        plant.seed_type,
+        plant.plant_col,
+        plant.row,
+        in_flower_pot,
+        board.base.main_counter as i32,
+    );
+    Some(ShadowPlacement {
+        image: if shadow_type == 0 {
+            IMAGE_PLANTSHADOW
+        } else {
+            IMAGE_PLANTSHADOW2
+        },
+        x: plant.x as f32 + offset_x,
+        y: plant.y as f32 + height + offset_y,
+        cel: 0,
+        scale_x: scale,
+        scale_y: scale,
+        center: true,
+        alpha: 1.0,
+    })
+}
+
 /// ref: LawnMower::Draw (LawnMower.cpp:275-319) -- the mower's ground shadow,
 /// drawn before the body. None while the pool cleaner is sinking / rising /
 /// in the pool or when the mower is squished (those branches skip the shadow).
@@ -2371,6 +2523,76 @@ mod tests {
         assert_eq!(zen_plant_offset_x(true, SeedType::SeedPotatomine), -6.0);
         assert_eq!(zen_plant_offset_x(false, SeedType::SeedPotatomine), 0.0);
         assert_eq!(zen_plant_offset_x(true, SeedType::SeedPeashooter), 0.0);
+    }
+    #[test]
+    fn the_flower_pot_casts_its_own_shadow() {
+        // ref: Plant::DrawShadow (Plant.cpp:3809-3935): a pot's shadow sits
+        // at (mX - 4, mY + PlantDrawHeightOffset(26) + 46), on the day sheet
+        let mut board = lawn_board();
+        let pot = plant(SeedType::SeedFlowerpot, 1, 1);
+        let (px, py) = (pot.x as f32, pot.y as f32);
+        board.add_plant(pot.clone()).expect("pot");
+        let shadow = plant_shadow_placement(&board, &pot).expect("pot shadow");
+        assert_eq!(shadow.image, IMAGE_PLANTSHADOW);
+        assert_eq!(shadow.x, px - 4.0);
+        assert_eq!(shadow.y, py + 26.0 + 46.0);
+        assert_eq!((shadow.scale_x, shadow.scale_y), (1.0, 1.0));
+        assert!(shadow.center);
+    }
+
+    #[test]
+    fn a_planted_pot_occupant_shadow_uses_the_pot_rim_offset() {
+        // ref: PlantDrawHeightOffset 3575-3580 -- a plant riding a pot sits at
+        // -5, and the shadow anchor follows the same height offset
+        let mut board = lawn_board();
+        let pot = plant(SeedType::SeedFlowerpot, 1, 1);
+        board.add_plant(pot).expect("pot");
+        let shooter = plant(SeedType::SeedPeashooter, 1, 1);
+        let (sx, sy) = (shooter.x as f32, shooter.y as f32);
+        board.add_plant(shooter.clone()).expect("shooter");
+        let shadow = plant_shadow_placement(&board, &shooter).expect("shooter shadow");
+        assert_eq!(shadow.x, sx - 3.0);
+        assert_eq!(shadow.y, sy - 5.0 + 51.0);
+    }
+
+    #[test]
+    fn night_uses_the_dark_shadow_sheet_and_excluded_plants_cast_none() {
+        // ref: 3811-3818, 3824-3827, 3949-3963
+        let mut night = Board::new(BackgroundType::Background2Night, GameMode::GamemodeAdventure);
+        let pot = plant(SeedType::SeedFlowerpot, 1, 1);
+        night.add_plant(pot.clone()).expect("pot");
+        assert_eq!(
+            plant_shadow_placement(&night, &pot).unwrap().image,
+            IMAGE_PLANTSHADOW2
+        );
+
+        let mut board = lawn_board();
+        let lily = plant(SeedType::SeedLilypad, 1, 1);
+        assert!(plant_shadow_placement(&board, &lily).is_none());
+        let mut squished = plant(SeedType::SeedFlowerpot, 1, 1);
+        squished.squished = true;
+        assert!(plant_shadow_placement(&board, &squished).is_none());
+
+        // the main zen garden never draws plant shadows (3817-3818)
+        let zen = Board::new(
+            BackgroundType::BackgroundGreenhouse,
+            GameMode::GamemodeChallengeZenGarden,
+        );
+        assert!(plant_shadow_placement(&zen, &pot).is_none());
+        let _ = board.add_plant(plant(SeedType::SeedFlowerpot, 2, 2));
+    }
+
+    #[test]
+    fn a_flying_plant_casts_no_shadow_over_a_normal_plant() {
+        // ref: 3920-3925
+        let mut board = lawn_board();
+        let coffee = plant(SeedType::SeedInstantCoffee, 1, 1);
+        let shadow = plant_shadow_placement(&board, &coffee).expect("coffee shadow");
+        // ref: 3910-3911 + 3922 -- the coffee shadow offset is 71, flying +10;
+        // PlantDrawHeightOffset lifts the anchor by -20 for the coffee bean
+        assert_eq!(shadow.y, coffee.y as f32 - 20.0 + 71.0 + 10.0);
+        board.add_plant(plant(SeedType::SeedPeashooter, 1, 1)).expect("plant");
+        assert!(plant_shadow_placement(&board, &coffee).is_none());
     }
     #[test]
     fn the_store_potted_icon_matches_draw_potted_plant() {

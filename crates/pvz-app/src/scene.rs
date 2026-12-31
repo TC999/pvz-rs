@@ -170,6 +170,9 @@ pub struct AppSession {
     pub tutorial_arrow: Option<u32>,
     /// The one-shot samples the dialog script asks for (the bungee scream)
     pub pending_sounds: Vec<&'static str>,
+    /// ref: CutScene::CancelIntro (1038) -- StopFoley(FOLEY_DIGGER); the shell
+    /// owns the foley mixer so the request has to survive to the next tick
+    pub pending_stop_digger_foley: bool,
     /// ref: the selector's live hover/down door (mIsOver / mIsDown). The C++
     /// keeps it on the button; the port keeps the pair here because the draw
     /// path needs it and the buttons are not widgets.
@@ -486,6 +489,7 @@ impl AppSession {
             pending_tune: None,
             tutorial_arrow: None,
             pending_sounds: Vec::new(),
+            pending_stop_digger_foley: false,
             selector_hover: None,
             selector_down: None,
             selector_landed: false,
@@ -1139,6 +1143,10 @@ impl AppSession {
             0
         };
         board.offset_y = 0;
+        // ref: CutScene::StartLevelIntro (686-690) -- the intro hides the menu
+        // plate and clears the shovel until the opening finishes
+        self.menu_button_visible = false;
+        self.menu_button_disabled = false;
         // ref: CutScene::StartLevelIntro (690 / 772-784) -- the intro clears
         // `mShowShovel` first, then a wall-nut bowling level puts it straight
         // back: the player can dig the three tutorial peashooters away during
@@ -1164,9 +1172,14 @@ impl AppSession {
                 self.pending_sounds.push(name);
             }
         }
+        // ref: CutScene::StartLevelIntro (878-882) -- a cancelling intro returns
+        // before the house name (890-926) and the intro music (928-951) are set
+        let cancel_intro_at_start = durations.cancel_intro;
         // ref: CutScene::StartLevelIntro (890-926) -- the fresh level
         // announces whose house the player is defending for its first seconds.
-        self.show_house_name();
+        if !cancel_intro_at_start {
+            self.show_house_name();
+        }
         // ref: the per-level intro -- `cutscene_placed_*` are per-cutscene
         // one-shots (PlaceStreetZombies / PlaceLawnItems), so a new level has
         // to place its street zombies and lawn items afresh. They were never
@@ -1180,26 +1193,36 @@ impl AppSession {
         self.scene = Scene::LevelIntro;
         self.scene_age = 0;
         // ref: CutScene::StartLevelIntro (928-951) -- apply the intro music.
-        match intro_music {
-            pvz_core::cutscene::IntroMusic::StopAll => {
-                self.pending_music = Some("STOP_MUSIC");
-            }
-            pvz_core::cutscene::IntroMusic::ZenGarden => {
-                self.pending_tune = Some(MusicTune::ZenGarden);
-            }
-            pvz_core::cutscene::IntroMusic::PoolWateryGraves => {
-                self.pending_tune = Some(MusicTune::PoolWateryGraves);
-            }
-            pvz_core::cutscene::IntroMusic::CrazyDaveTheme => {
-                self.pending_tune = Some(MusicTune::TitleCrazyDaveMainTheme);
-            }
-            pvz_core::cutscene::IntroMusic::ChooseYourSeeds => {
-                self.pending_tune = Some(MusicTune::ChooseYourSeeds);
+        // A cancelled intro returns before this block, leaving the previous
+        // music alone.
+        if !cancel_intro_at_start {
+            match intro_music {
+                pvz_core::cutscene::IntroMusic::StopAll => {
+                    self.pending_music = Some("STOP_MUSIC");
+                }
+                pvz_core::cutscene::IntroMusic::ZenGarden => {
+                    self.pending_tune = Some(MusicTune::ZenGarden);
+                }
+                pvz_core::cutscene::IntroMusic::PoolWateryGraves => {
+                    self.pending_tune = Some(MusicTune::PoolWateryGraves);
+                }
+                pvz_core::cutscene::IntroMusic::CrazyDaveTheme => {
+                    self.pending_tune = Some(MusicTune::TitleCrazyDaveMainTheme);
+                }
+                pvz_core::cutscene::IntroMusic::ChooseYourSeeds => {
+                    self.pending_tune = Some(MusicTune::ChooseYourSeeds);
+                }
             }
         }
         // ref: LawnApp::NewGame (430) / EndLevel (577) -- the result is cleared
         // once the fresh board has recorded it in `mPrevBoardResult`.
         self.board_result = pvz_core::enums::BoardResult::BoardresultNone;
+        // ref: CutScene::StartLevelIntro (878-882) -- a non-scrolling intro with
+        // no Dave pitch cancels itself right away (bowling, scary potter,
+        // izombie, whack, squirrel, ice, zen ...)
+        if cancel_intro_at_start {
+            self.cancel_intro(None);
+        }
     }
 
     /// ref: `CutScene::StartLevelIntro` (890-926) -- the house-name advice.
@@ -1239,6 +1262,247 @@ impl AppSession {
         }
         self.message
             .set(key, pvz_core::enums::MessageStyle::MessageStyleHouseName);
+    }
+
+
+    /// ref: CutScene::CancelIntro (CutScene.cpp:959-1040) -- the skipped
+    /// intro. `strings` is only used by `SkipDaveDialog`; the automatic
+    /// non-scrolling cancel happens before any Dave pitch exists and passes
+    /// `None`.
+    pub fn cancel_intro(&mut self, strings: Option<&pvz_asset::StringTable>) {
+        let Some(cutscene) = self.cutscene.as_ref() else {
+            return;
+        };
+        let Some(board) = self.board.as_ref() else {
+            return;
+        };
+        let finished = self.has_finished_adventure();
+        let durations = cutscene.durations;
+        let facts = pvz_core::cutscene::CancelIntroFacts {
+            non_scrolling: pvz_core::cutscene::is_non_scrolling_cutscene(board),
+            choose_seeds_on_current_level: board.choose_seeds_on_current_level(finished),
+            stormy_night: board.is_stormy_night_level(),
+            final_boss: board.is_final_boss_level(),
+            challenge_without_seed_bank: board.is_challenge_without_seed_bank(),
+            level: board.base.level,
+            fog_blown_countdown: board.base.fog_blown_countdown,
+            zen_water_tutorial: board.base.tutorial_state
+                == pvz_core::enums::TutorialState::TutorialZenGardenPickupWater,
+        };
+        let (time, effects) =
+            pvz_core::cutscene::cancel_intro(cutscene.cutscene_time, &durations, &facts);
+        let dave_start = durations.crazy_dave_dialog_start;
+        if let Some(cutscene) = self.cutscene.as_mut() {
+            cutscene.cutscene_time = time;
+        }
+        for effect in effects {
+            match effect {
+                pvz_core::cutscene::CancelIntroEffect::PreloadAndPlaceZombies => {
+                    // ref: 961-962 -- PreloadResources + PlaceStreetZombies
+                    if let Some(cutscene) = self.cutscene.as_mut() {
+                        cutscene.preloaded = true;
+                        cutscene.placed_zombies = true;
+                    }
+                    if !self.cutscene_placed_zombies {
+                        if let Some(board) = self.board.as_mut() {
+                            place_intro_zombies(board, false, &mut Vec::new());
+                        }
+                        self.cutscene_placed_zombies = true;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::BoardScrollRight => {
+                    // ref: 968 -- mBoard->Move(mApp->mWidth - BOARD_IMAGE_WIDTH_OFFSET)
+                    if let Some(board) = self.board.as_mut() {
+                        board.offset_x = pvz_core::constants::BOARD_WIDTH
+                            - pvz_core::constants::BOARD_IMAGE_WIDTH_OFFSET;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::ClearHouseNameAdvice => {
+                    // ref: 970-973 -- only the house-name style is cleared
+                    if self.message.style
+                        == pvz_core::enums::MessageStyle::MessageStyleHouseName
+                    {
+                        self.message.clear();
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::SkipDaveDialog => {
+                    // ref: 975-986 -- the C++ applies it only when a pitch exists
+                    if dave_start != -1 {
+                        self.skip_dave_pitch(dave_start, strings);
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::KillLevel5TutorialPlants => {
+                    // ref: 988-997 -- every live plant dies and the bowling line
+                    // turns on
+                    if let Some(board) = self.board.as_mut() {
+                        let ids: Vec<_> = board
+                            .plants
+                            .iter()
+                            .filter(|(_, plant)| !plant.dead)
+                            .map(|(id, _)| id)
+                            .collect();
+                        for id in ids {
+                            if let Some(mut plant) = board.plants.get_at(id.index()).cloned() {
+                                plant.die(board);
+                                if let Some(slot) = board.plants.get_at_mut(id.index()) {
+                                    *slot = plant;
+                                }
+                            }
+                        }
+                        board.challenge.show_bowling_line = true;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::CrazyDaveDie => {
+                    // ref: 999
+                    self.crazy_dave.die();
+                    self.crazy_dave.message_index = -1;
+                    if let Some(cutscene) = self.cutscene.as_mut() {
+                        cutscene.crazy_dave_message_index = -1;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::PlaceLawnItems => {
+                    // ref: 1006 -- PlaceLawnItems (mowers already initialised at
+                    // board build; the free pots and the rake are the live parts)
+                    let survival_repick = self
+                        .board
+                        .as_ref()
+                        .map(|board| {
+                            pvz_core::cutscene::is_survival_repick(
+                                board.is_survival_mode(),
+                                board.challenge.survival_stage,
+                                true,
+                            )
+                        })
+                        .unwrap_or(false);
+                    if !survival_repick {
+                        let rake_slot = pvz_core::enums::StoreItem::StoreItemRake as usize;
+                        let mut rake_purchase = self
+                            .player
+                            .as_ref()
+                            .map(|player| player.purchases[rake_slot])
+                            .unwrap_or(0);
+                        if let Some(board) = self.board.as_mut() {
+                            pvz_core::cutscene::add_flower_pots(board);
+                            pvz_core::cutscene::place_rake(board, &mut rake_purchase);
+                        }
+                        if let Some(player) = self.player.as_mut() {
+                            player.purchases[rake_slot] = rake_purchase;
+                        }
+                    }
+                    self.cutscene_placed_lawn_items = true;
+                    if let Some(cutscene) = self.cutscene.as_mut() {
+                        cutscene.placed_lawn_items = true;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::ResetStormCounter => {
+                    // ref: 1007-1010
+                    if let Some(board) = self.board.as_mut() {
+                        board.challenge.challenge_state_counter = 0;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::PlayBossEnter => {
+                    // ref: 1011-1014 -- Challenge::PlayBossEnter: AddZombie(ZOMBIE_BOSS)
+                    if let Some(board) = self.board.as_mut() {
+                        pvz_core::gameplay::add_zombie(
+                            board,
+                            pvz_core::enums::ZombieType::ZombieBoss,
+                            0,
+                        );
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::SeedBankToEndPosition => {
+                    // ref: 1015-1018
+                    if let Some(board) = self.board.as_mut() {
+                        board.seed_bank.x = pvz_core::constants::SEED_BANK_OFFSET_X_END;
+                        board.seed_bank.y = 0;
+                        board.seed_bank.cut_scene_darken = 128;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::EnableGraveStones => {
+                    // ref: 1020
+                    if let Some(board) = self.board.as_mut() {
+                        board.base.enable_gravestones = true;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::ShowShovel => {
+                    // ref: 1021 -> ShowShovel (1326-1342)
+                    let show = self
+                        .board
+                        .as_ref()
+                        .map(|board| {
+                            pvz_core::cutscene::should_show_shovel(
+                                board.game_mode,
+                                board.is_whack_a_zombie_level(),
+                                board.is_wallnut_bowling_level(),
+                                board.is_izombie_level(),
+                                board.is_first_time_adventure_mode(finished),
+                                board.base.level,
+                            )
+                        })
+                        .unwrap_or(false);
+                    if show {
+                        if let Some(board) = self.board.as_mut() {
+                            board.base.show_shovel = true;
+                        }
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::StartGameMusic => {
+                    // ref: 1023-1026 -- final boss starts the game music
+                    match self.board.as_ref().and_then(start_game_music_tune) {
+                        Some(tune) => self.pending_tune = Some(tune),
+                        None => self.pending_music = Some("STOP_MUSIC"),
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::ClearFog => {
+                    // ref: 1028-1032
+                    if let Some(board) = self.board.as_mut() {
+                        board.base.fog_blown_countdown = 0;
+                        board.base.fog_offset = 0.0;
+                    }
+                }
+                pvz_core::cutscene::CancelIntroEffect::ShowMenuButton => {
+                    // ref: 1034-1037 -- mBtnNoDraw = false
+                    self.menu_button_visible = true;
+                }
+                pvz_core::cutscene::CancelIntroEffect::StopDiggerFoley => {
+                    // ref: 1038
+                    self.pending_stop_digger_foley = true;
+                }
+            }
+        }
+    }
+
+    /// ref: CutScene::CancelIntro (975-986) -- the whole pitch is walked
+    /// through AdvanceCrazyDaveDialog(true); the shell supplies the string
+    /// table because the core only sees its abstract Dave trait.
+    fn skip_dave_pitch(&mut self, start: i32, strings: Option<&pvz_asset::StringTable>) {
+        let Some(strings) = strings else {
+            // The automatic non-scrolling cancel never has a pitch
+            // (dialog_start == -1), so only the cheat path reaches here, and
+            // that always comes from the shell with the table.
+            self.crazy_dave.message_index = -1;
+            return;
+        };
+        if self.crazy_dave.state == pvz_core::enums::CrazyDaveState::CrazyDaveOff {
+            self.crazy_dave_enter();
+        }
+        {
+            let mut shell = DaveShell {
+                session: self,
+                strings,
+            };
+            pvz_core::cutscene::CutsceneDave::set_crazy_dave_message_index(&mut shell, start);
+        }
+        let mut guard = 0;
+        while self.crazy_dave.message_index != -1 && guard < 1000 {
+            let mut events = Vec::new();
+            let mut shell = DaveShell {
+                session: self,
+                strings,
+            };
+            pvz_core::cutscene::advance_crazy_dave_dialog(&mut shell, true, &mut events);
+            guard += 1;
+        }
     }
 
     /// The plain `PreNewGame(mode, false)` -- always a fresh board.
@@ -2784,10 +3048,24 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 session.cutscene_placed_lawn_items = true;
                 events.push(SceneEvent::PlaceLawnItems);
             }
-            if let Some(board) = session.board.as_mut() {
-                if place_lawn_items && !survival_repick {
+            if place_lawn_items && !survival_repick {
+                // ref: CutScene::PlaceLawnItems (603-621) -- the free pots, then
+                // the store-bought rake (PlaceRake 1536-1570)
+                let rake_slot = pvz_core::enums::StoreItem::StoreItemRake as usize;
+                let mut rake_purchase = session
+                    .player
+                    .as_ref()
+                    .map(|p| p.purchases[rake_slot])
+                    .unwrap_or(0);
+                if let Some(board) = session.board.as_mut() {
                     pvz_core::cutscene::add_flower_pots(board);
+                    pvz_core::cutscene::place_rake(board, &mut rake_purchase);
                 }
+                if let Some(player) = session.player.as_mut() {
+                    player.purchases[rake_slot] = rake_purchase;
+                }
+            }
+            if let Some(board) = session.board.as_mut() {
                 board.offset_x = staging.board_x;
                 board.offset_y = 0;
                 board.seed_bank.x = staging.seed_bank_x;
@@ -5737,6 +6015,20 @@ impl AppSession {
                 pvz_core::challenge::scary_potter_populate_board(board);
                 board.pending_sounds.push("FOLEY_PLANT");
             }
+            // ref: Challenge::AdvanceCrazyDaveDialog (1006-1010) -- the next
+            // stage's rake, bought from the store
+            let rake_slot = pvz_core::enums::StoreItem::StoreItemRake as usize;
+            let mut rake_purchase = self
+                .player
+                .as_ref()
+                .map(|p| p.purchases[rake_slot])
+                .unwrap_or(0);
+            if let Some(board) = self.board.as_mut() {
+                pvz_core::cutscene::place_rake(board, &mut rake_purchase);
+            }
+            if let Some(player) = self.player.as_mut() {
+                player.purchases[rake_slot] = rake_purchase;
+            }
         }
     }
 
@@ -5822,13 +6114,26 @@ impl AppSession {
         y: i32,
         strings: &pvz_asset::StringTable,
     ) -> Option<pvz_core::gameplay::ClickOutcome> {
-        match self.intro_click_target() {
-            IntroClick::DaveDialog => {
+        // ref: CutScene::MouseDown (1652-1669) -- the upsell ignores the cheat
+        // click; a showing Dave advances; otherwise cheat keys cancel. The
+        // board half (Board::MouseDown 4401-4404 still runs after the cut
+        // scene call) is the shovel tutorial click.
+        let target = self.intro_click_target();
+        if !(self.cheat_keys && self.game_mode == GameMode::GamemodeUpsell) {
+            let showing_dave = self
+                .cutscene
+                .as_ref()
+                .is_some_and(|cutscene| cutscene.is_showing_crazy_dave());
+            if showing_dave || target == IntroClick::DaveDialog {
                 self.advance_dave_dialog(strings);
-                None
+            } else if self.cheat_keys {
+                self.cancel_intro(Some(strings));
             }
-            IntroClick::Board => Some(self.board_click(x, y)),
-            IntroClick::None => None,
+        }
+        if target == IntroClick::Board {
+            Some(self.board_click(x, y))
+        } else {
+            None
         }
     }
 

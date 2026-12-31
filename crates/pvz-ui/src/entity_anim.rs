@@ -1414,9 +1414,25 @@ pub fn plant_color(plant: &Plant) -> EntityColor {
         out.color = rgb(255.0, 64.0, 64.0, 1.0);
     }
 
-    // ref: 2700-2705 -- a bitten plant flashes white for a moment
-    if plant.eaten_flash_countdown > 0 {
-        let grayness = (plant.eaten_flash_countdown * 3).clamp(0, 255) as f32 / 255.0;
+    // ref: 2685-2693 -- a highlighted plant (the hover / tool target) draws a
+    // white additive pass: alpha 196, or 92 for the imitater
+    if plant.highlighted {
+        let alpha = if plant.imitater_type == SeedType::SeedImitater {
+            92.0 / 255.0
+        } else {
+            196.0 / 255.0
+        };
+        out.extra_additive = [1.0, 1.0, 1.0, alpha];
+        out.enable_extra_additive = true;
+    } else if plant.eaten_flash_countdown > 0 {
+        // ref: 2700-2705 -- a bitten plant flashes white for a moment; the
+        // imitater's flash is clamped to 128
+        let cap = if plant.imitater_type == SeedType::SeedImitater {
+            128
+        } else {
+            255
+        };
+        let grayness = (plant.eaten_flash_countdown * 3).clamp(0, cap) as f32 / 255.0;
         out.extra_additive = [grayness, grayness, grayness, 1.0];
         out.enable_extra_additive = true;
     }
@@ -2601,6 +2617,21 @@ mod tests {
         assert_eq!(pot_animation_override(&pot), Some(12.5));
         let plain = plant(SeedType::SeedPeashooter);
         assert_eq!(pot_animation_override(&plain), None);
+    }
+
+
+    #[test]
+    fn a_highlighted_plant_gets_the_white_additive_flash() {
+        // ref: Plant::UpdateReanimColor (2685-2693): 196 alpha, 92 on imitater
+        let mut p = plant(SeedType::SeedPeashooter);
+        assert!(!plant_color(&p).enable_extra_additive);
+        p.highlighted = true;
+        let color = plant_color(&p);
+        assert!(color.enable_extra_additive);
+        assert_eq!(color.extra_additive[..3], [1.0, 1.0, 1.0]);
+        assert!((color.extra_additive[3] - 196.0 / 255.0).abs() < 1e-5);
+        p.imitater_type = SeedType::SeedImitater;
+        assert!((plant_color(&p).extra_additive[3] - 92.0 / 255.0).abs() < 1e-5);
     }
 
     #[test]

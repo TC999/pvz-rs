@@ -809,6 +809,10 @@ pub struct Plant {
     /// once its occupant is gone (RandRangeFloat(10, 15)); 0 = none yet.
     /// Runtime-only.
     pub pot_anim_rate: f32,
+    /// ref: mHighlighted (Plant.h:213) -- the hover/tool highlight that
+    /// Board::UpdateMousePosition sets; the reanimation gets a white additive
+    /// pass (UpdateReanimColor 2685-2693) and the save tail carries it.
+    pub highlighted: bool,
 }
 
 impl Plant {
@@ -850,6 +854,7 @@ impl Plant {
             zen_pot_top_dark: false,
             pot_anim_frozen: false,
             pot_anim_rate: 0.0,
+            highlighted: false,
         }
     }
 

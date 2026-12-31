@@ -1610,6 +1610,24 @@ impl Board {
             && self.base.background == BackgroundType::Background4Fog
     }
 
+    /// ref: Board::StageHasZombieWalkInFromRight (Board.cpp:8664-8682) -- the
+    /// stages whose zombies walk in from the right edge instead of rising on
+    /// the lawn.
+    pub fn stage_has_zombie_walk_in_from_right(&self) -> bool {
+        !(self.is_whack_a_zombie_level()
+            || matches!(
+                self.game_mode,
+                GameMode::GamemodeChallengeIce
+                    | GameMode::GamemodeChallengeZenGarden
+                    | GameMode::GamemodeTreeOfWisdom
+                    | GameMode::GamemodeChallengeZombiquarium
+            )
+            || self.is_final_boss_level()
+            || self.is_izombie_level()
+            || self.is_squirrel_level()
+            || self.is_scary_potter_level())
+    }
+
     /// ref: Board::LeftFogColumn (Board.cpp:8693-8703) -- the leftmost grid
     /// column the fog covers. Air Raid pushes it right; the adventure fog
     /// levels (4-1..4-10) depend on the level; every other mode sits at 5.

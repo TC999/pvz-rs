@@ -535,6 +535,150 @@ fn roof_levels_start_with_their_free_flower_pots() {
 }
 
 #[test]
+fn the_shovel_highlights_the_plant_under_the_pointer_and_clears_it() {
+    // ref: Board::UpdateMousePosition (Board.cpp:3099-3157) +
+    // HighlightPlantsForMouse (3062-3097)
+    use pvz_core::board::CursorTool;
+    use pvz_core::gameplay::update_plant_highlight;
+    let mut board = lawn(6);
+    let index = add_plant(&mut board, 2, 2, SeedType::SeedPeashooter, SeedType::SeedNone).unwrap();
+    board.cursor_tool = Some(CursorTool::Shovel);
+    let plant = board.plants.get_at(index as u32).unwrap().clone();
+    update_plant_highlight(&mut board, plant.x + 30, plant.y + 30);
+    assert!(board.plants.get_at(index as u32).unwrap().highlighted);
+    // moving off the plant clears it
+    update_plant_highlight(&mut board, 0, 0);
+    assert!(!board.plants.get_at(index as u32).unwrap().highlighted);
+}
+
+#[test]
+fn a_coffee_bean_lights_up_a_sleeping_plant_under_the_pointer() {
+    // ref: 3160-3170 -- the coffee bean hint highlights the sleeping normal
+    // plant when the bean can be planted
+    use pvz_core::gameplay::update_plant_highlight;
+    let mut board = lawn(6);
+    let index = add_plant(&mut board, 2, 2, SeedType::SeedPuffshroom, SeedType::SeedNone).unwrap();
+    assert!(board.plants.get_at(index as u32).unwrap().is_asleep);
+    board.cursor_plant = Some(pvz_core::board::CursorPlant {
+        seed_type: SeedType::SeedInstantCoffee,
+        imitater_type: SeedType::SeedNone,
+        seed_bank_index: 0,
+    });
+    let plant = board.plants.get_at(index as u32).unwrap().clone();
+    update_plant_highlight(&mut board, plant.x + 40, plant.y + 40);
+    assert!(board.plants.get_at(index as u32).unwrap().highlighted);
+}
+
+#[test]
+fn the_gold_watering_can_highlights_every_plant_in_range() {
+    // ref: 3064-3079 + IsPlantInGoldWateringCanRange (3039-3060)
+    use pvz_core::gameplay::update_plant_highlight;
+    use pvz_core::zen_garden::ZenTool;
+    let mut board = Board::new(
+        BackgroundType::BackgroundGreenhouse,
+        GameMode::GamemodeChallengeZenGarden,
+    );
+    let pot = add_plant(&mut board, 1, 1, SeedType::SeedFlowerpot, SeedType::SeedNone).unwrap();
+    let near = add_plant(&mut board, 1, 1, SeedType::SeedPeashooter, SeedType::SeedNone).unwrap();
+    let far = add_plant(&mut board, 3, 1, SeedType::SeedPeashooter, SeedType::SeedNone).unwrap();
+    board.zen.purchases[pvz_core::enums::StoreItem::StoreItemGoldWateringcan as usize] = 1;
+    board.zen.cursor_tool = ZenTool::WateringCan;
+    let plant = board.plants.get_at(near as u32).unwrap().clone();
+    update_plant_highlight(&mut board, plant.x + 40, plant.y + 40);
+    assert!(board.plants.get_at(near as u32).unwrap().highlighted);
+    assert!(
+        board.plants.get_at(pot as u32).unwrap().highlighted,
+        "the flower pot under the plant highlights too"
+    );
+    assert!(!board.plants.get_at(far as u32).unwrap().highlighted);
+}
+
+#[test]
+fn a_bought_rake_lands_on_the_right_edge() {
+    // ref: Board::PlaceRake (Board.cpp:1536-1570)
+    use pvz_core::enums::{GridItemState, GridItemType};
+    let mut board = lawn(6);
+    let mut purchase = 1u32;
+    assert!(pvz_core::cutscene::place_rake(&mut board, &mut purchase));
+    assert_eq!(purchase, 0, "placing the rake consumes one");
+    let rakes: Vec<_> = board
+        .grid_items
+        .iter()
+        .filter(|(_, item)| item.grid_item_type == GridItemType::GriditemRake)
+        .collect();
+    assert_eq!(rakes.len(), 1);
+    let rake = rakes[0].1;
+    assert_eq!(rake.grid_x, 7);
+    assert!((0..5).contains(&rake.grid_y), "normal rows only, got {}", rake.grid_y);
+    assert_eq!(rake.grid_item_state, GridItemState::GriditemStateRakeAttracting);
+    assert_eq!(rake.pos_x, board.grid_to_pixel_x(7) as f32);
+    assert_eq!(rake.pos_y, board.grid_to_pixel_y(7, rake.grid_y) as f32);
+
+    // no purchase, no rake
+    let mut empty = lawn(6);
+    let mut purchase = 0u32;
+    assert!(!pvz_core::cutscene::place_rake(&mut empty, &mut purchase));
+    assert!(empty
+        .grid_items
+        .iter()
+        .all(|(_, item)| item.grid_item_type != GridItemType::GriditemRake));
+}
+
+#[test]
+fn a_scary_potter_rake_sits_left_of_the_leftmost_pot() {
+    // ref: 1543-1552 -- the vase-breaker stage's rake lands left of the pots
+    use pvz_core::enums::{GridItemState, GridItemType};
+    use pvz_core::grid_item::GridItem;
+    let mut board =
+        Board::new(BackgroundType::Background1Day, GameMode::GamemodeScaryPotter1);
+    let mut pot = GridItem {
+        grid_item_type: GridItemType::GriditemScaryPot,
+        grid_x: 3,
+        grid_y: 1,
+        ..Default::default()
+    };
+    pot.grid_item_state = GridItemState::GriditemStateNormal;
+    let _ = board.add_grid_item(pot);
+    let mut purchase = 1u32;
+    assert!(pvz_core::cutscene::place_rake(&mut board, &mut purchase));
+    let rake = board
+        .grid_items
+        .iter()
+        .find(|(_, item)| item.grid_item_type == GridItemType::GriditemRake)
+        .expect("rake");
+    assert_eq!(rake.1.grid_x, 2);
+}
+
+#[test]
+fn a_rake_that_is_attracting_pulls_the_next_zombie_into_its_row() {
+    // ref: PickRowForNewZombie 2548-2555 -- the attracting rake claims the
+    // next zombie's row, then waits for the zombie itself
+    use pvz_core::enums::{GridItemState, GridItemType};
+    use pvz_core::grid_item::GridItem;
+    use pvz_core::level_init::pick_row_for_new_zombie;
+    let mut board = lawn(6);
+    let item = GridItem {
+        grid_item_type: GridItemType::GriditemRake,
+        grid_item_state: GridItemState::GriditemStateRakeAttracting,
+        grid_x: 7,
+        grid_y: 3,
+        ..Default::default()
+    };
+    let _ = board.add_grid_item(item);
+    assert_eq!(pick_row_for_new_zombie(&mut board, ZombieType::ZombieNormal), 3);
+    let rake = board
+        .grid_items
+        .iter()
+        .find(|(_, item)| item.grid_item_type == GridItemType::GriditemRake)
+        .expect("rake");
+    assert_eq!(
+        rake.1.grid_item_state,
+        GridItemState::GriditemStateRakeWaiting,
+        "the rake stops attracting once the zombie is claimed"
+    );
+}
+
+#[test]
 fn a_lily_pad_only_goes_into_the_pool() {
     // ref: 2773-2781
     let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);

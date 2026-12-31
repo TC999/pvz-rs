@@ -1274,6 +1274,8 @@ fn plant_tail(p: &Plant) -> PlantTail {
         .unwrap_or(0);
     tail.potted_plant_index = p.potted_plant_index;
     tail.is_on_board = p.plant_col >= 0;
+    // ref: SaveGame.cpp:903 -- SyncBool(thePlant.mHighlighted)
+    tail.highlighted = p.highlighted;
     tail
 }
 
@@ -1317,6 +1319,7 @@ fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         Some(tail.target_zombie_id as usize - 1)
     };
     plant.potted_plant_index = tail.potted_plant_index;
+    plant.highlighted = tail.highlighted;
     plant
 }
 

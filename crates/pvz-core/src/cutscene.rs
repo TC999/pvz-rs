@@ -1521,6 +1521,64 @@ pub fn add_flower_pots(board: &mut Board) {
     }
 }
 
+
+/// ref: Board::PlaceRake (Board.cpp:1536-1570) -- the store-bought rake: a
+/// ground item on the rightmost plantable row that damages the first zombie
+/// to reach it. `purchase` is `mPlayerInfo->mPurchases[STORE_ITEM_RAKE]`; one
+/// is consumed only when the rake is really placed.
+pub fn place_rake(board: &mut Board, purchase: &mut u32) -> bool {
+    use crate::enums::{GridItemState, GridItemType, RenderLayer};
+    if *purchase == 0 {
+        return false;
+    }
+    let mut grid_x = 7;
+    if board.is_scary_potter_level() {
+        for (_, item) in board.grid_items.iter() {
+            if item.dead || item.grid_item_type != GridItemType::GriditemScaryPot {
+                continue;
+            }
+            if item.grid_x <= grid_x && item.grid_x > 0 {
+                grid_x = item.grid_x - 1;
+            }
+        }
+    } else if !board.stage_has_zombie_walk_in_from_right()
+        || matches!(
+            board.game_mode,
+            GameMode::GamemodeChallengeBeghouled
+                | GameMode::GamemodeChallengeBeghouledTwist
+                | GameMode::GamemodeChallengeBobsledBonanza
+        )
+    {
+        return false;
+    }
+    let mut picks: Vec<(i32, i32, i32)> = Vec::new();
+    for row in 0..crate::board::MAX_GRID_SIZE_Y as i32 {
+        if row != 5 && board.plant_row(row) == crate::enums::PlantRowType::PlantrowNormal {
+            picks.push((row, 0, 1));
+        }
+    }
+    if picks.is_empty() {
+        return false;
+    }
+    let Some(index) = weighted_pick_index(&picks, &mut board.rand) else {
+        return false;
+    };
+    let grid_y = picks[index].0;
+    *purchase -= 1;
+    let item = crate::grid_item::GridItem {
+        grid_item_type: GridItemType::GriditemRake,
+        grid_item_state: GridItemState::GriditemStateRakeAttracting,
+        grid_x,
+        grid_y,
+        pos_x: board.grid_to_pixel_x(grid_x) as f32,
+        pos_y: board.grid_to_pixel_y(grid_x, grid_y) as f32,
+        render_order: Board::make_render_order(RenderLayer::RenderLayerGraveStone, grid_y, 9),
+        ..Default::default()
+    };
+    let _ = board.add_grid_item(item);
+    true
+}
+
 /// ref: ShowShovel (1326-1342) — the modes that never show the shovel.
 pub fn should_show_shovel(
     mode: GameMode,

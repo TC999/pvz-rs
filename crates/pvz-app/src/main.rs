@@ -502,6 +502,10 @@ impl App {
         for sound in std::mem::take(&mut self.scene.pending_sounds) {
             self.audio.play(sound);
         }
+        // ref: CutScene::CancelIntro (1038) -- StopFoley(FOLEY_DIGGER)
+        if std::mem::take(&mut self.scene.pending_stop_digger_foley) {
+            self.audio.stop_foley(pvz_app::audio::FoleyType::Digger);
+        }
         if std::mem::take(&mut self.scene.pending_user_write) {
             self.scene.persist_player();
             self.persist_current_user();
@@ -629,6 +633,26 @@ impl App {
         }
     }
 
+    /// ref: Board::UpdateMousePosition (Board.cpp:3099-3116) -- reset and apply
+    /// the plant highlights from the last pointer once per board tick. `x`/`y`
+    /// are board-local (mLastMouseX - mX).
+    fn update_board_plant_highlight(&mut self) {
+        if !matches!(
+            self.scene.scene,
+            pvz_app::scene::Scene::Playing
+                | pvz_app::scene::Scene::LevelIntro
+                | pvz_app::scene::Scene::SeedChoosing
+        ) {
+            return;
+        }
+        let (mx, my) = self.canvas_mouse();
+        let Some(board) = self.scene.board.as_mut() else {
+            return;
+        };
+        let x = mx - board.offset_x;
+        let y = my - board.offset_y;
+        pvz_core::gameplay::update_plant_highlight(board, x, y);
+    }
     /// Keep the session's shovel-plate rect in step with the loaded art.
     /// // ref: Board::GetShovelButtonRect (Board.cpp:1278-1286)
     ///
@@ -724,6 +748,9 @@ impl App {
                 .advance_selector_backdrop(pvz_app::render::SELECTOR_REANIM);
         }
         pvz_app::scene::tick(&mut self.scene, progress, &mut events);
+        // ref: Board::Update (5702) -> Board::UpdateMousePosition (3099-3193) --
+        // the plant highlight pass runs every board tick against the pointer
+        self.update_board_plant_highlight();
         // ref: SeedChooserScreen::Update (542) -- ShowToolTip runs every frame
         // the chooser is up (it needs the decoded fonts, which live in the
         // asset store)
@@ -1065,6 +1092,36 @@ impl App {
                 if matches!(key, Key::Named(NamedKey::Escape)) {
                     // ref: 971-975 -- escape asks before quitting
                     self.scene.open_quit_confirm();
+                }
+            }
+            // ref: CutScene::KeyDown (1671-1714) -- space/return advance Dave's
+            // box; with cheat keys any of space/return/escape cancels the intro
+            pvz_app::scene::Scene::LevelIntro => {
+                // ref: CutScene::IsShowingCrazyDave (1367-1371) -- the check is
+                // time-based, not the message index (Advance returns early when
+                // no line is pending, and the cheat cancel then does not fire)
+                let showing_dave = self
+                    .scene
+                    .cutscene
+                    .as_ref()
+                    .is_some_and(|cutscene| cutscene.is_showing_crazy_dave());
+                let advance_dave = matches!(
+                    key,
+                    Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space)
+                ) && showing_dave;
+                if advance_dave {
+                    let strings = self.assets.strings();
+                    self.scene.advance_dave_dialog(strings);
+                } else if self.scene.cheat_keys
+                    && matches!(
+                        key,
+                        Key::Named(NamedKey::Enter)
+                            | Key::Named(NamedKey::Space)
+                            | Key::Named(NamedKey::Escape)
+                    )
+                {
+                    let strings = self.assets.strings();
+                    self.scene.cancel_intro(Some(strings));
                 }
             }
             pvz_app::scene::Scene::Playing => {

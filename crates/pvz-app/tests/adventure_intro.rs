@@ -359,3 +359,72 @@ fn a_roof_level_intro_places_its_free_flower_pots() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_non_scrolling_intro_without_dave_cancels_itself() {
+    // ref: CutScene::StartLevelIntro (878-882) -> CancelIntro (959-1040). With
+    // a seed chooser the early CancelIntro only jumps the clock to just before
+    // the chooser slides in; the normal intro continues from there.
+    let mut session = AppSession::new(None, false, false);
+    session.game_mode = GameMode::GamemodeChallengeWhackAZombie;
+    session.level = 15;
+    session.pre_new_game();
+    let cutscene = session.cutscene.as_ref().expect("the cutscene exists");
+    assert!(cutscene.preloaded, "CancelIntro preloads at once");
+    assert!(cutscene.placed_zombies, "and places the street preview");
+    assert!(session.cutscene_placed_zombies);
+    // the whack-a-zombie level has no seed chooser, so the same call runs the
+    // late branch too (1001-1039) and finishes the whole opening
+    assert!(cutscene.cutscene_time > pvz_core::cutscene::TIME_PAN_LEFT_START);
+    assert!(session.cutscene_placed_lawn_items);
+    assert_eq!(
+        session.message.style,
+        pvz_core::enums::MessageStyle::MessageStyleOff,
+        "the house-name advice is cleared"
+    );
+    assert!(session.menu_button_visible);
+    assert!(session.pending_stop_digger_foley);
+}
+
+#[test]
+fn cancelling_a_no_chooser_intro_finishes_the_opening_at_once() {
+    // ref: CutScene::StartLevelIntro (878-882) + CancelIntro (1001-1039): a
+    // non-scrolling, no-chooser level (the Zombiquarium) jumps straight to the
+    // end, places its lawn items, shows the menu and stops the digger foley
+    let mut session = AppSession::new(None, false, false);
+    session.game_mode = GameMode::GamemodeChallengeZombiquarium;
+    session.level = 15;
+    session.pre_new_game();
+    let cutscene = session.cutscene.as_ref().expect("the cutscene exists");
+    assert!(cutscene.preloaded);
+    assert!(cutscene.cutscene_time > pvz_core::cutscene::TIME_PAN_LEFT_START);
+    assert!(session.cutscene_placed_lawn_items);
+    assert!(session.menu_button_visible);
+    assert!(session.pending_stop_digger_foley);
+}
+
+#[test]
+fn cancelling_a_roof_intro_late_places_the_free_pots() {
+    // ref: CutScene::CancelIntro (1001-1039) -> PlaceLawnItems: a roof level's
+    // free pots show up once the early pan is over
+    let mut session = AppSession::new(None, false, false);
+    session.game_mode = GameMode::GamemodeAdventure;
+    session.level = 42;
+    session.pre_new_game();
+    if let Some(cutscene) = session.cutscene.as_mut() {
+        cutscene.cutscene_time = pvz_core::cutscene::TIME_PAN_LEFT_START + 100;
+    }
+    session.cancel_intro(None);
+    let cutscene = session.cutscene.as_ref().expect("the cutscene exists");
+    assert!(cutscene.cutscene_time > pvz_core::cutscene::TIME_PAN_LEFT_START);
+    let board = session.board.as_ref().expect("the board is up");
+    let pots = board
+        .plants
+        .iter()
+        .filter(|(_, p)| !p.dead && p.seed_type == SeedType::SeedFlowerpot)
+        .count();
+    assert_eq!(pots, 4 * 5, "level 42 gets 4 pot columns");
+    assert!(session.menu_button_visible);
+    assert!(board.base.show_shovel, "ShowShovel on a first-time level above 4");
+    assert!(session.pending_stop_digger_foley, "StopFoley(FOLEY_DIGGER)");
+}
