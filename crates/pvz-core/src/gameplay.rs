@@ -254,7 +254,11 @@ fn initialize_coin_motion(board: &mut Board, coin: &mut Coin) {
     // the table value directly would wipe that 0.4, so the sun would pop out
     // at full size.
     coin.scale *= sun_scale(coin.coin_type);
-    coin.render_order = Board::coin_render_order(coin.coin_type);
+    // ref: Coin.cpp:127-130 -- on a stormy night every coin rides ABOVE_UI
+    // (the black storm fill would hide it otherwise); the type table at
+    // 132-197 still runs after this override.
+    coin.render_order =
+        Board::coin_render_order_for(coin.coin_type, board.is_stormy_night_level());
 }
 /// ref: UpdateZombieSpawning (5235-5379).
 ///

@@ -783,6 +783,15 @@ impl AppSession {
                 // the C++ re-starts the rain and every zombie's groaning loop;
                 // the port's audio graph is driven from the board, so the
                 // next tick's sounds resume on their own
+                // ref: ContinueDialog::RestartLoopingSounds (137-153) -- the
+                // rain loop restarts for the stormy night / raining seeds levels.
+                if self.board.as_ref().is_some_and(|board| {
+                    board.is_stormy_night_level()
+                        || board.game_mode
+                            == pvz_core::enums::GameMode::GamemodeChallengeRainingSeeds
+                }) {
+                    self.pending_sounds.push("FOLEY_RAIN");
+                }
                 tracing::debug!("continue: looping sounds restarted");
                 self.scene = Scene::Playing;
             }
@@ -1051,6 +1060,9 @@ impl AppSession {
         // skips the first-time dirt, takes the GetNumSeedsInBank fill branch and
         // keeps the pool row table that PickBackground gives the intro.
         let adventure_mode = self.game_mode == GameMode::GamemodeAdventure;
+        // ref: LawnApp::CanSpawnYetis (LawnApp.cpp:2414-2418) -- the profile's
+        // adventure progress gates the 4-10 Yeti (its starting level is 40).
+        let can_spawn_yetis = pvz_ui::almanac::AlmanacContext::can_spawn_yetis(&*self);
         pvz_core::level_init::init_level(
             &mut board,
             &pvz_core::level_init::InitLevelFacts {
@@ -1063,7 +1075,7 @@ impl AppSession {
                 is_whack_a_zombie: is_whack,
                 packet_upgrades,
                 seeds_available,
-                can_spawn_yetis: false,
+                can_spawn_yetis,
                 // ref: Board::GetLevelRandSeed (Board.cpp:772) -- mPlayerInfo->mId
                 player_id: self.player.as_ref().map(|p| p.id as i32).unwrap_or(0),
             },
@@ -1076,7 +1088,7 @@ impl AppSession {
         // effects but never applied them, so an adventure 1-5 board came up
         // with an empty lawn and an empty belt.
         let challenge_effects = pvz_core::challenge::challenge_init_level(&board, finished);
-        let _shell_effects =
+        let shell_effects =
             pvz_core::challenge::apply_board_effects(&mut board, &challenge_effects);
         // ref: CutScene.cpp:750-753 -- a lost or restarted board gets the short
         // restart prologue instead of the full level intro.
@@ -1144,6 +1156,14 @@ impl AppSession {
         let intro_music = pvz_core::cutscene::intro_music(&board, durations.crazy_dave_time);
         self.board = Some(board);
         self.cutscene = Some(Cutscene::new(durations));
+        // ref: Challenge::InitLevel (125-130) -- the stormy night / raining
+        // seeds foley (FOLEY_RAIN) is a shell effect; the board is in place now,
+        // so it can be played like the other init events.
+        for effect in shell_effects {
+            if let pvz_core::challenge::ChallengeEffect::Foley(name) = effect {
+                self.pending_sounds.push(name);
+            }
+        }
         // ref: CutScene::StartLevelIntro (890-926) -- the fresh level
         // announces whose house the player is defending for its first seconds.
         self.show_house_name();
@@ -2757,6 +2777,13 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 if staging.fog_roll_in {
                     board.roll_in_fog_for_intro();
                 }
+                // ref: CutScene::AnimateBoard (1281-1286) -- the storm flash
+                // fires at the pan-right end minus 1 s and at the pan-left end.
+                if staging.storm_flash && board.is_stormy_night_level() {
+                    board.challenge.challenge_state =
+                        pvz_core::enums::ChallengeState::StatechallengeStormFlash2;
+                    board.challenge.challenge_state_counter = 310;
+                }
                 // ref: CutScene.cpp:1233-1241 -- the night level's gravestones
                 // start growing out of the ground here and puff their dirt.
                 if staging.gravestones_started {
@@ -2819,8 +2846,23 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             // ref: LawnApp::PlayFoley (1952-1965) / PlaySample (3203-3209) --
             // the cut scene's mute flag drops the board's queued sounds
             let muted = board_sounds_muted(session.cutscene.as_ref());
+            // ref: CutScene::IsBeforePreloading (954-957) -- the intro is
+            // still inside SCENE_LEVEL_INTRO (also while the seed chooser is
+            // up) and has not preloaded yet.
+            let before_preloading = session
+                .cutscene
+                .as_ref()
+                .is_some_and(|cutscene| cutscene.is_before_preloading());
             if let Some(board) = session.board.as_mut() {
                 board.update(false);
+                // ref: Challenge::Update (1888-1906) -- the storm flash state
+                // machine and the rain splashes tick during the intro too: the
+                // board widget updates in SCENE_LEVEL_INTRO.
+                pvz_core::challenge::update_weather(
+                    board,
+                    pvz_core::enums::GameScenes::SceneLevelIntro,
+                    before_preloading,
+                );
                 if muted {
                     board.pending_sounds.clear();
                 } else {
@@ -2933,6 +2975,14 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     &mut gameplay_events,
                 ));
                 tutorial_effects.extend(pvz_core::gameplay::update_seed_packets(board));
+                // ref: Challenge::Update (1888-1906) -- the storm flash
+                // countdown and the rain splashes run before the conveyor;
+                // SCENE_PLAYING is never "before preloading".
+                pvz_core::challenge::update_weather(
+                    board,
+                    pvz_core::enums::GameScenes::ScenePlaying,
+                    false,
+                );
                 // ref: Challenge::Update (1888-1914) -- a conveyor level runs
                 // its belt every playing tick. This is the only place a belt
                 // packet is ever created, so without it the ten bowling slots
@@ -3218,6 +3268,24 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                     }
                     // ref: 1504-1521 -- the box comes up at LOST_TIME_END
                     ZombiesWonEvent::GameOver(_flags) => session.open_game_over_dialog(),
+                }
+            }
+            // ref: Board::Update -> Challenge::Update (1888-1906) -- the lost
+            // screen still runs the board: the storm freezes into FLASH_3 and
+            // the rain keeps falling.
+            let muted = board_sounds_muted(session.cutscene.as_ref());
+            if let Some(board) = session.board.as_mut() {
+                pvz_core::challenge::update_weather(
+                    board,
+                    pvz_core::enums::GameScenes::SceneZombiesWon,
+                    false,
+                );
+                if muted {
+                    board.pending_sounds.clear();
+                } else {
+                    for sound in board.pending_sounds.drain(..) {
+                        events.push(SceneEvent::Sound(sound));
+                    }
                 }
             }
         }

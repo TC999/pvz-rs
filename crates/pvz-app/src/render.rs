@@ -3192,6 +3192,21 @@ fn draw_board(
         pvz_core::enums::RenderLayer::RenderLayerFog as i32,
         BoardScreenLayer::Fog,
     ));
+    // ref: Board.cpp:6279-6281 -- RENDER_ITEM_STORM rides RENDER_LAYER_FOG + 3
+    // on stormy nights and the Raining Seeds challenge.
+    if session.board.as_ref().is_some_and(|board| {
+        board.is_stormy_night_level()
+            || board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeRainingSeeds
+    }) {
+        layers.push((
+            pvz_core::board::Board::make_render_order(
+                pvz_core::enums::RenderLayer::RenderLayerFog,
+                0,
+                3,
+            ),
+            BoardScreenLayer::Storm,
+        ));
+    }
     // Coins (suns, silver/gold, diamonds), falling / usable seed packets and
     // every level-award prop carry a render order above RENDER_LAYER_FOG
     // (CoinBank 600001, FOG+2 500002, ABOVE_UI 800000). On a fog stage they
@@ -3245,6 +3260,20 @@ fn draw_board(
                     draw_fog(board, store, list, canvas);
                 }
             }
+            // ref: Board.cpp:6472-6473 -- RENDER_ITEM_STORM -> DrawWeather
+            BoardScreenLayer::Storm => {
+                if let Some(board) = session.board.as_ref() {
+                    draw_weather(session, board, store, list, canvas);
+                    // ref: Challenge::DrawStormNight (2861-2862) -- the flash
+                    // covers the whole screen, so the C++ repaints the bottom
+                    // UI (seed bank / shovel) after it. The top-right menu plate
+                    // is painted later by draw_board_hud. The lost screen hides
+                    // the seed bank (DrawUIBottom 7176-7188).
+                    if board.is_stormy_night_level() && session.scene != Scene::ZombiesWon {
+                        draw_seed_bank_ui(session, store, list, canvas);
+                    }
+                }
+            }
             // A collectible replayed above the fog at its own Coin render order
             BoardScreenLayer::Coin(item) => {
                 if let Some(board) = session.board.as_ref() {
@@ -3275,6 +3304,8 @@ enum BoardScreenLayer {
     CoinBank,
     CrazyDave,
     Fog,
+    /// ref: Board.cpp:6279-6281 -- the weather layer at RENDER_LAYER_FOG + 3
+    Storm,
     /// One Coin item deferred from the entity pass on a fog stage, painted at
     /// its own render order (always above RENDER_LAYER_FOG).
     Coin(pvz_ui::entity_draw::RenderItem),
@@ -4682,6 +4713,165 @@ fn draw_fog(
     }
 }
 
+/// ref: Challenge::DrawWeather (Challenge.cpp:2775-2782) -- the weather pass
+/// behind the STORM render item.
+fn draw_weather(
+    session: &AppSession,
+    board: &pvz_core::board::Board,
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    let stormy = board.is_stormy_night_level();
+    let raining_seeds =
+        board.game_mode == pvz_core::enums::GameMode::GamemodeChallengeRainingSeeds;
+    if stormy || raining_seeds {
+        draw_rain(session, board, store, list, canvas);
+    }
+    if stormy {
+        draw_storm_night(board, list, canvas);
+    }
+}
+
+/// ref: Challenge::DrawRain (Challenge.cpp:2784-2832) -- the two rain grids.
+///
+/// The C++ draws inside the board widget's translated frame, so the board's
+/// pan offset is added to every coordinate here (like draw_fog). The far grid
+/// scrolls on the 100-tick x / 20-tick y phases in whole pixels; the near
+/// grid draws the same image at 1.5x with the 161-tick x / 33-tick y phases.
+fn draw_rain(
+    session: &AppSession,
+    board: &pvz_core::board::Board,
+    store: &AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    // ref: 2786-2787 -- nothing is painted before the cut scene preloads
+    let before_preloading = matches!(session.scene, Scene::LevelIntro | Scene::SeedChoosing)
+        && session
+            .cutscene
+            .as_ref()
+            .is_some_and(|cutscene| cutscene.is_before_preloading());
+    if before_preloading {
+        return;
+    }
+    let Some(sprite) = store.sprite_of("IMAGE_RAIN") else {
+        return;
+    };
+    let curves = pvz_core::enums::PvzpCurves::CurveLinear;
+    // ref: 2802 -- the C++ compensates the widget pan in 100-px steps
+    let board_offset_x = board.offset_x / 100 * -100;
+    let time = board.base.effect_counter;
+    // ref: 2805-2806
+    let offset_x_est = pvz_core::curve::animate_curve(0, 100, (time % 100) as i32, 0, -100, curves);
+    let offset_y_est = pvz_core::curve::animate_curve(0, 20, (time % 20) as i32, -100, 0, curves);
+    // ref: 2809-2817 -- the distant rain; the horizontal loop descends 9..1
+    for hor in (1..=9).rev() {
+        for ver in (1..=7).rev() {
+            let x = offset_x_est + 100 * hor + board_offset_x;
+            let y = offset_y_est + 100 * ver;
+            pvz_render::push_image(
+                list,
+                sprite,
+                &canvas,
+                (x + board.offset_x) as f32,
+                y as f32,
+                [1.0, 1.0, 1.0],
+                1.0,
+            );
+        }
+    }
+    // ref: 2819-2820
+    let offset_x_cls =
+        pvz_core::curve::animate_curve(0, 161, (time % 161) as i32, 0, -100, curves) as f32;
+    let offset_y_cls =
+        pvz_core::curve::animate_curve(0, 33, (time % 33) as i32, -100, 0, curves) as f32;
+    // ref: 2822-2831 -- the near rain
+    let scale = 1.5_f32;
+    for hor in 0..9 {
+        for ver in 0..7 {
+            let x = (hor as f32 * 100.0 + offset_x_cls) * scale + board_offset_x as f32;
+            let y = (ver as f32 * 100.0 + offset_y_cls) * scale;
+            pvz_render::push_image_cel_scaled(
+                list,
+                sprite,
+                &canvas,
+                x + board.offset_x as f32,
+                y,
+                0,
+                scale,
+                scale,
+                [1.0, 1.0, 1.0],
+                1.0,
+            );
+        }
+    }
+}
+
+/// ref: Challenge::DrawStormNight (Challenge.cpp:2834-2859) -- the flash or
+/// the opaque black night. The C++ repaints the bottom/top-right UI after the
+/// fill; the Storm screen-layer arm does the bottom UI for the shell.
+fn draw_storm_night(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {
+    let state = board.challenge.challenge_state;
+    let counter = board.challenge.challenge_state_counter;
+    if state == pvz_core::enums::ChallengeState::StatechallengeStormFlash1 && counter < 300 {
+        if counter > pvz_core::challenge::STORM_FLASH_TIME {
+            draw_storm_flash(
+                board,
+                counter - pvz_core::challenge::STORM_FLASH_TIME,
+                255,
+                list,
+                canvas,
+            );
+        } else {
+            draw_storm_flash(board, counter, 92, list, canvas);
+        }
+    } else if state == pvz_core::enums::ChallengeState::StatechallengeStormFlash2 && counter < 300 {
+        draw_storm_flash(board, counter / 2, 255, list, canvas);
+    } else if state == pvz_core::enums::ChallengeState::StatechallengeStormFlash3 && counter < 150 {
+        draw_storm_flash(board, counter, 255, list, canvas);
+    } else {
+        // ref: 2857-2858 -- Color::Black (0, 0, 0, 255)
+        push_solid_screen(list, canvas, 0.0, 0.0, 0.0, 1.0);
+    }
+}
+
+/// ref: Challenge::DrawStormFlash (Challenge.cpp:2764-2773) -- the black and
+/// white full-screen fills: the black alpha comes from the 150-tick curve plus
+/// a +-32 jitter seeded by `mMainCounter / 6`, the white from the max amount.
+fn draw_storm_flash(
+    board: &pvz_core::board::Board,
+    time: i32,
+    max_amount: i32,
+    list: &mut RenderList,
+    canvas: Canvas,
+) {
+    // ref: 2766 -- MTRand(mMainCounter / 6); NextNoAssert(64) is Next(64)
+    let mut rand = pvz_core::rng::MTRand::with_seed(board.base.main_counter / 6);
+    let curves = pvz_core::enums::PvzpCurves::CurveLinear;
+    let darkness = pvz_core::curve::animate_curve(150, 0, time, 255 - max_amount, 255, curves)
+        + rand.next_bounded(64) as i32
+        - 32;
+    push_solid_screen(
+        list,
+        canvas,
+        0.0,
+        0.0,
+        0.0,
+        darkness.clamp(0, 255) as f32 / 255.0,
+    );
+    // ref: 2771-2772
+    let white = pvz_core::curve::animate_curve(150, 75, time, max_amount, 0, curves);
+    push_solid_screen(
+        list,
+        canvas,
+        1.0,
+        1.0,
+        1.0,
+        white.clamp(0, 255) as f32 / 255.0,
+    );
+}
+
 fn draw_screen_fade(board: &pvz_core::board::Board, list: &mut RenderList, canvas: Canvas) {
     let counter = board.base.board_fade_out_counter;
     if counter < 0 {
@@ -4822,7 +5012,11 @@ fn draw_board_entities(
     if items.is_empty() {
         return Vec::new();
     }
-    if board.stage_has_fog() {
+    // ref: Board::DrawGameObjects (6279-6281) -- RENDER_ITEM_STORM sits on
+    // RENDER_LAYER_FOG + 3; on a stormy night the coins are lifted to
+    // ABOVE_UI (Coin.cpp:127-130) so they must replay after the weather layer
+    // too. On Raining Seeds the fog already defers them.
+    if board.stage_has_fog() || board.is_stormy_night_level() {
         let (coins, entities): (Vec<_>, Vec<_>) = items
             .into_iter()
             .partition(|item| item.kind == pvz_ui::entity_draw::RenderItemKind::Coin);
@@ -4868,6 +5062,7 @@ fn draw_entity_items(
             item.kind,
             pvz_ui::entity_draw::RenderItemKind::Fog
                 | pvz_ui::entity_draw::RenderItemKind::ScreenFade
+                | pvz_ui::entity_draw::RenderItemKind::Storm
         ) {
             continue;
         }
@@ -6640,10 +6835,15 @@ fn draw_effect_reanim(
         return;
     }
     // ref: SetPosition -- the C++ bakes (x, y) into the overlay matrix
-    reanim.overlay_matrix = pvz_reanim::Matrix3::translation(
-        entry.x + board.offset_x as f32,
-        entry.y,
-    );
+    // ref: SetPosition (Reanimator.cpp:1118-1122) + OverrideScale (1124-1128)
+    // -- the C++ bakes x/y into m02/m12 and the per-entry scale into m00/m11.
+    let mut overlay =
+        pvz_reanim::Matrix3::translation(entry.x + board.offset_x as f32, entry.y);
+    overlay.m00 = entry.scale_x;
+    overlay.m11 = entry.scale_y;
+    reanim.overlay_matrix = overlay;
+    // ref: mColorOverride (Reanimator.cpp:321, 658) -- the rain splash alpha.
+    reanim.color_override = entry.color_override;
     let commands = reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL);
     let sprite_of = |id: &str| store.sprite_of(id);
     pvz_render::build_reanim_list(
@@ -6683,6 +6883,20 @@ fn preload_board_entities(session: &AppSession, store: &mut AssetStore) {
     // decoded before the sprite table is copied or every fog cel is zero-sized.
     if facts.has_fog {
         let _ = store.ensure_resolved(IMAGE_FOG);
+    }
+    if facts.has_storm {
+        // ref: CutScene::PreloadResources (422-426) + Challenge::DrawRain
+        // (2784-2831) -- the rain sheet and the two splash definitions have to
+        // be resolved before the sprite table is copied.
+        let _ = store.ensure_resolved("IMAGE_RAIN");
+        for reanim in [
+            pvz_core::reanim_defs::ReanimationType::ReanimRainCircle,
+            pvz_core::reanim_defs::ReanimationType::ReanimRainSplash,
+        ] {
+            if let Some(path) = pvz_core::reanim_defs::reanim_file(reanim) {
+                let _ = store.reanim_whole(path);
+            }
+        }
     }
     let mut wanted: Vec<&'static str> = Vec::new();
     for item in &items {

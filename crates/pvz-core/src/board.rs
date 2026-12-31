@@ -347,6 +347,14 @@ pub struct EffectReanim {
     /// Playback rate as a factor of the definition's fps (24 / 12 = 2.0 for
     /// the digger dirt).
     pub anim_rate_factor: f32,
+    /// ref: `Reanimation::OverrideScale` (Reanimator.cpp:1124-1128) -- the
+    /// overlay matrix m00/m11; the storm rain splashes scale themselves.
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// ref: `Reanimation::mColorOverride` (Reanimator.cpp:321, default
+    /// Color::White) -- the splash overrides the alpha with
+    /// `Color(255, 255, 255, RandRangeInt(100, 200))`.
+    pub color_override: [f32; 4],
 }
 
 /// One `AddPvzpParticle` the logic performed.
@@ -1234,6 +1242,34 @@ impl Board {
             | CoinTaco
             | CoinNote => Self::make_render_order(RenderLayer::RenderLayerAboveUi, 0, 0),
             CoinUsableSeedPacket => Self::make_render_order(RenderLayer::RenderLayerFog, 0, 2),
+            _ => Self::coin_render_order_in_bank(),
+        }
+    }
+
+    /// ref: `Coin::CoinInitialize` (Coin.cpp:127-130, 132-197) -- the type
+    /// table above, plus the stormy night override that runs BEFORE it: every
+    /// coin of a stormy night rises above the UI (above the black storm fill),
+    /// except the usable seed packet which the later table still drops onto
+    /// FOG + 2.
+    pub fn coin_render_order_for(
+        coin_type: crate::enums::CoinType,
+        stormy_night: bool,
+    ) -> i32 {
+        use crate::enums::CoinType::*;
+        match coin_type {
+            CoinFinalSeedPacket
+            | CoinTrophy
+            | CoinAwardSilverSunflower
+            | CoinAwardGoldSunflower
+            | CoinShovel
+            | CoinCarkeys
+            | CoinAlmanac
+            | CoinVase
+            | CoinWateringCan
+            | CoinTaco
+            | CoinNote => Self::make_render_order(RenderLayer::RenderLayerAboveUi, 0, 0),
+            CoinUsableSeedPacket => Self::make_render_order(RenderLayer::RenderLayerFog, 0, 2),
+            _ if stormy_night => Self::make_render_order(RenderLayer::RenderLayerAboveUi, 0, 0),
             _ => Self::coin_render_order_in_bank(),
         }
     }

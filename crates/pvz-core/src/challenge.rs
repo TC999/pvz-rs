@@ -23,7 +23,8 @@
 
 use crate::board::{Board, MAX_GRID_SIZE_X, MAX_GRID_SIZE_Y};
 use crate::enums::{
-    ChallengeState, GameMode, GridItemState, PlantRowType, SeedType, TutorialState, ZombieType,
+    ChallengeState, GameMode, GameScenes, GridItemState, PlantRowType, SeedType, TutorialState,
+    ZombieType,
 };
 use crate::rng::MTRand;
 
@@ -3607,6 +3608,172 @@ pub fn is_scary_potter_dave_talking(board: &Board, dave_on_screen: bool) -> bool
         && dave_on_screen
 }
 
+/// ref: Challenge::UpdateStormyNight (Challenge.cpp:1710-1760) -- the lightning
+/// state machine shared by adventure 4-10 (level 40) and the Stormy Night
+/// challenge. `scene` is `mApp->mGameScene`: the loss screen freezes on
+/// FLASH_3, the rollout outside the playing scenes returns to NORMAL, and in
+/// play the next flash window is rolled (longer while a Yeti is on the lawn).
+pub fn update_stormy_night(board: &mut Board, scene: GameScenes) {
+    if board.base.paused {
+        if board.challenge.challenge_state_counter == 1 {
+            return;
+        }
+        if board.challenge.challenge_state_counter == 150
+            && board.challenge.challenge_state == ChallengeState::StatechallengeStormFlash1
+        {
+            board.challenge.challenge_state_counter = 1;
+            return;
+        }
+    }
+
+    // ref: 1724-1731 -- the countdown; thunder fires at the attack (300) and
+    // the tail (150) of the flash states.
+    board.challenge.challenge_state_counter -= 1;
+    let counter = board.challenge.challenge_state_counter;
+    let state = board.challenge.challenge_state;
+    if (counter == 300
+        && matches!(
+            state,
+            ChallengeState::StatechallengeStormFlash1
+                | ChallengeState::StatechallengeStormFlash2
+        ))
+        || (counter == 150
+            && matches!(
+                state,
+                ChallengeState::StatechallengeStormFlash1
+                    | ChallengeState::StatechallengeStormFlash3
+            ))
+    {
+        board.pending_sounds.push("FOLEY_THUNDER");
+    }
+    if counter > 0 {
+        return;
+    }
+
+    if scene == GameScenes::SceneZombiesWon {
+        // ref: 1733-1737 -- the lost screen keeps flashing
+        board.challenge.challenge_state_counter =
+            STORM_FLASH_TIME + rand_range_int(-50, 50, &mut board.rand);
+        board.challenge.challenge_state = ChallengeState::StatechallengeStormFlash3;
+        return;
+    }
+    if scene != GameScenes::ScenePlaying {
+        // ref: 1739-1743 -- the intro (and every other scene) rolls out
+        board.challenge.challenge_state = ChallengeState::StatechallengeNormal;
+        board.challenge.challenge_state_counter = 0;
+        return;
+    }
+
+    // ref: 1745-1758 -- a yeti stretches the dark seconds to 350-450
+    let has_yeti = board
+        .zombies
+        .iter()
+        .any(|(_, zombie)| !zombie.dead && zombie.zombie_type == ZombieType::ZombieYeti);
+    if has_yeti {
+        board.challenge.challenge_state_counter =
+            STORM_FLASH_TIME + rand_range_int(200, 300, &mut board.rand);
+    } else {
+        // ref: 1754 -- `Sexy::Rand(2) ? 400 : 750` (Rand(2) is Next(2))
+        let max_duration = if board.rand.next_bounded(2) != 0 {
+            400
+        } else {
+            750
+        };
+        board.challenge.challenge_state_counter =
+            STORM_FLASH_TIME + rand_range_int(300, max_duration, &mut board.rand);
+    }
+    let next = rand_range_int(
+        ChallengeState::StatechallengeStormFlash1 as i32,
+        ChallengeState::StatechallengeStormFlash3 as i32,
+        &mut board.rand,
+    );
+    board.challenge.challenge_state =
+        ChallengeState::try_from(next).unwrap_or(ChallengeState::StatechallengeNormal);
+}
+
+/// ref: Challenge::UpdateRain (Challenge.cpp:4825-4853) -- the three rain
+/// reanimations the storm drops every 10-20 ticks.
+///
+/// The C++ applies every colour/scale override to `aSplashReanim`, which is
+/// only ever assigned to the FIRST splash: the circle and the second splash
+/// are added without capturing the pointer, so the first splash ends up with
+/// the last alpha and scale while the other two stay white at scale 1.0. The
+/// RNG stream is consumed in the exact C++ order: x1/y1, alpha1/scale1,
+/// x2/y2, alpha2/scale2, x3/y3, alpha3/scale3, then the new rain counter.
+pub fn update_rain(board: &mut Board, before_preloading: bool) {
+    board.challenge.rain_counter -= 1;
+    if board.challenge.rain_counter >= 0 || before_preloading {
+        return;
+    }
+
+    let render_order = crate::enums::RenderLayer::RenderLayerGround as i32;
+    let pos_x = rand_range_float(40.0, 740.0, &mut board.rand);
+    let pos_y = rand_range_float(90.0, 240.0, &mut board.rand);
+    let first_splash = board.add_effect_reanim(
+        crate::reanim_defs::ReanimationType::ReanimRainSplash,
+        pos_x,
+        pos_y,
+        render_order,
+        1.0,
+    );
+    let _alpha1 = rand_range_int(100, 200, &mut board.rand);
+    let _scale1 = rand_range_float(0.7, 1.2, &mut board.rand);
+
+    let circle_x = rand_range_float(40.0, 740.0, &mut board.rand);
+    let circle_y = rand_range_float(290.0, 410.0, &mut board.rand);
+    board.add_effect_reanim(
+        crate::reanim_defs::ReanimationType::ReanimRainCircle,
+        circle_x,
+        circle_y,
+        render_order,
+        1.0,
+    );
+    let _alpha2 = rand_range_int(50, 150, &mut board.rand);
+    let _scale2 = rand_range_float(0.7, 1.1, &mut board.rand);
+
+    let second_x = rand_range_float(40.0, 740.0, &mut board.rand);
+    let second_y = rand_range_float(450.0, 580.0, &mut board.rand);
+    board.add_effect_reanim(
+        crate::reanim_defs::ReanimationType::ReanimRainSplash,
+        second_x,
+        second_y,
+        render_order,
+        1.0,
+    );
+    let alpha = rand_range_int(100, 200, &mut board.rand);
+    let scale = rand_range_float(0.7, 1.2, &mut board.rand);
+
+    // ref: 4833-4849 -- all three overrides land on the first splash
+    if let Some(entry) = board
+        .effect_reanims
+        .iter_mut()
+        .find(|entry| entry.id == first_splash)
+    {
+        entry.color_override = [1.0, 1.0, 1.0, alpha as f32 / 255.0];
+        entry.scale_x = scale;
+        entry.scale_y = scale;
+    }
+
+    board.challenge.rain_counter = rand_range_int(10, 20, &mut board.rand);
+}
+
+/// ref: Challenge::Update (1888-1906) -- the weather half of `Challenge::Update`,
+/// which runs in every board scene (the intro flashes lightning too) and
+/// before the playing-only gate that guards the conveyor and the puzzle modes.
+pub fn update_weather(board: &mut Board, scene: GameScenes, before_preloading: bool) {
+    if board.is_stormy_night_level() {
+        update_stormy_night(board, scene);
+    }
+    // ref: 1893-1901 -- a paused board stops before the rain
+    if board.base.paused {
+        return;
+    }
+    if board.game_mode == GameMode::GamemodeChallengeRainingSeeds || board.is_stormy_night_level()
+    {
+        update_rain(board, before_preloading);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4184,6 +4351,209 @@ mod tests {
             ChallengeState::StatechallengeStormFlash1
         )));
         assert!(effects.contains(&ChallengeEffect::SetStateCounter(400)));
+    }
+
+    #[test]
+    fn stormy_night_countdown_plays_thunder_and_rolls_the_next_flash() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 40;
+        assert!(board.is_stormy_night_level());
+        board.challenge.challenge_state = ChallengeState::StatechallengeStormFlash1;
+        board.challenge.challenge_state_counter = 301;
+        update_stormy_night(&mut board, GameScenes::ScenePlaying);
+        assert_eq!(board.challenge.challenge_state_counter, 300);
+        assert!(board.pending_sounds.contains(&"FOLEY_THUNDER"));
+        assert_eq!(
+            board.challenge.challenge_state,
+            ChallengeState::StatechallengeStormFlash1
+        );
+
+        // ref: 1725-1726 -- the tail thunder at 150 belongs to FLASH_1/FLASH_3
+        board.challenge.challenge_state_counter = 151;
+        update_stormy_night(&mut board, GameScenes::ScenePlaying);
+        assert_eq!(board.challenge.challenge_state_counter, 150);
+        assert_eq!(
+            board
+                .pending_sounds
+                .iter()
+                .filter(|sound| **sound == "FOLEY_THUNDER")
+                .count(),
+            2
+        );
+
+        // ref: 1745-1758 -- reaching zero rolls a fresh window and flash state
+        board.challenge.challenge_state_counter = 1;
+        update_stormy_night(&mut board, GameScenes::ScenePlaying);
+        assert!(
+            (450..=900).contains(&board.challenge.challenge_state_counter),
+            "counter {}",
+            board.challenge.challenge_state_counter
+        );
+        assert!(matches!(
+            board.challenge.challenge_state,
+            ChallengeState::StatechallengeStormFlash1
+                | ChallengeState::StatechallengeStormFlash2
+                | ChallengeState::StatechallengeStormFlash3
+        ));
+    }
+
+    #[test]
+    fn stormy_night_paused_freezes_at_the_counter_markers() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 40;
+        board.base.paused = true;
+        board.challenge.challenge_state = ChallengeState::StatechallengeStormFlash2;
+        board.challenge.challenge_state_counter = 1;
+        update_stormy_night(&mut board, GameScenes::ScenePlaying);
+        assert_eq!(board.challenge.challenge_state_counter, 1);
+
+        // ref: 1717-1721 -- FLASH_1 snapping at 150 to 1 is the pause hook
+        board.challenge.challenge_state = ChallengeState::StatechallengeStormFlash1;
+        board.challenge.challenge_state_counter = 150;
+        update_stormy_night(&mut board, GameScenes::ScenePlaying);
+        assert_eq!(board.challenge.challenge_state_counter, 1);
+
+        // every other counter still ticks while paused
+        board.challenge.challenge_state = ChallengeState::StatechallengeStormFlash2;
+        board.challenge.challenge_state_counter = 200;
+        update_stormy_night(&mut board, GameScenes::ScenePlaying);
+        assert_eq!(board.challenge.challenge_state_counter, 199);
+    }
+
+    #[test]
+    fn stormy_night_rolls_out_outside_play_and_keeps_flashing_on_loss() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 40;
+        board.challenge.challenge_state = ChallengeState::StatechallengeStormFlash2;
+        board.challenge.challenge_state_counter = 1;
+        update_stormy_night(&mut board, GameScenes::SceneLevelIntro);
+        assert_eq!(
+            board.challenge.challenge_state,
+            ChallengeState::StatechallengeNormal
+        );
+        assert_eq!(board.challenge.challenge_state_counter, 0);
+
+        board.challenge.challenge_state_counter = 1;
+        update_stormy_night(&mut board, GameScenes::SceneZombiesWon);
+        assert_eq!(
+            board.challenge.challenge_state,
+            ChallengeState::StatechallengeStormFlash3
+        );
+        assert!((100..=200).contains(&board.challenge.challenge_state_counter));
+    }
+
+    #[test]
+    fn stormy_night_stretches_the_dark_time_for_a_yeti() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 40;
+        crate::gameplay::add_zombie_in_row(&mut board, ZombieType::ZombieYeti, 2, 0)
+            .expect("the yeti");
+        board.challenge.challenge_state_counter = 1;
+        update_stormy_night(&mut board, GameScenes::ScenePlaying);
+        assert!(
+            (350..=450).contains(&board.challenge.challenge_state_counter),
+            "counter {}",
+            board.challenge.challenge_state_counter
+        );
+    }
+
+    #[test]
+    fn rain_spawns_three_splashes_and_only_the_first_gets_the_style() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 40;
+        board.rand = MTRand::with_seed(2024);
+        board.challenge.rain_counter = 0;
+        update_rain(&mut board, false);
+
+        let entries: Vec<_> = board.effect_reanims.clone();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries[0].reanim_type,
+            crate::reanim_defs::ReanimationType::ReanimRainSplash
+        );
+        assert_eq!(
+            entries[1].reanim_type,
+            crate::reanim_defs::ReanimationType::ReanimRainCircle
+        );
+        assert_eq!(
+            entries[2].reanim_type,
+            crate::reanim_defs::ReanimationType::ReanimRainSplash
+        );
+        let ground = crate::enums::RenderLayer::RenderLayerGround as i32;
+        for entry in &entries {
+            assert_eq!(entry.render_order, ground);
+            assert_eq!(entry.anim_rate_factor, 1.0);
+        }
+        // ref: 4833-4849 -- all three overrides land on aSplashReanim (the first
+        // splash); circle and the last splash keep the Color::White default.
+        let first = &entries[0];
+        assert_eq!(first.color_override[..3], [1.0, 1.0, 1.0]);
+        assert!((100.0 / 255.0..=200.0 / 255.0).contains(&first.color_override[3]));
+        assert!((0.7..=1.2).contains(&first.scale_x));
+        assert_eq!(first.scale_x, first.scale_y);
+        assert_eq!(entries[1].color_override, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(entries[1].scale_x, 1.0);
+        assert_eq!(entries[2].color_override, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(entries[2].scale_x, 1.0);
+        assert!((10..=20).contains(&board.challenge.rain_counter));
+
+        // ref: 4830-4851 -- the RNG stream must be consumed in the C++ order:
+        // x1/y1, a1/s1, x2/y2, a2/s2, x3/y3, a3/s3, then the new rain counter.
+        let mut rng = MTRand::with_seed(2024);
+        let x1 = rand_range_float(40.0, 740.0, &mut rng);
+        let y1 = rand_range_float(90.0, 240.0, &mut rng);
+        let a1 = rand_range_int(100, 200, &mut rng);
+        let s1 = rand_range_float(0.7, 1.2, &mut rng);
+        let x2 = rand_range_float(40.0, 740.0, &mut rng);
+        let y2 = rand_range_float(290.0, 410.0, &mut rng);
+        let a2 = rand_range_int(50, 150, &mut rng);
+        let s2 = rand_range_float(0.7, 1.1, &mut rng);
+        let x3 = rand_range_float(40.0, 740.0, &mut rng);
+        let y3 = rand_range_float(450.0, 580.0, &mut rng);
+        let a3 = rand_range_int(100, 200, &mut rng);
+        let s3 = rand_range_float(0.7, 1.2, &mut rng);
+        let counter = rand_range_int(10, 20, &mut rng);
+        assert_eq!(board.rand.serialize(), rng.serialize());
+        assert_eq!((entries[0].x, entries[0].y), (x1, y1));
+        assert_eq!((entries[1].x, entries[1].y), (x2, y2));
+        assert_eq!((entries[2].x, entries[2].y), (x3, y3));
+        assert_eq!(first.color_override[3], a3 as f32 / 255.0);
+        assert_eq!((first.scale_x, first.scale_y), (s3, s3));
+        assert_eq!(board.challenge.rain_counter, counter);
+        // the intermediate draws are consumed even though only the last wins
+        let _ = (a1, s1, a2, s2);
+    }
+
+    #[test]
+    fn rain_waits_for_the_cutscene_preload() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 40;
+        board.challenge.rain_counter = 0;
+        update_rain(&mut board, true);
+        assert!(board.effect_reanims.is_empty());
+        assert_eq!(board.challenge.rain_counter, -1);
+        update_rain(&mut board, false);
+        assert_eq!(board.effect_reanims.len(), 3);
+    }
+
+    #[test]
+    fn weather_update_skips_rain_while_paused_but_still_ticks_the_storm() {
+        let mut board = board_with(GameMode::GamemodeAdventure);
+        board.base.level = 40;
+        board.challenge.challenge_state = ChallengeState::StatechallengeStormFlash1;
+        board.challenge.challenge_state_counter = 400;
+        board.challenge.rain_counter = 0;
+        update_weather(&mut board, GameScenes::ScenePlaying, false);
+        assert_eq!(board.challenge.challenge_state_counter, 399);
+        assert_eq!(board.effect_reanims.len(), 3);
+
+        board.base.paused = true;
+        board.challenge.challenge_state_counter = 200;
+        board.challenge.rain_counter = 0;
+        board.effect_reanims.clear();
+        update_weather(&mut board, GameScenes::ScenePlaying, false);
+        assert_eq!(board.challenge.challenge_state_counter, 199);
+        assert!(board.effect_reanims.is_empty(), "paused stops the rain");
     }
 
     #[test]

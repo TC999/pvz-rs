@@ -339,6 +339,11 @@ impl Board {
         }
 
         // ref: 9250-9270 -- UpdateGridItems: the grid items tick first
+        // ref: Board::Update (5771) -- mEffectCounter++: the shared effect
+        // clock. Challenge::DrawRain reads it for the rain sheet's scroll
+        // phase, so it has to advance every board tick (the port has no
+        // mTimeStopCounter early return here).
+        self.base.effect_counter = self.base.effect_counter.wrapping_add(1);
         self.update_grid_items(scene_playing);
 
         // ref: 4953-5001 -- UpdateGameObjects: the six entity arrays

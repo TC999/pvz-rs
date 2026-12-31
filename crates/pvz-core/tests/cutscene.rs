@@ -498,6 +498,28 @@ fn animate_board_pans_right_and_holds_the_scrolled_position() {
     assert_eq!(staging.board_x, 0, "the lawn is back at rest");
 }
 
+/// ref: CutScene::AnimateBoard (1281-1286) -- the storm flash cues: the intro
+/// fires `FLASH_2 / 310` at the pan-right end minus 1 s and at the pan-left end.
+#[test]
+fn animate_board_cues_the_storm_flash_at_the_pan_markers() {
+    let b = board_at(
+        GameMode::GamemodeAdventure,
+        BackgroundType::Background4Fog,
+        40,
+    );
+    assert!(b.is_stormy_night_level());
+    let d = compute_durations(&facts(&b, 40));
+    let dave = d.crazy_dave_time;
+    let mut scene = Cutscene::new(d);
+
+    scene.cutscene_time = TIME_PAN_RIGHT_END + dave - 1001;
+    assert!(!scene.animate_board(false, 87, 800, false, 0).storm_flash);
+    scene.cutscene_time = TIME_PAN_RIGHT_END + dave - 1000;
+    assert!(scene.animate_board(false, 87, 800, false, 0).storm_flash);
+    scene.cutscene_time = TIME_PAN_LEFT_END + dave;
+    assert!(scene.animate_board(false, 87, 800, false, 0).storm_flash);
+}
+
 /// The seed bank slides down from one bank height above the screen.
 #[test]
 fn animate_board_slides_the_seed_bank_in() {

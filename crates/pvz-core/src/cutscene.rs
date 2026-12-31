@@ -973,6 +973,10 @@ impl Cutscene {
         let ready_set_plant = self.durations.ready_set_plant_time > 0 && t == ready_set_at;
         // ref: 1315-1321 -- without the banner the music fades early instead
         let music_fade_early = self.durations.ready_set_plant_time == 0 && t == ready_set_at - 2000;
+        // ref: 1281-1286 -- the storm flashes at pan-right end minus 1 s and
+        // at the pan-left end. The C++ gates the state write on
+        // IsStormyNightLevel(); the shell applies that gate.
+        let storm_flash = t == pan_right_end - 1000 || t == pan_left_end;
 
         BoardStaging {
             board_x,
@@ -988,6 +992,7 @@ impl Cutscene {
             ready_set_plant,
             music_fade_early,
             fog_roll_in,
+            storm_flash,
         }
     }
 }
@@ -1023,6 +1028,10 @@ pub struct BoardStaging {
     /// clamps its blow-back countdown to 200 and ticks it down one
     /// (`Board::roll_in_fog_for_intro`).
     pub fog_roll_in: bool,
+    /// ref: 1281-1286 -- the intro's lightning cue: set the storm to
+    /// `STATECHALLENGE_STORM_FLASH_2` with counter 310 (only on a stormy
+    /// night level; the shell checks that).
+    pub storm_flash: bool,
 }
 
 /// The chooser's per-tick placement (AnimateBoard 1149-1162).

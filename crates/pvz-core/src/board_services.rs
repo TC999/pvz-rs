@@ -2123,7 +2123,35 @@ impl Board {
         y: f32,
         render_order: i32,
         anim_rate_factor: f32,
-    ) {
+    ) -> u32 {
+        self.add_effect_reanim_styled(
+            reanim_type,
+            x,
+            y,
+            render_order,
+            anim_rate_factor,
+            1.0,
+            1.0,
+            [1.0, 1.0, 1.0, 1.0],
+        )
+    }
+
+    /// ref: `Challenge::UpdateRain` (Challenge.cpp:4832-4849) -- the rain
+    /// splashes are `AddReanimation` one-shots that also set `mColorOverride`
+    /// and call `OverrideScale` right after creation. The style rides on the
+    /// descriptor so the shell applies it to the live `Reanimation`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_effect_reanim_styled(
+        &mut self,
+        reanim_type: crate::reanim_defs::ReanimationType,
+        x: f32,
+        y: f32,
+        render_order: i32,
+        anim_rate_factor: f32,
+        scale_x: f32,
+        scale_y: f32,
+        color_override: [f32; 4],
+    ) -> u32 {
         let id = self.next_effect_reanim_id;
         self.next_effect_reanim_id = self.next_effect_reanim_id.wrapping_add(1);
         self.effect_reanims.push(crate::board::EffectReanim {
@@ -2133,7 +2161,11 @@ impl Board {
             y,
             render_order,
             anim_rate_factor,
+            scale_x,
+            scale_y,
+            color_override,
         });
+        id
     }
 
     /// ref: Board::ShakeBoard (Board.cpp:9428-9433) -- the squash's landing
