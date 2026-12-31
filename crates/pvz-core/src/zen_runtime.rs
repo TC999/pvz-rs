@@ -244,6 +244,16 @@ impl ZenSession for Board {
             .count();
         Some(count as i32)
     }
+    fn stage_is_night(&self) -> bool {
+        // ref: StageIsNight (Board.cpp:8624-8632)
+        self.stage.is_night
+    }
+    fn add_happy_effect(&mut self, placed_index: usize) {
+        add_zen_happy_effect(self, placed_index);
+    }
+    fn remove_happy_effect(&mut self, placed_index: usize) {
+        remove_zen_happy_effect(self, placed_index);
+    }
 }
 
 impl ZenGrids for Board {
@@ -381,6 +391,144 @@ impl ZenGrids for Board {
 }
 
 // =====================================================================
+// Zen potted-plant view state (C++ mutates the Plant entity itself)
+// =====================================================================
+
+/// The live Plant entity a placed record stands for: the one whose
+/// mPottedPlantIndex points back at the profile record.
+fn placed_plant_slot(board: &Board, potted_index: usize) -> Option<u32> {
+    board.plants.iter().find_map(|(id, p)| {
+        (!p.dead && p.potted_plant_index == potted_index as i32).then_some(id.index())
+    })
+}
+
+/// The flower pot under a placed record: ref GetTopPlantAt(col, row,
+/// TOPPLANT_ONLY_UNDER_PLANT) -- the SeedFlowerpot entity in the same cell.
+fn placed_pot_slot(board: &Board, placed: &zen_garden::ZenPlaced) -> Option<u32> {
+    board.plants.iter().find_map(|(id, p)| {
+        (!p.dead
+            && p.seed_type == SeedType::SeedFlowerpot
+            && p.potted_plant_index == -1
+            && p.plant_col == placed.grid_x
+            && p.row == placed.grid_y)
+            .then_some(id.index())
+    })
+}
+
+/// ref: ZenGarden::AddHappyEffect (739-754) -- the glow particle hangs off
+/// the pot (the top plant under the potted plant), or the plant when it has
+/// no pot. Potted aquatic plants use the water glow, everything else the
+/// potted glow, and a bare plant the zen glow.
+fn add_zen_happy_effect(board: &mut Board, placed_index: usize) {
+    let Some(placed) = board.zen.placed.get(placed_index).cloned() else {
+        return;
+    };
+    let Some(potted) = board.zen.plants.get(placed.potted_index) else {
+        return;
+    };
+    let entity_seed = if potted.plant_age == crate::enums::PottedPlantAge::PlantageSprout {
+        SeedType::SeedSprout
+    } else {
+        potted.seed_type
+    };
+    let aquatic = crate::plant_table::is_aquatic(entity_seed);
+    if let Some(pot_slot) = placed_pot_slot(board, &placed) {
+        let Some(pot) = board.plants.get_at(pot_slot).cloned() else {
+            return;
+        };
+        let (offset_y, effect) = if aquatic {
+            (
+                61.0,
+                crate::enums::ParticleEffect::ParticlePottedWaterPlantGlow,
+            )
+        } else {
+            (63.0, crate::enums::ParticleEffect::ParticlePottedPlantGlow)
+        };
+        board.add_attached_particle(
+            Board::plant_attachment_id(pot_slot as usize),
+            effect,
+            (pot.x + 40) as f32,
+            pot.y as f32 + offset_y,
+            pot.render_order - 1,
+        );
+    } else if let Some(slot) = placed_plant_slot(board, placed.potted_index) {
+        let Some(plant) = board.plants.get_at(slot).cloned() else {
+            return;
+        };
+        board.add_attached_particle(
+            Board::plant_attachment_id(slot as usize),
+            crate::enums::ParticleEffect::ParticlePottedZenGlow,
+            (plant.x + 40) as f32,
+            (plant.y + 60) as f32,
+            plant.render_order - 1,
+        );
+    }
+}
+
+/// ref: ZenGarden::RemoveHappyEffect (756-772) -- ParticleTryToGet(owner's
+/// mParticleID)->ParticleSystemDie(). The port knows the three glow effects
+/// the garden may have attached to that owner and detaches all of them.
+fn remove_zen_happy_effect(board: &mut Board, placed_index: usize) {
+    let Some(placed) = board.zen.placed.get(placed_index).cloned() else {
+        return;
+    };
+    let slot = placed_pot_slot(board, &placed)
+        .or_else(|| placed_plant_slot(board, placed.potted_index));
+    let Some(slot) = slot else {
+        return;
+    };
+    let attachment = Board::plant_attachment_id(slot as usize);
+    for effect in [
+        crate::enums::ParticleEffect::ParticlePottedPlantGlow,
+        crate::enums::ParticleEffect::ParticlePottedWaterPlantGlow,
+        crate::enums::ParticleEffect::ParticlePottedZenGlow,
+    ] {
+        board.detach_particle_type(attachment, effect);
+    }
+}
+
+/// Copy the care state the headless machine keeps on `ZenPlaced` onto the
+/// live Plant entities the view reads. The C++ mutates the single Plant in
+/// place, so mState / mStateCountdown / mLaunchCounter / mIsAsleep and the
+/// animation rate have to reach the entity; without this every potted plant
+/// stayed on its initial STATE_NOTREADY and the view never saw the zen
+/// states, the happy glow or the chocolate rate.
+pub fn sync_zen_plants(board: &mut Board) {
+    let placed_list = board.zen.placed.clone();
+    for placed in &placed_list {
+        let potted_index = placed.potted_index;
+        let plant_slots: Vec<u32> = board
+            .plants
+            .iter()
+            .filter(|(_, p)| !p.dead && p.potted_plant_index == potted_index as i32)
+            .map(|(id, _)| id.index())
+            .collect();
+        for slot in plant_slots {
+            if let Some(plant) = board.plants.get_at_mut(slot) {
+                plant.state = placed.state;
+                plant.state_countdown = placed.state_countdown;
+                plant.launch_counter = placed.launch_counter;
+                plant.is_asleep = placed.is_asleep;
+                plant.zen_anim_rate = placed.anim_rate;
+            }
+        }
+        // ref: UpdatePlantEffectState 708-722 -- the pot's top stays dark
+        // unless the plant is watered / needy / happy.
+        let dark = matches!(
+            placed.state,
+            crate::plant::PlantState::ZenGardenWatered
+                | crate::plant::PlantState::ZenGardenNeedy
+                | crate::plant::PlantState::ZenGardenHappy
+        );
+        if let Some(pot_slot) = placed_pot_slot(board, placed) {
+            if let Some(pot) = board.plants.get_at_mut(pot_slot) {
+                pot.zen_pot_top_dark = dark;
+            }
+        }
+    }
+}
+
+// =====================================================================
 // Init / placement
 // =====================================================================
 
@@ -422,11 +570,16 @@ pub fn place_potted_plant(board: &mut Board, potted_index: usize) -> Option<usiz
         state: crate::plant::PlantState::Notready,
         state_countdown: 0,
         launch_counter: 0,
-        is_asleep: false,
+        // ref: PlantInitialize (Plant.cpp:186-187) -- a nocturnal plant starts
+        // asleep on a daytime stage (the greenhouse); the garden's state
+        // machine then reads the sleeping flag on its very first update.
+        is_asleep: crate::plant_table::is_nocturnal(seed) && !board.stage.is_night,
         has_glow: false,
+        anim_rate: 0.0,
     });
     zen_garden::place_launch_counter(board, placed_index, clock);
     zen_garden::update_plant_effect_state(board, placed_index, clock, garden_type);
+    sync_zen_plants(board);
     Some(placed_index)
 }
 
@@ -436,6 +589,8 @@ pub fn remove_placed_plant(board: &mut Board, placed_index: usize) {
     if placed_index >= board.zen.placed.len() {
         return;
     }
+    // ref: RemovePottedPlant (270-278) -- Die() kills the glow with the plant
+    remove_zen_happy_effect(board, placed_index);
     let placed = board.zen.placed.remove(placed_index);
     let potted_index = placed.potted_index as i32;
     let doomed: Vec<crate::data_array::DataArrayId> = board
@@ -481,6 +636,7 @@ pub fn zen_board_update(board: &mut Board) {
     let mut events = Vec::new();
     zen_garden::zen_garden_update(board, clock, garden_type, store_open, &mut events);
     apply_zen_events(board, clock, events);
+    sync_zen_plants(board);
 }
 
 /// ref: Board::UpdateCursor -> HighlightPlantsForMouse (3062-3095) and the
@@ -1005,7 +1161,17 @@ pub fn zen_move_plant(board: &mut Board, placed_index: usize, grid_x: i32, grid_
         p.grid_y = grid_y;
         p.pixel_x = pos_x;
         p.pixel_y = pos_y;
+        // ref: MovePlant 1146 -- SetSleeping(false)
+        p.is_asleep = false;
     }
+    // ref: MovePlant 1174-1178 -- a happy plant takes its glow along
+    if board.zen.placed.get(placed_index).is_some_and(|p| {
+        p.state == crate::plant::PlantState::ZenGardenHappy
+    }) {
+        remove_zen_happy_effect(board, placed_index);
+        add_zen_happy_effect(board, placed_index);
+    }
+    sync_zen_plants(board);
     crate::gameplay::do_planting_effects(board, grid_x, grid_y, seed);
 }
 
@@ -1108,6 +1274,16 @@ pub fn zen_confirm_sale(board: &mut Board, accepted: bool) {
         .map(|(id, _)| id)
         .collect();
     for id in doomed {
+        // ref: RemovePottedPlant -> Plant::Die -> RemoveEffects: the potted
+        // glow dies with the plant it was attached to
+        let attachment = Board::plant_attachment_id(id.index() as usize);
+        for effect in [
+            crate::enums::ParticleEffect::ParticlePottedPlantGlow,
+            crate::enums::ParticleEffect::ParticlePottedWaterPlantGlow,
+            crate::enums::ParticleEffect::ParticlePottedZenGlow,
+        ] {
+            board.detach_particle_type(attachment, effect);
+        }
         if let Some(p) = board.plants.get_at_mut(id.index() as u32) {
             p.dead = true;
         }

@@ -1896,6 +1896,7 @@ fn draw_store_over(
                 canvas,
                 &screen.potted_plant_specs,
                 slot,
+                session.board.as_ref(),
             );
             let sprite_of = |id: &str| store.sprite_of(id);
             let sizes = |id: &str| store.size_of(id);
@@ -2082,26 +2083,52 @@ fn draw_store_dave(
     }
 }
 
-/// Draw a potted marigold icon for a store slot. The C++ calls
-/// ZenGarden::DrawPottedPlantIcon -> DrawPottedPlant(0.7f, drawPot=true):
-/// the flower pot first, then the sprout.
-fn draw_store_potted_icon(
+/// ref: ZenGarden::DrawPottedPlant (ZenGarden.cpp:123-192) -- the shared
+/// potted-plant drawing the store icon, the wheelbarrow button and the held
+/// cursor use. `draw_pot` selects whether the pot itself is painted and the
+/// occupant rim offset applied.
+#[allow(clippy::too_many_arguments)]
+fn draw_potted_plant_at(
     store: &mut AssetStore,
     list: &mut RenderList,
     canvas: Canvas,
     spec: &pvz_core::save::player::PottedPlant,
-    slot: i32,
+    x: f32,
+    y: f32,
+    base_scale: f32,
+    draw_pot: bool,
+    board: Option<&pvz_core::board::Board>,
 ) {
-    use pvz_core::enums::{PottedPlantAge, SeedType};
-    let (x, y) = pvz_ui::store::StoreScreen::store_position(slot);
+    use pvz_core::enums::{DrawVariation, PottedPlantAge, SeedType};
     let plant_seed = if spec.plant_age == PottedPlantAge::PlantageSprout {
         SeedType::SeedSprout
     } else {
         spec.seed_type
     };
-    // ref: DrawPottedPlant (ZenGarden.cpp:150-162) -- the pot draws with
-    // VARIATION_ZEN_GARDEN, i.e. the "anim_zengarden" layer.
-    let pot = {
+    // ref: DrawPottedPlant 129-146 + 164-189 -- variation, facing, age and
+    // the height tables
+    let variation = pvz_ui::entity_draw::potted_icon_variation(spec, plant_seed);
+    let (scale_x, scale_y, offset_x, offset_y) = pvz_ui::entity_draw::potted_icon_plant_transform(
+        board, spec, plant_seed, base_scale, draw_pot,
+    );
+    // ref: DrawPottedPlant 152-161 -- the pot's own height is
+    // PlantDrawHeightOffset(null, FLOWERPOT, -1, -1) = 26 at the base scale
+    let pot_offset_y = match board {
+        Some(board) => pvz_ui::entity_draw::plant_draw_height_offset(
+            board,
+            SeedType::SeedFlowerpot,
+            -1,
+            -1,
+            false,
+            0,
+        ),
+        None => 26.0,
+    };
+    // ref: 150-162 -- the pot draws with VARIATION_ZEN_GARDEN, i.e. the
+    // "anim_zengarden" layer.
+    let pot = if !draw_pot {
+        None
+    } else {
         let reanim_type = pvz_core::reanim_defs::plant_reanim(SeedType::SeedFlowerpot);
         pvz_core::reanim_defs::reanim_file(reanim_type).and_then(|path| {
             let layer = {
@@ -2126,24 +2153,62 @@ fn draw_store_potted_icon(
             Some(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL))
         })
     };
-    let plant = plant_portrait_commands(store, plant_seed);
-    let facing_left = spec.facing == pvz_core::save::player::FacingDirection::FacingLeft;
-    // ref: 164-168 -- facing left mirrors the sprout around +80*scale
-    let (plant_x, plant_sx) = if facing_left {
-        (x as f32 + 80.0 * 0.7, -0.7f32)
-    } else {
-        (x as f32, 0.7f32)
+    // ref: MakeCachedPlantFrame (ReanimationLawn.cpp:236-255) + the variation
+    // layer switch / marigold petal colour of UpdateReanimationForVariation
+    let plant = {
+        let reanim_type = pvz_core::reanim_defs::plant_reanim(plant_seed);
+        pvz_core::reanim_defs::reanim_file(reanim_type).and_then(|path| {
+            let layer_override = match variation {
+                DrawVariation::VariationZenGarden => Some("anim_zengarden"),
+                DrawVariation::VariationZenGardenWater => Some("anim_waterplants"),
+                DrawVariation::VariationSproutNoFlower => Some("anim_idle_noflower"),
+                DrawVariation::VariationAquarium => Some("anim_idle_aquarium"),
+                _ => None,
+            };
+            let color = pvz_ui::entity_anim::marigold_variation_color(variation);
+            let mut commands = Vec::new();
+            for base in plant_portrait_layers(plant_seed) {
+                let layer = match layer_override {
+                    Some(over) if *base == "anim_idle" => over,
+                    _ => base,
+                };
+                let Some(reanim) =
+                    store.reanim_mut_with(path, layer, pvz_reanim::ReanimLoopType::Loop, 12.0)
+                else {
+                    continue;
+                };
+                if let Some(color) = color {
+                    if let Some(index) = reanim.find_track_index("Marigold_petals") {
+                        if let Some(instance) = reanim.track_instances.get_mut(index) {
+                            instance.track_color = color;
+                        }
+                    }
+                }
+                commands.extend(reanim.draw_commands(pvz_reanim::RENDER_GROUP_NORMAL));
+            }
+            if commands.is_empty() {
+                None
+            } else {
+                Some(commands)
+            }
+        })
     };
-    for (commands, tx, ty, sx) in [
-        (pot, x as f32, y as f32 + 18.2f32, 0.7f32),
-        (plant, plant_x, y as f32, plant_sx),
+    for (commands, tx, ty, sx, sy) in [
+        (
+            pot,
+            x,
+            y + pot_offset_y * base_scale,
+            base_scale,
+            base_scale,
+        ),
+        (plant, x + offset_x, y + offset_y, scale_x, scale_y),
     ] {
         let Some(commands) = commands else {
             continue;
         };
         let mut transform = pvz_reanim::Matrix3::identity();
         transform.m00 = sx;
-        transform.m11 = 0.7;
+        transform.m11 = sy;
         transform.m02 = tx;
         transform.m12 = ty;
         let placed: Vec<pvz_reanim::DrawCommand> = commands
@@ -2163,6 +2228,22 @@ fn draw_store_potted_icon(
             pvz_render::DrawMode::Normal,
         );
     }
+}
+
+/// ref: ZenGarden::DrawPottedPlantIcon (ZenGarden.cpp:118-121) -- the store
+/// slot icon is DrawPottedPlant at 0.7 with the pot.
+fn draw_store_potted_icon(
+    store: &mut AssetStore,
+    list: &mut RenderList,
+    canvas: Canvas,
+    spec: &pvz_core::save::player::PottedPlant,
+    slot: i32,
+    board: Option<&pvz_core::board::Board>,
+) {
+    let (x, y) = pvz_ui::store::StoreScreen::store_position(slot);
+    draw_potted_plant_at(
+        store, list, canvas, spec, x as f32, y as f32, 0.7, true, board,
+    );
 }
 
 /// StoreScreenOverlay::Draw -- the magic-taco diamond and friends.
@@ -3785,6 +3866,46 @@ pub fn apply_plant_layers(
             .filter(|(_, image)| available_art.iter().any(|art| art == image))
             .map(|(_, image)| image);
         reanim.set_image_override(track, cracked);
+    }
+    // ref: ZenGarden::UpdatePlantEffectState (708-722) -- the flower pot's
+    // top is overridden with IMAGE_REANIM_POT_TOP_DARK unless the plant is
+    // watered, needy or happy.
+    if plant.seed_type == pvz_core::enums::SeedType::SeedFlowerpot {
+        let dark = plant.zen_pot_top_dark
+            && available_art
+                .iter()
+                .any(|art| *art == "IMAGE_REANIM_POT_TOP_DARK");
+        reanim.set_image_override("Pot_top", dark.then_some("IMAGE_REANIM_POT_TOP_DARK"));
+    }
+}
+
+/// // ref: ReanimatorCache::UpdateReanimationForVariation (ReanimationLawn.cpp:31-80)
+/// -- the zen garden's marigold petal colour comes from the potted record's
+/// mDrawVariation. The layer variants are handled by
+/// `zen_garden_plant_animation`; only the colour is written here.
+fn apply_zen_plant_variation(
+    reanim: &mut pvz_reanim::Reanimation,
+    board: &pvz_core::board::Board,
+    plant: &pvz_core::plant::Plant,
+) {
+    if plant.potted_plant_index < 0 {
+        return;
+    }
+    let Some(potted) = board
+        .zen
+        .plants
+        .get(plant.potted_plant_index as usize)
+        .map(|p| p.draw_variation)
+    else {
+        return;
+    };
+    let Some(color) = pvz_ui::entity_anim::marigold_variation_color(potted) else {
+        return;
+    };
+    if let Some(index) = reanim.find_track_index("Marigold_petals") {
+        if let Some(instance) = reanim.track_instances.get_mut(index) {
+            instance.track_color = color;
+        }
     }
 }
 
@@ -5499,6 +5620,7 @@ fn draw_entity_items(
                 // butter/kernel render-group swap follows its state
                 if let Some(plant) = board.plants.get_at(item.index) {
                     apply_plant_layers(reanim, plant, &plant_art);
+                    apply_zen_plant_variation(reanim, board, plant);
                 }
             } else if matches!(item.kind, pvz_ui::entity_draw::RenderItemKind::Mower) {
                 // ref: LawnMower::LawnMowerInitialize (LawnMower.cpp:74-79) --
@@ -5616,6 +5738,15 @@ fn draw_entity_items(
                             .map(pvz_ui::entity_anim::plant_body_animation)
                     })
                     .unwrap_or_else(idle_body_animation);
+                // ref: ZenGarden::PlacePottedPlant 220-263 -- the pot / potted
+                // plant frames and the zen animation rate
+                let anim = board
+                    .plants
+                    .get_at(item.index)
+                    .map(|plant| {
+                        pvz_ui::entity_anim::zen_garden_plant_animation(board, plant, anim)
+                    })
+                    .unwrap_or(anim);
                 (anim, 0.0)
             }
             // ref: LawnMower.cpp:63-79 / 390-399 / 110-124 / 155-167 -- the
@@ -5871,7 +6002,10 @@ fn draw_entity_items(
             let head = board
                 .plants
                 .get_at(item.index)
-                .map(|plant| pvz_ui::entity_anim::plant_head_animation(plant, layer))
+                .map(|plant| {
+                    let anim = pvz_ui::entity_anim::plant_head_animation(plant, layer);
+                    pvz_ui::entity_anim::zen_garden_head_animation(plant, anim)
+                })
                 .unwrap_or_else(idle_body_animation);
             // ref: Plant.cpp:233-283 + Reanimator.cpp:1021-1034 -- the head's
             // overlay is the attach track's attachment matrix, which already
@@ -7665,7 +7799,45 @@ fn draw_zen_toolbar_and_shop(
                 push_image_at(store, list, canvas, "IMAGE_ZEN_MONEYSIGN", rect.x - 5, top - 4);
             }
             ZenButton::Wheelbarrow => {
-                push_image_at(store, list, canvas, "IMAGE_ZEN_WHEELBARROW", rect.x - 7, top - 3);
+                push_image_at(
+                    store,
+                    list,
+                    canvas,
+                    "IMAGE_ZEN_WHEELBARROW",
+                    rect.x - 7,
+                    top - 3,
+                );
+                // ref: DrawZenWheelBarrowButton 6685-6708 -- the held plant rides
+                // the button, smaller for a smaller age, unless the cursor is
+                // carrying it
+                if board.zen.cursor_tool != pvz_core::zen_garden::ZenTool::WheelBarrow {
+                    if let Some(index) =
+                        pvz_core::zen_garden::get_potted_plant_in_wheelbarrow(board)
+                    {
+                        if let Some(spec) = board.zen.plants.get(index) {
+                            let (x, y, scale) = match spec.plant_age {
+                                pvz_core::enums::PottedPlantAge::PlantageSmall => {
+                                    (rect.x + 23, top - 8, 0.6)
+                                }
+                                pvz_core::enums::PottedPlantAge::PlantageMedium => {
+                                    (rect.x + 28, top + 2, 0.5)
+                                }
+                                _ => (rect.x + 34, top + 12, 0.4),
+                            };
+                            draw_potted_plant_at(
+                                store,
+                                list,
+                                canvas,
+                                spec,
+                                x as f32,
+                                y as f32,
+                                scale,
+                                true,
+                                Some(board),
+                            );
+                        }
+                    }
+                }
             }
             ZenButton::NextGarden => {}
         }

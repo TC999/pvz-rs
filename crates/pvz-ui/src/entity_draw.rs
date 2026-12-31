@@ -437,64 +437,250 @@ pub fn plant_draw_height_offset(
     }
 
     // ref: 3582-3667 — the per-seed table
+    offset + plant_height_table_offset(Some(board), seed, col, row, in_flower_pot)
+}
+
+/// The per-seed height table of `PlantDrawHeightOffset` (3582-3667). The
+/// board is optional for the icon callers that draw a potted plant without
+/// an open board; the spikeweed placement then falls through to its final
+/// +15, exactly as the C++ does with `theBoard == nullptr` and col/row -1.
+fn plant_height_table_offset(
+    board: Option<&Board>,
+    seed: pvz_core::enums::SeedType,
+    col: i32,
+    row: i32,
+    in_flower_pot: bool,
+) -> f32 {
+    use pvz_core::enums::SeedType::*;
     if seed == SeedFlowerpot {
-        offset += 26.0;
+        26.0
     } else if seed == SeedLilypad {
-        offset += 25.0;
+        25.0
     } else if seed == SeedStarfruit {
-        offset += 10.0;
+        10.0
     } else if seed == SeedTanglekelp {
-        offset += 24.0;
+        24.0
     } else if seed == SeedSeashroom {
-        offset += 28.0;
+        28.0
     } else if seed == SeedInstantCoffee {
-        offset -= 20.0;
+        -20.0
     } else if seed == SeedCactus {
-        return offset;
+        0.0
     } else if seed == SeedPumpkinshell {
-        offset += 15.0;
+        15.0
     } else if seed == SeedPuffshroom {
-        offset += 5.0;
+        5.0
     } else if seed == SeedScaredyshroom {
-        offset -= 14.0;
+        -14.0
     } else if seed == SeedGravebuster {
-        offset -= 40.0;
+        -40.0
     } else if seed == SeedSpikeweed || seed == SeedSpikerock {
         // ref: 3630-3667 -- the spiky plants sit on the lawn's front edge
-        let bottom_row = if board.stage.has_6_rows() { 5 } else { 4 };
-        if seed == SeedSpikerock {
-            offset += 6.0;
-        }
-        if in_flower_pot && board.game_mode != GameMode::GamemodeChallengeZenGarden {
+        let mut offset = if seed == SeedSpikerock { 6.0 } else { 0.0 };
+        let has_6_rows = board.is_some_and(|b| b.stage.has_6_rows());
+        let bottom_row = if has_6_rows { 5 } else { 4 };
+        if in_flower_pot
+            && board.is_some_and(|b| b.game_mode != GameMode::GamemodeChallengeZenGarden)
+        {
             offset += 5.0;
-        } else if board.stage.has_roof() {
+        } else if board.is_some_and(|b| b.stage.has_roof()) {
             offset += 15.0;
-        } else if board.is_pool_square(col, row) {
+        } else if board.is_some_and(|b| b.is_pool_square(col, row)) {
             // no adjustment
-        } else if row == bottom_row && col >= 7 && board.stage.has_6_rows() {
+        } else if row == bottom_row && col >= 7 && has_6_rows {
             offset += 1.0;
         } else if row == bottom_row && col < 7 {
             offset += 12.0;
         } else {
             offset += 15.0;
         }
+        offset
+    } else {
+        0.0
     }
+}
 
-    offset
+/// ref: `ZenGarden::PlantPottedDrawHeightOffset` (ZenGarden.cpp:1190-1267) --
+/// the per-seed nudge and scale fix for a potted plant inside the zen
+/// garden. `scale` is the current draw scale (after the age curve).
+pub fn plant_potted_draw_height_offset(seed: pvz_core::enums::SeedType, scale: f32) -> f32 {
+    use pvz_core::enums::SeedType::*;
+    let mut height = 0.0f32;
+    let mut scale_fix = 0.0f32;
+    match seed {
+        SeedGravebuster => {
+            height += 50.0;
+            scale_fix += 15.0;
+        }
+        SeedPuffshroom => {
+            height += 10.0;
+            scale_fix += 24.0;
+        }
+        SeedSunshroom => {
+            height += 10.0;
+            scale_fix += 17.0;
+        }
+        SeedScaredyshroom => {
+            height += 5.0;
+            scale_fix += 5.0;
+        }
+        SeedTanglekelp => {
+            height -= 18.0;
+            scale_fix += 20.0;
+        }
+        SeedSeashroom => {
+            height -= 20.0;
+            scale_fix += 15.0;
+        }
+        SeedLilypad => {
+            height -= 10.0;
+            scale_fix += 30.0;
+        }
+        SeedHypnoshroom | SeedMarigold | SeedPeashooter | SeedRepeater | SeedLeftpeater
+        | SeedSnowpea | SeedThreepeater | SeedSunflower => {
+            scale_fix += 10.0;
+        }
+        SeedStarfruit => {
+            height += 10.0;
+            scale_fix += 24.0;
+        }
+        SeedCabbagepult | SeedMelonpult => {
+            scale_fix += 10.0;
+            height += 3.0;
+        }
+        SeedPotatomine => {
+            scale_fix += 5.0;
+        }
+        SeedTorchwood => {
+            scale_fix += 3.0;
+        }
+        SeedSpikeweed => {
+            scale_fix += 10.0;
+            height -= 13.0;
+        }
+        SeedBlover => {
+            scale_fix += 10.0;
+        }
+        SeedPumpkinshell => {
+            scale_fix += 20.0;
+        }
+        SeedPlantern => {
+            scale_fix -= 1.0;
+        }
+        _ => {}
+    }
+    height + (scale_fix * scale - scale_fix)
+}
+
+/// ref: `ZenGarden::ZenPlantOffsetX` (ZenGarden.cpp:1269-1277) -- a
+/// left-facing potato mine sits 6 px further left in the garden.
+pub fn zen_plant_offset_x(facing_left: bool, seed: pvz_core::enums::SeedType) -> f32 {
+    if facing_left && seed == pvz_core::enums::SeedType::SeedPotatomine {
+        -6.0
+    } else {
+        0.0
+    }
+}
+
+/// ref: `ZenGarden::DrawPottedPlant` (ZenGarden.cpp:129-146) -- the draw
+/// variation of a potted-plant icon: a non-marigold sprout has no flower, and
+/// the aquarium's tangle kelp / sea-shroom use their aquarium frames.
+pub fn potted_icon_variation(
+    spec: &pvz_core::save::player::PottedPlant,
+    plant_seed: pvz_core::enums::SeedType,
+) -> pvz_core::enums::DrawVariation {
+    use pvz_core::enums::DrawVariation;
+    use pvz_core::enums::GardenType;
+    use pvz_core::enums::PottedPlantAge;
+    use pvz_core::enums::SeedType;
+    if spec.plant_age == PottedPlantAge::PlantageSprout {
+        if spec.seed_type != SeedType::SeedMarigold {
+            DrawVariation::VariationSproutNoFlower
+        } else {
+            DrawVariation::VariationNormal
+        }
+    } else if (plant_seed == SeedType::SeedTanglekelp
+        || plant_seed == SeedType::SeedSeashroom)
+        && spec.which_zen_garden == GardenType::GardenAquarium
+    {
+        DrawVariation::VariationAquarium
+    } else {
+        spec.draw_variation
+    }
+}
+
+/// ref: `ZenGarden::DrawPottedPlant` (ZenGarden.cpp:148-189) -- the draw
+/// transform of the plant half of the potted-plant icon. The pot itself is
+/// drawn at the base scale at `plant_draw_height_offset(FLOWERPOT) = 26`.
+/// Returns `(scale_x, scale_y, offset_x, offset_y)`.
+pub fn potted_icon_plant_transform(
+    board: Option<&Board>,
+    spec: &pvz_core::save::player::PottedPlant,
+    plant_seed: pvz_core::enums::SeedType,
+    base_scale: f32,
+    draw_pot: bool,
+) -> (f32, f32, f32, f32) {
+    use pvz_core::enums::PottedPlantAge;
+    use pvz_core::save::player::FacingDirection;
+    // ref: DrawPottedPlant 149 -- PlantDrawHeightOffset with no plant and
+    // col/row -1: only the per-seed table applies
+    let plant_height = plant_height_table_offset(board, plant_seed, -1, -1, false);
+    let mut offset_x = 0.0f32;
+    let mut offset_y = plant_height;
+    let mut scale_x = base_scale;
+    let mut scale_y = base_scale;
+    // ref: 164-168 -- facing left mirrors around +80*scale
+    if spec.facing == FacingDirection::FacingLeft {
+        offset_x += 80.0 * base_scale;
+        scale_x = -base_scale;
+    }
+    // ref: 170-183 -- the age shrinks the plant and nudges it into the pot
+    match spec.plant_age {
+        PottedPlantAge::PlantageSmall => {
+            offset_x += 20.0 * scale_x;
+            offset_y += 40.0 * scale_y;
+            scale_x *= 0.5;
+            scale_y *= 0.5;
+        }
+        PottedPlantAge::PlantageMedium => {
+            offset_x += 10.0 * scale_x;
+            offset_y += 20.0 * scale_y;
+            scale_x *= 0.75;
+            scale_y *= 0.75;
+        }
+        _ => {}
+    }
+    // ref: 185-189 -- the pot rim nudge and the potted draw height
+    if draw_pot {
+        offset_y += plant_flower_pot_height_offset(plant_seed, base_scale);
+    }
+    offset_y += plant_potted_draw_height_offset(plant_seed, scale_y);
+    (scale_x, scale_y, offset_x, offset_y)
 }
 
 /// ref: `PlantFlowerPotHeightOffset` (Plant.cpp:3485-3535) — the extra nudge a
-/// plant gets when it sits in a flower pot. Only the seed-specific deltas the
-/// C++ applies before its early `return` are reproduced.
-fn plant_flower_pot_height_offset(seed: pvz_core::enums::SeedType, pot_scale: f32) -> f32 {
+/// plant gets when it sits in a flower pot. The scale fix matters whenever the
+/// pot is drawn below its natural size (the store icon's 0.7 scale).
+pub fn plant_flower_pot_height_offset(seed: pvz_core::enums::SeedType, pot_scale: f32) -> f32 {
     use pvz_core::enums::SeedType::*;
     let mut offset = -5.0 * pot_scale;
+    let mut scale_fix = 0.0f32;
     match seed {
         SeedChomper | SeedPlantern => offset -= 5.0,
-        SeedScaredyshroom => offset += 5.0,
+        SeedScaredyshroom => {
+            offset += 5.0;
+            scale_fix -= 8.0;
+        }
+        SeedSunshroom | SeedPuffshroom => scale_fix -= 4.0,
+        SeedHypnoshroom | SeedMagnetshroom | SeedPeashooter | SeedRepeater | SeedLeftpeater
+        | SeedSnowpea | SeedThreepeater | SeedSunflower | SeedMarigold | SeedCabbagepult
+        | SeedMelonpult | SeedTanglekelp | SeedBlover | SeedSpikeweed => scale_fix -= 8.0,
+        SeedSeashroom | SeedPotatomine => scale_fix -= 4.0,
+        SeedLilypad => scale_fix -= 16.0,
+        SeedInstantCoffee => scale_fix -= 20.0,
         _ => {}
     }
-    offset
+    offset + (pot_scale * scale_fix - scale_fix)
 }
 
 /// ref: `Plant::IsFlying` — the flyers ignore the pool bob.
@@ -858,12 +1044,20 @@ pub fn placement_for(
         RenderItemKind::Plant => {
             let plant = board.plants.get_at(item.index)?;
             let reanim = rd::plant_reanim(plant.seed_type);
+            // ref: PlantDrawHeightOffset 3540 + 3573-3580 -- the flower pot on
+            // the square lifts the plant sitting in it. The port passed `false`
+            // here, so every potted roof plant sat 5 px low and the potted
+            // chomper / plantern / scaredy-shroom lost their extra nudge.
+            let in_flower_pot = {
+                use pvz_core::plant::PlantBoard;
+                PlantBoard::flower_pot_at(board, plant.plant_col, plant.row)
+            };
             let mut offset = plant_draw_height_offset(
                 board,
                 plant.seed_type,
                 plant.plant_col,
                 plant.row,
-                false,
+                in_flower_pot,
                 main_counter,
             );
             // ref: Plant.cpp:2779-2782 -- a chewing grave buster slowly sinks
@@ -880,7 +1074,62 @@ pub fn placement_for(
                     pvz_core::enums::PvzpCurves::CurveLinear,
                 );
             }
-            let (scale_x, scale_y, shift_x, shift_y) = plant_reanim_scale(plant.seed_type);
+            let (mut scale_x, mut scale_y, shift_x, shift_y) = plant_reanim_scale(plant.seed_type);
+            let mut offset_x = plant.x as f32 + shift_x;
+            let mut offset_y = plant.y as f32 + offset + shift_y;
+            // ref: Plant::UpdateReanim (Plant.cpp:2798-2849) -- a potted plant
+            // (mPottedPlantIndex != -1) mirrors on the record's facing, grows
+            // through its age curve over mStateCountdown, then gets the zen
+            // offset and PlantPottedDrawHeightOffset.
+            if plant.potted_plant_index >= 0 {
+                if let Some(potted) = board.zen.plants.get(plant.potted_plant_index as usize) {
+                    use pvz_core::enums::PottedPlantAge;
+                    let facing_left = potted.facing
+                        == pvz_core::save::player::FacingDirection::FacingLeft;
+                    if facing_left {
+                        offset_x += 80.0 * scale_x;
+                        scale_x *= -1.0;
+                    }
+                    let (x_start, x_end, y_start, y_end, s_start, s_end) = match potted.plant_age {
+                        PottedPlantAge::PlantageSmall => (20.0, 20.0, 40.0, 40.0, 0.5, 0.5),
+                        PottedPlantAge::PlantageMedium => (20.0, 10.0, 40.0, 20.0, 0.5, 0.75),
+                        _ => (10.0, 0.0, 20.0, 0.0, 0.75, 1.0),
+                    };
+                    let curve = pvz_core::enums::PvzpCurves::CurveLinear;
+                    let animated_x = pvz_core::curve::animate_curve_f32(
+                        100,
+                        0,
+                        plant.state_countdown,
+                        x_start,
+                        x_end,
+                        curve,
+                    );
+                    let animated_y = pvz_core::curve::animate_curve_f32(
+                        100,
+                        0,
+                        plant.state_countdown,
+                        y_start,
+                        y_end,
+                        curve,
+                    );
+                    let animated_scale = pvz_core::curve::animate_curve_f32(
+                        100,
+                        0,
+                        plant.state_countdown,
+                        s_start,
+                        s_end,
+                        curve,
+                    );
+                    offset_x += animated_x * scale_x;
+                    offset_y += animated_y * scale_y;
+                    scale_x *= animated_scale;
+                    scale_y *= animated_scale;
+                    // ref: 2847 -- ZenPlantOffsetX
+                    offset_x += zen_plant_offset_x(facing_left, plant.seed_type);
+                    // ref: 2848 -- PlantPottedDrawHeightOffset(mSeedType, aScaleY)
+                    offset_y += plant_potted_draw_height_offset(plant.seed_type, scale_y);
+                }
+            }
             // ref: Plant::Draw (Plant.cpp:3941-3962) -- a squished plant draws
             // flattened to a quarter height near the ground (the C++ paints
             // the seed sprite at 60 + offsetY with scale(1, 0.25)).
@@ -891,8 +1140,8 @@ pub fn placement_for(
             };
             Some(EntityPlacement {
                 reanim: rd::reanim_file(reanim),
-                x: plant.x as f32 + shift_x,
-                y: plant.y as f32 + offset + shift_y + squish_shift_y,
+                x: offset_x,
+                y: offset_y + squish_shift_y,
                 reanim_z_offset: 1,
                 scale_x,
                 scale_y,
@@ -2044,6 +2293,140 @@ mod tests {
         let potted = plant_draw_height_offset(&board, SeedType::SeedPeashooter, 1, 1, true, 0);
         assert_eq!(plain, 0.0);
         assert_eq!(potted, -5.0);
+    }
+    #[test]
+    fn placement_lifts_a_plant_that_sits_in_a_flower_pot() {
+        // ref: PlantDrawHeightOffset 3540 + 3573-3580 -- the port used to pass
+        // `in_flower_pot = false`, so a potted plant drew 5 px low
+        let mut board =
+            Board::new(BackgroundType::Background5Roof, GameMode::GamemodeAdventure);
+        board
+            .add_plant(plant(SeedType::SeedFlowerpot, 1, 1))
+            .expect("pot");
+        let shooter = plant(SeedType::SeedPeashooter, 1, 1);
+        let shooter_y = shooter.y as f32;
+        board.add_plant(shooter).expect("shooter");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| {
+                i.kind == RenderItemKind::Plant
+                    && board
+                        .plants
+                        .get_at(i.index)
+                        .is_some_and(|p| p.seed_type == SeedType::SeedPeashooter)
+            })
+            .expect("the shooter item");
+        let place = placement_for(&board, item, 0).expect("placement");
+        assert_eq!(place.y, shooter_y + plant_flower_pot_height_offset(SeedType::SeedPeashooter, 1.0));
+    }
+
+    #[test]
+    fn a_potted_zen_plant_uses_its_age_curve_and_offsets() {
+        // ref: Plant::UpdateReanim 2798-2849
+        use pvz_core::enums::{GardenType, PottedPlantAge};
+        use pvz_core::save::player::{FacingDirection, PottedPlant};
+        let mut board = Board::new(
+            BackgroundType::BackgroundGreenhouse,
+            GameMode::GamemodeChallengeZenGarden,
+        );
+        let mut record = PottedPlant::default();
+        record.seed_type = SeedType::SeedPeashooter;
+        record.plant_age = PottedPlantAge::PlantageMedium;
+        record.which_zen_garden = GardenType::GardenMain;
+        board.zen.plants.push(record.clone());
+        let mut entity = plant(SeedType::SeedPeashooter, 1, 1);
+        entity.potted_plant_index = 0;
+        entity.state_countdown = 100; // the old age: start values
+        let (ex, ey) = (entity.x as f32, entity.y as f32);
+        board.add_plant(entity).expect("plant");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Plant)
+            .unwrap();
+        let place = placement_for(&board, item, 0).expect("placement");
+        // medium start: offset (20, 40), scale 0.5; the x/y offsets are
+        // multiplied by the *current* scale before the age scale lands, and the
+        // peashooter's potted height fix at 0.5 is 10 * 0.5 - 10 = -5
+        assert_eq!(place.x, ex + 20.0);
+        assert_eq!(place.scale_x, 0.5);
+        assert_eq!(place.y, ey + 40.0 - 5.0);
+
+        // a left-facing record mirrors around 80 px and the age offset
+        board.zen.plants[0].facing = FacingDirection::FacingLeft;
+        let place = placement_for(&board, item, 0).expect("placement");
+        assert_eq!(place.x, ex + 80.0 - 20.0);
+        assert_eq!(place.scale_x, -0.5);
+    }
+
+    #[test]
+    fn the_potted_height_table_matches_the_cpp() {
+        // ref: PlantPottedDrawHeightOffset (ZenGarden.cpp:1190-1267)
+        assert_eq!(plant_potted_draw_height_offset(SeedType::SeedGravebuster, 1.0), 50.0);
+        assert_eq!(plant_potted_draw_height_offset(SeedType::SeedPuffshroom, 0.5), -2.0);
+        assert_eq!(plant_potted_draw_height_offset(SeedType::SeedPeashooter, 0.5), -5.0);
+        assert_eq!(plant_potted_draw_height_offset(SeedType::SeedPeashooter, 1.0), 0.0);
+        assert_eq!(plant_potted_draw_height_offset(SeedType::SeedLilypad, 0.5), -25.0);
+        assert_eq!(zen_plant_offset_x(true, SeedType::SeedPotatomine), -6.0);
+        assert_eq!(zen_plant_offset_x(false, SeedType::SeedPotatomine), 0.0);
+        assert_eq!(zen_plant_offset_x(true, SeedType::SeedPeashooter), 0.0);
+    }
+    #[test]
+    fn the_store_potted_icon_matches_draw_potted_plant() {
+        // ref: ZenGarden::DrawPottedPlant (ZenGarden.cpp:123-192)
+        use pvz_core::enums::{DrawVariation, GardenType, PottedPlantAge};
+        use pvz_core::save::player::{FacingDirection, PottedPlant};
+        let mut spec = PottedPlant::default();
+        spec.seed_type = SeedType::SeedSunflower;
+        spec.plant_age = PottedPlantAge::PlantageMedium;
+        spec.facing = FacingDirection::FacingRight;
+        let (sx, sy, ox, oy) =
+            potted_icon_plant_transform(None, &spec, SeedType::SeedSunflower, 0.7, true);
+        assert!((sx - 0.525).abs() < 1e-5);
+        assert!((sy - 0.525).abs() < 1e-5);
+        // medium: +10 * scale_x = 7; height +20*0.7, the pot-rim offset at
+        // 0.7 (-5*0.7 + (0.7*-8 + 8) = -1.1) and the sunflower potted fix at
+        // 0.525: 10 * 0.525 - 10 = -4.75
+        assert!((ox - 7.0).abs() < 1e-4);
+        assert!((oy - (14.0 - 1.1 - 4.75)).abs() < 1e-4);
+
+        spec.facing = FacingDirection::FacingLeft;
+        let (sx, sy, ox, oy) =
+            potted_icon_plant_transform(None, &spec, SeedType::SeedSunflower, 0.7, true);
+        assert!((sx + 0.525).abs() < 1e-5);
+        assert!((sy - 0.525).abs() < 1e-5);
+        assert!((ox - (80.0 * 0.7 - 7.0)).abs() < 1e-4);
+        assert!((oy - (14.0 - 1.1 - 4.75)).abs() < 1e-4);
+
+        // a sprout without a marigold flower draws without the flower layer
+        let mut sprout = PottedPlant::default();
+        sprout.seed_type = SeedType::SeedSunflower;
+        sprout.plant_age = PottedPlantAge::PlantageSprout;
+        assert_eq!(
+            potted_icon_variation(&sprout, SeedType::SeedSprout),
+            DrawVariation::VariationSproutNoFlower
+        );
+        sprout.seed_type = SeedType::SeedMarigold;
+        assert_eq!(
+            potted_icon_variation(&sprout, SeedType::SeedSprout),
+            DrawVariation::VariationNormal
+        );
+        // the aquarium's sea-shroom uses the aquarium frames
+        let mut sea = PottedPlant::default();
+        sea.seed_type = SeedType::SeedSeashroom;
+        sea.plant_age = PottedPlantAge::PlantageFull;
+        sea.which_zen_garden = GardenType::GardenAquarium;
+        assert_eq!(
+            potted_icon_variation(&sea, SeedType::SeedSeashroom),
+            DrawVariation::VariationAquarium
+        );
+        sea.which_zen_garden = GardenType::GardenMain;
+        sea.draw_variation = DrawVariation::VariationMarigoldRed;
+        assert_eq!(
+            potted_icon_variation(&sea, SeedType::SeedSeashroom),
+            DrawVariation::VariationMarigoldRed
+        );
     }
 
     #[test]

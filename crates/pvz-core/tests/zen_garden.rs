@@ -830,6 +830,7 @@ impl FakeSession {
                 launch_counter: 5000,
                 is_asleep: false,
                 has_glow: false,
+                anim_rate: 0.0,
             }],
             profile: vec![p],
             rng_seed: 7,
@@ -1227,6 +1228,7 @@ impl FakeZen {
             launch_counter: 5000,
             is_asleep: false,
             has_glow: false,
+            anim_rate: 0.0,
         });
         self
     }
@@ -1552,6 +1554,7 @@ fn sale_compaction_keeps_the_indices_aligned() {
             launch_counter: 5000,
             is_asleep: false,
             has_glow: false,
+            anim_rate: 0.0,
         });
     }
     let sale = mouse_down_with_money_sign(&mut s, 0, clock(0));

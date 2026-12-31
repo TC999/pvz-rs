@@ -3,6 +3,7 @@
 
 use pvz_core::board::Board;
 use pvz_core::enums::*;
+use pvz_core::plant::PlantState;
 use pvz_core::rect::Rect;
 use pvz_core::save::player::PottedPlant;
 use pvz_core::zen_garden::{ZenClock, ZenTool};
@@ -198,4 +199,186 @@ fn stinky_collects_a_coin_under_his_feet() {
     zen_board_update(&mut board);
     let collected = board.coins.iter().any(|(_, c)| c.is_being_collected);
     assert!(collected, "Stinky started the pickup");
+}
+// =====================================================================
+// Potted-plant / flower-pot runtime state (C++ mutates the Plant itself)
+// =====================================================================
+
+#[test]
+fn a_happy_potted_plant_attaches_the_pot_glow_and_darkens_the_pot() {
+    let mut board = board_with_plant();
+    board.zen.plants[0].last_watered_time = NOW;
+    board.zen.plants[0].last_need_fulfilled_time = NOW;
+    zen_init_level(&mut board);
+    assert_eq!(board.zen.placed[0].state, PlantState::ZenGardenHappy);
+
+    let pot_slot = board
+        .plants
+        .iter()
+        .find(|(_, p)| p.seed_type == SeedType::SeedFlowerpot)
+        .map(|(id, _)| id.index())
+        .expect("the pot entity");
+    let pot = board.plants.get_at(pot_slot).unwrap().clone();
+
+    // ref: ZenGarden::UpdatePlantEffectState 675-737 -- the care state reaches
+    // the live Plant entity (the view and the scripts read mState/mIsAsleep).
+    let entity = board
+        .plants
+        .iter()
+        .find(|(_, p)| p.potted_plant_index == 0)
+        .map(|(_, p)| p.clone())
+        .expect("the potted plant entity");
+    assert_eq!(entity.state, PlantState::ZenGardenHappy);
+    assert_eq!(entity.is_asleep, board.zen.placed[0].is_asleep);
+    assert_eq!(entity.zen_anim_rate, board.zen.placed[0].anim_rate);
+    assert!(pot.zen_pot_top_dark, "a happy plant's pot top is not dark");
+
+    // ref: AddHappyEffect 750-753 -- the glow hangs off the pot at y + 63.
+    let glow = board
+        .pending_particles
+        .iter()
+        .find(|r| r.effect == ParticleEffect::ParticlePottedPlantGlow)
+        .expect("the happy glow particle");
+    assert_eq!(
+        glow.attachment,
+        Some(Board::plant_attachment_id(pot_slot as usize))
+    );
+    assert_eq!(glow.x, (pot.x + 40) as f32);
+    assert_eq!(glow.y, pot.y as f32 + 63.0);
+    assert_eq!(glow.render_order, pot.render_order - 1);
+}
+
+#[test]
+fn losing_the_happy_state_detaches_the_glow_and_lights_the_pot_top_again() {
+    let mut board = board_with_plant();
+    board.zen.plants[0].last_watered_time = NOW;
+    board.zen.plants[0].last_need_fulfilled_time = NOW;
+    zen_init_level(&mut board);
+    assert!(board.zen.placed[0].has_glow);
+    board.pending_particles.clear();
+
+    // stale water and no need fulfilled -> the plant is thirsty again
+    board.zen.plants[0].last_watered_time = NOW - 100;
+    board.zen.plants[0].last_need_fulfilled_time = 0;
+    board.zen.plants[0].last_fertilized_time = 0;
+    board.zen.clock = clock(NOW);
+    zen_board_update(&mut board);
+
+    assert_ne!(board.zen.placed[0].state, PlantState::ZenGardenHappy);
+    assert!(!board.zen.placed[0].has_glow);
+    let pot_slot = board
+        .plants
+        .iter()
+        .find(|(_, p)| p.seed_type == SeedType::SeedFlowerpot)
+        .map(|(id, _)| id.index())
+        .expect("the pot entity");
+    let attachment = Board::plant_attachment_id(pot_slot as usize);
+    assert!(board
+        .pending_particle_detaches
+        .iter()
+        .any(|d| d.attachment == attachment && d.effect == ParticleEffect::ParticlePottedPlantGlow));
+    let pot = board.plants.get_at(pot_slot).unwrap();
+    assert!(!pot.zen_pot_top_dark, "a thirsty plant's pot top goes dark");
+    let entity = board
+        .plants
+        .iter()
+        .find(|(_, p)| p.potted_plant_index == 0)
+        .unwrap()
+        .1;
+    assert_eq!(entity.state, board.zen.placed[0].state);
+}
+
+#[test]
+fn a_nocturnal_potted_plant_sleeps_through_the_greenhouse_day() {
+    let mut board = Board::new(
+        BackgroundType::BackgroundGreenhouse,
+        GameMode::GamemodeChallengeZenGarden,
+    );
+    board.zen.clock = clock(NOW);
+    let mut plant = PottedPlant::default();
+    plant.seed_type = SeedType::SeedPuffshroom;
+    plant.which_zen_garden = GardenType::GardenMain;
+    plant.plant_age = PottedPlantAge::PlantageFull;
+    plant.times_fed = 3;
+    plant.feedings_per_grow = 3;
+    plant.x = 1;
+    plant.y = 1;
+    board.zen.plants.push(plant);
+    zen_init_level(&mut board);
+
+    assert!(
+        board.zen.placed[0].is_asleep,
+        "a daytime greenhouse sleeps the puff-shroom"
+    );
+    assert_eq!(board.zen.placed[0].state, PlantState::Notready);
+    let entity = board
+        .plants
+        .iter()
+        .find(|(_, p)| p.potted_plant_index == 0)
+        .unwrap()
+        .1;
+    assert!(entity.is_asleep);
+    assert_eq!(entity.state, PlantState::Notready);
+}
+
+#[test]
+fn a_nocturnal_potted_plant_stays_awake_in_the_night_garden() {
+    let mut board = Board::new(
+        BackgroundType::BackgroundMushroomGarden,
+        GameMode::GamemodeChallengeZenGarden,
+    );
+    board.zen.clock = clock(NOW);
+    let mut plant = PottedPlant::default();
+    plant.seed_type = SeedType::SeedPuffshroom;
+    plant.which_zen_garden = GardenType::GardenMain;
+    plant.plant_age = PottedPlantAge::PlantageFull;
+    plant.times_fed = 3;
+    plant.feedings_per_grow = 3;
+    plant.x = 1;
+    plant.y = 1;
+    board.zen.plants.push(plant);
+    zen_init_level(&mut board);
+
+    assert!(!board.zen.placed[0].is_asleep, "the night garden is awake");
+    assert_eq!(board.zen.placed[0].state, PlantState::ZenGardenWatered);
+}
+
+#[test]
+fn chocolate_doubles_the_potted_plant_animation_rate() {
+    let mut board = board_with_plant();
+    board.zen.plants[0].last_watered_time = NOW;
+    board.zen.plants[0].last_need_fulfilled_time = NOW;
+    zen_init_level(&mut board);
+    assert_eq!(
+        board.zen.placed[0].anim_rate, 0.0,
+        "no chocolate: the view keeps its default rate"
+    );
+    let now = board.zen.clock;
+    pvz_core::zen_garden::feed_chocolate_to_plant(&mut board, 0, now, &mut Vec::new());
+    board.zen.clock = clock(NOW);
+    zen_board_update(&mut board);
+    let placed = &board.zen.placed[0];
+    assert!(
+        placed.anim_rate >= 25.0,
+        "chocolate doubles the rate and clamps it to 25, got {}",
+        placed.anim_rate
+    );
+    let entity = board
+        .plants
+        .iter()
+        .find(|(_, p)| p.potted_plant_index == 0)
+        .unwrap()
+        .1;
+    assert_eq!(entity.zen_anim_rate, placed.anim_rate);
+
+    // ref: PlantHighOnChocolate (2343-2346) -- 300 seconds after the feed
+    board.zen.clock = clock(NOW + 301);
+    board.zen.plants[0].last_watered_time = NOW + 301;
+    board.zen.plants[0].last_need_fulfilled_time = NOW + 301;
+    board.zen.plants[0].last_fertilized_time = NOW + 301;
+    zen_board_update(&mut board);
+    assert!(
+        board.zen.placed[0].anim_rate < 25.0,
+        "after the chocolate wears off the rate falls back"
+    );
 }

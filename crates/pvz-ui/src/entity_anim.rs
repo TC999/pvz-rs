@@ -836,6 +836,117 @@ pub fn plant_head_animation(plant: &Plant, idle_layer: &'static str) -> BodyAnim
     }
 }
 
+
+/// The zen-garden layer and rate overrides for a potted plant and its flower
+/// pot.
+///
+/// // ref: ZenGarden::PlacePottedPlant (ZenGarden.cpp:220-263): the pot plays
+/// `anim_zengarden` (or `anim_waterplants` under an aquatic plant), a sprout
+/// whose record is not a marigold plays `anim_idle_noflower`, and the
+/// aquarium's tangle kelp / sea-shroom play `anim_idle_aquarium`. The
+/// `mDrawVariation` variants route the layer through
+/// ReanimatorCache::UpdateReanimationForVariation (ReanimationLawn.cpp:63-74).
+/// `SetPlantAnimSpeed` (ZenGarden.cpp:2163-2215) supplies the rate the
+/// garden stored on `Plant::zen_anim_rate`.
+pub fn zen_garden_plant_animation(
+    board: &pvz_core::board::Board,
+    plant: &Plant,
+    mut anim: BodyAnimation,
+) -> BodyAnimation {
+    use pvz_core::enums::{DrawVariation, GardenType, GameMode};
+    if board.game_mode != GameMode::GamemodeChallengeZenGarden {
+        return anim;
+    }
+    let layer = if plant.seed_type == SeedType::SeedFlowerpot {
+        // ref: PlacePottedPlant 226-234 -- a pot under an aquatic plant plays
+        // the water layer
+        let aquatic = board.plants.iter().any(|(_, p)| {
+            !p.dead
+                && p.potted_plant_index >= 0
+                && p.plant_col == plant.plant_col
+                && p.row == plant.row
+                && pvz_core::plant_table::is_aquatic(p.seed_type)
+        });
+        Some(if aquatic {
+            "anim_waterplants"
+        } else {
+            "anim_zengarden"
+        })
+    } else if plant.potted_plant_index >= 0 {
+        match board.zen.plants.get(plant.potted_plant_index as usize) {
+            Some(potted) => {
+                if plant.seed_type == SeedType::SeedSprout {
+                    // ref: 245-251 -- a sprout without a marigold flower
+                    (potted.seed_type != SeedType::SeedMarigold)
+                        .then_some("anim_idle_noflower")
+                } else if matches!(
+                    plant.seed_type,
+                    SeedType::SeedTanglekelp | SeedType::SeedSeashroom
+                ) && board.zen.garden_type == GardenType::GardenAquarium
+                {
+                    // ref: 252-255
+                    Some("anim_idle_aquarium")
+                } else {
+                    // ref: UpdateReanimationForVariation 63-74
+                    match potted.draw_variation {
+                        DrawVariation::VariationZenGarden => Some("anim_zengarden"),
+                        DrawVariation::VariationZenGardenWater => Some("anim_waterplants"),
+                        DrawVariation::VariationSproutNoFlower => Some("anim_idle_noflower"),
+                        DrawVariation::VariationAquarium => Some("anim_idle_aquarium"),
+                        _ => None,
+                    }
+                }
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    if let Some(layer) = layer {
+        anim.layer = layer;
+    }
+    if plant.zen_anim_rate > 0.0 {
+        anim.rate = Some(plant.zen_anim_rate);
+    }
+    anim
+}
+
+/// ref: SetPlantAnimSpeed (ZenGarden.cpp:2197-2214) -- the head
+/// reanimations copy the body's rate (and time), so the garden's chocolate
+/// speed applies to the pea heads too.
+pub fn zen_garden_head_animation(plant: &Plant, mut anim: BodyAnimation) -> BodyAnimation {
+    if plant.zen_anim_rate > 0.0 {
+        anim.rate = Some(plant.zen_anim_rate);
+    }
+    anim
+}
+
+/// ref: ReanimatorCache::UpdateReanimationForVariation (ReanimationLawn.cpp:36-51)
+/// -- the marigold petal colours by draw variation (RGB 0..=255).
+pub fn marigold_variation_color(variation: pvz_core::enums::DrawVariation) -> Option<[f32; 4]> {
+    use pvz_core::enums::DrawVariation;
+    // ref: MARIGOLD_VARIATIONS (ReanimationLawn.cpp:36-48)
+    const MARIGOLD_VARIATIONS: [[u8; 3]; 11] = [
+        [255, 255, 255],
+        [230, 30, 195],
+        [250, 125, 5],
+        [255, 145, 215],
+        [160, 255, 245],
+        [230, 30, 30],
+        [5, 130, 255],
+        [195, 55, 235],
+        [235, 210, 255],
+        [255, 245, 55],
+        [180, 255, 105],
+    ];
+    let index = variation as i32 - DrawVariation::VariationMarigoldWhite as i32;
+    if !(0..MARIGOLD_VARIATIONS.len() as i32).contains(&index) {
+        return None;
+    }
+    let [r, g, b] = MARIGOLD_VARIATIONS[index as usize];
+    Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
+}
+
 /// The render-group swap a plant's state asks for, as `(hide_prefix, show_prefix)`.
 ///
 /// // ref: Plant.cpp:454 (hide the butter on init), 802-804 (a butter shot
@@ -1154,12 +1265,15 @@ pub fn zombie_damage_visuals(zombie: &Zombie) -> ZombieDamageVisuals {
     out
 }
 
-/// Every image id `plant_damage_visuals` can ask for.
-pub const PLANT_DAMAGE_IMAGES: [&str; 4] = [
+/// Every image id the plant-layer overrides can ask for: the nut-wall
+/// damage art and the zen garden flower pot's dark top
+/// (IMAGE_REANIM_POT_TOP_DARK, ZenGarden.cpp:716).
+pub const PLANT_DAMAGE_IMAGES: [&str; 5] = [
     "IMAGE_REANIM_WALLNUT_CRACKED1",
     "IMAGE_REANIM_WALLNUT_CRACKED2",
     "IMAGE_REANIM_TALLNUT_CRACKED1",
     "IMAGE_REANIM_TALLNUT_CRACKED2",
+    "IMAGE_REANIM_POT_TOP_DARK",
 ];
 
 /// The track a nut wall's damage art replaces, or `None` for every other
@@ -2363,5 +2477,114 @@ mod tests {
             "Zombie_digger_outerarm_upper",
             "IMAGE_REANIM_ZOMBIE_DIGGER_OUTERARM_UPPER2"
         )));
+    }
+
+    // ------------------------------------------------------------------
+    // Zen garden pot / potted plant layers and rates
+    // ------------------------------------------------------------------
+
+    fn zen_board() -> pvz_core::board::Board {
+        use pvz_core::enums::{BackgroundType, GameMode};
+        pvz_core::board::Board::new(
+            BackgroundType::BackgroundGreenhouse,
+            GameMode::GamemodeChallengeZenGarden,
+        )
+    }
+
+    fn idle() -> BodyAnimation {
+        BodyAnimation::new("anim_idle", BodyLoop::Loop, 12.0)
+    }
+
+    #[test]
+    fn the_zen_pot_plays_the_garden_layer_and_the_water_layer_under_an_aquatic() {
+        // ref: PlacePottedPlant (ZenGarden.cpp:226-234)
+        let mut board = zen_board();
+        let mut pot = Plant::new(SeedType::SeedFlowerpot, 1, 1, 314, 175);
+        board.add_plant(pot.clone()).unwrap();
+        let anim = zen_garden_plant_animation(&board, &pot, idle());
+        assert_eq!(anim.layer, "anim_zengarden");
+
+        let mut lily = Plant::new(SeedType::SeedLilypad, 1, 1, 314, 175);
+        lily.potted_plant_index = 0;
+        board.add_plant(lily).unwrap();
+        pot.potted_plant_index = -1;
+        let anim = zen_garden_plant_animation(&board, &pot, idle());
+        assert_eq!(anim.layer, "anim_waterplants");
+    }
+
+    #[test]
+    fn a_sprout_without_a_marigold_idles_without_the_flower() {
+        // ref: PlacePottedPlant 245-251
+        use pvz_core::enums::{GardenType, PottedPlantAge};
+        let mut board = zen_board();
+        let mut record = pvz_core::save::player::PottedPlant::default();
+        record.seed_type = SeedType::SeedSunflower;
+        record.plant_age = PottedPlantAge::PlantageSprout;
+        record.which_zen_garden = GardenType::GardenMain;
+        board.zen.plants.push(record);
+
+        let mut sprout = Plant::new(SeedType::SeedSprout, 1, 1, 314, 175);
+        sprout.potted_plant_index = 0;
+        let anim = zen_garden_plant_animation(&board, &sprout, idle());
+        assert_eq!(anim.layer, "anim_idle_noflower");
+
+        // ref: 247 -- a marigold sprout keeps its flower layer
+        board.zen.plants[0].seed_type = SeedType::SeedMarigold;
+        let anim = zen_garden_plant_animation(&board, &sprout, idle());
+        assert_eq!(anim.layer, "anim_idle");
+    }
+
+    #[test]
+    fn the_aquarium_plants_play_the_aquarium_idle_layer() {
+        // ref: PlacePottedPlant 252-255
+        use pvz_core::enums::{GardenType, PottedPlantAge};
+        let mut board = zen_board();
+        board.zen.garden_type = GardenType::GardenAquarium;
+        let mut record = pvz_core::save::player::PottedPlant::default();
+        record.seed_type = SeedType::SeedSeashroom;
+        record.plant_age = PottedPlantAge::PlantageFull;
+        record.which_zen_garden = GardenType::GardenAquarium;
+        board.zen.plants.push(record);
+
+        let mut seashroom = Plant::new(SeedType::SeedSeashroom, 1, 1, 314, 175);
+        seashroom.potted_plant_index = 0;
+        let anim = zen_garden_plant_animation(&board, &seashroom, idle());
+        assert_eq!(anim.layer, "anim_idle_aquarium");
+    }
+
+    #[test]
+    fn the_zen_anim_rate_overrides_the_body_and_head_rate() {
+        // ref: SetPlantAnimSpeed (ZenGarden.cpp:2163-2215) -- body and head share
+        // the garden's rate
+        let mut plant = plant(SeedType::SeedPeashooter);
+        plant.zen_anim_rate = 30.0;
+        assert_eq!(zen_garden_head_animation(&plant, idle()).rate, Some(30.0));
+        assert_eq!(
+            zen_garden_head_animation(
+                &plant,
+                plant_head_animation(&plant, "anim_head_idle")
+            )
+            .rate,
+            Some(30.0)
+        );
+        assert_eq!(plant_head_animation(&plant, "anim_head_idle").rate, Some(12.0));
+    }
+
+    #[test]
+    fn marigold_variation_color_maps_to_the_petal_colours() {
+        // ref: ReanimationLawn.cpp:36-51
+        use pvz_core::enums::DrawVariation;
+        assert_eq!(
+            marigold_variation_color(DrawVariation::VariationNormal),
+            None
+        );
+        let white = marigold_variation_color(DrawVariation::VariationMarigoldWhite).unwrap();
+        assert_eq!(white, [1.0, 1.0, 1.0, 1.0]);
+        let red = marigold_variation_color(DrawVariation::VariationMarigoldRed).unwrap();
+        assert_eq!(red, [230.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0]);
+        assert_eq!(
+            marigold_variation_color(DrawVariation::VariationMarigoldLightGreen).unwrap(),
+            [180.0 / 255.0, 1.0, 105.0 / 255.0, 1.0]
+        );
     }
 }

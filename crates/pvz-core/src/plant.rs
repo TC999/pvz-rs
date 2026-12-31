@@ -786,6 +786,15 @@ pub struct Plant {
     /// the attachment handle it was spawned with so `RemoveEffects` can kill
     /// the same system when the plant dies or is squished. Runtime-only.
     pub particle_attachment: Option<u32>,
+    /// ref: ZenGarden::SetPlantAnimSpeed (ZenGarden.cpp:2163-2215) -- the rate
+    /// the zen garden last assigned to this potted plant's body reanimation.
+    /// 0 means the view uses the normal per-layer rate. Runtime-only.
+    pub zen_anim_rate: f32,
+    /// ref: ZenGarden::UpdatePlantEffectState (ZenGarden.cpp:708-722) -- the
+    /// flower pot's `Pot_top` image override (IMAGE_REANIM_POT_TOP_DARK):
+    /// the pot top stays dark unless the plant was watered/needy/happy.
+    /// Runtime-only.
+    pub zen_pot_top_dark: bool,
 }
 
 impl Plant {
@@ -823,6 +832,8 @@ impl Plant {
             magnet_items: [PlantMagnetItem::default(); MAGNET_ITEM_COUNT],
             potted_plant_index: -1,
             particle_attachment: None,
+            zen_anim_rate: 0.0,
+            zen_pot_top_dark: false,
         }
     }
 

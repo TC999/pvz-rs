@@ -246,6 +246,10 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         potted_plant_index: tail.potted_plant_index,
         // the reloaded plant has no live particle system; the shell owns it
         particle_attachment: None,
+        // ref: ZenGarden::SetPlantAnimSpeed -- assigned at runtime, the rate
+        // is recomputed by the zen garden once it updates the potted plant
+        zen_anim_rate: 0.0,
+        zen_pot_top_dark: false,
     }
 }
 

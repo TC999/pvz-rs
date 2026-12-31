@@ -1059,6 +1059,17 @@ pub trait ZenSession {
     fn crazy_dave_talking(&self) -> bool;
     /// ref: IsZenGardenFull's coin scan (323-328); None = no board (324)
     fn dropped_present_count(&self) -> Option<i32>;
+    /// ref: Board::StageIsNight (Board.cpp:8624-8632) -- only a daytime stage
+    /// puts a nocturnal plant to sleep in the garden (733-736). Defaults to
+    /// night for the headless test shells.
+    fn stage_is_night(&self) -> bool {
+        true
+    }
+    /// ref: ZenGarden::AddHappyEffect (739-754) -- attach the potted-plant
+    /// glow particle to the pot (or to the plant when it has no pot).
+    fn add_happy_effect(&mut self, _placed_index: usize) {}
+    /// ref: ZenGarden::RemoveHappyEffect (756-772) -- kill the glow system.
+    fn remove_happy_effect(&mut self, _placed_index: usize) {}
 }
 
 /// Blanket: every zen session is also a board read.
@@ -1431,6 +1442,9 @@ pub struct ZenPlaced {
     pub is_asleep: bool,
     /// C++ mParticleID presence (the happy glow)
     pub has_glow: bool,
+    /// ref: ZenGarden::SetPlantAnimSpeed (2163-2215) -- the rate assigned to
+    /// the placed Plant's body/head reanimation; 0 before the first update.
+    pub anim_rate: f32,
 }
 
 /// Tutorial state ids the zen flow uses (TutorialState enum values).
@@ -1628,6 +1642,17 @@ pub fn feed_chocolate_to_plant(
     placed[placed_index].launch_counter = 60;
 }
 
+/// The seed type of the live entity a placed record shows (C++
+/// `thePlant->mSeedType`): a sprout is a SEED_SPROUT entity whatever the
+/// profile record's original seed is (PlacePottedPlant 205-208).
+fn placed_entity_seed(plant: &PottedPlant) -> SeedType {
+    if plant.plant_age == PottedPlantAge::PlantageSprout {
+        SeedType::SeedSprout
+    } else {
+        plant.seed_type
+    }
+}
+
 /// ref: UpdatePlantEffectState (675-737) -- the placed state machine.
 pub fn update_plant_effect_state(
     session: &mut dyn ZenSession,
@@ -1637,6 +1662,7 @@ pub fn update_plant_effect_state(
 ) -> bool {
     let potted_index = session.placed()[placed_index].potted_index;
     let plant = session.plants()[potted_index].clone();
+    let entity_seed = placed_entity_seed(&plant);
     let original = session.placed()[placed_index].state;
     let need = get_plants_need(
         &NeedQuery {
@@ -1665,13 +1691,19 @@ pub fn update_plant_effect_state(
     }
     // ref: 723-736 -- glow attach/detach + nocturnal sleep
     if original == crate::plant::PlantState::ZenGardenHappy {
+        session.remove_happy_effect(placed_index);
         session.placed_mut()[placed_index].has_glow = false;
     }
     if new_state == crate::plant::PlantState::ZenGardenHappy {
         session.placed_mut()[placed_index].is_asleep = false;
         session.placed_mut()[placed_index].has_glow = true;
+        session.add_happy_effect(placed_index);
         true
     } else {
+        // ref: 733-736 -- a nocturnal plant sleeps through a daytime stage
+        if is_nocturnal(entity_seed) && !session.stage_is_night() {
+            session.placed_mut()[placed_index].is_asleep = true;
+        }
         false
     }
 }
@@ -1699,6 +1731,50 @@ pub fn place_launch_counter(session: &mut dyn ZenSession, placed_index: usize, c
     session.placed_mut()[placed_index].launch_counter = counter;
 }
 
+/// ref: SetPlantAnimSpeed (2163-2215) -- the animation rate of the placed
+/// Plant's body and head reanimations, with a latch on the high rate: the
+/// rate is only re-rolled when the `>= 25` high-rate state disagrees with
+/// the chocolate state. Body and head always share the same rate (the head
+/// copies the body's rate/time in the C++).
+pub fn set_plant_anim_speed(session: &mut dyn ZenSession, placed_index: usize, clock: ZenClock) {
+    use crate::enums::SeedType as Seed;
+    let potted_index = session.placed()[placed_index].potted_index;
+    let plant = session.plants()[potted_index].clone();
+    let high = plant_high_on_chocolate(clock, &plant);
+    let at_high_rate = session.placed()[placed_index].anim_rate >= 25.0;
+    if at_high_rate == high {
+        return;
+    }
+    // ref: 2168-2188 -- the base rate by type; only the families with a
+    // fast idle roll 15..20, the potato mine is fixed at 12.
+    let seed = placed_entity_seed(&plant);
+    let mut target = if matches!(
+        seed,
+        Seed::SeedPeashooter
+            | Seed::SeedSnowpea
+            | Seed::SeedRepeater
+            | Seed::SeedLeftpeater
+            | Seed::SeedGatlingpea
+            | Seed::SeedSplitpea
+            | Seed::SeedThreepeater
+            | Seed::SeedMarigold
+    ) {
+        // ref: RandRangeFloat(15.0, 20.0)
+        session.rng().next_f32(5.0) + 15.0
+    } else if seed == Seed::SeedPotatomine {
+        12.0
+    } else {
+        // ref: RandRangeFloat(10.0, 15.0)
+        session.rng().next_f32(5.0) + 10.0
+    };
+    // ref: 2190-2194 -- chocolate doubles the rate, never below 25
+    if high {
+        target *= 2.0;
+        target = target.max(25.0);
+    }
+    session.placed_mut()[placed_index].anim_rate = target;
+}
+
 /// ref: PlantUpdateProduction (2228-2252) -- the coin drops.
 pub fn plant_update_production(
     session: &mut dyn ZenSession,
@@ -1710,6 +1786,8 @@ pub fn plant_update_production(
     let potted_index = placed.potted_index;
     let high = plant_high_on_chocolate(clock, &session.plants()[potted_index]);
     session.placed_mut()[placed_index].launch_counter -= 1;
+    // ref: 2231 -- SetPlantAnimSpeed runs before the chocolate's extra decrement
+    set_plant_anim_speed(session, placed_index, clock);
     if high {
         session.placed_mut()[placed_index].launch_counter -= 1;
     }
