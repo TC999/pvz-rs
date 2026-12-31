@@ -225,6 +225,28 @@ fn a_flag_level_fades_in_five_hundred_ticks() {
     assert_eq!(board.base.board_fade_out_counter, 500);
 }
 
+/// ref: `Board::FadeOutLevel` (1826-1841) -- the level tune stops before the
+/// one-shot win jingle, and the final level uses the final fanfare instead.
+#[test]
+fn the_fade_stops_the_music_before_the_win_jingle() {
+    let mut board = finished_board(3);
+    let events = level_end::fade_out_level(&mut board, false);
+    let stop = events
+        .iter()
+        .position(|e| *e == LevelEndEvent::StopAllMusic);
+    let win = events.iter().position(|e| *e == LevelEndEvent::WinMusic);
+    assert!(stop.is_some(), "StopAllMusic queued: {events:?}");
+    assert!(win.is_some(), "win jingle queued: {events:?}");
+    assert!(stop < win, "the tune stops before the jingle: {events:?}");
+
+    // the final level plays FOLEY_FINAL_FANFARE instead of the win jingle
+    let mut board = finished_board(50);
+    let events = level_end::fade_out_level(&mut board, false);
+    assert!(events.contains(&LevelEndEvent::StopAllMusic), "{events:?}");
+    assert!(events.contains(&LevelEndEvent::FinalFanfare), "{events:?}");
+    assert!(!events.contains(&LevelEndEvent::WinMusic), "{events:?}");
+}
+
 #[test]
 fn the_fade_collects_every_coin_on_the_board() {
     // ref: 1895-1900 -- TryAutoCollectAfterLevelAward
@@ -404,9 +426,12 @@ fn a_collected_award_coin_starts_the_fade() {
     // fade_out_level fired: the counter is set and the win music queued
     assert!(board.base.board_fade_out_counter >= 0, "the fade started");
     assert_eq!(
-        board.pending_level_end_events.len(),
-        1,
-        "the win music is queued once"
+        board.pending_level_end_events,
+        vec![
+            pvz_core::level_end::LevelEndEvent::StopAllMusic,
+            pvz_core::level_end::LevelEndEvent::WinMusic
+        ],
+        "the tune is stopped, then the win music is queued once"
     );
 }
 

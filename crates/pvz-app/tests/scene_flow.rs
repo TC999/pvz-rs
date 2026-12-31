@@ -781,6 +781,65 @@ fn player_at_level(level: i32) -> AppSession {
     s
 }
 
+/// ref: AwardScreen.cpp:245-252 -- a paper note (levels 10/20/30/40/50) stops
+/// every tune and plays FOLEY_PAPER; every other award keeps the zen theme.
+#[test]
+fn the_award_screen_sets_its_music_like_the_cpp_ctor() {
+    let mut s = player_at_level(10);
+    let mut events = Vec::new();
+    s.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut events);
+    assert!(
+        events.contains(&SceneEvent::MusicChange("STOP_MUSIC")),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&SceneEvent::Sound("FOLEY_PAPER")),
+        "{events:?}"
+    );
+
+    let mut s = player_at_level(12);
+    let mut events = Vec::new();
+    s.show_award_screen(pvz_core::enums::AwardType::AwardForlevel, &mut events);
+    assert!(
+        events.contains(&SceneEvent::EnsureTune(pvz_audio::MusicTune::ZenGarden)),
+        "{events:?}"
+    );
+    assert!(
+        !events.contains(&SceneEvent::MusicChange("STOP_MUSIC")),
+        "{events:?}"
+    );
+}
+
+/// ref: Board::FadeOutLevel (Board.cpp:1828) -- collecting the level award
+/// stops the level tune before the win jingle plays.
+#[test]
+fn collecting_the_level_award_stops_the_music_before_the_win_jingle() {
+    let mut s = player_at_level(3);
+    s.pre_new_game();
+    s.scene = Scene::Playing;
+    if let Some(board) = s.board.as_mut() {
+        board
+            .pending_level_end_events
+            .push(pvz_core::level_end::LevelEndEvent::StopAllMusic);
+        board
+            .pending_level_end_events
+            .push(pvz_core::level_end::LevelEndEvent::WinMusic);
+    }
+    let mut events = Vec::new();
+    tick(&mut s, 1.0, &mut events);
+    let stop = events
+        .iter()
+        .position(|e| *e == SceneEvent::MusicChange("STOP_MUSIC"));
+    let win = events
+        .iter()
+        .position(|e| *e == SceneEvent::MusicChange("WIN_MUSIC"));
+    assert!(stop.is_some() && win.is_some(), "events: {events:?}");
+    assert!(
+        stop < win,
+        "the tune stops before the win jingle: {events:?}"
+    );
+}
+
 #[test]
 fn the_level_15_award_opens_the_almanac_and_resumes_after_it() {
     // ref: AwardScreen.cpp:523-526 -- DoAlmanacDialog, then the next level

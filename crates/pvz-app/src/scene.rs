@@ -882,10 +882,8 @@ impl AppSession {
         ));
         self.scene = Scene::Overlay(OverlayKind::Help);
         self.scene_age = 0;
-        // ref: 245-250 -- a paper note stops every tune and plays FOLEY_PAPER.
-        // The port has no music graph wired into the app yet (the M2 mixer
-        // lives in pvz-audio), so the stop is recorded rather than performed.
-        tracing::debug!("paper note: music stopped, FOLEY_PAPER");
+        // ref: 245-250 -- a paper note stops every tune and plays FOLEY_PAPER;
+        // the caller (`selector_button_clicked`) emits those SceneEvents.
     }
 
     /// ref: GameSelector::SyncProfile -- rebuild the selector after a
@@ -2128,6 +2126,15 @@ impl AppSession {
         self.scene = Scene::Award;
         self.scene_age = 0;
         self.board_result = pvz_core::enums::BoardResult::BoardresultWon;
+        // ref: AwardScreen.cpp:245-252 -- the award screen's constructor:
+        // a paper note stops all music and plays FOLEY_PAPER; every other
+        // award keeps the zen garden theme playing (MakeSureMusicIsPlaying).
+        if pvz_ui::award::is_paper_note(award, level) {
+            events.push(SceneEvent::MusicChange("STOP_MUSIC"));
+            events.push(SceneEvent::Sound("FOLEY_PAPER"));
+        } else {
+            events.push(SceneEvent::EnsureTune(MusicTune::ZenGarden));
+        }
         events.push(SceneEvent::ShowAward);
     }
 
@@ -3241,6 +3248,11 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                 if !board.pending_level_end_events.is_empty() {
                     for event in board.pending_level_end_events.drain(..) {
                         match event {
+                            // ref: Board.cpp:1828 -- FadeOutLevel stops the level
+                            // tune before the one-shot win jingle.
+                            pvz_core::level_end::LevelEndEvent::StopAllMusic => {
+                                events.push(SceneEvent::MusicChange("STOP_MUSIC"))
+                            }
                             pvz_core::level_end::LevelEndEvent::WinMusic => {
                                 events.push(SceneEvent::MusicChange("WIN_MUSIC"))
                             }
@@ -3456,6 +3468,9 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
                             }
                             pvz_core::level_end::LevelEndEvent::MowerScore => {
                                 events.push(SceneEvent::Sound("SOUND_POINTS"))
+                            }
+                            pvz_core::level_end::LevelEndEvent::StopAllMusic => {
+                                events.push(SceneEvent::MusicChange("STOP_MUSIC"))
                             }
                             pvz_core::level_end::LevelEndEvent::WinMusic => {
                                 events.push(SceneEvent::MusicChange("WIN_MUSIC"))
@@ -4600,6 +4615,10 @@ pub fn selector_button_clicked(
         // ref: 1217-1220 -- the help note (ShowAwardScreen(AWARD_HELP_ZOMBIENOTE))
         SelectorButton::Help => {
             session.open_help_note();
+            // ref: AwardScreen.cpp:245-250 -- the help note is a paper note:
+            // StopAllMusic + FOLEY_PAPER.
+            events.push(SceneEvent::MusicChange("STOP_MUSIC"));
+            events.push(SceneEvent::Sound("FOLEY_PAPER"));
             true
         }
         // ref: the trophy pedestal's achievement list

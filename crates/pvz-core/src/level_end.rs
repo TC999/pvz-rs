@@ -61,6 +61,9 @@ pub enum LevelEndEvent {
     LevelComplete,
     /// ref: `FadeOutLevel`'s win fanfare (1831-1840)
     WinMusic,
+    /// ref: `FadeOutLevel`'s `StopAllMusic` (1828) -- the old tune stops
+    /// before the win/final fanfare plays.
+    StopAllMusic,
     /// ref: `FOLEY_FINAL_FANFARE` -- the last level, or the last trophy
     FinalFanfare,
     /// ref: `ClearAdviceImmediately` (Board.cpp:1941-1945) -- the shell clears
@@ -497,10 +500,14 @@ pub fn fade_out_level(board: &mut Board, finished_adventure: bool) -> Vec<LevelE
         return events;
     }
 
-    // ref: 1826-1841 -- the win music
-    events.push(LevelEndEvent::WinMusic);
+    // ref: 1826-1841 -- StopAllMusic, then the win jingle: the final boss
+    // level (and the last gold-sunflower trophy, which reads the profile's
+    // trophy table) uses FOLEY_FINAL_FANFARE instead of FOLEY_WINMUSIC.
+    events.push(LevelEndEvent::StopAllMusic);
     if board.is_adventure_mode() && board.base.level == 50 {
         events.push(LevelEndEvent::FinalFanfare);
+    } else {
+        events.push(LevelEndEvent::WinMusic);
     }
 
     // ref: 1879-1893 -- the ordinary adventure fade

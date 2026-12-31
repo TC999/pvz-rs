@@ -246,3 +246,16 @@ flag 映射要点：
 - **停止时间**：`GameSelector::ClickedAdventure` 会立刻 `StopAllMusic()`（GameSelector.cpp:1145）并播放 `SOUND_LOSEMUSIC`；port 的 `start_selector_countdown` 已发出 `STOP_MUSIC`，但 Selector 每个 tick 都发 `EnsureTune(Title)`，下一 tick 立刻又把标题主题拉起来 —— 表现为按下冒险按钮后标题音乐不停止。修复：`starting_game` 倒计时期间 Selector 不再发 `EnsureTune(Title)`；倒计时 450 tick 内保持静音（只播放 lose jingle / evil laugh）。
 - **开场音乐选择**：`CutScene::StartLevelIntro`（CutScene.cpp:928-951）的 `intro_music` 之前只在 pvz-core 里实现并测试、app 从未调用。现在 `pre_new_game_with` 建好 board/cutscene 后按 `intro_music` 设置 `pending_tune` / `pending_music`：Tree of Wisdom → ZenGarden；Upsell / Final Boss → STOP_MUSIC；GAMEMODE_INTRO 电影 → PoolWateryGraves；Dave 在场（crazy_dave_time > 0）→ TitleCrazyDaveMainTheme；其余 → ChooseYourSeeds。倒计时结束、进入 LevelIntro 时立刻按此切换。
 - 测试：`the_starting_countdown_does_not_rearm_the_title_theme`（按住冒险后 450 tick 内不得再发 EnsureTune(Title)）、`the_intro_picks_its_music_like_cpp`（首跑电影 → PoolWateryGraves；普通冒险按 crazy_dave_time 选 Title/ChooseYourSeeds）。
+
+---
+
+## 16. 点击通关道具后的音乐停止
+
+- **根因**：C++ `Board::FadeOutLevel`（Board.cpp:1828）在拾取关卡奖励币（通关道具）时先 `StopAllMusic()`，再播放胜利/最终 fanfare；port 的 `fade_out_level` 只返回 `WinMusic`，scene 把 `WIN_MUSIC` 当一次性音效播放，关卡背景音乐（MO3 tracker）继续运行。
+- 修复：
+  - `LevelEndEvent` 新增 `StopAllMusic`；`fade_out_level` 先发 `StopAllMusic`，再按 C++ 的 `WinMusic` / `FinalFanfare` 二选一（最终 boss 关为 `FinalFanfare`；`TrophiesNeedForGoldSunflower()==1` 同样走 fanfare，但需要 profile 奖杯表，port 暂无）。
+  - scene 的两个 `LevelEndEvent` 匹配处都把 `StopAllMusic` 映射为 `SceneEvent::MusicChange("STOP_MUSIC")`，于是金币拾取当帧先停 MO3 音轨，再播放 `WIN_MUSIC` 一次性音效。
+- 顺带补齐 `AwardScreen` 构造函数的音乐（AwardScreen.cpp:245-252）：
+  - paper note（`AwardCreditsZombienote` / `AwardHelpZombienote` / 冒险 10/20/30/40/50 关）→ `STOP_MUSIC` + `FOLEY_PAPER`；
+  - 其余奖励 → `MakeSureMusicIsPlaying(ZEN_GARDEN)`（`EnsureTune(ZenGarden)`）；帮助便笺在 selector 的 Help 分支同样发 `STOP_MUSIC` + `FOLEY_PAPER`。
+- 测试：`the_fade_stops_the_music_before_the_win_jingle`（顺序断言 + 50 关用 FinalFanfare）、`the_award_screen_sets_its_music_like_the_cpp_ctor`、`collecting_the_level_award_stops_the_music_before_the_win_jingle`。
