@@ -1153,26 +1153,10 @@ impl AppSession {
         // reset here, so from the second level on the street stayed empty.
         self.cutscene_placed_zombies = false;
         self.cutscene_placed_lawn_items = false;
-        // ref: CutScene::UpdateIntro (2232-2263) -- the cinematic's own film:
-        // the board is built and planted up front (LoadIntroBoard, 1790-1846)
-        // and pre-updated 100 ticks exactly like the C++ does, so the first
-        // drawn frame already shows the full garden and the walking horde. The
-        // film's clock then runs from `tick_intro` and hands over to the
-        // adventure at `TimeIntro_End`.
-        if self.game_mode == GameMode::GamemodeIntro {
-            let tick_board = self.board.as_mut().expect("the intro board is up");
-            load_intro_board(tick_board);
-            // ref: 1840-1845 -- mPreUpdatingBoard = true, then 100
-            // mBoard->Update(). The game scene is still SCENE_LEVEL_INTRO, so
-            // the board's zombies stand still (Zombie.cpp:4318) and only the
-            // plants, particles and grid items settle.
-            for _ in 0..100 {
-                tick_board.update(false);
-            }
-            self.drain_board_player_coins();
-            self.cutscene_placed_zombies = true;
-            self.cutscene_placed_lawn_items = true;
-        }
+        // ref: CutScene::UpdateIntro (2236-2239) -- the cinematic's own board
+        // is NOT built here: LoadIntroBoard fires at mCutsceneTime == 10 in
+        // `tick_intro`, planting the garden and pre-updating 100 ticks there.
+        // Until then the board is empty and the black screen covers it.
         self.scene = Scene::LevelIntro;
         self.scene_age = 0;
         // ref: CutScene::StartLevelIntro (928-951) -- apply the intro music.
@@ -2041,17 +2025,53 @@ fn place_intro_zombies(board: &mut Board, already_placed: bool, events: &mut Vec
     let _ = events;
 }
 
+/// ref: CutScene::ClearUpsellBoard (CutScene.cpp:1742-1778) -- wipe the board
+/// the opening film is about to take over: every entity array and the mowers
+/// are freed, the ice timers reset, and the shell drops its live particle
+/// systems and cut-scene reanimations (the C++ kills every system and every
+/// reanimation except Dave's two).
+fn clear_upsell_board(session: &mut AppSession) {
+    if let Some(board) = session.board.as_mut() {
+        for row in 0..pvz_core::board::MAX_GRID_SIZE_Y {
+            board.base.ice_timer[row] = 0;
+            board.base.ice_min_x[row] = pvz_core::constants::BOARD_WIDTH;
+        }
+        board.zombies.free_all();
+        board.plants.free_all();
+        board.coins.free_all();
+        board.projectiles.free_all();
+        board.grid_items.free_all();
+        board.lawn_mowers.free_all();
+        // ref: 1775 -- mPoolSparklyParticleID = PARTICLESYSTEMID_NULL
+        board.base.pool_sparkly_particle_id = 0;
+        // the logical half of the same reset (the shell owns the live reanims)
+        board.pending_sounds.clear();
+        board.pending_level_end_events.clear();
+        board.pending_tutorial_effects.clear();
+        board.pending_particles.clear();
+        board.pending_particle_detaches.clear();
+        board.pending_player_coins = 0;
+        board.pending_almanac_defeats.clear();
+        board.charred_reanims.clear();
+        board.splash_reanims.clear();
+        board.effect_reanims.clear();
+    }
+    let live: Vec<u32> = session.particles.systems().iter().map(|s| s.id).collect();
+    for id in live {
+        session.particles.die_by_id(id);
+    }
+    session.cutscene_reanims.clear();
+}
+
 /// ref: CutScene::LoadIntroBoard (CutScene.cpp:1790-1846) -- the garden the
 /// opening cinematic pans across.
 ///
 /// The C++ plants a full seven-column garden and lines sixteen zombies up on
 /// it, then pre-updates the board 100 times with `mPreUpdatingBoard` set so
-/// everything is already settled when the first frame is drawn. The port keeps
-/// the plants and zombies (the visible half) and leaves the pre-update to the
-/// caller, which owns the board.
-///
-/// `ClearUpsellBoard` (1742-1778) has already run on a fresh board: it frees
-/// every entity array and the port builds the board empty.
+/// everything is already settled when the first frame is drawn. The port
+/// plants the plants and zombies here and leaves the pre-update to the caller
+/// (the `LoadBoard` cue in `tick_intro`), which also runs `clear_upsell_board`
+/// first, like the C++.
 pub fn load_intro_board(board: &mut Board) {
     use pvz_core::enums::{SeedType, ZombieType};
     // ref: 1795-1822 -- the plants, in C++ order
@@ -3495,8 +3515,8 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
     let Some(cutscene) = session.cutscene.as_mut() else {
         return;
     };
-    // ref: 1392 -- the C++ defers the first board tick; the port's intro board
-    // is pre-updated when it is built, so the film can run from tick one. The
+    // ref: 1392 -- the C++ defers the first cut-scene tick; the film's board
+    // is loaded by its own t == 10 cue (LoadIntroBoard, 2236-2239). The
     // board's own board_update_counter advances in Board::update below.
     let mut time = cutscene.cutscene_time;
     if cutscene.pre_updating_board {
@@ -3513,8 +3533,19 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
     let mut rebuild = false;
     for cue in cues {
         match cue {
-            // ref: 2236-2239 -- the board was placed with the cut scene
-            IntroEvent::LoadBoard => {}
+            // ref: 2236-2239 -> 1790-1846 -- the film's board loads at t == 10:
+            // ClearUpsellBoard, plant the garden and the horde, then pre-update
+            // 100 ticks with mPreUpdatingBoard set (1840-1845).
+            IntroEvent::LoadBoard => {
+                clear_upsell_board(session);
+                if let Some(board) = session.board.as_mut() {
+                    load_intro_board(board);
+                    for _ in 0..100 {
+                        board.update(false);
+                    }
+                }
+                session.drain_board_player_coins();
+            }
             // ref: 2253-2258 -- SOUND_SIREN with the mute flag lifted
             IntroEvent::PlaySiren => events.push(SceneEvent::Sound("SOUND_SIREN")),
             // ref: 2240-2243 -- `mMusic->FadeOut(250)`
@@ -3530,9 +3561,8 @@ fn tick_intro(session: &mut AppSession, events: &mut Vec<SceneEvent>) {
     }
     // ref: Board::Update (5693-5805) -- the C++ ticks the whole board every
     // frame, the cinematic included: the pool lawn's plants keep swaying and
-    // the horde keeps walking under the pan. The port pre-updated the board
-    // 100 ticks when it was built and then froze it, so the garden behind the
-    // film was a still frame for the whole 1389 ticks.
+    // the horde (from_wave 0, on board) stays still outside SCENE_PLAYING
+    // (Zombie.cpp:4318). This is the outer update after CutScene::Update.
     if !rebuild {
         if let Some(board) = session.board.as_mut() {
             // ref: 5651 -- ShouldRunUpsellBoard() is true for GAMEMODE_INTRO

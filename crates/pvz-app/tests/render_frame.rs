@@ -930,6 +930,9 @@ fn the_intro_cinematic_draws_the_pool_lawn_and_the_film() {
     session.game_mode = pvz_core::enums::GameMode::GamemodeIntro;
     session.pre_new_game();
     assert_eq!(session.scene, Scene::LevelIntro);
+    // ref: 2236-2239 -- the film loads its own board on the first film tick
+    // (mCutsceneTime == 10); before that the board is empty
+    pvz_app::scene::tick(&mut session, 1.0, &mut Vec::new());
 
     // ref: 2267-2271 -- the first frame is black
     let frames = [

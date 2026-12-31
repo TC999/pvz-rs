@@ -67,6 +67,9 @@ fn a_second_profile_starts_a_normal_level_1_1() {
     start_selector_countdown(&mut session, &mut Vec::new());
     session.starting_game_counter = 451;
     tick(&mut session, 1.0, &mut Vec::new());
+    // ref: CutScene::UpdateIntro (2236-2239) -- the cinematic loads its own
+    // board on its first film tick (mCutsceneTime == 10), not at StartLevelIntro
+    tick(&mut session, 1.0, &mut Vec::new());
 
     // ref: GameSelector.cpp:771-774 -- the first run opens with the cinematic,
     // and the cinematic is a board of its own: the pool lawn (Board.cpp:941)

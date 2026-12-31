@@ -599,6 +599,53 @@ fn a_fresh_profile_plays_the_intro_then_starts_level_one() {
     assert_eq!(board.base.sun_money, 150);
 }
 
+/// The film's garden appears on its own first tick, not when the board is built.
+///
+/// ref: CutScene::UpdateIntro (2236-2239) -- LoadIntroBoard runs at
+/// mCutsceneTime == 10, after the board has been built empty (its black screen
+/// covers the empty lawn). LoadIntroBoard then calls ClearUpsellBoard
+/// (1792 -> 1742-1778), which frees the freshly-made mowers before planting.
+#[test]
+fn the_intro_board_loads_on_the_first_film_tick() {
+    let mut s = session();
+    apply_exit(&mut s, SceneExit::TitleDone, &mut Vec::new());
+    let mut events = Vec::new();
+    start_selector_countdown(&mut s, &mut events);
+    for _ in 0..451 {
+        tick(&mut s, 1.0, &mut events);
+    }
+    assert_eq!(s.game_mode, pvz_core::enums::GameMode::GamemodeIntro);
+    let built = s.board.as_ref().expect("the intro board is up");
+    assert_eq!(
+        built.plants.max_used_count(),
+        0,
+        "the board is built empty; the garden comes at t == 10"
+    );
+    assert_eq!(built.zombies.max_used_count(), 0);
+    assert!(
+        built.lawn_mowers.max_used_count() > 0,
+        "the fresh board still has its mowers"
+    );
+
+    tick(&mut s, 1.0, &mut events);
+    assert_eq!(
+        s.cutscene.as_ref().unwrap().cutscene_time,
+        10,
+        "the first film tick fires LoadBoard"
+    );
+    let loaded = s.board.as_ref().unwrap();
+    assert!(
+        loaded.plants.max_used_count() > 20,
+        "the garden is planted"
+    );
+    assert_eq!(loaded.zombies.max_used_count(), 16, "the horde is lined up");
+    assert_eq!(
+        loaded.lawn_mowers.max_used_count(),
+        0,
+        "ClearUpsellBoard freed the mowers"
+    );
+}
+
 /// The film's horde stands still.
 ///
 /// ref: `Zombie::Update` (4309-4322): `doUpdate` is false during SCENE_LEVEL_INTRO
@@ -615,6 +662,9 @@ fn the_intro_film_holds_the_garden_still() {
         tick(&mut s, 1.0, &mut events);
     }
     assert_eq!(s.game_mode, pvz_core::enums::GameMode::GamemodeIntro);
+    // ref: CutScene::UpdateIntro (2236-2239) -- the garden appears on the
+    // first film tick (mCutsceneTime == 10), so tick once before looking
+    tick(&mut s, 1.0, &mut events);
 
     let positions = |session: &AppSession| -> Vec<f32> {
         let board = session.board.as_ref().expect("the intro board is up");
