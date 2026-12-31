@@ -320,6 +320,12 @@ pub trait PlantBoard {
     /// (Plant.cpp:4657-4660) lifts the muzzle with it.
     fn flower_pot_at(&self, plant_col: i32, row: i32) -> bool;
 
+    /// ref: Plant::Die (Plant.cpp:4954-4963) -- the board half of the dying
+    /// plant's last step: when a flower pot is the only plant left on the
+    /// square, its body animation resumes at a fresh `RandRangeFloat(10, 15)`
+    /// rate. The default is a no-op for the headless test boards.
+    fn plant_died(&mut self, _plant: &Plant) {}
+
     /// ref: mBoard->GetGraveStoneAt(mPlantCol, mRow) -- the grave the grave
     /// buster is chewing on (Plant.cpp:1118). Returns whether a live grave is
     /// still there.
@@ -795,6 +801,14 @@ pub struct Plant {
     /// the pot top stays dark unless the plant was watered/needy/happy.
     /// Runtime-only.
     pub zen_pot_top_dark: bool,
+    /// ref: Plant::PlantInitialize (Plant.cpp:494-500) -- a non-flowerpot
+    /// plant planted on a pot sets the pot's body reanimation rate to 0.
+    /// Runtime-only.
+    pub pot_anim_frozen: bool,
+    /// ref: Plant::Die (Plant.cpp:4954-4963) -- the rate the pot resumes at
+    /// once its occupant is gone (RandRangeFloat(10, 15)); 0 = none yet.
+    /// Runtime-only.
+    pub pot_anim_rate: f32,
 }
 
 impl Plant {
@@ -834,6 +848,8 @@ impl Plant {
             particle_attachment: None,
             zen_anim_rate: 0.0,
             zen_pot_top_dark: false,
+            pot_anim_frozen: false,
+            pot_anim_rate: 0.0,
         }
     }
 
@@ -2300,6 +2316,11 @@ impl Plant {
             && self.row >= 0
         {
             board.remove_ladder_at(self.plant_col, self.row);
+        }
+        // ref: 4954-4963 -- the flower pot left under the dead plant resumes
+        // its body animation at a fresh random rate
+        if self.plant_col >= 0 && self.row >= 0 {
+            board.plant_died(self);
         }
     }
 

@@ -1488,6 +1488,39 @@ pub fn flower_pot_columns(level: i32, mode: GameMode, stage_has_roof: bool) -> i
     }
 }
 
+/// ref: CutScene::AddFlowerPots (CutScene.cpp:1055-1089) -- the free flower
+/// pots a roof level starts with: every plantable cell of the first
+/// `flower_pot_columns` columns gets a fresh pot (`NewPlant`, so no planting
+/// effects or AddPlant counters).
+pub fn add_flower_pots(board: &mut Board) {
+    use crate::enums::{PlantingReason, SeedType};
+    use crate::plant::{Plant, PlantState};
+    let columns = flower_pot_columns(board.base.level, board.game_mode, board.stage.has_roof());
+    for x in 0..columns {
+        for y in 0..crate::board::MAX_GRID_SIZE_Y as i32 {
+            if board.can_plant_at(x, y, SeedType::SeedFlowerpot) != PlantingReason::PlantingOk {
+                continue;
+            }
+            let pixel_x = board.grid_to_pixel_x(x);
+            let pixel_y = board.grid_to_pixel_y(x, y);
+            let mut pot = Plant::new(SeedType::SeedFlowerpot, y, x, pixel_x, pixel_y);
+            pot.render_order = board.plant_render_order(&pot);
+            // ref: PlantInitialize (Plant.cpp:466-472) -- a pot on the lawn
+            // starts in the 100-tick invulnerable state (IsInPlay() is true
+            // outside the zen garden / tree of wisdom)
+            if !matches!(
+                board.game_mode,
+                GameMode::GamemodeChallengeZenGarden | GameMode::GamemodeTreeOfWisdom
+            ) {
+                pot.state = PlantState::FlowerpotInvulnerable;
+                pot.state_countdown = 100;
+            }
+            pot.plant_max_health = pot.plant_health;
+            let _ = board.add_plant(pot);
+        }
+    }
+}
+
 /// ref: ShowShovel (1326-1342) — the modes that never show the shovel.
 pub fn should_show_shovel(
     mode: GameMode,

@@ -478,6 +478,63 @@ fn a_roof_needs_a_flower_pot_first() {
 }
 
 #[test]
+fn roof_levels_start_with_their_free_flower_pots() {
+    // ref: CutScene::AddFlowerPots (CutScene.cpp:1055-1089) -- the opening
+    // puts a pot on every plantable cell of the first N columns of a roof
+    // level (5 for level 41, 4 for 42, 3 for 43-50)
+    use pvz_core::plant::PlantState;
+    for (level, columns) in [(41, 5i32), (42, 4), (43, 3), (50, 3)] {
+        let mut board =
+            Board::new(BackgroundType::Background5Roof, GameMode::GamemodeAdventure);
+        init_level(
+            &mut board,
+            &InitLevelFacts {
+                mode: GameMode::GamemodeAdventure,
+                level,
+                first_time_adventure: true,
+                adventure_mode: true,
+                is_izombie: false,
+                is_scary_potter: false,
+                is_whack_a_zombie: false,
+                packet_upgrades: 0,
+                seeds_available: 49,
+                can_spawn_yetis: false,
+                player_id: 0,
+            },
+        );
+        pvz_core::cutscene::add_flower_pots(&mut board);
+        let pots: Vec<(i32, i32)> = board
+            .plants
+            .iter()
+            .filter(|(_, p)| !p.dead && p.seed_type == SeedType::SeedFlowerpot)
+            .map(|(_, p)| (p.plant_col, p.row))
+            .collect();
+        assert_eq!(pots.len(), (columns * 5) as usize, "level {level}");
+        for x in 0..columns {
+            for y in 0..5 {
+                assert!(pots.contains(&(x, y)), "level {level} pot at ({x},{y})");
+            }
+        }
+        // ref: PlantInitialize 466-472 -- a pot on the lawn is invulnerable
+        // for 100 ticks
+        for (_, p) in board.plants.iter() {
+            if p.seed_type == SeedType::SeedFlowerpot {
+                assert_eq!(p.state, PlantState::FlowerpotInvulnerable);
+                assert_eq!(p.state_countdown, 100);
+            }
+        }
+    }
+
+    // a non-roof level gets no free pots
+    let mut board = lawn(1);
+    pvz_core::cutscene::add_flower_pots(&mut board);
+    assert!(board
+        .plants
+        .iter()
+        .all(|(_, p)| p.seed_type != SeedType::SeedFlowerpot));
+}
+
+#[test]
 fn a_lily_pad_only_goes_into_the_pool() {
     // ref: 2773-2781
     let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);

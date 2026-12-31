@@ -5744,7 +5744,15 @@ fn draw_entity_items(
                     .plants
                     .get_at(item.index)
                     .map(|plant| {
-                        pvz_ui::entity_anim::zen_garden_plant_animation(board, plant, anim)
+                        let mut anim =
+                            pvz_ui::entity_anim::zen_garden_plant_animation(board, plant, anim);
+                        // ref: PlantInitialize (Plant.cpp:494-500) / Plant::Die
+                        // (4954-4963) -- the pot's body animation stops while a
+                        // plant stands on it and resumes at the die-rolled rate
+                        if let Some(rate) = pvz_ui::entity_anim::pot_animation_override(plant) {
+                            anim.rate = Some(rate);
+                        }
+                        anim
                     })
                     .unwrap_or(anim);
                 (anim, 0.0)

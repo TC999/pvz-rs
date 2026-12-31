@@ -15,10 +15,11 @@
 
 use pvz_app::profile_store::ProfileStore;
 use pvz_app::scene::{
-    apply_exit, route_starting_game, start_selector_countdown, tick, AppSession, Scene, SceneExit,
+    apply_exit, route_starting_game, start_selector_countdown, tick, AppSession, Scene, SceneEvent,
+    SceneExit,
 };
-use pvz_core::enums::{GameMode, PlantRowType, SeedType};
-use pvz_ui::seed_chooser::SeedChooserScreen;
+use pvz_core::enums::{BackgroundType, GameMode, PlantRowType, SeedType};
+use pvz_ui::seed_chooser::{ChosenSeedState, ChooserContext, SeedChooserScreen};
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("pvz-rs-intro-{tag}"));
@@ -278,5 +279,83 @@ fn restarting_a_level_never_replays_the_chooser_of_the_previous_one() {
     session.restart_level_confirmed();
     assert!(session.chooser.is_none(), "the restart dropped the chooser");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_roof_level_intro_places_its_free_flower_pots() {
+    // ref: CutScene::PlaceLawnItems (603-621) + AddFlowerPots (1055-1089) --
+    // a roof level opens with pots on the leftmost columns of the board; the
+    // port only computed the column count and never placed them.
+    let dir = temp_dir("roof-pots");
+    {
+        let mut store = ProfileStore::new(&dir);
+        store.load().unwrap();
+        let mut dave = store.add_profile("Dave").unwrap();
+        dave.level = 41;
+        store.save_details(&dave).unwrap();
+    }
+    let mut session =
+        AppSession::new(None, false, false).boot_with_store(ProfileStore::new(&dir));
+    session.scene = Scene::Selector;
+    let mut events = Vec::new();
+    route_starting_game(&mut session, &mut events);
+    let mut guard = 0;
+    while session.scene != Scene::SeedChoosing && guard < 4000 {
+        tick(&mut session, 1.0, &mut events);
+        guard += 1;
+    }
+    assert_eq!(session.scene, Scene::SeedChoosing, "the chooser opens at 4-1");
+    let num_packets = session.board.as_ref().unwrap().seed_bank.num_packets;
+    for _ in 0..num_packets {
+        let pos = {
+            let chooser = session.chooser.as_ref().expect("the chooser exists");
+            chooser
+                .chosen_seeds
+                .iter()
+                .filter(|c| c.seed_state == ChosenSeedState::SeedInChooser)
+                .find(|c| ChooserContext::has_seed_type(&session, c.seed_type))
+                .map(|c| (c.x + 25, c.y + 35))
+        };
+        let Some((x, y)) = pos else { break };
+        session.chooser_mouse_move(x, y);
+        let _ = session.chooser_mouse_down(x, y);
+        for _ in 0..30 {
+            session.tick_chooser();
+        }
+    }
+    let (sx, sy) = {
+        let chooser = session.chooser.as_ref().unwrap();
+        (chooser.start_button.x + 10, chooser.start_button.y + 10)
+    };
+    assert!(session.chooser_mouse_up(sx, sy), "the bank committed");
+    apply_exit(&mut session, SceneExit::SeedsChosen, &mut events);
+    let mut guard = 0;
+    while session.scene != Scene::Playing && guard < 4000 {
+        tick(&mut session, 1.0, &mut events);
+        if events.contains(&SceneEvent::StartPlaying) {
+            apply_exit(&mut session, SceneExit::IntroFinished, &mut events);
+        }
+        guard += 1;
+    }
+    assert_eq!(session.scene, Scene::Playing, "the roof level started");
+    assert!(
+        events.contains(&SceneEvent::PlaceLawnItems),
+        "PlaceLawnItems fired at the pan-left start"
+    );
+    let board = session.board.as_ref().unwrap();
+    assert_eq!(board.base.background, BackgroundType::Background5Roof);
+    let pots: Vec<(i32, i32)> = board
+        .plants
+        .iter()
+        .filter(|(_, p)| !p.dead && p.seed_type == SeedType::SeedFlowerpot)
+        .map(|(_, p)| (p.plant_col, p.row))
+        .collect();
+    assert_eq!(pots.len(), 5 * 5, "5 pot columns on level 41: {pots:?}");
+    for x in 0..5 {
+        for y in 0..5 {
+            assert!(pots.contains(&(x, y)), "pot at ({x},{y})");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

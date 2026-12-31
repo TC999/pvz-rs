@@ -923,6 +923,24 @@ pub fn zen_garden_head_animation(plant: &Plant, mut anim: BodyAnimation) -> Body
 
 /// ref: ReanimatorCache::UpdateReanimationForVariation (ReanimationLawn.cpp:36-51)
 /// -- the marigold petal colours by draw variation (RGB 0..=255).
+
+/// ref: Plant::PlantInitialize (Plant.cpp:494-500) / Plant::Die (4954-4963)
+/// -- the flower pot's body reanimation rate: 0 while a plant stands on it,
+/// then the rate rolled when the occupant dies (RandRangeFloat(10, 15)).
+/// `None` leaves the normal per-layer rate alone.
+pub fn pot_animation_override(plant: &Plant) -> Option<f32> {
+    if plant.seed_type != SeedType::SeedFlowerpot {
+        return None;
+    }
+    if plant.pot_anim_frozen {
+        Some(0.0)
+    } else if plant.pot_anim_rate > 0.0 {
+        Some(plant.pot_anim_rate)
+    } else {
+        None
+    }
+}
+
 pub fn marigold_variation_color(variation: pvz_core::enums::DrawVariation) -> Option<[f32; 4]> {
     use pvz_core::enums::DrawVariation;
     // ref: MARIGOLD_VARIATIONS (ReanimationLawn.cpp:36-48)
@@ -2568,6 +2586,21 @@ mod tests {
             Some(30.0)
         );
         assert_eq!(plant_head_animation(&plant, "anim_head_idle").rate, Some(12.0));
+    }
+
+
+    #[test]
+    fn an_occupied_pot_holds_its_animation_and_resumes_at_the_die_rate() {
+        // ref: PlantInitialize (Plant.cpp:494-500) and Plant::Die (4954-4963)
+        let mut pot = plant(SeedType::SeedFlowerpot);
+        assert_eq!(pot_animation_override(&pot), None);
+        pot.pot_anim_frozen = true;
+        assert_eq!(pot_animation_override(&pot), Some(0.0));
+        pot.pot_anim_frozen = false;
+        pot.pot_anim_rate = 12.5;
+        assert_eq!(pot_animation_override(&pot), Some(12.5));
+        let plain = plant(SeedType::SeedPeashooter);
+        assert_eq!(pot_animation_override(&plain), None);
     }
 
     #[test]

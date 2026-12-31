@@ -1962,6 +1962,24 @@ pub fn add_plant(
     }
 
     let id = board.add_plant(plant).ok()?;
+    // ref: Plant::PlantInitialize (Plant.cpp:494-500) -- a plant standing on a
+    // flower pot sets the pot's body reanimation rate to 0 (the pot freezes
+    // under its occupant).
+    if seed_type != SeedType::SeedFlowerpot {
+        let pot_slot = board.plants.iter().find_map(|(id, p)| {
+            (!p.dead
+                && p.seed_type == SeedType::SeedFlowerpot
+                && p.plant_col == grid_x
+                && p.row == grid_y
+                && !p.not_on_ground())
+                .then_some(id.index())
+        });
+        if let Some(slot) = pot_slot {
+            if let Some(pot) = board.plants.get_at_mut(slot) {
+                pot.pot_anim_frozen = true;
+            }
+        }
+    }
     let sun_plants = board.count_plant_by_type(SeedType::SeedSunshroom)
         + board.count_plant_by_type(SeedType::SeedSunflower);
     if sun_plants > board.base.max_sun_plants {

@@ -250,6 +250,8 @@ pub fn plant_from_tail(tail: &PlantTail, object: &GameObject) -> Plant {
         // is recomputed by the zen garden once it updates the potted plant
         zen_anim_rate: 0.0,
         zen_pot_top_dark: false,
+        pot_anim_frozen: false,
+        pot_anim_rate: 0.0,
     }
 }
 

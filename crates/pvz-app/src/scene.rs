@@ -2761,10 +2761,33 @@ pub fn tick(session: &mut AppSession, loading_progress: f32, events: &mut Vec<Sc
             if staging.music_fade_early && !board.is_final_boss_level() {
                 events.push(SceneEvent::MusicFadeOut(200));
             }
-            if staging.place_lawn_items {
+            // ref: CutScene::PlaceLawnItems (603-621, 1244-1247) -- the free
+            // flower pots a roof level starts with; a survival repick replays
+            // the intro with the previous stage's board still standing.
+            // ref: CutScene::Update (1399-1406) calls PlaceLawnItems as soon
+            // as the board is preloaded on a non-scrolling level or one
+            // without a seed chooser; the final boss (StartLevelIntro 884-888)
+            // does it too. Together with the pan-left start (1244-1247) these
+            // are the four C++ call sites.
+            let place_lawn_items = cutscene.preloaded
+                && !session.cutscene_placed_lawn_items
+                && (staging.place_lawn_items
+                    || board.is_final_boss_level()
+                    || pvz_core::cutscene::is_non_scrolling_cutscene(board)
+                    || !board.choose_seeds_on_current_level(finished));
+            let survival_repick = pvz_core::cutscene::is_survival_repick(
+                board.is_survival_mode(),
+                board.challenge.survival_stage,
+                true,
+            );
+            if place_lawn_items {
+                session.cutscene_placed_lawn_items = true;
                 events.push(SceneEvent::PlaceLawnItems);
             }
             if let Some(board) = session.board.as_mut() {
+                if place_lawn_items && !survival_repick {
+                    pvz_core::cutscene::add_flower_pots(board);
+                }
                 board.offset_x = staging.board_x;
                 board.offset_y = 0;
                 board.seed_bank.x = staging.seed_bank_x;

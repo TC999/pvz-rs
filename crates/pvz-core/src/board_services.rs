@@ -343,6 +343,51 @@ impl PlantBoard for Board {
         min + self.rand.next_f32(max - min)
     }
 
+    fn plant_died(&mut self, plant: &Plant) {
+        // The update loop writes the changed Plant back only after `update`
+        // returns, so the array still holds the live copy. Mark it dead first,
+        // matching the C++ where Plant::Die sets mDead on the shared object
+        // before GetTopPlantAt / GetFlowerPotAt run (4954-4963).
+        let same = |p: &Plant| {
+            !p.dead
+                && p.plant_col == plant.plant_col
+                && p.row == plant.row
+                && p.seed_type == plant.seed_type
+                && p.potted_plant_index == plant.potted_plant_index
+        };
+        let slot = self
+            .plants
+            .iter()
+            .find_map(|(id, p)| same(p).then_some(id.index()));
+        if let Some(slot) = slot {
+            if let Some(p) = self.plants.get_at_mut(slot) {
+                p.dead = true;
+            }
+        }
+        // ref: 4954-4963 -- GetFlowerPotAt && top plant == the pot: the pot
+        // resumes its body animation at RandRangeFloat(10, 15).
+        let Some(top) = self.get_top_plant_at(
+            plant.plant_col,
+            plant.row,
+            crate::enums::PlantPriority::TopplantBungeeOrder,
+        ) else {
+            return;
+        };
+        let is_pot = self
+            .plants
+            .get_at(top as u32)
+            .map(|p| p.seed_type == SeedType::SeedFlowerpot)
+            .unwrap_or(false);
+        if !is_pot {
+            return;
+        }
+        let rate = PlantBoard::rand_range_f32(self, 10.0, 15.0);
+        if let Some(pot) = self.plants.get_at_mut(top as u32) {
+            pot.pot_anim_frozen = false;
+            pot.pot_anim_rate = rate;
+        }
+    }
+
     fn row_can_have_zombies(&self, row: i32) -> bool {
         crate::level_init::row_can_have_zombies(self, row)
     }

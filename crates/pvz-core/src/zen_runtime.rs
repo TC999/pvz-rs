@@ -553,6 +553,9 @@ pub fn place_potted_plant(board: &mut Board, potted_index: usize) -> Option<usiz
         let mut pot = Plant::new(SeedType::SeedFlowerpot, potted.y, potted.x, pixel_x, pixel_y);
         pot.render_order = Board::make_render_order(RenderLayer::RenderLayerPlant, 0, pot.y);
         pot.state_countdown = 0;
+        // ref: Plant::PlantInitialize (494-500) -- the potted plant placed on
+        // top of the pot freezes the pot's body animation (mAnimRate = 0)
+        pot.pot_anim_frozen = true;
         let _ = board.add_plant(pot);
     }
     let mut plant = Plant::new(seed, potted.y, potted.x, pixel_x, pixel_y);

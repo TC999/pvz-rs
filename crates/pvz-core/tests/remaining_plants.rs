@@ -60,6 +60,35 @@ fn a_flower_pot_spends_its_invulnerable_countdown() {
 }
 
 #[test]
+fn a_plant_on_a_pot_freezes_the_pot_and_its_death_resumes_it() {
+    // ref: PlantInitialize 494-500 -- a non-flowerpot plant planted on a pot
+    // sets the pot's body reanimation rate to 0; Plant::Die 4954-4963 -- when
+    // the pot is the top plant left on the square it resumes at
+    // RandRangeFloat(10, 15).
+    let mut board = lawn();
+    let pot = add_plant(&mut board, 2, 2, SeedType::SeedFlowerpot, SeedType::SeedNone).unwrap();
+    assert!(!board.plants.get_at(pot as u32).unwrap().pot_anim_frozen);
+    let shooter =
+        add_plant(&mut board, 2, 2, SeedType::SeedPeashooter, SeedType::SeedNone).unwrap();
+    assert!(board.plants.get_at(pot as u32).unwrap().pot_anim_frozen);
+
+    // the occupant dies: Die's board half sees the pot as the top plant
+    let mut dying = board.plants.get_at(shooter as u32).unwrap().clone();
+    dying.die(&mut board);
+    let pot_plant = board.plants.get_at(pot as u32).unwrap();
+    assert!(!pot_plant.pot_anim_frozen, "the pot resumes its idle animation");
+    assert!(
+        (10.0..=15.0).contains(&pot_plant.pot_anim_rate),
+        "the resumed rate is RandRangeFloat(10, 15), got {}",
+        pot_plant.pot_anim_rate
+    );
+    assert!(
+        board.plants.get_at(shooter as u32).unwrap().dead,
+        "Die marks the board copy dead before the pot lookup"
+    );
+}
+
+#[test]
 fn a_lily_pad_spends_its_invulnerable_countdown() {
     // ref: PlantInitialize 473-479 + UpdateLilypad (1628-1632)
     let mut board = Board::new(BackgroundType::Background3Pool, GameMode::GamemodeAdventure);
