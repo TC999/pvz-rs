@@ -76,6 +76,8 @@ struct App {
     last_mouse: (f64, f64),
     /// set when the quit box was confirmed; the loop exits on the next tick
     quit_requested: bool,
+    /// developer tools (-debug)
+    debug: pvz_app::debug::DebugTools,
     /// the previous press, for the double-click count the user dialog needs
     /// // ref: WidgetManager::MouseDown's `theClickCount`
     last_click: Option<(Instant, (i32, i32))>,
@@ -379,6 +381,7 @@ impl App {
             last_scene: None,
             last_mouse: (0.0, 0.0),
             quit_requested: false,
+            debug: Default::default(),
             last_click: None,
         })
     }
@@ -3120,6 +3123,10 @@ impl ApplicationHandler for App {
                 if event.state != winit::event::ElementState::Pressed {
                     return;
                 }
+                let mouse = self.canvas_mouse();
+                if self.debug.key(&event.logical_key, &mut self.scene, mouse) {
+                    return;
+                }
                 if self.key_pressed(&event) {
                     return;
                 }
@@ -3171,8 +3178,10 @@ impl ApplicationHandler for App {
                 let elapsed_us = now.duration_since(self.last_tick_time).as_micros() as u64;
                 self.last_tick_time = now;
                 let ticks = self.clock.advance(elapsed_us);
-                for _ in 0..ticks {
+                self.debug.apply_jump(&mut self.scene);
+                for _ in 0..self.debug.ticks(ticks) {
                     self.logic_tick();
+                    self.debug.after_tick(&self.scene);
                 }
 
                 // ref: LawnApp::Draw -- the active scene assembles one render
@@ -3440,6 +3449,11 @@ fn main() -> Result<()> {
         demo_mode,
         display_partner_logo,
     )?;
+    if options.debug {
+        app.debug = pvz_app::debug::DebugTools::new(true, options.level, options.mode);
+        // also switches on the original game's cheat keys
+        app.scene.cheat_keys = true;
+    }
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     // ref: SexyAppBase::PreTerminate + the exit path both call WriteToRegistry

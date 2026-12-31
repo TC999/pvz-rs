@@ -7,6 +7,7 @@ pub mod assets;
 pub mod audio;
 pub mod cli;
 pub mod clock;
+pub mod debug;
 pub mod demo;
 pub mod paths;
 pub mod profile_store;

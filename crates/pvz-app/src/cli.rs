@@ -32,8 +32,8 @@
 use std::path::PathBuf;
 
 /// The set of switches that take a value (ref: ParamTakesValue, 3194-3200).
-const VALUE_PARAMS: [&str; 6] = [
-    "-play", "-playnum", "-record", "-recnum", "-resdir", "-savedir",
+const VALUE_PARAMS: [&str; 8] = [
+    "-play", "-playnum", "-record", "-recnum", "-resdir", "-savedir", "-level", "-mode",
 ];
 
 /// The parsed command line. Field-for-field the C++ demo state.
@@ -57,6 +57,12 @@ pub struct Options {
     pub record_limit: u32,
     /// A bare `*.pak` path (this port's shortcut for the resource file).
     pub pak: Option<PathBuf>,
+    /// -debug: enable the developer hotkeys
+    pub debug: bool,
+    /// -level N: jump to adventure level N (needs -debug)
+    pub level: Option<i32>,
+    /// -mode N: GameMode number to jump to (needs -debug)
+    pub mode: Option<i32>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -146,6 +152,9 @@ where
             "-savedir" => {
                 options.save_dir = value.filter(|v| !v.is_empty()).map(PathBuf::from);
             }
+            "-debug" => options.debug = true,
+            "-level" => options.level = value.and_then(|v| v.parse().ok()),
+            "-mode" => options.mode = value.and_then(|v| v.parse().ok()),
             // this port's shortcut: a bare .pak path names the resource file
             other if other.to_ascii_lowercase().ends_with(".pak") => {
                 options.pak = Some(PathBuf::from(other));
