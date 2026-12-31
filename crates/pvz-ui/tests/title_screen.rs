@@ -56,7 +56,10 @@ fn logo_sequence_reaches_the_screen_stage() {
 }
 
 #[test]
-fn partner_logo_runs_between_the_two_other_stages() {
+fn the_partner_logo_setting_only_stretches_the_screen_stage() {
+    // ref: TitleScreen.cpp:257-287 -- PARTNER_LOGO is unreachable in the C++:
+    // the PopCap logo goes straight to SCREEN, holding it 200 ticks with the
+    // setting and 100 without.
     let mut s = TitleScreen::new(Rect::new(0, 0, 800, 600), true);
     s.mark_drawn();
     s.update(0.0);
@@ -65,12 +68,8 @@ fn partner_logo_runs_between_the_two_other_stages() {
     for _ in 0..300 {
         s.update(0.0);
     }
-    assert_eq!(s.title_state, TitleState::PartnerLogo);
-
-    for _ in 0..300 {
-        s.update(0.0);
-    }
     assert_eq!(s.title_state, TitleState::Screen);
+    assert_eq!(s.state_duration, 200);
 }
 
 #[test]
@@ -612,12 +611,11 @@ fn the_partner_stage_fades_the_popcap_logo_underneath() {
 
     let mut s = TitleScreen::new(Rect::new(0, 0, 800, 600), true);
     s.mark_drawn();
-    // walk into the partner stage: Popcap lasts 150 with the partner logo set;
-    // the stage flips on the tick where its counter drains
-    for _ in 0..151 {
-        s.update(0.0);
-    }
-    assert_eq!(s.title_state, TitleState::PartnerLogo);
+    // The C++ has no transition into PARTNER_LOGO (TitleScreen.cpp:257-287),
+    // only Draw/Update branches; force the state to exercise the draw branch.
+    s.title_state = TitleState::PartnerLogo;
+    s.state_duration = 200;
+    s.state_counter = 200;
     // the first ticks of the partner stage are the fade-in head
     // (counter >= duration-35), so the under-layer paints here
     s.update(0.0);

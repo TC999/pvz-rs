@@ -313,6 +313,7 @@ impl App {
         settings: pvz_core::settings::Settings,
         data_dir: PathBuf,
         demo_mode: pvz_app::demo::SessionMode,
+        display_partner_logo: bool,
     ) -> Result<Self> {
         // ref: LawnApp::LawnApp (1177-1183) -- parse resources.xml, then let the
         // resource manager load groups on demand. The port registers every
@@ -339,6 +340,9 @@ impl App {
         let remembered = pvz_app::paths::read_current_user(&data_dir, &settings);
         let mut session = pvz_app::scene::AppSession::new(None, false, false)
             .boot_with_store_and_user(store, remembered.as_deref());
+        // ref: TitleScreen::TitleScreen (TitleScreen.cpp:55) -- read from
+        // properties/partner.xml rather than a hard-coded false
+        session.title.display_partner_logo = display_partner_logo;
         // the options panel reads and writes `session.settings`, while the
         // registry write-back at shutdown reads `App::settings`; boot copies
         // one into the other so the two can never drift apart
@@ -3333,6 +3337,10 @@ fn main() -> Result<()> {
         integers = properties.integers.len(),
         "properties loaded"
     );
+    // ref: TitleScreen::TitleScreen (TitleScreen.cpp:55) -- the title reads
+    // mDisplayPartnerLogo from GetBoolean("DisplayPartnerLogo", false), i.e.
+    // properties/partner.xml merged under the language files.
+    let display_partner_logo = properties.get_boolean("DisplayPartnerLogo", false);
 
     // ref: SexyAppBase::ReadFromRegistry (1319-1360) -- the settings load before
     // the window exists so the saved size/position/vsync apply immediately.
@@ -3367,7 +3375,14 @@ fn main() -> Result<()> {
         tracing::info!(?demo_mode, "demo session");
     }
 
-    let mut app = App::new(pak, res_dir, settings, data_dir.clone(), demo_mode)?;
+    let mut app = App::new(
+        pak,
+        res_dir,
+        settings,
+        data_dir.clone(),
+        demo_mode,
+        display_partner_logo,
+    )?;
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     // ref: SexyAppBase::PreTerminate + the exit path both call WriteToRegistry

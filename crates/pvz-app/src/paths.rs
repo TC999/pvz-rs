@@ -96,9 +96,12 @@ pub fn resource_path(dir: &Path, relative: &str) -> PathBuf {
 
 /// Load the properties tables in the C++ order.
 ///
-/// ref: LawnApp::LawnApp (1643-1646) — `default.xml`, then `Layout.xml`, then
-/// `pvz-portable.xml`. Each file is merged over the previous ones, so the last
-/// one wins; that is the override mechanism AGENTS.md 5.5 protects.
+/// ref: SexyApp::InitPropertiesHook (SexyApp.cpp:117-131) loads
+/// `partner.xml` during `SexyAppBase::Init`, before
+/// `LawnApp::LoadingThreadProc` (LawnApp.cpp:1643-1646) merges
+/// `default.xml`, `Layout.xml` and `pvz-portable.xml` over it. Each file is
+/// merged over the previous ones, so the last one wins; that is the override
+/// mechanism AGENTS.md 5.5 protects.
 ///
 /// A missing file is not an error (`required=false` in the C++): a checkout
 /// without `properties/` still boots, it just has no strings.
@@ -110,7 +113,8 @@ pub fn load_properties(
     dir: &Path,
     pak: Option<&mut pvz_asset::PakInterface>,
 ) -> pvz_asset::properties::Properties {
-    const FILES: [&str; 3] = [
+    const FILES: [&str; 4] = [
+        "properties/partner.xml",
         "properties/default.xml",
         "properties/Layout.xml",
         "properties/pvz-portable.xml",
@@ -215,6 +219,37 @@ mod tests {
         assert_eq!(props.get_string("A", ""), "override");
         assert_eq!(props.get_string("B", ""), "keep");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partner_properties_load_before_the_language_files() {
+        // ref: SexyApp::InitPropertiesHook (SexyApp.cpp:121) loads partner.xml
+        // before LawnApp::LoadingThreadProc (LawnApp.cpp:1644-1646) overlays
+        // the three language files; a later file wins.
+        let dir = std::env::temp_dir().join("pvz-rs-properties-partner");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("properties")).unwrap();
+        std::fs::write(
+            dir.join("properties/partner.xml"),
+            b"<Properties><Boolean id=\"DisplayPartnerLogo\">true</Boolean></Properties>",
+        )
+        .unwrap();
+        let props = load_properties(&dir, None);
+        assert!(
+            props.get_boolean("DisplayPartnerLogo", false),
+            "partner.xml alone sets the flag"
+        );
+        std::fs::write(
+            dir.join("properties/default.xml"),
+            b"<Properties><Boolean id=\"DisplayPartnerLogo\">false</Boolean></Properties>",
+        )
+        .unwrap();
+        let props = load_properties(&dir, None);
+        assert!(
+            !props.get_boolean("DisplayPartnerLogo", true),
+            "a later language file overrides partner.xml"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

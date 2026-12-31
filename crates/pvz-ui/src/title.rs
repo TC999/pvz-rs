@@ -535,11 +535,12 @@ impl TitleScreen {
 
         if self.title_state == TitleState::PopcapLogo {
             if self.state_counter == 0 {
-                self.title_state = if self.display_partner_logo {
-                    TitleState::PartnerLogo
-                } else {
-                    TitleState::Screen
-                };
+                // ref: TitleScreen.cpp:257-276 -- the C++ goes straight from
+                // the PopCap logo to SCREEN. With the partner-logo setting it
+                // holds that stage for 200 ticks instead of 100; the
+                // PARTNER_LOGO state has Draw/Update branches (128-150,
+                // 277-287) but no transition ever enters it.
+                self.title_state = TitleState::Screen;
                 self.state_duration = if self.display_partner_logo { 200 } else { 100 };
                 self.state_counter = self.state_duration;
             }
