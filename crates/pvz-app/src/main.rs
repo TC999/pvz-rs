@@ -513,6 +513,17 @@ impl App {
             self.scene.persist_player();
             self.persist_current_user();
         }
+        // ref: Board::Pause (Board.cpp:4661-4662) -- the audible half of the
+        // pause menu: GamePause + GameMusicPause freeze (or wake) the foley
+        // and the background tune where they stopped.
+        if let Some(paused) = self.scene.pending_game_pause.take() {
+            self.audio.game_pause(paused);
+        }
+        // ref: PvzpFoley::CancelPausedFoley -- a paused board thrown away by
+        // Restart / Main Menu drops its frozen foley instead of resuming it.
+        if std::mem::take(&mut self.scene.pending_cancel_paused_foley) {
+            self.audio.cancel_paused_foley();
+        }
     }
 
     /// The pointer's shape over the board.
@@ -732,7 +743,16 @@ impl App {
         self.note_scene();
         self.refresh_shovel_button();
         let mut events = Vec::new();
-        self.assets.update_reanim_instances();
+        // ref: Board::Update (5712-5718) -- a paused board returns before the
+        // effect system and the entity arrays tick, so the level's animations
+        // freeze while the options box is up. The board's `paused` flag is the
+        // one source for both halves (Board::Pause, Board.cpp:4648-4669).
+        let board_paused = self
+            .scene
+            .board
+            .as_ref()
+            .is_some_and(|board| board.base.paused);
+        self.assets.update_reanim_instances(board_paused);
         // ref: GameSelector::Update 898 -- the backdrop reanimation advances
         // every tick (the slide-in animation + the held doors)
         //
@@ -776,12 +796,16 @@ impl App {
         // ref: `LawnApp::AddPvzpParticle` (LawnApp.cpp:2306-2315) -- the logic
         // queued its particle spawns on the board during the tick; the shell
         // owns the effect definitions, so it turns them into systems here.
-        self.scene.drain_particle_requests();
+        if !board_paused {
+            self.scene.drain_particle_requests();
+        }
         // ref: `LawnApp::UpdateReanimations`'s particle sibling -- the effect
         // system advances every live particle system on the logic tick
         // (PvzpParticle.cpp:737-752), which is what makes the intro's screen
         // flash fade out and die on schedule.
-        self.scene.update_particles();
+        if !board_paused {
+            self.scene.update_particles();
+        }
         // ref: the PlaySample/PlayFoley/Music calls the scene collected --
         // route every sound/music event to the kira endpoint now
         self.apply_scene_events(&events);
@@ -799,7 +823,8 @@ impl App {
         // Plant.cpp:2870) -- the board entities' reanimations advance with the
         // logic tick. Without this the zombies stand still even though their
         // positions move.
-        if let Some(board) = self.scene.board.as_mut() {
+        if !board_paused {
+            if let Some(board) = self.scene.board.as_mut() {
             // ref: Zombie::Animate (4993-4997) -- the chew foley fires when the
             // eating reanimation's hand keyframe is crossed; the per-entity
             // reanimations advanced this tick, so check the timed events here.
@@ -812,20 +837,23 @@ impl App {
             // ref: Board.cpp:6191-6204 -- and the generic AddReanimation
             // one-shots (the digger's rising dirt, the surprise mark).
             self.assets.retire_effect_reanims(board);
-            for sound in chew_sounds {
-                self.audio.play(sound);
+                for sound in chew_sounds {
+                    self.audio.play(sound);
+                }
             }
         }
         // ref: Reanimation::Update (Reanimator.cpp:516-521) -- a particle system
         // attached to a body track follows the track once the reanimation has
         // advanced for this tick
-        self.scene.sync_particle_tracks(&mut self.assets);
+        if !board_paused {
+            self.scene.sync_particle_tracks(&mut self.assets);
+        }
         // ref: LawnApp::UpdateReanimations (2630-2665) + UpdateCrazyDave
         // (2809-2883) -- Dave's reanimation is not a board entity, so nothing
         // advanced it and his `mLoopCount` stayed 0, which is the value
         // `UpdateCrazyDave` uses to settle the enter/talk/leave loops. He
         // stood frozen mid-entry for the whole level.
-        if self.scene.crazy_dave.is_on_screen() {
+        if !board_paused && self.scene.crazy_dave.is_on_screen() {
             if let Some(path) = pvz_core::reanim_defs::reanim_file(
                 pvz_core::reanim_defs::ReanimationType::ReanimCrazyDave,
             ) {
@@ -2340,10 +2368,13 @@ impl App {
             // The box is modal *over* the board, so Back To Game has to return
             // here rather than to the selector.
             self.scene.options_from_board = true;
-            // ref: Board::Pause (4665-4667) -- pausing writes the mid-level
-            // save, so a quit here (or a crash) resumes exactly where the player
-            // paused.
-            self.scene.try_to_save_game();
+            // ref: DoNewOptions -> AddDialog -> ModalOpen (LawnApp.cpp:1100-1106)
+            // -> Board::Pause(true) (Board.cpp:4648-4669): the board freezes
+            // (mPaused), GamePause + GameMusicPause hold the foley and the
+            // background tune where they stopped, ShowCoinBank runs when the
+            // player has coins, and the mid-level save is written (4665-4668).
+            // Called while the scene is still Playing so NeedSaveGame matches.
+            self.scene.pause_board_for_menu();
             self.scene.scene = pvz_app::scene::Scene::Overlay(pvz_app::scene::OverlayKind::Options);
             self.scene.scene_age = 0;
         }

@@ -27,23 +27,23 @@ fn the_almanac_pogo_showcase_hops_on_the_update_pogo_curve() {
     assert_eq!(store.almanac_pogo_altitude(), 9.0);
 
     // phase_counter 80 -> 79: the altitude leaves the 9 px rest height
-    store.update_reanim_instances();
+    store.update_reanim_instances(false);
     assert!((store.almanac_pogo_altitude() - altitude_at(79)).abs() < 1e-5);
 
     // 40 ticks later the bounce reaches its 40 px peak (9 + 40 = 49)
     for _ in 0..39 {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
     }
     assert!((store.almanac_pogo_altitude() - 49.0).abs() < 1e-4);
 
     // the counter reaches zero at tick 80 and bounces again from 80
     for _ in 0..40 {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
     }
     assert!((store.almanac_pogo_altitude() - 9.0).abs() < 1e-4);
 
     // the next tick is the first tick of the second bounce
-    store.update_reanim_instances();
+    store.update_reanim_instances(false);
     assert!((store.almanac_pogo_altitude() - altitude_at(79)).abs() < 1e-5);
 }
 
@@ -52,7 +52,7 @@ fn ensure_does_not_restart_a_running_showcase_bounce() {
     let mut store = AssetStore::empty();
     store.ensure_almanac_pogo_showcase();
     for _ in 0..20 {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
     }
     let altitude = store.almanac_pogo_altitude();
     store.ensure_almanac_pogo_showcase();

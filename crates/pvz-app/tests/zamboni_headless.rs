@@ -137,7 +137,7 @@ fn a_headless_flat_tyred_wheelie_reaches_its_explosion() {
     for _ in 0..500 {
         // the real shell order: advance the reanimations, tick the board,
         // draw the frame, then run the view's death-fade housekeeping
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
         {
             let board = session.board.as_mut().expect("the board is up");
             board.update(true);

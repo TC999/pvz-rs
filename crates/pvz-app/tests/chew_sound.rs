@@ -65,7 +65,7 @@ fn an_eating_zombie_plays_the_chew_foley_on_the_hand_keyframe() {
     let _ = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
     let mut sounds: Vec<&'static str> = Vec::new();
     for _ in 0..200 {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
         let _ = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
         if let Some(board) = session.board.as_mut() {
             sounds.extend(store.advance_entity_reanims(board));
@@ -121,7 +121,7 @@ fn a_wall_nut_being_chewed_gets_the_soft_chomp() {
     let _ = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
     let mut sounds: Vec<&'static str> = Vec::new();
     for _ in 0..200 {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
         let _ = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
         if let Some(board) = session.board.as_mut() {
             sounds.extend(store.advance_entity_reanims(board));

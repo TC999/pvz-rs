@@ -89,7 +89,7 @@ fn main() {
         let canvas = pvz_render::Canvas::new(WIDTH, HEIGHT);
         for _ in 0..ticks {
             let _ = pvz_app::render::build_frame(&mut session, &mut store, canvas);
-            store.update_reanim_instances();
+            store.update_reanim_instances(false);
         }
     }
 

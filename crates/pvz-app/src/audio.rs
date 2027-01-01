@@ -332,6 +332,20 @@ impl KiraBackend {
             h.set_volume(Decibels(linear_to_db(volume)), Tween::default());
         }
     }
+
+    /// Freeze or wake one MO3 voice. The tracker keeps sequencing on the shell
+    /// side, so a paused tune stops advancing and every live voice is paused
+    /// in place -- the C++ `Mix_PauseMusic` on `MUSIC_FILE_MAIN`/`_DRUMS`
+    /// (Music.cpp:641-644).
+    pub fn mo3_set_paused(&mut self, handle: u32, paused: bool) {
+        if let Some(h) = self.mo3_handles.get_mut(&handle) {
+            if paused {
+                h.pause(Tween::default());
+            } else {
+                h.resume(Tween::default());
+            }
+        }
+    }
 }
 
 impl SoundBackend for KiraBackend {
@@ -406,6 +420,9 @@ pub struct AudioSystem {
     music_machine: MusicStateMachine,
     /// zombies on screen, fed by the scene for burst decisions
     zombies_on_screen: i32,
+    /// ref: Music::mPaused (Music.h:108) -- GameMusicPause(true) freezes the
+    /// tracker clock and the live voices; false means the tune is running.
+    music_paused: bool,
 }
 
 impl AudioSystem {
@@ -425,6 +442,7 @@ impl AudioSystem {
             drums: None,
             music_machine: MusicStateMachine::default(),
             zombies_on_screen: 0,
+            music_paused: false,
         }
     }
 
@@ -446,12 +464,16 @@ impl AudioSystem {
     pub fn tick(&mut self) {
         self.update_count = self.update_count.wrapping_add(1);
         self.foley.update_count = self.update_count;
-        // drive each tracker layer (note events -> kira voices)
-        if let Some(m) = self.main_music.as_mut() {
-            m.advance(&mut self.foley.backend, LOGIC_TICK_SECONDS);
-        }
-        if let Some(d) = self.drums.as_mut() {
-            d.advance(&mut self.foley.backend, LOGIC_TICK_SECONDS);
+        // drive each tracker layer (note events -> kira voices). While the
+        // tune is paused the clock stays frozen: the C++ pauses the stream
+        // and resumes it at the same order (Music.cpp:624-669).
+        if !self.music_paused {
+            if let Some(m) = self.main_music.as_mut() {
+                m.advance(&mut self.foley.backend, LOGIC_TICK_SECONDS);
+            }
+            if let Some(d) = self.drums.as_mut() {
+                d.advance(&mut self.foley.backend, LOGIC_TICK_SECONDS);
+            }
         }
 
         // ref: Music::MusicUpdate (Music.cpp:562-575): the fade runs first and
@@ -472,13 +494,18 @@ impl AudioSystem {
         // schemes the second value is the **hihats channel group** volume (see
         // setup_volume_for_tune), not a main-stream multiplier: the old
         // `main_vol * fade_vol` silenced every non-burst tune.
-        let main_order = self
-            .main_music
-            .as_ref()
-            .map(|m| m.current_order())
-            .unwrap_or(0);
-        let mix = self.tracker_mix(main_order as u32, fade_level);
-        self.apply_tracker_mix(&mix);
+        // ref: Music::MusicUpdate (Music.cpp:576-579) -- UpdateMusicBurst is
+        // skipped while the board is paused, so the burst clocks and volume
+        // routing freeze along with the tune.
+        if !self.music_paused {
+            let main_order = self
+                .main_music
+                .as_ref()
+                .map(|m| m.current_order())
+                .unwrap_or(0);
+            let mix = self.tracker_mix(main_order as u32, fade_level);
+            self.apply_tracker_mix(&mix);
+        }
         let Self { foley, params, .. } = self;
         foley.release_finished_instances(params);
         foley.backend.prune_finished();
@@ -554,6 +581,60 @@ impl AudioSystem {
         self.music_machine.fade_out(ticks);
     }
 
+    /// ref: Board::Pause (Board.cpp:4661-4662) -- the two audible halves of a
+    /// board pause: PvzpFoley::GamePause (PvzpFoley.cpp:327-359) freezes the
+    /// mute-on-pause foley instances and Music::GameMusicPause
+    /// (Music.cpp:624-669) freezes the background tune.
+    pub fn game_pause(&mut self, entering_pause: bool) {
+        let Self { foley, params, .. } = self;
+        foley.game_pause(entering_pause, params);
+        self.game_music_pause(entering_pause);
+    }
+
+    /// ref: Music::GameMusicPause (Music.cpp:624-669).
+    ///
+    /// The port keeps the tracker player alive at the exact order/row instead
+    /// of remembering PauseOffset and restarting the stream, so resuming is a
+    /// plain wake-up.
+    pub fn game_music_pause(&mut self, entering_pause: bool) {
+        if entering_pause {
+            if !self.music_paused && self.music_machine.cur_tune != MusicTune::None {
+                self.set_tracker_paused(true);
+                self.music_paused = true;
+            }
+        } else if self.music_paused {
+            self.set_tracker_paused(false);
+            self.music_paused = false;
+        }
+    }
+
+    /// Pause/resume every live voice of the tracker sessions in place.
+    fn set_tracker_paused(&mut self, paused: bool) {
+        let Self {
+            foley,
+            main_music,
+            drums,
+            ..
+        } = self;
+        for session in [main_music.as_mut(), drums.as_mut()].into_iter().flatten() {
+            for handle in session.handles.iter().flatten() {
+                foley.backend.mo3_set_paused(*handle, paused);
+            }
+        }
+    }
+
+    /// True while GameMusicPause(true) holds the tune frozen (diagnostics/tests).
+    pub fn is_music_paused(&self) -> bool {
+        self.music_paused
+    }
+
+    /// ref: PvzpFoley::CancelPausedFoley (PvzpFoley.cpp:362-379) -- the Restart
+    /// Level and Back To Main paths drop the foley that the pause froze
+    /// instead of waking it for the next level.
+    pub fn cancel_paused_foley(&mut self) {
+        self.foley.cancel_paused_foley();
+    }
+
     /// Feed the number of zombies on screen (burst decisions); the scene sets it.
     pub fn set_zombies_on_screen(&mut self, n: i32) {
         self.zombies_on_screen = n;
@@ -627,6 +708,8 @@ impl AudioSystem {
         // ref: StopAllMusic (Music.cpp:207-228) -- clears the tune and the
         // burst/fade scheduling state so a later tune starts clean.
         self.music_machine.stop_all();
+        // nothing is left to freeze once the sessions are gone
+        self.music_paused = false;
     }
 
     /// Stop every tracker voice and drop the sessions (the MO3 half of
@@ -665,6 +748,10 @@ impl AudioSystem {
     /// StopAllMusic before PlayMusic; Music::PlayMusic (Music.cpp:265-377).
     pub fn play_tune(&mut self, tune: MusicTune) {
         self.stop_tracker_sessions();
+        // ref: Music::PlayMusic (Music.cpp:226) -- a new tune clears the pause
+        // flag, otherwise a tune started while the menu held the old one
+        // paused would never advance.
+        self.music_paused = false;
         // ref: MakeSureMusicIsPlaying -- StopAllMusic precedes PlayMusic, which
         // resets the burst/drums/fade counters for the new tune.
         self.music_machine.stop_all();
@@ -965,6 +1052,53 @@ mod tests {
             session.current_order(),
             1,
             "the second 10 ms fires the tick"
+        );
+    }
+
+    /// ref: Board::Pause (Board.cpp:4661-4662) -> Music::GameMusicPause
+    /// (Music.cpp:624-669) -- the pause menu freezes the tracker where it is
+    /// and returning to the game continues from the same order/row.
+    #[test]
+    fn game_pause_freezes_and_resumes_the_tracker() {
+        use pvz_mo3::{ModType, Module, Pattern, RowEvent};
+        let module: &'static Module = Box::leak(Box::new(Module {
+            mod_type: ModType::Xm,
+            num_channels: 1,
+            default_speed: 1,
+            default_tempo: 125,
+            orders: vec![0, 0, 0, 0],
+            patterns: vec![Pattern {
+                num_rows: 1,
+                events: vec![vec![RowEvent::default()]],
+            }],
+            ..Module::default()
+        }));
+        let mut audio = AudioSystem::new(HashMap::new());
+        audio.music_machine.cur_tune = MusicTune::DayGrasswalk;
+        audio.main_music = Some(Mo3Session::from_module(module, 0));
+        // 20 ms per row at 125 BPM: two 10 ms logic ticks move the order on
+        audio.tick();
+        audio.tick();
+        let before = audio.main_music.as_ref().unwrap().current_order();
+        assert_ne!(before, 0, "the tune advances while playing");
+        audio.game_pause(true);
+        assert!(audio.is_music_paused());
+        for _ in 0..50 {
+            audio.tick();
+        }
+        assert_eq!(
+            audio.main_music.as_ref().unwrap().current_order(),
+            before,
+            "a paused tune keeps its order"
+        );
+        audio.game_pause(false);
+        assert!(!audio.is_music_paused());
+        audio.tick();
+        audio.tick();
+        assert_ne!(
+            audio.main_music.as_ref().unwrap().current_order(),
+            before,
+            "the resume continues the tune from where it stopped"
         );
     }
 

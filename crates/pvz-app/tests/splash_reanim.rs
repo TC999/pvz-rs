@@ -79,7 +79,7 @@ fn a_splash_reanim_draws_then_retires() {
         .is_some_and(|inst| !inst.dead)
         && ticks < 2000
     {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
         ticks += 1;
     }
     assert!(store

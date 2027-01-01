@@ -106,7 +106,7 @@ fn the_burn_draws_the_charred_animation_then_retires_it() {
         .is_some_and(|inst| !inst.dead)
         && ticks < 2000
     {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
         ticks += 1;
     }
     assert!(

@@ -52,6 +52,30 @@ pub struct AlmanacPogo {
     pub altitude: f32,
 }
 
+/// True for the named reanimation instances the board's own update owns.
+///
+/// The port keys every per-entity instance with a tag in front of a definition
+/// path (`path#zombie:{id}`, `path#charred:{id}`, ...). While the pause menu
+/// freezes the board (Board.cpp:5712-5718) these are the instances that must
+/// stop; the selector's clouds, the title's sprouts and the almanac showcase
+/// carry other tags and keep animating.
+fn is_board_owned_instance(key: &str) -> bool {
+    const PREFIXES: [&str; 8] = [
+        "zombie:",
+        "plant:",
+        "mower:",
+        "projectile:",
+        "body:",
+        "charred:",
+        "splash:",
+        "effect:",
+    ];
+    let Some((_, tag)) = key.split_once('#') else {
+        return false;
+    };
+    PREFIXES.iter().any(|prefix| tag.starts_with(prefix))
+}
+
 /// The images, fonts and textures the app draws with.
 pub struct AssetStore {
     pak: Option<PakInterface>,
@@ -741,8 +765,17 @@ impl AssetStore {
         self.reanim_instances.insert(key, inst);
     }
     /// Advance every named instance by one logic tick.
-    pub fn update_reanim_instances(&mut self) {
-        for inst in self.reanim_instances.values_mut() {
+    ///
+    /// `board_paused` mirrors `Board::mPaused` (Board.cpp:5712-5718): while
+    /// the pause menu holds the board, the instances the board owns (the
+    /// per-entity body / head layers, projectiles, mowers and the one-shot
+    /// effect reanimations) stop advancing; the menu's own and the selector's
+    /// instances keep playing.
+    pub fn update_reanim_instances(&mut self, board_paused: bool) {
+        for (key, inst) in self.reanim_instances.iter_mut() {
+            if board_paused && is_board_owned_instance(key) {
+                continue;
+            }
             inst.update();
         }
         self.tick_almanac_pogo();

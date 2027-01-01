@@ -279,6 +279,16 @@ pub struct AppSession {
     /// plate. // ref: `NewOptionsDialog::ButtonDepress` (311-316) -- the
     /// almanac stacks over the options box, so closing it returns there.
     pub almanac_returns_to_options: bool,
+    /// Pending audible half of `Board::Pause` (Board.cpp:4648-4669): Some(true)
+    /// when the pause menu froze the sound + music (GamePause / GameMusicPause),
+    /// Some(false) when returning to the game wakes them again. The scene
+    /// machine is headless, so the shell applies this to its audio endpoint on
+    /// the next event pass (main.rs::apply_scene_events).
+    pub pending_game_pause: Option<bool>,
+    /// ref: PvzpFoley::CancelPausedFoley (PvzpFoley.cpp:362-379) -- the board
+    /// was thrown away while paused (Restart / Main Menu), so the frozen foley
+    /// instances are cancelled instead of waking for the next level.
+    pub pending_cancel_paused_foley: bool,
     /// The award screen opened a level interlude (the almanac at level 15, the
     /// store at 25/35/42). When that overlay closes the adventure continues to
     /// the next level instead of returning to the selector.
@@ -529,6 +539,8 @@ impl AppSession {
             options_from_board: false,
             options_from_chooser: false,
             almanac_returns_to_options: false,
+            pending_game_pause: None,
+            pending_cancel_paused_foley: false,
             award_interlude: false,
             cutscene_reanims: Vec::new(),
             title_reanims: Vec::new(),
@@ -713,6 +725,103 @@ impl AppSession {
         }
     }
 
+    /// Enter the in-level pause menu's board pause.
+    ///
+    /// // ref: Board::Pause (Board.cpp:4648-4669) -- the C++ reaches it from
+    /// `LawnApp::ModalOpen` (1100-1106) when the options box becomes a modal
+    /// over the board. The port's scene machine cannot touch the audio endpoint
+    /// or the profile store, so the state half lands here and the audible half
+    /// is queued for the shell (`pending_game_pause`).
+    pub fn pause_board_for_menu(&mut self) {
+        // ref: Board::Pause 4665-4668 -- pausing from the options box also
+        // writes the mid-level save (NeedSaveGame requires SCENE_PLAYING on
+        // the C++ side; the caller is still playing here).
+        self.pause_board(true);
+    }
+
+    /// ref: LawnApp::DoContinueDialog (654-660) -> AddDialog(..., true) ->
+    /// ModalOpen (1100-1106) -> Board::Pause(true). The loaded-save box is a
+    /// modal over the board too, so the lawn and the background tune freeze
+    /// behind it. No save is written: the C++ loads before StartPlaying, where
+    /// NeedSaveGame (336-345) is false.
+    pub fn pause_board_for_continue_dialog(&mut self) {
+        self.pause_board(false);
+    }
+
+    /// The shared state half of `Board::Pause(at thePause)` (4648-4669).
+    fn pause_board(&mut self, save: bool) {
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        // ref: 4650-4651 -- pausing an already paused board is a no-op
+        if board.base.paused {
+            return;
+        }
+        board.base.paused = true;
+        // ref: 4654-4657 -- `ShowCoinBank()` (Board.cpp default 1000) when the
+        // player has coins: the bank fades in over the paused board.
+        if self.player.as_ref().is_some_and(|player| player.coins > 0) {
+            board.base.coin_bank_fade_count = 1000;
+        }
+        // ref: 4659-4663 -- the sound + music half is skipped during the level
+        // intro (SCENE_LEVEL_INTRO also covers the seed chooser's menu box).
+        let level_intro = self.scene == Scene::LevelIntro
+            || self.scene == Scene::SeedChoosing
+            || self.options_from_chooser;
+        if !level_intro {
+            self.pending_game_pause = Some(true);
+        }
+        // ref: 4665-4668 -> Board::NeedSaveGame (336-345): the save only
+        // happens while the level is actually being played.
+        if save {
+            self.try_to_save_game();
+        }
+    }
+
+    /// Leave the pause when the options box closes and the board returns.
+    ///
+    /// // ref: LawnApp::ModalClose (1108-1114) + KillDialog (1132-1135) --
+    /// `Board::Pause(false)` restarts GamePause and GameMusicPause. A repeated
+    /// resume (the box was opened over an intro where the audio never paused)
+    /// is a no-op in the C++ as well.
+    pub fn resume_board_from_menu(&mut self) {
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        if !board.base.paused {
+            return;
+        }
+        board.base.paused = false;
+        self.pending_game_pause = Some(false);
+    }
+
+    /// Drop the pause on a board that is about to be destroyed (the options
+    /// box's Restart Level / Main Menu plates).
+    ///
+    /// // ref: NewOptionsDialog.cpp:375-376 (StopAllMusic + CancelPausedFoley)
+    /// and LawnApp::DoBackToMain (585-586) -- the frozen foley must not wake
+    /// for the next level, so it is cancelled and the tune stopped instead of
+    /// resumed.
+    pub fn abandon_paused_board(&mut self) {
+        let was_paused = match self.board.as_mut() {
+            Some(board) => {
+                let paused = board.base.paused;
+                board.base.paused = false;
+                paused
+            }
+            None => false,
+        };
+        if !was_paused {
+            return;
+        }
+        // a pause still queued in the same frame is dropped: the board is gone
+        if self.pending_game_pause == Some(true) {
+            self.pending_game_pause = None;
+        }
+        self.pending_music = Some("STOP_MUSIC");
+        self.pending_cancel_paused_foley = true;
+    }
+
     /// ref: LawnApp::TryLoadGame (382-419) + PreNewGame (337-354) -- build a
     /// fresh board, apply a saved `.v4` if one exists, and jump straight into
     /// play (the C++ shows a ContinueDialog the player clicks to resume).
@@ -773,6 +882,11 @@ impl AppSession {
             pvz_ui::dialog::ContinuePrompt::Other
         };
         self.continue_dialog = Some(pvz_ui::dialog::ContinueDialog::new(prompt));
+        // ref: AddDialog(DIALOG_CONTINUE, modal) -> ModalOpen (LawnApp.cpp:1100)
+        // -> Board::Pause(true): the box freezes the board and the tune the
+        // same way the in-level options box does, and Continue/Quit wake them
+        // (Board::Pause(false) when the modal closes).
+        self.pause_board_for_continue_dialog();
     }
 
     /// Answer the continue box. // ref: `ContinueDialog::ButtonDepress` (155-214)
@@ -798,12 +912,20 @@ impl AppSession {
                 }
                 tracing::debug!("continue: looping sounds restarted");
                 self.scene = Scene::Playing;
+                // ref: KillDialog(DIALOG_CONTINUE) -> ModalClose (1108-1114) ->
+                // Board::Pause(false): the board and the background tune come
+                // back where the continue box froze them.
+                self.resume_board_from_menu();
             }
             // ref: 162-190 -- DIALOG_RESTARTCONFIRM stacks on top of the box
             ContinueAnswer::NewGame => self.open_continue_restart_confirm(),
             // ref: 191-202 -- BOARDRESULT_QUIT then the mode screen
             ContinueAnswer::Quit => {
                 self.continue_dialog = None;
+                // ref: 191-202 -- KillDialog then ShowGameSelector: the board
+                // is thrown away, so drop the frozen foley and the tune instead
+                // of waking them for the selector.
+                self.abandon_paused_board();
                 self.board_result = pvz_core::enums::BoardResult::BoardresultQuit;
                 self.persist_player();
                 self.board = None;
@@ -2533,35 +2655,27 @@ fn spawn_title_sprout(session: &mut AppSession, index: usize, events: &mut Vec<S
 /// the entry's phase into the shared instance, updating, and reading it back is
 /// what keeps them independent.
 pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::assets::AssetStore) {
-    for entry in session
-        .cutscene_reanims
-        .iter_mut()
-        .chain(session.title_reanims.iter_mut())
-        .chain(session.zombies_won_reanim.iter_mut())
-        .chain(session.final_wave_reanim.iter_mut())
-    {
-        // Load on demand: the C++ loads the definition inside AddReanimation
-        // (ReanimationInitialize, Reanimator.cpp:397-421), which is what makes
-        // the very first Update advance the phase. `reanim_get_mut` only sees
-        // already-loaded instances, so a sprout born this tick would sit frozen
-        // on frame 0 -- and frame 0 of `LoadBar_sprout.reanim` has every track
-        // marked invisible (`<f>-1</f>`), so nothing would draw at all.
-        if let Some(reanim) = assets.reanim_whole(entry.path) {
-            configure_screen_reanim(reanim, entry, true);
-            reanim.anim_time = entry.anim_time;
-            if entry.age == 0 {
-                // the shared per-path instance may still be dead from the
-                // previous level's one-shot (AddReanimation always starts a
-                // fresh Reanimation in the C++)
-                reanim.dead = false;
-                reanim.anim_time = entry.anim_time;
-                reanim.loop_count = 0;
-                reanim.last_frame_time = -1.0;
-            }
-            reanim.update();
-            entry.anim_time = reanim.anim_time;
+    // ref: Board::Update (5712-5718) -- a paused board returns before the
+    // effect system ticks, so the cut scene's own screen reanimations (the
+    // sod roll, the Ready-Set-Plant banner, the zombies-won brain, the final
+    // wave banner) freeze with it. The title bar's sprouts are not owned by
+    // the board and keep going.
+    let board_paused = session
+        .board
+        .as_ref()
+        .is_some_and(|board| board.base.paused);
+    if !board_paused {
+        for entry in session
+            .cutscene_reanims
+            .iter_mut()
+            .chain(session.zombies_won_reanim.iter_mut())
+            .chain(session.final_wave_reanim.iter_mut())
+        {
+            advance_screen_reanim_entry(entry, assets);
         }
-        entry.age = entry.age.saturating_add(1);
+    }
+    for entry in session.title_reanims.iter_mut() {
+        advance_screen_reanim_entry(entry, assets);
     }
     // ref: the reanimation holder prunes dead instances -- the FINAL WAVE
     // banner plays once (REANIM_PLAY_ONCE) and is gone afterwards
@@ -2576,6 +2690,35 @@ pub fn advance_screen_reanims(session: &mut AppSession, assets: &mut crate::asse
             session.final_wave_reanim = None;
         }
     }
+}
+
+/// Advance one screen-space reanimation entry and carry its phase back.
+fn advance_screen_reanim_entry(
+    entry: &mut CutsceneReanim,
+    assets: &mut crate::assets::AssetStore,
+) {
+    // Load on demand: the C++ loads the definition inside AddReanimation
+    // (ReanimationInitialize, Reanimator.cpp:397-421), which is what makes
+    // the very first Update advance the phase. `reanim_get_mut` only sees
+    // already-loaded instances, so a sprout born this tick would sit frozen
+    // on frame 0 -- and frame 0 of `LoadBar_sprout.reanim` has every track
+    // marked invisible (`<f>-1</f>`), so nothing would draw at all.
+    if let Some(reanim) = assets.reanim_whole(entry.path) {
+        configure_screen_reanim(reanim, entry, true);
+        reanim.anim_time = entry.anim_time;
+        if entry.age == 0 {
+            // the shared per-path instance may still be dead from the
+            // previous level's one-shot (AddReanimation always starts a
+            // fresh Reanimation in the C++)
+            reanim.dead = false;
+            reanim.anim_time = entry.anim_time;
+            reanim.loop_count = 0;
+            reanim.last_frame_time = -1.0;
+        }
+        reanim.update();
+        entry.anim_time = reanim.anim_time;
+    }
+    entry.age = entry.age.saturating_add(1);
 }
 
 /// Advance the whack-a-zombie hammer cursor reanimation one logic tick.
@@ -2628,6 +2771,16 @@ pub fn advance_challenge_mallet(
     session: &mut AppSession,
     assets: &mut crate::assets::AssetStore,
 ) {
+    // ref: Challenge::Update (Challenge.cpp:1893-1901) -- a paused board
+    // returns before ScaryPotterUpdate, so the pot hammer stops mid-swing
+    // and the pot only opens after the resume.
+    if session
+        .board
+        .as_ref()
+        .is_some_and(|board| board.base.paused)
+    {
+        return;
+    }
     let Some(entry) = session.challenge_mallet.as_mut() else {
         return;
     };
@@ -4123,6 +4276,11 @@ impl AppSession {
         let Some(board) = self.board.as_ref() else {
             return;
         };
+        // ref: Board::Update (5712-5718) -- the paused board returns before
+        // the pool clock and its sparkly spawner, so the water freezes too.
+        if board.base.paused {
+            return;
+        }
         let has_pool = board.stage.has_pool();
         let ice_trapped = board.base.ice_trap_counter != 0;
         let time_stopped = board.base.time_stop_counter > 0;
@@ -4823,6 +4981,10 @@ impl AppSession {
         // rather than drop the player out of the level.
         if self.options_from_chooser && self.chooser.is_some() {
             self.options_from_chooser = false;
+            // ref: ModalClose -> Board::Pause(false) -- the chooser's menu box
+            // paused the board too; closing it resumes (the audio half stayed
+            // on through the intro, so the wake-up is idempotent).
+            self.resume_board_from_menu();
             self.scene = Scene::SeedChoosing;
             self.scene_age = 0;
             return;
@@ -4837,6 +4999,10 @@ impl AppSession {
         // read the flag before clearing it, or the branch below never fires
         self.options_from_board = false;
         if back_to_board {
+            // ref: KillDialog (LawnApp.cpp:1132-1135) -- killing the modal box
+            // leaves only the board, so Board::Pause(false) resumes the game:
+            // the foley and the background tune come back where they stopped.
+            self.resume_board_from_menu();
             self.scene = Scene::Playing;
         } else {
             self.scene = Scene::Selector;
@@ -4852,6 +5018,9 @@ impl AppSession {
     /// only restarts on YES; the restart itself is `PreNewGame(mGameMode,
     /// false)` with `mBoardResult = BOARDRESULT_RESTART`.
     pub fn restart_level_confirmed(&mut self) {
+        // ref: NewOptionsDialog.cpp:375-376 -- StopAllMusic + CancelPausedFoley
+        // before the paused board is replaced.
+        self.abandon_paused_board();
         self.close_overlay();
         // ref: LawnApp::FinishRestartConfirmDialog (992-1001) -- both boxes go
         self.continue_dialog = None;
@@ -4868,6 +5037,8 @@ impl AppSession {
     /// // ref: `NewOptionsDialog::ButtonDepress` (NewOptionsDialog.cpp:318-340)
     /// -- `mBoardResult = BOARDRESULT_QUIT` then `DoBackToMain`.
     pub fn back_to_main_confirmed(&mut self) {
+        // ref: LawnApp::DoBackToMain (585-586) -- StopAllMusic + CancelPausedFoley
+        self.abandon_paused_board();
         self.board_result = pvz_core::enums::BoardResult::BoardresultQuit;
         self.leave_zen_board();
         // ref: LawnApp::DoBackToMain (585-590) -- stop the music, cancel the
@@ -6291,6 +6462,10 @@ impl AppSession {
         // the pick screen; remember who raised it so Back To Game returns here
         if scene == Scene::Overlay(OverlayKind::Options) {
             self.options_from_chooser = true;
+            // ref: SeedChooserScreen.cpp:755 -> DoNewOptions(false) -> AddDialog
+            // -> ModalOpen (LawnApp.cpp:1100-1106) -> Board::Pause(true). The
+            // intro branch of Board::Pause (4659-4663) keeps the audio playing.
+            self.pause_board_for_menu();
         }
         self.scene = scene;
     }

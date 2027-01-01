@@ -275,4 +275,68 @@ mod tests {
         assert_eq!(sys.backend.started().len(), 1);
         assert_eq!(sys.refcount_sum(FoleyType::JackInTheBox), 2);
     }
+
+    #[test]
+    fn game_pause_freezes_only_the_mute_on_pause_instances() {
+        // ref: PvzpFoley::GamePause (PvzpFoley.cpp:327-359) -- entering the
+        // pause freezes the MUTE_ON_PAUSE instances and leaves the rest alone;
+        // leaving it wakes the frozen ones.
+        let params = vec![
+            FoleyParams {
+                foley_type: FoleyType::Sun,
+                pitch_range: 0.0,
+                sfx_ids: vec!["SOUND_POINTS"],
+                flags: FoleyFlags::default(),
+            },
+            FoleyParams {
+                foley_type: FoleyType::Splat,
+                pitch_range: 0.0,
+                sfx_ids: vec!["SOUND_SPLAT"],
+                flags: FoleyFlags::MUTE_ON_PAUSE,
+            },
+        ];
+        let mut sys = FoleySystem::new(MockBackend::default(), params.len());
+        sys.play_foley(&params, FoleyType::Sun, &mut FixedRng(0.0));
+        sys.play_foley(&params, FoleyType::Splat, &mut FixedRng(0.0));
+        sys.game_pause(true, &params);
+        let paused: Vec<bool> = sys.backend.calls.iter().map(|c| c.paused).collect();
+        assert_eq!(paused, vec![false, true], "only the MUTE_ON_PAUSE one freezes");
+        sys.game_pause(false, &params);
+        assert!(
+            sys.backend.calls.iter().all(|c| !c.paused),
+            "the resume wakes the frozen instance"
+        );
+    }
+
+    #[test]
+    fn cancel_paused_foley_drops_only_the_frozen_instances() {
+        // ref: PvzpFoley::CancelPausedFoley (PvzpFoley.cpp:362-379) -- the
+        // Restart / Main Menu paths drop what the pause froze; the ordinary
+        // sounds keep playing.
+        let params = vec![
+            FoleyParams {
+                foley_type: FoleyType::Sun,
+                pitch_range: 0.0,
+                sfx_ids: vec!["SOUND_POINTS"],
+                flags: FoleyFlags::default(),
+            },
+            FoleyParams {
+                foley_type: FoleyType::Splat,
+                pitch_range: 0.0,
+                sfx_ids: vec!["SOUND_SPLAT"],
+                flags: FoleyFlags::MUTE_ON_PAUSE,
+            },
+        ];
+        let mut sys = FoleySystem::new(MockBackend::default(), params.len());
+        sys.play_foley(&params, FoleyType::Sun, &mut FixedRng(0.0));
+        sys.play_foley(&params, FoleyType::Splat, &mut FixedRng(0.0));
+        sys.game_pause(true, &params);
+        sys.cancel_paused_foley();
+        assert!(!sys.is_foley_playing(FoleyType::Splat), "the frozen foley is dropped");
+        assert!(sys.is_foley_playing(FoleyType::Sun), "the other foley stays");
+        assert!(
+            sys.backend.calls.iter().any(|c| c.stopped && c.paused),
+            "the backend handle was stopped"
+        );
+    }
 }

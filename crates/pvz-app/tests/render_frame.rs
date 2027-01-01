@@ -106,7 +106,7 @@ fn the_selector_clouds_paint_behind_the_gravestone() {
         if let Some(reanim) = store.reanim_get_mut(render::SELECTOR_REANIM) {
             reanim.update();
         }
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
     }
     let list = render::build_frame(&mut session, &mut store, canvas());
     let first_batch = |needle: &str| {
@@ -234,7 +234,7 @@ fn a_logic_tick_before_the_first_draw_keeps_the_selector_backdrop() {
     // hands out a tick before the first redraw. This is the very call
     // `App::logic_tick` makes for the selector backdrop.
     store.advance_selector_backdrop(render::SELECTOR_REANIM);
-    store.update_reanim_instances();
+    store.update_reanim_instances(false);
 
     let list = render::build_frame(&mut session, &mut store, canvas());
 

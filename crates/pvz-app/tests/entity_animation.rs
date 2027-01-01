@@ -369,7 +369,7 @@ fn the_walk_animation_advances_over_ticks() {
     // the walk rate comes from the `_ground` track; a zero rate would freeze
     // the legs, so the clock must move
     for _ in 0..12 {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
     }
     let time_after = {
         let key = format!("{path}#zombie:0");

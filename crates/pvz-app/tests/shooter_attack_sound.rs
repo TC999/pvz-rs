@@ -55,7 +55,7 @@ fn cob_cannon_sounds(state: PlantState, shooting_counter: i32) -> Vec<&'static s
     };
     let mut sounds: Vec<&'static str> = Vec::new();
     for _ in 0..400 {
-        store.update_reanim_instances();
+        store.update_reanim_instances(false);
         let _ = render::build_frame(&mut session, &mut store, Canvas::new(800, 600));
         if let Some(board) = session.board.as_mut() {
             sounds.extend(store.advance_entity_reanims(board));

@@ -655,4 +655,24 @@ impl<B: SoundBackend> FoleySystem<B> {
             }
         }
     }
+
+    /// ref: PvzpFoley::CancelPausedFoley (PvzpFoley.cpp:362-379) -- drop the
+    /// instances that GamePause froze instead of resuming them. The C++ does
+    /// this on the two paths that leave a paused board (Restart Level and
+    /// Back To Main) so the old level's looping sounds cannot come back when
+    /// the new level starts.
+    pub fn cancel_paused_foley(&mut self) {
+        for entry in self.type_data.iter_mut() {
+            for inst in &mut entry.instances {
+                if inst.ref_count != 0 && inst.paused {
+                    if let Some(h) = inst.instance {
+                        self.backend.stop(h);
+                    }
+                    inst.instance = None;
+                    inst.ref_count = 0;
+                    inst.paused = false;
+                }
+            }
+        }
+    }
 }
