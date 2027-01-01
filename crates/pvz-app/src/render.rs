@@ -4678,6 +4678,39 @@ fn ground_track_rate(reanim: &pvz_reanim::Reanimation, layer: &str, speed: f32) 
     Some(speed * count as f32 / distance.abs() * 47.0)
 }
 
+/// The matrix a particle cel is painted under: the particle position, its
+/// spin/scale and the half-cel shift that puts the rotation pivot at the
+/// cel's centre.
+///
+/// // ref: `PvzpScaleRotateTransformMatrix` (PvzpCommon.cpp:617-628) +
+/// `AddTriangle` (EffectSystem.cpp:415-442).
+fn particle_cel_matrix(
+    command: &pvz_particle::DrawCommand,
+    cel: (f32, f32),
+    x: f32,
+    y: f32,
+) -> pvz_reanim::Matrix3 {
+    // `sin_cos` yields (sin, cos); taking it the other way round built
+    // [[sin, cos], [-cos, sin]] instead of the C++'s
+    // [[cos, sin], [-sin, cos]], so every particle with a zero spin was
+    // painted a quarter turn off -- the potato mine's `Mashed` cel and the
+    // `SPUDOW` text of its blast both lay on their side.
+    let (sin, cos) = command.rotation.sin_cos();
+    let transform = pvz_reanim::Matrix3 {
+        m00: cos * command.scale_x,
+        m10: -sin * command.scale_x,
+        m20: 0.0,
+        m01: sin * command.scale_y,
+        m11: cos * command.scale_y,
+        m21: 0.0,
+        m02: x,
+        m12: y,
+        m22: 1.0,
+    };
+    let centre = pvz_reanim::Matrix3::translation(-cel.0 / 2.0, -cel.1 / 2.0);
+    pvz_reanim::Matrix3::multiply(&transform, &centre)
+}
+
 /// The end-of-level veil. // ref: Board::DrawFadeOut (7094-7109)
 ///
 /// The board's fade counter runs down from 600 (500 on a flag level); the last
@@ -4739,20 +4772,7 @@ fn draw_particles(
                     // dropping the rotation shifted every particle half a cel
                     // right/down and kept the plantern's lantern shine from
                     // orbiting the lamp.
-                    let (cos, sin) = command.rotation.sin_cos();
-                    let transform = pvz_reanim::Matrix3 {
-                        m00: cos * command.scale_x,
-                        m10: -sin * command.scale_x,
-                        m20: 0.0,
-                        m01: sin * command.scale_y,
-                        m11: cos * command.scale_y,
-                        m21: 0.0,
-                        m02: x,
-                        m12: y,
-                        m22: 1.0,
-                    };
-                    let centre = pvz_reanim::Matrix3::translation(-cel_w / 2.0, -cel_h / 2.0);
-                    let matrix = pvz_reanim::Matrix3::multiply(&transform, &centre);
+                    let matrix = particle_cel_matrix(command, (cel_w, cel_h), x, y);
                     let quad = pvz_render::quad_from_matrix(&matrix, (cel_w, cel_h), uv);
                     let quad = pvz_render::Quad {
                         corners: quad.corners.map(|(cx, cy)| {
@@ -8092,6 +8112,47 @@ fn magnet_item_image(
 mod tests {
     use super::screen_string;
     use pvz_asset::StringTable;
+
+    /// A particle cel with no spin must sit upright: the cel's top-left corner
+    /// stays at the top-left of its rectangle. `sin_cos` returns (sin, cos), and
+    /// taking it in the other order turned every unspun particle -- the potato
+    /// mine's leftover `Mashed` blob and the blast's `SPUDOW` text included --
+    /// a quarter turn to the side.
+    #[test]
+    fn an_unspun_particle_cel_is_not_turned() {
+        let command = pvz_particle::DrawCommand {
+            image: "IMAGE_REANIM_POTATOMINE_MASHED",
+            ..Default::default()
+        };
+        let (w, h) = (132.0f32, 93.0f32);
+        let matrix = super::particle_cel_matrix(&command, (w, h), 0.0, 0.0);
+        let top_left = matrix.apply(0.0, 0.0);
+        let bottom_right = matrix.apply(w, h);
+        assert!((top_left.0 + w / 2.0).abs() < 1e-4, "{top_left:?}");
+        assert!((top_left.1 + h / 2.0).abs() < 1e-4, "{top_left:?}");
+        assert!((bottom_right.0 - w / 2.0).abs() < 1e-4, "{bottom_right:?}");
+        assert!((bottom_right.1 - h / 2.0).abs() < 1e-4, "{bottom_right:?}");
+    }
+
+    /// A positive spin turns counter-clockwise on this y-down canvas, matching
+    /// `PvzpScaleRotateTransformMatrix`: +90 degrees sends the cel's top-left
+    /// corner to the bottom-left (screen y grows downwards).
+    #[test]
+    fn a_positive_spin_turns_counter_clockwise() {
+        let command = pvz_particle::DrawCommand {
+            rotation: std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        let (w, h) = (100.0f32, 40.0f32);
+        let matrix = super::particle_cel_matrix(&command, (w, h), 0.0, 0.0);
+        let top_left = matrix.apply(0.0, 0.0);
+        let top_right = matrix.apply(w, 0.0);
+        // top-left -> bottom-left; top-right -> top-left
+        assert!((top_left.0 + h / 2.0).abs() < 1e-4, "{top_left:?}");
+        assert!((top_left.1 - w / 2.0).abs() < 1e-4, "{top_left:?}");
+        assert!((top_right.0 + h / 2.0).abs() < 1e-4, "{top_right:?}");
+        assert!((top_right.1 + w / 2.0).abs() < 1e-4, "{top_right:?}");
+    }
 
     #[test]
     fn the_board_decodes_the_almanac_reward_art() {
