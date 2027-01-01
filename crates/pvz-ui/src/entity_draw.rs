@@ -1262,7 +1262,11 @@ pub fn placement_for(
             // REANIM_FIRE_PEA sits 25 px up-left of the projectile; a backwards
             // motion mirrors it and moves it 80 px right.
             let mut x = projectile.pos_x;
-            let mut y = projectile.pos_y;
+            // ref: Projectile::Draw (Projectile.cpp:1057-1058) -- the sprite
+            // sits at mPosY + mPosZ, not mPosY. A lobbed projectile's height
+            // is entirely in mPosZ (mVelY is 0), so drawing on mPosY alone
+            // flattened every pult shot into a straight row-parallel line.
+            let mut y = projectile.pos_y + projectile.pos_z;
             let mut scale_x = 1.0;
             if projectile.projectile_type
                 == pvz_core::enums::ProjectileType::ProjectileFireball
@@ -1270,7 +1274,7 @@ pub fn placement_for(
                 let backwards = projectile.motion_type
                     == pvz_core::enums::ProjectileMotion::MotionBackwards;
                 x += if backwards { 55.0 } else { -25.0 };
-                y = projectile.pos_y + projectile.pos_z - 25.0;
+                y -= 25.0;
                 if backwards {
                     scale_x = -1.0;
                 }
@@ -3189,6 +3193,33 @@ mod tests {
             280.0,
         );
         assert!(projectile_shadow_placement(&board, &p).is_none());
+    }
+
+    #[test]
+    fn a_lobbed_projectile_draws_at_pos_y_plus_pos_z() {
+        // ref: Projectile::Draw (Projectile.cpp:1057-1058) -- the sprite sits
+        // at mPosY + mPosZ. A lobbed shot keeps vel_y at 0 and carries its
+        // whole arc in pos_z, so drawing it on pos_y alone flattened every
+        // pult shot into a row-parallel straight line.
+        let mut board = lawn_board();
+        let mut p = pvz_core::projectile::Projectile::new(
+            pvz_core::enums::ProjectileType::ProjectileCabbage,
+            pvz_core::enums::ProjectileMotion::MotionLobbed,
+            2,
+            200.0,
+            280.0,
+        );
+        p.pos_z = -100.0;
+        p.render_order = Board::projectile_render_order(2);
+        board.add_projectile(p).expect("slot");
+        let items = collect_render_items(&board, &RenderFacts::default());
+        let item = items
+            .iter()
+            .find(|i| i.kind == RenderItemKind::Projectile)
+            .expect("projectile item");
+        let place = placement_for(&board, item, 0).expect("placement");
+        assert!((place.y - 180.0).abs() < 0.01, "y {}", place.y);
+        assert!((place.x - 200.0).abs() < 0.01, "x {}", place.x);
     }
 
     #[test]

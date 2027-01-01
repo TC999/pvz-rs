@@ -1320,10 +1320,52 @@ impl Plant {
             | SeedType::SeedKernelpult
             | SeedType::SeedMelonpult
             | SeedType::SeedWintermelon => {
+                // ref: Plant.cpp:4681-4723 -- the lob is aimed at the target
+                // zombie, not at a fixed screen column. aRangeX is how far the
+                // target leads the muzzle (minus 30 px), aRangeY is the
+                // target rect's top minus the muzzle, and the flight time is
+                // fixed at 120 ticks so vel_x = rangeX / 120 and
+                // vel_z = rangeY / 120 - 7 with gravity acc_z = 0.115.
+                let mut range_x: f32;
+                let mut range_y: f32;
+                if let Some(zombie) = target_index.and_then(|index| {
+                    board.zombies().into_iter().find(|z| z.index == index)
+                }) {
+                    let zombie_rect = zombie.rect;
+                    range_x = board.zombie_target_lead_x(zombie.index, 50.0)
+                        - origin_x as f32
+                        - 30.0;
+                    range_y = zombie_rect.y as f32 - origin_y as f32;
+
+                    // ref: 4691-4694 -- a dolphin rider is led 60 px closer
+                    if zombie.phase == ZombiePhase::PhaseDolphinRiding {
+                        range_x -= 60.0;
+                    }
+                    // ref: 4695-4698 -- a pogo zombie still on its stick too
+                    if zombie.zombie_type == ZombieType::ZombiePogo && zombie.has_object {
+                        range_x -= 60.0;
+                    }
+                    // ref: 4699-4702 -- a snorkel walking in the pool too
+                    if zombie.phase == ZombiePhase::PhaseSnorkelWalkingInPool {
+                        range_x -= 40.0;
+                    }
+                    // ref: 4703-4706 -- the boss is aimed at row 8's baseline
+                    if zombie.zombie_type == ZombieType::ZombieBoss {
+                        range_y = board.grid_to_pixel_y(8, self.row) as f32 - origin_y as f32;
+                    }
+                } else {
+                    // ref: 4708-4712 -- no target: a fixed 700 px shot
+                    range_x = 700.0 - origin_x as f32;
+                    range_y = 0.0;
+                }
+                // ref: 4713-4716 -- never lob less than 40 px
+                if range_x < 40.0 {
+                    range_x = 40.0;
+                }
                 projectile.motion_type = ProjectileMotion::MotionLobbed;
-                projectile.vel_x = 700.0 - origin_x as f32;
-                projectile.vel_x /= 120.0;
-                projectile.vel_z = -7.0;
+                projectile.vel_x = range_x / 120.0;
+                projectile.vel_y = 0.0;
+                projectile.vel_z = range_y / 120.0 - 7.0;
                 projectile.acc_z = 0.115;
             }
             SeedType::SeedThreepeater => {
