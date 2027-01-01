@@ -591,7 +591,11 @@ impl Canvas for RenderCanvas<'_> {
         // local cel corners start at (-w/2, -h/2), so the rotation pivots on
         // the sprite centre (GLInterface.cpp:993-998 `center`). Build that
         // matrix here and reuse the reanimation path's quad projection.
-        let (cos, sin) = rotation.sin_cos();
+        // `sin_cos` yields (sin, cos): taking it the other way round built
+        // [[sin, cos], [-cos, sin]] instead of the C++'s
+        // [[cos, sin], [-sin, cos]], turning every rotated blit a quarter turn
+        // off -- the title screen's sod roll sat on its side.
+        let (sin, cos) = rotation.sin_cos();
         // ref: PvzpScaleRotateTransformMatrix (PvzpCommon.cpp:617-628) -- the
         // rotation/scale about the origin, positioned at (x, y)
         let rotate = pvz_reanim::Matrix3 {
@@ -773,6 +777,61 @@ mod tests {
     use super::*;
     use crate::Sprite;
     use pvz_asset::font::CharData;
+
+    /// A rotated blit with no rotation must sit upright: the 100x40 cel keeps
+    /// its corners at (+-50, +-20) around the position it was given. The old
+    /// `(cos, sin)` destructuring of `sin_cos()` turned it a quarter turn.
+    #[test]
+    fn an_unrotated_blit_sits_upright() {
+        let mut list = RenderList::new();
+        list.add_sprite(Sprite::new("IMAGE_REANIM_SODROLLCAP", 100, 40));
+        let canvas = Projection::new(800, 600);
+        let sprite_of = |id: &str| (id == "IMAGE_REANIM_SODROLLCAP").then_some(0u32);
+        let sizes = |_: &str| Some((100, 40));
+        let fonts = |_: &str| None;
+        let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
+        rc.draw_image_rotated("IMAGE_REANIM_SODROLLCAP", 200.0, 150.0, 0.0, 1.0);
+        assert_eq!(list.quad_count(), 1);
+        let quad = list.batches[0].quads[0].quad;
+        // corners are BL, BR, TR, TL
+        let bl = canvas.to_ndc(150.0, 170.0);
+        let tr = canvas.to_ndc(250.0, 130.0);
+        assert!((quad.corners[0].0 - bl[0]).abs() < 1e-6, "BL");
+        assert!((quad.corners[0].1 - bl[1]).abs() < 1e-6, "BL");
+        assert!((quad.corners[2].0 - tr[0]).abs() < 1e-6, "TR");
+        assert!((quad.corners[2].1 - tr[1]).abs() < 1e-6, "TR");
+    }
+
+    /// +90 degrees is a counter-clockwise turn on this y-down canvas, matching
+    /// `PvzpScaleRotateTransformMatrix`: the 100x40 cel becomes 40 wide and 100
+    /// tall, and its top-left corner lands at the bottom-left of the centre.
+    #[test]
+    fn a_positive_rotation_turns_counter_clockwise() {
+        let mut list = RenderList::new();
+        list.add_sprite(Sprite::new("IMAGE_REANIM_SODROLLCAP", 100, 40));
+        let canvas = Projection::new(800, 600);
+        let sprite_of = |id: &str| (id == "IMAGE_REANIM_SODROLLCAP").then_some(0u32);
+        let sizes = |_: &str| Some((100, 40));
+        let fonts = |_: &str| None;
+        let mut rc = RenderCanvas::new(&mut list, canvas, &sprite_of, &sizes, &fonts);
+        rc.draw_image_rotated(
+            "IMAGE_REANIM_SODROLLCAP",
+            200.0,
+            150.0,
+            std::f32::consts::FRAC_PI_2,
+            1.0,
+        );
+        assert_eq!(list.quad_count(), 1);
+        let quad = list.batches[0].quads[0].quad;
+        // corners are BL, BR, TR, TL; the original top-left ends up at
+        // centre + (-20, +50)
+        let tl = canvas.to_ndc(180.0, 200.0);
+        let br = canvas.to_ndc(220.0, 100.0);
+        assert!((quad.corners[3].0 - tl[0]).abs() < 1e-6, "TL");
+        assert!((quad.corners[3].1 - tl[1]).abs() < 1e-6, "TL");
+        assert!((quad.corners[1].0 - br[0]).abs() < 1e-6, "BR");
+        assert!((quad.corners[1].1 - br[1]).abs() < 1e-6, "BR");
+    }
 
     fn font() -> ImageFontDef {
         let mut def = ImageFontDef::default();
